@@ -26,7 +26,7 @@ class AES67NetworkStream : public aspl::Stream {
 public:
     using aspl::Stream::Stream;
 
-    AudioStreamTerminalType GetTerminalType() const override {
+    UInt32 GetTerminalType() const override {
         return kAudioStreamTerminalTypeDigitalAudioInterface;
     }
 };
