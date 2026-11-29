@@ -2,6 +2,7 @@
 
 #include "PtpClockSource.h"
 #include "HostTime.h"
+#include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
 
 namespace AES67 {
@@ -76,18 +77,22 @@ void PtpClockSource::run() {
     std::unique_lock<std::mutex> lock(wakeMutex_);
     while (!stopping_) {
         lock.unlock();
-        if (interfaceChanged_.exchange(false)) {
-            restartReceiver();
-        }
-        if (!receiving_.load(std::memory_order_relaxed) && interfaceExists() && receiver_.start()) {
-            receiving_.store(true, std::memory_order_release);
-            AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
-                       static_cast<unsigned>(config_.receiver.domain), receiver_.identity().clock.toString().c_str());
-        }
-        const bool receiving = receiving_.load(std::memory_order_relaxed);
-        if (receiving) {
-            step();
-        }
+        // A pass that throws waits the retry period and tries again (#113)
+        const bool passed = runGuarded("PtpClockSource", [this] {
+            if (interfaceChanged_.exchange(false)) {
+                restartReceiver();
+            }
+            if (!receiving_.load(std::memory_order_relaxed) && interfaceExists() && receiver_.start()) {
+                receiving_.store(true, std::memory_order_release);
+                AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
+                           static_cast<unsigned>(config_.receiver.domain),
+                           receiver_.identity().clock.toString().c_str());
+            }
+            if (receiving_.load(std::memory_order_relaxed)) {
+                step();
+            }
+        });
+        const bool receiving = passed && receiving_.load(std::memory_order_relaxed);
         lock.lock();
         wake_.wait_for(lock, receiving ? config_.period : config_.retryPeriod,
                        [this] { return stopping_ || interfaceChanged_.load(); });

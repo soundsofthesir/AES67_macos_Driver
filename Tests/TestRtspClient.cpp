@@ -8,8 +8,14 @@
 
 #include "../NetworkEngine/Discovery/RTSPClient.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <iostream>
 #include <string>
+#include <thread>
 
 using namespace AES67;
 
@@ -153,6 +159,65 @@ void testNoBody() {
     }
 }
 
+// A one-shot server on 127.0.0.1 that answers the first request with `reply`
+class OneReplyServer {
+public:
+    explicit OneReplyServer(std::string reply) : reply_(std::move(reply)) {
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof(address);
+        if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+            ::listen(listener_, 1) != 0 ||
+            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+            return;
+        }
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this] {
+            const int connection = ::accept(listener_, nullptr, nullptr);
+            if (connection < 0) return;
+            char request[4096];
+            if (::recv(connection, request, sizeof(request), 0) > 0) {
+                ::send(connection, reply_.data(), reply_.size(), 0);
+            }
+            ::close(connection);
+        });
+    }
+    ~OneReplyServer() {
+        if (thread_.joinable()) thread_.join();
+        if (listener_ >= 0) ::close(listener_);
+    }
+    uint16_t port() const { return port_; }
+
+private:
+    std::string reply_;
+    int listener_{-1};
+    uint16_t port_{0};
+    std::thread thread_;
+};
+
+// The Content-Length read off the socket went to std::stoul, so a
+// non-numeric or huge one threw out of describe() (#113)
+void testContentLengthFromTheServer() {
+    std::cout << "#113: a bad Content-Length from the server fails the request, without throwing" << std::endl;
+    for (const char* length : {"abc", "99999999999999999999999", "1048577", "-1"}) {
+        OneReplyServer server(std::string("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: ") + length + "\r\n\r\n");
+        CHECK(server.port() != 0, "the test server listens");
+        RTSPClient client("rtsp://127.0.0.1:" + std::to_string(server.port()) + "/stream");
+        client.setTimeout(2000);
+        bool threw = false;
+        bool described = false;
+        try {
+            described = client.describe("/stream").has_value();
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw, "Content-Length '" << length << "' must not throw");
+        CHECK(!described, "Content-Length '" << length << "' fails the request");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -166,6 +231,7 @@ int main() {
     testContentLength();
     testBinaryBody();
     testNoBody();
+    testContentLengthFromTheServer();
 
     std::cout << std::endl << "Checks passed: " << checksPassed
               << ", failed: " << checksFailed << std::endl;

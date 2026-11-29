@@ -18,10 +18,30 @@
 #include <iostream>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <iterator>
 #include <utility>
 
 namespace AES67 {
+
+namespace {
+
+constexpr size_t kMaxBodyBytes = 1u << 20;  // SDP descriptions are kilobytes
+
+// The whole of `text` as a decimal number, or nothing. Values come from the
+// server, so this never throws (#113).
+template <typename Number>
+std::optional<Number> parseNumber(const std::string& text) {
+    Number value{};
+    const char* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+    if (ec != std::errc{} || ptr != end || text.empty()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+} // namespace
 
 //
 // Constructor
@@ -270,18 +290,11 @@ std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& respons
     // response, not throw out of the caller or allocate what it asks for.
     auto contentLengthIt = response.headers.find("Content-Length");
     if (contentLengthIt != response.headers.end()) {
-        const std::string& lengthText = contentLengthIt->second;
-        const bool isNumber = !lengthText.empty() && lengthText.size() <= 9 &&
-            std::all_of(lengthText.begin(), lengthText.end(),
-                        [](unsigned char c) { return std::isdigit(c) != 0; });
-        constexpr size_t kMaxBodyBytes = 1u << 20;  // SDP descriptions are kilobytes
-        if (!isNumber) {
+        const auto parsedLength = parseNumber<size_t>(contentLengthIt->second);
+        if (!parsedLength || *parsedLength > kMaxBodyBytes) {
             return std::nullopt;
         }
-        const size_t contentLength = static_cast<size_t>(std::stoul(lengthText));
-        if (contentLength > kMaxBodyBytes) {
-            return std::nullopt;
-        }
+        const size_t contentLength = *parsedLength;
         std::string body((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
         if (body.size() < contentLength) {
             return std::nullopt;  // truncated: fewer bytes than the header promised
@@ -326,14 +339,12 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
     size_t colon = hostPort.find(':');
     if (colon != std::string::npos) {
         const std::string portText = hostPort.substr(colon + 1);
-        const bool isNumber = !portText.empty() && portText.size() <= 5 &&
-            std::all_of(portText.begin(), portText.end(),
-                        [](unsigned char c) { return std::isdigit(c) != 0; });
-        if (!isNumber) {
+        const auto parsedPort = parseNumber<uint16_t>(portText);
+        if (!parsedPort) {
             return false;
         }
         host = hostPort.substr(0, colon);
-        port = static_cast<uint16_t>(std::stoi(portText));
+        port = *parsedPort;
     } else {
         host = hostPort;
         port = 554;  // Default RTSP port
@@ -351,11 +362,19 @@ bool RTSPClient::connect() {
     }
 
     // Resolve hostname
-    struct hostent* he = gethostbyname(host_.c_str());
-    if (!he) {
+    // getaddrinfo, not gethostbyname: the hostent macOS returns has a
+    // misaligned address list (UBSan reports reading it)
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* resolved = nullptr;
+    if (getaddrinfo(host_.c_str(), nullptr, &hints, &resolved) != 0 || !resolved) {
         std::cerr << "RTSPClient: Failed to resolve host " << host_ << std::endl;
         return false;
     }
+    sockaddr_in serverAddr{};
+    memcpy(&serverAddr, resolved->ai_addr, sizeof(serverAddr));
+    freeaddrinfo(resolved);
 
     // Create socket
     socket_ = socket(AF_INET, SOCK_STREAM, 0);
@@ -372,10 +391,8 @@ bool RTSPClient::connect() {
     setsockopt(socket_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
     // Connect
-    sockaddr_in serverAddr{};
     serverAddr.sin_family = AF_INET;
     serverAddr.sin_port = htons(port_);
-    memcpy(&serverAddr.sin_addr, he->h_addr_list[0], he->h_length);
 
     if (::connect(socket_, (sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
         std::cerr << "RTSPClient: Failed to connect to " << host_ << ":" << port_ << std::endl;
@@ -438,8 +455,13 @@ std::optional<std::string> RTSPClient::readResponse() {
                     std::string clStr = response.substr(clStart, clEnd - clStart);
                     // Trim whitespace
                     size_t start = clStr.find_first_not_of(" \t");
+                    size_t end = clStr.find_last_not_of(" \t");
                     if (start != std::string::npos) {
-                        contentLength = std::stoul(clStr.substr(start));
+                        const auto parsed = parseNumber<size_t>(clStr.substr(start, end - start + 1));
+                        if (!parsed || *parsed > kMaxBodyBytes) {
+                            return std::nullopt;  // parseResponse rejects it too
+                        }
+                        contentLength = *parsed;
                     }
                 }
             }

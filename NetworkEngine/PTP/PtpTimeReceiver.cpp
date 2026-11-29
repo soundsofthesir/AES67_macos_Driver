@@ -3,6 +3,7 @@
 #include "PtpTimeReceiver.h"
 #include "../Clock/HostTime.h"
 #include "../NetworkInterfaceDetection.h"
+#include "../ThreadGuard.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <algorithm>
@@ -85,8 +86,18 @@ bool TimeReceiver::start() {
     counters_ = Status{};
     publish();
 
+    // run() exits at once unless running_ is already set. If the thread
+    // cannot be created, nothing is left claiming to run (#113).
     running_ = true;
-    thread_ = std::thread([this] { run(); });
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::exception& e) {
+        AES67_LOGF("PTP: cannot start the receive thread (%s)", e.what());
+        running_ = false;
+        event_.close();
+        general_.close();
+        return false;
+    }
     return true;
 }
 
@@ -121,18 +132,24 @@ void TimeReceiver::publish() {
 
 void TimeReceiver::run() {
     while (running_) {
-        pollfd fds[2] = {{event_.fd(), POLLIN, 0}, {general_.fd(), POLLIN, 0}};
-        ::poll(fds, 2, kPollMilliseconds);
-        // Event first: a Sync is handled before its Follow_Up where both wait
-        drain(event_);
-        drain(general_);
-        const uint64_t now = nowNanos();
-        if (bestMaster_->tick(seconds(now))) {
-            masterChanged();
+        // A pass that throws backs off and tries again (#113)
+        const bool passed = runGuarded("PTP receiver", [this] {
+            pollfd fds[2] = {{event_.fd(), POLLIN, 0}, {general_.fd(), POLLIN, 0}};
+            ::poll(fds, 2, kPollMilliseconds);
+            // Event first: a Sync is handled before its Follow_Up where both wait
+            drain(event_);
+            drain(general_);
+            const uint64_t now = nowNanos();
+            if (bestMaster_->tick(seconds(now))) {
+                masterChanged();
+            }
+            servo_->tick(now);
+            sendDelayRequestIfDue(now);
+            publish();
+        });
+        if (!passed) {
+            std::this_thread::sleep_for(kThreadFaultBackoff);
         }
-        servo_->tick(now);
-        sendDelayRequestIfDue(now);
-        publish();
     }
 }
 
