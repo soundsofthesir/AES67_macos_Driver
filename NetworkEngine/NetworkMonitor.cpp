@@ -1,6 +1,7 @@
 /// @file NetworkMonitor.cpp
 
 #include "NetworkMonitor.h"
+#include "ThreadGuard.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <exception>
@@ -46,46 +47,52 @@ void NetworkMonitor::run() {
         if (stopping_) {
             break;
         }
+        // A pass that throws (the provider, or bad_alloc) is tried again at
+        // the next interval; escaping would terminate the driver host (#113)
+        const bool passed = runGuarded("NetworkMonitor", [&] {
+            // Look up states without the lock (getifaddrs), then record changes
+            std::vector<std::string> settings;
+            for (const auto& entry : watched_) {
+                settings.push_back(entry.first);
+            }
+            lock.unlock();
+            std::vector<std::pair<std::string, std::optional<NetworkInterfaceDetection::InterfaceState>>> current;
+            for (const auto& setting : settings) {
+                current.emplace_back(setting, stateOf(setting));
+            }
+            lock.lock();
 
-        // Look up states without the lock (getifaddrs), then record changes
-        std::vector<std::string> settings;
-        for (const auto& entry : watched_) {
-            settings.push_back(entry.first);
-        }
-        lock.unlock();
-        std::vector<std::pair<std::string, std::optional<NetworkInterfaceDetection::InterfaceState>>> current;
-        for (const auto& setting : settings) {
-            current.emplace_back(setting, stateOf(setting));
-        }
-        lock.lock();
-
-        std::vector<std::string> changed = std::move(failed);
-        failed.clear();
-        for (auto& [setting, state] : current) {
-            auto it = watched_.find(setting);
-            if (it != watched_.end() && it->second != state) {
-                it->second = std::move(state);
-                if (std::find(changed.begin(), changed.end(), setting) == changed.end()) {
-                    changed.push_back(setting);
+            std::vector<std::string> changed = std::move(failed);
+            failed.clear();
+            for (auto& [setting, state] : current) {
+                auto it = watched_.find(setting);
+                if (it != watched_.end() && it->second != state) {
+                    it->second = std::move(state);
+                    if (std::find(changed.begin(), changed.end(), setting) == changed.end()) {
+                        changed.push_back(setting);
+                    }
                 }
             }
-        }
 
-        // Report without the lock: the handler may call watch(). An exception
-        // escaping this thread would terminate the driver host (#71)
-        lock.unlock();
-        for (const auto& setting : changed) {
-            try {
-                handler_(setting);
-            } catch (const std::exception& e) {
-                AES67_LOGF("NetworkMonitor: handling a change of '%s' failed (%s); retrying", setting.c_str(), e.what());
-                failed.push_back(setting);
-            } catch (...) {
-                AES67_LOGF("NetworkMonitor: handling a change of '%s' failed; retrying", setting.c_str());
-                failed.push_back(setting);
+            // Report without the lock: the handler may call watch(). An exception
+            // escaping this thread would terminate the driver host (#71)
+            lock.unlock();
+            for (const auto& setting : changed) {
+                try {
+                    handler_(setting);
+                } catch (const std::exception& e) {
+                    AES67_LOGF("NetworkMonitor: handling a change of '%s' failed (%s); retrying", setting.c_str(), e.what());
+                    failed.push_back(setting);
+                } catch (...) {
+                    AES67_LOGF("NetworkMonitor: handling a change of '%s' failed; retrying", setting.c_str());
+                    failed.push_back(setting);
+                }
             }
+            lock.lock();
+        });
+        if (!passed && !lock.owns_lock()) {
+            lock.lock();
         }
-        lock.lock();
     }
 }
 

@@ -15,6 +15,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -224,6 +225,33 @@ void testMonitorSurvivesAThrowingHandler() {
     CHECK(log.take() == std::vector<std::string>{"en0"}, "and later changes are still reported, once");
 }
 
+// A state lookup that throws (getifaddrs out of memory) escaped the monitor's
+// thread and terminated the driver host (#113). The monitor keeps polling.
+void testMonitorSurvivesAThrowingLookup() {
+    std::cout << "#113: a state lookup that throws does not stop the monitor" << std::endl;
+    FakeNetwork network;
+    network.set("en0", state("en0", 4, "10.46.75.146"));
+    ChangeLog log;
+    std::atomic<bool> failing{false};
+    NetworkMonitor::Config config;
+    config.interval = std::chrono::milliseconds(20);
+    config.provider = [&](const std::string& setting) {
+        if (failing.load()) {
+            throw std::bad_alloc();
+        }
+        return network.get(setting);
+    };
+    NetworkMonitor monitor(config, [&](const std::string& setting) { log.add(setting); });
+    monitor.watch("en0");
+
+    failing = true;
+    settle();  // several polls throw
+    failing = false;
+    network.set("en0", state("en0", 4, "10.46.75.200"));
+    awaitChanges(log, 1);
+    CHECK(log.take() == std::vector<std::string>{"en0"}, "a change after the failures is still reported, once");
+}
+
 void testMonitorStopsPromptly() {
     std::cout << "The monitor stops promptly" << std::endl;
     NetworkMonitor::Config config;
@@ -245,6 +273,7 @@ int main() {
     testMonitorReportsChanges();
     testMonitorFollowsAuto();
     testMonitorSurvivesAThrowingHandler();
+    testMonitorSurvivesAThrowingLookup();
     testMonitorStopsPromptly();
 
     std::cout << "\nNetwork monitor: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

@@ -15,7 +15,9 @@
 #include <cmath>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <optional>
+#include <system_error>
 #include <thread>
 
 using namespace AES67;
@@ -242,6 +244,43 @@ void testRejoinsWhenItsInterfaceChanges() {
     source.stop();
 }
 
+// An exception in its thread (an interface lookup, or the device's rate
+// writer) terminated the driver host (#113). It is logged, and the source
+// tries again: it still starts receiving, locks and steers the clock.
+void testSurvivesExceptionsInItsThread() {
+    std::cout << "#113: exceptions in its thread neither stop it nor the driver host" << std::endl;
+    Device device;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    std::atomic<int> lookups{0};
+    std::atomic<int> writeThrowsLeft{2};
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.retryPeriod = std::chrono::milliseconds(100);
+    config.monitor.interval = std::chrono::milliseconds(100);
+    config.monitor.provider = [&](const std::string& setting) {
+        // The first lookup is start()'s own, on this thread; the next few throw
+        const int lookup = ++lookups;
+        if (lookup > 1 && lookup <= 4) {
+            throw std::system_error(std::make_error_code(std::errc::not_enough_memory));
+        }
+        return NetworkInterfaceDetection::currentState(setting);
+    };
+    PtpClockSource source(config, device.clock, device.sampleRate, [&](uint32_t generation, double samplesPerTick) {
+        if (writeThrowsLeft.fetch_sub(1) > 0) {
+            throw std::bad_alloc();
+        }
+        std::lock_guard<std::mutex> lock(device.writeMutex);
+        if (device.clock.snapshot().generation == generation) device.clock.setRate(hostTimeNow(), samplesPerTick);
+        ++device.rateWrites;
+    });
+    source.start();
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "starts receiving after lookups that threw");
+    CHECK(waitFor([&] { return source.locked(); }, 20), "locks");
+    CHECK(waitFor([&] { return device.rateWrites > 0; }, 5), "writes the rate once the writer stops throwing");
+    CHECK(writeThrowsLeft <= 0, "the writer did throw");
+    source.stop();
+}
+
 } // namespace
 
 int main() {
@@ -250,6 +289,7 @@ int main() {
     testFollowsAMaster();
     testADeviceTimelineRestart();
     testRejoinsWhenItsInterfaceChanges();
+    testSurvivesExceptionsInItsThread();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

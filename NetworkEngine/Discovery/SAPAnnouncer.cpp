@@ -1,6 +1,7 @@
 /// @file SAPAnnouncer.cpp
 
 #include "SAPAnnouncer.h"
+#include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -116,12 +117,19 @@ void SAPAnnouncer::run() {
         if (wake_.wait_until(lock, earliest) == std::cv_status::no_timeout) {
             continue;  // sessions or stopping changed: re-plan
         }
-        const auto now = std::chrono::steady_clock::now();
-        for (auto& entry : sessions_) {
-            if (entry.second.nextDue <= now) {
-                send(entry.second, false);
-                entry.second.nextDue = now + jitteredInterval();
+        // The lock stays held throughout. A pass that throws backs off and
+        // tries again (#113).
+        const bool passed = runGuarded("SAPAnnouncer", [this] {
+            const auto now = std::chrono::steady_clock::now();
+            for (auto& entry : sessions_) {
+                if (entry.second.nextDue <= now) {
+                    send(entry.second, false);
+                    entry.second.nextDue = now + jitteredInterval();
+                }
             }
+        });
+        if (!passed) {
+            wake_.wait_for(lock, kThreadFaultBackoff, [this] { return stopping_; });
         }
     }
 }
