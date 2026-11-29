@@ -28,6 +28,7 @@
 #include <aspl/Context.hpp>
 #include <aspl/ControlRequestHandler.hpp>
 #include <aspl/Tracer.hpp>
+#include <CoreAudio/AudioHardwareBase.h>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -137,6 +138,29 @@ std::shared_ptr<TestDevice> makeDevice() {
     auto device = std::make_shared<TestDevice>(std::make_shared<aspl::Context>(tracer));
     device->Initialize();
     return device;
+}
+
+void testDeviceChannelConfiguration() {
+    std::cout << "#152: the device advertises its discrete 128-channel layout" << std::endl;
+    useNoConfig("channel_configuration");
+    auto device = makeDevice();
+    CHECK(device->GetInputChannelCount() == AES67Device::kNumChannels, "input channel count should be 128");
+    CHECK(device->GetOutputChannelCount() == AES67Device::kNumChannels, "output channel count should be 128");
+    CHECK(device->GetPreferredChannelCount() == AES67Device::kNumChannels,
+          "preferred channel count should be 128");
+    const auto channels = device->GetPreferredChannels();
+    CHECK(channels.size() == AES67Device::kNumChannels, "preferred channel descriptions should contain 128 channels");
+    bool labelsAreDiscrete = channels.size() == AES67Device::kNumChannels;
+    for (UInt32 channel = 0; labelsAreDiscrete && channel < AES67Device::kNumChannels; ++channel) {
+        labelsAreDiscrete = channels[channel].mChannelLabel ==
+                                static_cast<AudioChannelLabel>(kAudioChannelLabel_Discrete_0 + channel) &&
+                            channels[channel].mChannelFlags == kAudioChannelFlags_AllOff;
+    }
+    CHECK(labelsAreDiscrete, "preferred channels should use ordered discrete labels with no flags");
+    CHECK(device->GetInputStream()->GetTerminalType() == kAudioStreamTerminalTypeDigitalAudioInterface,
+          "input stream should report a digital interface terminal");
+    CHECK(device->GetOutputStream()->GetTerminalType() == kAudioStreamTerminalTypeDigitalAudioInterface,
+          "output stream should report a digital interface terminal");
 }
 
 // Receive routes the IO thread can see: one per running receiver
@@ -475,6 +499,7 @@ void testTransmitterStartAllocationFailures() {
 
 int main() {
     std::cout << "=== HAL exception tests (#147) ===" << std::endl;
+    testDeviceChannelConfiguration();
     testReceiverStartAllocationFailures();
     testTransmitterStartAllocationFailures();
     testStartIOAllocationFailures();
