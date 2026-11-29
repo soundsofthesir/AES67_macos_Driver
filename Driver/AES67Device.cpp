@@ -14,10 +14,24 @@
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "Version.h"
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <CoreAudio/AudioHardwareBase.h>
 #include <cmath>
 #include <utility>
 
 namespace AES67 {
+
+namespace {
+
+class AES67NetworkStream : public aspl::Stream {
+public:
+    using aspl::Stream::Stream;
+
+    UInt32 GetTerminalType() const override {
+        return kAudioStreamTerminalTypeDigitalAudioInterface;
+    }
+};
+
+} // namespace
 
 AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     : aspl::Device(context, aspl::DeviceParameters{
@@ -28,6 +42,7 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
         .CanBeDefault = true,
         .CanBeDefaultForSystemSounds = false,
         .SampleRate = kDefaultSampleRate,
+        .ChannelCount = kNumChannels,
         .ZeroTimeStampPeriod = kZeroTimeStampPeriod,
         .ClockIsStable = true,
         .ClockAlgorithm = kAudioDeviceClockAlgorithmRaw
@@ -178,7 +193,7 @@ void AES67Device::InitializeStreams() {
     AES67_LOGF("InitializeStreams: Input stream - %u channels @ %.0f Hz",
                kNumChannels, currentSampleRate_.load());
 
-    inputStream_ = std::make_shared<aspl::Stream>(
+    inputStream_ = std::make_shared<AES67NetworkStream>(
         GetContext(),
         std::static_pointer_cast<aspl::Device>(shared_from_this()),
         inputParams
@@ -204,7 +219,7 @@ void AES67Device::InitializeStreams() {
     AES67_LOGF("InitializeStreams: Output stream - %u channels @ %.0f Hz",
                kNumChannels, currentSampleRate_.load());
 
-    outputStream_ = std::make_shared<aspl::Stream>(
+    outputStream_ = std::make_shared<AES67NetworkStream>(
         GetContext(),
         std::static_pointer_cast<aspl::Device>(shared_from_this()),
         outputParams
@@ -477,6 +492,15 @@ std::string AES67Device::GetDeviceManufacturer() const {
 
 std::string AES67Device::GetDeviceUID() const {
     return "com.aes67.driver.device";
+}
+
+std::vector<AudioChannelDescription> AES67Device::GetPreferredChannels() const {
+    std::vector<AudioChannelDescription> channels(kNumChannels);
+    for (UInt32 channel = 0; channel < kNumChannels; ++channel) {
+        channels[channel].mChannelLabel = static_cast<AudioChannelLabel>(kAudioChannelLabel_Discrete_0 + channel);
+        channels[channel].mChannelFlags = kAudioChannelFlags_AllOff;
+    }
+    return channels;
 }
 
 OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {

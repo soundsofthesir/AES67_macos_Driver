@@ -22,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <vector>
 
 namespace AES67 {
 
@@ -97,6 +98,7 @@ public:
     // Get channel count
     UInt32 GetInputChannelCount() const { return kNumChannels; }
     UInt32 GetOutputChannelCount() const { return kNumChannels; }
+    std::vector<AudioChannelDescription> GetPreferredChannels() const override;
 
     //
     // Stream Access
