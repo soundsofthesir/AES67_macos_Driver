@@ -307,25 +307,32 @@ void testRoutingPublishAndRead() {
     CHECK(visits == 1, "an unpublished route should no longer be visited");
 }
 
-// #151: one route per device channel, so 128 mono streams all get one
-void testRoutingHoldsARoutePerDeviceChannel() {
-    std::cout << "RxRouting holds a route for every device channel" << std::endl;
-    RxRouting routing;
+// #151: one route per device channel, so 128 mono streams all get one, in
+// the receive table and in the send table
+template<typename Routing, typename AudioBuffer>
+void checkRoutePerDeviceChannel(const char* name) {
+    Routing routing;
     std::vector<std::unique_ptr<TimestampedAudioBuffer>> buffers;
     size_t published = 0;
-    for (uint32_t channel = 0; channel < RxRouting::kDeviceChannels; ++channel) {
+    for (uint32_t channel = 0; channel < Routing::kDeviceChannels; ++channel) {
         buffers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 64));
         if (routing.publish(buffers.back().get(), channel)) ++published;
     }
-    CHECK(published == RxRouting::kDeviceChannels, "128 mono routes are published (" << published << ")");
-    std::vector<int> visitsPerChannel(RxRouting::kDeviceChannels, 0);
-    routing.read([&](const RxRouting::Route& route) { ++visitsPerChannel[route.deviceChannelStart]; });
+    CHECK(published == Routing::kDeviceChannels, name << ": 128 mono routes are published (" << published << ")");
+    std::vector<int> visitsPerChannel(Routing::kDeviceChannels, 0);
+    routing.read([&](const typename Routing::Route& route) { ++visitsPerChannel[route.deviceChannelStart]; });
     CHECK(std::all_of(visitsPerChannel.begin(), visitsPerChannel.end(), [](int v) { return v == 1; }),
-          "and the IO thread visits each exactly once");
+          name << ": the IO thread visits each exactly once");
     TimestampedAudioBuffer extra(1, 64);
-    CHECK(!routing.publish(&extra, 0), "a full table refuses another route");
+    CHECK(!routing.publish(&extra, 0), name << ": a full table refuses another route");
     for (const auto& buffer : buffers) routing.unpublish(buffer.get());
-    CHECK(routing.publish(&extra, 0), "and takes one again once routes are removed");
+    CHECK(routing.publish(&extra, 0), name << ": and takes one again once routes are removed");
+}
+
+void testRoutingHoldsARoutePerDeviceChannel() {
+    std::cout << "RxRouting and TxRouting hold a route for every device channel" << std::endl;
+    checkRoutePerDeviceChannel<RxRouting, const TimestampedAudioBuffer>("RX");
+    checkRoutePerDeviceChannel<TxRouting, TimestampedAudioBuffer>("TX");
 }
 
 // Routes are published, unpublished and their buffers destroyed while an IO
