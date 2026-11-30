@@ -208,11 +208,19 @@ void RTPTransmitter::transmitLoop() {
             position = floorDiv(clock.sampleAt(hostTimeNow()), frames) * frames;
             if (const auto ptp = haveTimeline ? ptpOffsetFor(clock.generation) : std::nullopt) {
                 // Still on PTP time (the device carried PTP's offset over):
-                // keep the packet grid where it was in network time, so the
-                // timestamps carry on without a step (#103)
+                // carry on from the packet that was next, so the timestamps
+                // do not step (#103). The new timeline's grid is out of
+                // phase with the old one, so that packet starts up to a
+                // packet either side of `position`. A thread that noticed
+                // the restart late is further past it: the packet is sent
+                // late, as it would have been without the restart. Further
+                // off than a late thread explains, only the packet grid is
+                // kept where it was in network time, and the late check
+                // below skips
                 const auto ahead = static_cast<int32_t>(static_cast<uint32_t>(position - *ptp) + mediaClockOffset -
                                                         nextTimestamp_);
-                position -= ahead - floorDiv(ahead, frames) * frames;
+                const bool nextPacketIsNear = ahead > -frames && ahead <= (kMaxLatePackets + 1) * frames;
+                position -= nextPacketIsNear ? ahead : ahead - floorDiv(ahead, frames) * frames;
             }
             rtpOffset = nextTimestamp_ - static_cast<uint32_t>(position);
             if (haveTimeline) {

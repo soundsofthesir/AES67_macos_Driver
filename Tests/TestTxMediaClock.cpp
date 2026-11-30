@@ -787,28 +787,30 @@ void testPtpTimelineRestartStaysOnPtpTime() {
     std::cout << "PTP: a timeline restart leaves RTP timestamps on PTP time, unbroken" << std::endl;
     TxHarness h;
     const int64_t k = 7777777;
-    // Not a multiple of the packet size, like the device's 2^20: the new
-    // timeline's packet grid is out of phase with the old one
-    const int64_t gap = (int64_t{1} << 20) + 7;
+    // Not a multiple of the packet size, like the device's 2^20: each new
+    // timeline's packet grid is out of phase with the last, by a different
+    // amount each time, so the next packet falls both sides of the grid
+    const int64_t gap = 65536 + 7;
+    const int restarts = 12;
     h.networkTime.fix(k, h.clock.snapshot().generation);
     PositionWriter writer(h.clock, h.routing);
     PacketCapture capture("239.69.99.52", 55094);
     RTPTransmitter tx(txSdp("239.69.99.52", 55094), txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
     const double rate = MediaClock::samplesPerTick(kRate, 1.0, HostTimebase::current());
-    for (int restart = 0; restart < 2; ++restart) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    for (int restart = 0; restart < restarts; ++restart) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100 + 3 * restart));
         restartTimeline(h.clock, h.networkTime, hostTimeNow(), rate, gap, true);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
     tx.stop();
     writer.stop();
     const auto packets = settled(capture.stop());
     const uint64_t skipped = skippedPackets(tx);
 
-    CHECK(h.networkTime.fixedOffsetFor(h.clock.snapshot().generation) == k + 2 * gap,
-          "the device carried PTP's offset over both restarts");
-    CHECK(consecutive(packets, skipped), "timestamps step by one packet through both restarts");
+    CHECK(h.networkTime.fixedOffsetFor(h.clock.snapshot().generation) == k + restarts * gap,
+          "the device carried PTP's offset over every restart");
+    CHECK(consecutive(packets, skipped), "timestamps step by one packet through every restart");
     // Every audible packet is on PTP time for the timeline its position is on
     size_t heard = 0, onPtp = 0, marked = 0, timelines = 0;
     int64_t lastOffset = -1;
@@ -816,7 +818,8 @@ void testPtpTimelineRestartStaysOnPtpTime() {
         if (p.marker) ++marked;
         if (!audible(p)) continue;
         ++heard;
-        for (int64_t offset : {k, k + gap, k + 2 * gap}) {
+        for (int n = 0; n <= restarts; ++n) {
+            const int64_t offset = k + n * gap;
             if (p.timestamp != static_cast<uint32_t>(p.channel0.front() - offset)) continue;
             ++onPtp;
             if (offset != lastOffset) ++timelines;
@@ -827,10 +830,11 @@ void testPtpTimelineRestartStaysOnPtpTime() {
               << " timelines, " << marked << " marked, " << skipped << " skipped" << std::endl;
     CHECK(heard * 10 >= packets.size() * 9, "nearly every packet is audible (" << heard << " of " << packets.size() << ")");
     CHECK(onPtp == heard, "every audible packet is on PTP time (" << onPtp << " of " << heard << ")");
-    CHECK(timelines == 3, "packets from all three timelines (" << timelines << ")");
+    CHECK(timelines >= static_cast<size_t>(restarts) - 1, "packets from nearly every timeline (" << timelines << ")");
     CHECK(marked <= skipped, "no packet is marked as a timestamp step (" << marked << ", " << skipped << " skipped)");
     CHECK(tx.getTransmitStatistics().timestampSteps <= skipped, "and the transmitter counted none");
-    CHECK(tx.getTransmitStatistics().timelineRestarts == 2, "the transmitter followed both restarts");
+    CHECK(tx.getTransmitStatistics().timelineRestarts == static_cast<uint64_t>(restarts),
+          "the transmitter followed every restart");
 }
 
 // #103: when the timestamps do move (onto PTP time, or PTP picks a new
