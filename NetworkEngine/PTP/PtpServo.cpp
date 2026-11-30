@@ -101,20 +101,29 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
             else congestionRecoveryCooldown_ = config_.stepBiasSamples;
         }
         // Queueing never makes a Sync early, so one well above the line is a
-        // step candidate on its own. Queueing does make Syncs late, so a Sync
-        // well below the line is a candidate only once a Delay_Req confirms
-        // the master's time moved down. Both need a settled line: a young one
-        // is too rough to tell a step from its own slope
+        // step candidate on its own. Queueing does make Syncs late, by any
+        // amount, so a Sync below the line is a candidate only once a
+        // Delay_Req confirms the master's time moved down. Both need a
+        // settled line: a young one is too rough to tell a step from its
+        // own slope
         const bool stepUp = error > config_.positiveStepThresholdNs && !isCongested &&
                             congestionRecoveryCooldown_ == 0;
         const bool stepDown = error < -config_.downStepThresholdNs && downStepConfirmed;
-        const bool candidate = std::fabs(error) > config_.stepThresholdNs || (settled() && (stepUp || stepDown));
+        // Far off the line. Above it is a step. Below it, a settled line
+        // waits for the Delay_Req comparison, and falls back to the Syncs
+        // alone when there are too few earlier Delay_Reqs to compare with
+        const bool farAbove = error > config_.stepThresholdNs;
+        const bool farBelow = error < -config_.stepThresholdNs &&
+                              (!settled() || downStepConfirmed || (downStep_ && !downStep_->baselineMinNs));
+        const bool candidate = farAbove || farBelow || (settled() && (stepUp || stepDown));
         if (candidate) {
             // A step in the master's time, or a stray: only consecutive Syncs
-            // that agree with each other confirm a step
+            // that agree with each other confirm a step. After a step they
+            // still differ by their queueing, so they agree to within the
+            // queueing this path has shown
             const bool agrees = stepCandidates_.empty() ||
                 std::fabs(nanosBetween(sample.master, stepCandidates_.back().master) -
-                          nanosBetween(sample.host, stepCandidates_.back().host)) < 1e6;
+                          nanosBetween(sample.host, stepCandidates_.back().host)) < 1e6 + observedQueueingNs();
             if (!agrees) stepCandidates_.clear();
             stepCandidates_.push_back(sample);
             rejected_.push_back(true);
@@ -207,7 +216,26 @@ void Servo::refit() {
         }
         return best;
     };
-    const size_t a = nearest(span / 4), b = nearest(3 * span / 4);
+    size_t a = nearest(span / 4), b = nearest(3 * span / 4);
+    // When the window starts or ends in a long queueing episode, the hull
+    // bends down to the queued end, and the vertices on the bend are queued
+    // Syncs. A chord to one of them cuts under the hull: move that end in to
+    // the vertex furthest above the chord until the hull between is straight
+    while (a + 1 < b) {
+        const double chord = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
+        size_t top = a;
+        double sag = 0.0;
+        for (size_t i = a + 1; i < b; ++i) {
+            const double above = hull[i].y - (hull[a].y + chord * (hull[i].x - hull[a].x));
+            if (above > sag) {
+                sag = above;
+                top = i;
+            }
+        }
+        if (sag <= config_.maxChordSagNs) break;
+        if (hull[top].x - hull[a].x < hull[b].x - hull[top].x) a = top;
+        else b = top;
+    }
     if (a + 1 < b && a > 0 && b + 1 < hull.size()) {
         slope_ = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
     }
@@ -237,6 +265,13 @@ bool Servo::agrees() const {
     return std::all_of(estimates_.begin(), estimates_.end(), [this, &now](const Estimate& e) {
         return std::fabs(nanosBetween(e.masterAt(now.hostAnchorNs), now.masterAnchorNs)) <= config_.lockAgreementNs;
     });
+}
+
+double Servo::observedQueueingNs() const {
+    // Accepted Syncs sit below the line by their queueing
+    double worst = 0.0;
+    for (double error : predictionErrors_) worst = std::max(worst, -error);
+    return worst;
 }
 
 bool Servo::congested() const {
