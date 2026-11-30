@@ -44,6 +44,11 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     const uint32_t networkTimestamp = rtpTimestamp - config_.mediaClockOffset;
     const int64_t arrivalAnchor = localArrival - frames;  // a re-anchored packet ends at its arrival
 
+    if (haveSource_ && !mapping_.anchored()) {
+        // The mapping was forgotten under this stream (the local timeline
+        // restarted): start over, and never do arithmetic with kUnset (#103)
+        reset();
+    }
     if (!haveSource_) {
         // First packet: anchor the shared mapping if no stream has, then
         // follow it if this stream's timestamps fit, else anchor privately

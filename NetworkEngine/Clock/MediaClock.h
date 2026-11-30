@@ -90,9 +90,16 @@ public:
     // Writer side: call from one thread only.
 
     /// Start a new timeline at `sample`, which becomes its origin (new generation).
-    void reset(uint64_t host, int64_t sample, double samplesPerTick) noexcept {
-        Snapshot next{host, sample, 0.0, samplesPerTick, sample, nextGeneration()};
+    /// @param fraction Sub-sample part of the starting position, [0, 1).
+    void reset(uint64_t host, int64_t sample, double samplesPerTick, double fraction = 0.0) noexcept {
+        Snapshot next{host, sample, fraction, samplesPerTick, sample, nextGeneration()};
         publish(next);
+    }
+
+    /// The generation the next reset() or step() will publish.
+    uint32_t nextGeneration() const noexcept {
+        const uint32_t next = snapshot().generation + 1;
+        return next == 0 ? 1 : next;  // 0 is reserved for "never set"
     }
 
     /// Change rate from `host` onwards, keeping the position and origin continuous.
@@ -119,11 +126,6 @@ private:
         current.anchorSample = position.sample;
         current.anchorFraction = position.fraction;
         return current;
-    }
-
-    uint32_t nextGeneration() const noexcept {
-        const uint32_t next = snapshot().generation + 1;
-        return next == 0 ? 1 : next;  // 0 is reserved for "never set"
     }
 
     void publish(const Snapshot& s) noexcept {

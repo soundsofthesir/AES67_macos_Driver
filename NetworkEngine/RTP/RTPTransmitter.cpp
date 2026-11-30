@@ -206,6 +206,14 @@ void RTPTransmitter::transmitLoop() {
             // Start at the packet now in progress; keep the RTP timeline
             // continuous across the media clock's restarts
             position = floorDiv(clock.sampleAt(hostTimeNow()), frames) * frames;
+            if (const auto ptp = haveTimeline ? ptpOffsetFor(clock.generation) : std::nullopt) {
+                // Still on PTP time (the device carried PTP's offset over):
+                // keep the packet grid where it was in network time, so the
+                // timestamps carry on without a step (#103)
+                const auto ahead = static_cast<int32_t>(static_cast<uint32_t>(position - *ptp) + mediaClockOffset -
+                                                        nextTimestamp_);
+                position -= ahead - floorDiv(ahead, frames) * frames;
+            }
             rtpOffset = nextTimestamp_ - static_cast<uint32_t>(position);
             if (haveTimeline) {
                 timelineRestarts_.fetch_add(1, std::memory_order_relaxed);
@@ -234,12 +242,10 @@ void RTPTransmitter::transmitLoop() {
 
         // With PTP: PTP time plus the SDP's mediaclk offset. Without: carry on
         // from the last timestamp sent, so leaving PTP does not jump
-        const int64_t ptpOffset = context_.networkTime && context_.networkTime->fixed()
-            ? context_.networkTime->offset()
-            : NetworkTimeMapping::kUnset;
+        const auto ptpOffset = ptpOffsetFor(clock.generation);
         uint32_t timestamp = 0;
-        if (ptpOffset != NetworkTimeMapping::kUnset) {
-            timestamp = static_cast<uint32_t>(position - ptpOffset) + mediaClockOffset;
+        if (ptpOffset) {
+            timestamp = static_cast<uint32_t>(position - *ptpOffset) + mediaClockOffset;
             onPtp = true;
         } else {
             if (onPtp) {
@@ -270,8 +276,14 @@ void RTPTransmitter::sendPosition(int64_t position, uint32_t timestamp) {
         return;  // rejected at start-up by StreamManager validation
     }
 
-    sendPacket(payload, payloadSize, timestamp);
+    // The marker tells receivers the timestamps moved on purpose (onto or
+    // off PTP time, a new PTP offset, skipped packets): a resync, not a
+    // damaged stream
+    const bool discontinuity = timestampSent_ && timestamp != nextTimestamp_;
+    if (discontinuity) timestampSteps_.fetch_add(1, std::memory_order_relaxed);
+    sendPacket(payload, payloadSize, timestamp, discontinuity);
     nextTimestamp_ = timestamp + framesPerPacket_;
+    timestampSent_ = true;
     packetsSent_.fetch_add(1, std::memory_order_relaxed);
     stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
 }
@@ -281,6 +293,7 @@ RTPTransmitter::TransmitStatistics RTPTransmitter::getTransmitStatistics() const
     s.packetsSent = packetsSent_.load(std::memory_order_relaxed);
     s.packetsSkipped = packetsSkipped_.load(std::memory_order_relaxed);
     s.timelineRestarts = timelineRestarts_.load(std::memory_order_relaxed);
+    s.timestampSteps = timestampSteps_.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -324,7 +337,11 @@ void RTPTransmitter::resetStatistics() {
     stats_.bytesSent.store(0, std::memory_order_relaxed);
 }
 
-void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp) {
+std::optional<int64_t> RTPTransmitter::ptpOffsetFor(uint32_t clockGeneration) const noexcept {
+    return context_.networkTime ? context_.networkTime->fixedOffsetFor(clockGeneration) : std::nullopt;
+}
+
+void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker) {
     if (!rtpSocket_.isOpen() || !payload || payloadSize == 0) {
         return;
     }
@@ -335,7 +352,7 @@ void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
     packet.header.padding = 0;
     packet.header.extension = 0;
     packet.header.cc = 0;
-    packet.header.marker = 0;
+    packet.header.marker = marker ? 1 : 0;
     packet.header.payloadType = sdp_.payloadType;
     packet.header.sequenceNumber = sequenceNumber_++;
     packet.header.timestamp = timestamp;

@@ -9,6 +9,7 @@
 //
 
 #include "../NetworkEngine/Clock/PtpClockControl.h"
+#include "../NetworkEngine/Clock/TimelineRestart.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -257,6 +258,34 @@ void testADeviceTimelineRestart() {
     CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase (" << sim.phaseErrorSamples() << ")");
 }
 
+// #103: the device carries PTP's offset over a restart at the same rate. The
+// control then has to pick that same offset, or transmit timestamps would
+// step by a sample at its next update
+void testARestartThatKeepsPtpTime() {
+    std::cout << "A device timeline restart that carries PTP's offset: the control picks the same one" << std::endl;
+    Simulation sim(Simulation::Settings{});
+    NetworkTimeMapping mapping;
+    sim.run(10);
+    const int64_t gap = int64_t{1} << 20;
+    const double nominal = MediaClock::samplesPerTick(48000, 1.0, HostTimebase::current());
+    size_t same = 0;
+    double worstPhase = 0.0;
+    const int restarts = 40;
+    for (int i = 0; i < restarts; ++i) {
+        sim.run(0.5 + 0.125 * (i % 5));
+        const int64_t before = *sim.control.offset();
+        mapping.fix(before, sim.clock.snapshot().generation);
+        restartTimeline(sim.clock, mapping, sim.hostTicks(), nominal, gap, true);
+        const auto carried = mapping.fixedOffsetFor(sim.clock.snapshot().generation);
+        sim.tick();
+        if (carried && sim.control.active() && *sim.control.offset() == *carried && *carried == before + gap) ++same;
+        worstPhase = std::max(worstPhase, std::fabs(sim.phaseErrorSamples()));
+    }
+    CHECK(same == static_cast<size_t>(restarts), "the control's offset is the carried one after every restart (" << same << " of "
+                                                                                              << restarts << ")");
+    CHECK(worstPhase < 0.05, "and the clock stays in phase with PTP (" << worstPhase << " samples)");
+}
+
 } // namespace
 
 int main() {
@@ -271,6 +300,7 @@ int main() {
     testLargeErrorsPickANewOffset();
     testANewPtpTimeline();
     testADeviceTimelineRestart();
+    testARestartThatKeepsPtpTime();
 
     std::cout << "\nPTP clock control: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <string>
 
 namespace AES67 {
@@ -34,6 +35,7 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 class NetworkTimeMapping {
 public:
     static constexpr int64_t kUnset = INT64_MIN;
+    static constexpr uint32_t kAnyTimeline = 0;  // not tied to a media clock generation
 
     bool anchored() const noexcept { return offset() != kUnset; }
     int64_t offset() const noexcept { return offset_.load(std::memory_order_acquire); }
@@ -47,25 +49,62 @@ public:
 
     void reanchor(int64_t offset) noexcept { offset_.store(offset, std::memory_order_release); }
 
+    /// Take back an arrival anchor that turned out to be made with a clock
+    /// snapshot from before a timeline restart. Never PTP's offset.
+    void unanchorIf(int64_t offset) noexcept {
+        if (!fixed_.load(std::memory_order_acquire)) {
+            offset_.compare_exchange_strong(offset, kUnset, std::memory_order_acq_rel);
+        }
+    }
+
     /// PTP's offset (media position minus PTP time in samples): network
     /// time's true place, which placement never moves.
-    void fix(int64_t offset) noexcept {
-        offset_.store(offset, std::memory_order_release);
+    /// @param clockGeneration The media clock timeline the offset is for.
+    void fix(int64_t offset, uint32_t clockGeneration = kAnyTimeline) noexcept {
+        timeline_.store(kWriting, std::memory_order_release);
+        // fixed_ first, so a reader that sees the new offset sees it fixed (#112)
         fixed_.store(true, std::memory_order_release);
+        offset_.store(offset, std::memory_order_release);
+        timeline_.store(clockGeneration, std::memory_order_release);
     }
 
     /// The mapping is PTP's (until the next reset()).
     bool fixed() const noexcept { return fixed_.load(std::memory_order_acquire) && anchored(); }
 
+    /// PTP's offset, if the mapping is PTP's and is for this timeline of the
+    /// media clock. The device writes the mapping for a new timeline before
+    /// it publishes that timeline, so a reader holding a snapshot of the new
+    /// clock never gets the old timeline's offset, or the reverse.
+    std::optional<int64_t> fixedOffsetFor(uint32_t clockGeneration) const noexcept {
+        const uint32_t before = timeline_.load(std::memory_order_acquire);
+        if (before == kWriting || (before != kAnyTimeline && before != clockGeneration)) return std::nullopt;
+        if (!fixed_.load(std::memory_order_acquire)) return std::nullopt;
+        const int64_t value = offset_.load(std::memory_order_acquire);
+        if (value == kUnset || timeline_.load(std::memory_order_acquire) != before) return std::nullopt;
+        return value;
+    }
+
+    /// The mapping (anchored or not) is for this timeline of the media clock.
+    bool belongsTo(uint32_t clockGeneration) const noexcept {
+        const uint32_t timeline = timeline_.load(std::memory_order_acquire);
+        return timeline == kAnyTimeline || timeline == clockGeneration;
+    }
+
     /// Forget the anchor (the local timeline restarted).
-    void reset() noexcept {
+    /// @param clockGeneration The timeline the next anchor will be for.
+    void reset(uint32_t clockGeneration = kAnyTimeline) noexcept {
+        timeline_.store(kWriting, std::memory_order_release);
         fixed_.store(false, std::memory_order_release);
         offset_.store(kUnset, std::memory_order_release);
+        timeline_.store(clockGeneration, std::memory_order_release);
     }
 
 private:
+    static constexpr uint32_t kWriting = UINT32_MAX;  // fix() or reset() is part-way through
+
     std::atomic<int64_t> offset_{kUnset};
     std::atomic<bool> fixed_{false};
+    std::atomic<uint32_t> timeline_{kAnyTimeline};  // one writer at a time (the device, under its clock lock)
 };
 
 /// Places one stream's packets. Receive thread only (not thread-safe).

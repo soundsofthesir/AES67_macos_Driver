@@ -11,6 +11,7 @@
 #include "HalExceptionGuard.h"
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
+#include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "Version.h"
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -69,7 +70,7 @@ void AES67Device::Initialize() {
     AES67_LOG("AES67Device::Initialize() called");
 
     // Valid clock from the start; restarted again whenever IO starts
-    RestartTimeline(currentSampleRate_.load());
+    RestartTimeline(currentSampleRate_.load(), false);
 
     // Initialize streams
     AES67_LOG("AES67Device: Calling InitializeStreams()");
@@ -308,7 +309,7 @@ void AES67Device::ApplySampleRate(Float64 rate) {
     }
 
     // Media positions are counted in samples, so a new rate is a new timeline
-    RestartTimeline(rate);
+    RestartTimeline(rate, true);
 
     // Streams must present the same rate as the device. We are inside a HAL
     // configuration change, so these Async setters apply in place.
@@ -320,7 +321,7 @@ void AES67Device::ApplySampleRate(Float64 rate) {
     }
 }
 
-void AES67Device::RestartTimeline(Float64 sampleRate) {
+void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
     // First, so no rate steered against the old timeline lands on the new one
     clockRecovery_.reset();
 
@@ -328,14 +329,14 @@ void AES67Device::RestartTimeline(Float64 sampleRate) {
     // Media positions are never reused: the new timeline starts beyond any
     // position the old one (or Core Audio writing output ahead on it) can have
     // touched, so no buffer slot from before reads as current. Device sample
-    // time still starts at 0, counted from the new origin.
-    const MediaClock::Snapshot previous = mediaClock_.snapshot();
-    const uint64_t now = hostTimeNow();
-    const int64_t start = previous.valid() ? previous.sampleAt(now) + kTimelineGapFrames : 0;
-    mediaClock_.reset(now, start, MediaClock::samplesPerTick(sampleRate, 1.0, HostTimebase::current()));
-    // Network time was anchored to the old timeline; receivers re-anchor on
-    // their next packet (they also see the new clock generation)
-    networkTime_.reset();
+    // time still starts at 0, counted from the new origin. A mapping PTP has
+    // fixed is carried over while PTP is locked and the rate is unchanged
+    // (#103). Without lock the restart is where PTP lets go of the clock, as
+    // before: nothing else would ever clear its offset.
+    const bool keepPtpTime = !rateChanged && ptpClock_ && ptpClock_->locked();
+    restartTimeline(mediaClock_, networkTime_, hostTimeNow(),
+                    MediaClock::samplesPerTick(sampleRate, 1.0, HostTimebase::current()), kTimelineGapFrames,
+                    keepPtpTime);
 }
 
 void AES67Device::ApplyRecoveredRate(double ratio) {
@@ -391,7 +392,7 @@ void AES67Device::ApplyPtpOffset(uint32_t clockGeneration, int64_t offset) {
         return;  // for a timeline that has since restarted
     }
     // Network time is now PTP time: receivers place by it, transmitters stamp by it
-    networkTime_.fix(offset);
+    networkTime_.fix(offset, clockGeneration);
 }
 
 void AES67Device::OnPtpChanged() {
@@ -513,7 +514,7 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
             ioRunning_.store(true);
 
             // New timeline for this IO session (new seed for the HAL)
-            RestartTimeline(currentSampleRate_.load());
+            RestartTimeline(currentSampleRate_.load(), false);
 
             // Start RTP network threads now that a client needs audio
             if (streamManager_) {

@@ -39,6 +39,7 @@ public:
         uint64_t foreignDrops{0};  // from another SSRC on the group
         uint64_t missedPlayout{0}; // on time, but written after the IO thread had read past them
         uint64_t reanchors{0};     // timeline re-anchored (restart or drift)
+        uint64_t timestampResyncs{0};  // timestamp jumps accepted from a stream that had been stepping correctly
     };
 
     /// @param sdp SDP session describing the stream to receive.
@@ -143,6 +144,9 @@ private:
         uint32_t frames{0};
     };
     LastPacket lastPacket_;
+    // Packets in a row (from one source) that stepped the timestamp correctly
+    static constexpr uint32_t kProvenSteps = 8;
+    uint32_t goodSteps_{0};
     int64_t lastNetworkOffset_{NetworkTimeMapping::kUnset};  // shared mapping seen by the last packet
     int64_t linkOffsetFrames_{0};                            // fixed for this run (set by start)
     std::vector<float> decodeBuffer_;
@@ -160,6 +164,7 @@ private:
     std::atomic<uint64_t> foreignDrops_{0};
     std::atomic<uint64_t> missedPlayout_{0};
     std::atomic<uint64_t> reanchors_{0};
+    std::atomic<uint64_t> timestampResyncs_{0};
 
     // Connection state
     std::atomic<bool> connected_{false};
