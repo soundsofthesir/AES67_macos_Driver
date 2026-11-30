@@ -221,6 +221,10 @@ void RTPTransmitter::transmitLoop() {
                                                         nextTimestamp_);
                 const bool nextPacketIsNear = ahead > -frames && ahead <= (kMaxLatePackets + 1) * frames;
                 position -= nextPacketIsNear ? ahead : ahead - floorDiv(ahead, frames) * frames;
+                if (!nextPacketIsNear && ahead > 0) {
+                    // Whole packets passed over: skipped, like any other the thread was too late for
+                    packetsSkipped_.fetch_add(static_cast<uint64_t>(floorDiv(ahead, frames)), std::memory_order_relaxed);
+                }
             }
             rtpOffset = nextTimestamp_ - static_cast<uint32_t>(position);
             if (haveTimeline) {
