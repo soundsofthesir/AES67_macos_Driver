@@ -244,11 +244,14 @@ void RTPTransmitter::transmitLoop() {
         }
 
         // Too far behind (the thread was descheduled): skip to the packet in
-        // progress rather than bursting late packets at receivers
-        const int64_t current = floorDiv(clock.sampleAt(now), frames) * frames;
-        if (current - position > kMaxLatePackets * frames) {
-            packetsSkipped_.fetch_add(static_cast<uint64_t>((current - position) / frames), std::memory_order_relaxed);
-            position = current;
+        // progress rather than bursting late packets at receivers. Whole packets from
+        // `position`, not from the timeline's own grid: after a restart that
+        // kept PTP time the packets are off that grid, and a skip must still
+        // move the timestamps by whole packets
+        const int64_t packetsBehind = floorDiv(clock.sampleAt(now) - position, frames);
+        if (packetsBehind > kMaxLatePackets) {
+            packetsSkipped_.fetch_add(static_cast<uint64_t>(packetsBehind), std::memory_order_relaxed);
+            position += packetsBehind * frames;
             continue;
         }
 

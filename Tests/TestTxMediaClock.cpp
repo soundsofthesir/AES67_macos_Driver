@@ -803,6 +803,13 @@ void testPtpTimelineRestartStaysOnPtpTime() {
         restartTimeline(h.clock, h.networkTime, hostTimeNow(), rate, gap, true);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // The clock runs away from the transmitter for a moment, as it does from
+    // a descheduled thread: it has to skip. On these timelines its packets
+    // are off the timeline's own grid, and a skip must still be whole packets
+    h.clock.setRate(hostTimeNow(), rate * 400);  // faster than the transmitter can send
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    h.clock.setRate(hostTimeNow(), rate);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
     tx.stop();
     writer.stop();
     const auto packets = settled(capture.stop());
@@ -810,7 +817,9 @@ void testPtpTimelineRestartStaysOnPtpTime() {
 
     CHECK(h.networkTime.fixedOffsetFor(h.clock.snapshot().generation) == k + restarts * gap,
           "the device carried PTP's offset over every restart");
-    CHECK(consecutive(packets, skipped), "timestamps step by one packet through every restart");
+    CHECK(consecutive(packets, skipped), "timestamps step by one packet through every restart, and by whole packets "
+                                         "where the transmitter skipped");
+    CHECK(skipped > 0, "the transmitter skipped when the clock ran away from it");
     // Every audible packet is on PTP time for the timeline its position is on
     size_t heard = 0, onPtp = 0, marked = 0, timelines = 0;
     int64_t lastOffset = -1;
@@ -828,7 +837,8 @@ void testPtpTimelineRestartStaysOnPtpTime() {
     }
     std::cout << "  " << onPtp << " of " << heard << " audible packets on PTP time over " << timelines
               << " timelines, " << marked << " marked, " << skipped << " skipped" << std::endl;
-    CHECK(heard * 10 >= packets.size() * 9, "nearly every packet is audible (" << heard << " of " << packets.size() << ")");
+    // The writer can't fill the packets sent while the clock ran away
+    CHECK(heard * 10 >= packets.size() * 8, "most packets are audible (" << heard << " of " << packets.size() << ")");
     CHECK(onPtp == heard, "every audible packet is on PTP time (" << onPtp << " of " << heard << ")");
     CHECK(timelines >= static_cast<size_t>(restarts) - 1, "packets from nearly every timeline (" << timelines << ")");
     CHECK(marked <= skipped, "no packet is marked as a timestamp step (" << marked << ", " << skipped << " skipped)");
