@@ -297,6 +297,7 @@ private:
     // Callback invocation
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
+    void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP (caller holds streamsMutex_)

@@ -707,10 +707,14 @@ void StreamManager::setIOActive(bool active) {
     if (active) {
         AES67_LOGF("StreamManager::setIOActive: Starting receivers (%zu stream(s))", streams_.size());
         for (auto& [id, managed] : streams_) {
-            if (managed.receiver && !managed.receiver->start()) {
-                AES67_LOGF("StreamManager::setIOActive: failed to start the receiver for '%s'",
+            if (!managed.receiver) continue;
+            const bool started = managed.receiver->start();
+            if (!started) {
+                AES67_LOGF("StreamManager::setIOActive: failed to start the receiver for '%s'; it is tried again "
+                           "when IO next starts or its interface changes",
                            managed.sdp.sessionName.c_str());
             }
+            setStreamRunning(managed, started);
         }
     } else {
         AES67_LOGF("StreamManager::setIOActive: Stopping receivers (%zu stream(s))", streams_.size());
@@ -1030,15 +1034,19 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
         // resend on the interface as it is now
         if (managed.receiver && ioActive_.load()) {
             managed.receiver->stop();
-            if (!managed.receiver->start()) {
+            const bool started = managed.receiver->start();
+            if (!started) {
                 AES67_LOGF("StreamManager: '%s' could not rejoin on interface '%s'; retried on its next change",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
+            setStreamRunning(managed, started);
             networkRestarts_.fetch_add(1);
         }
         if (managed.transmitter) {
             managed.transmitter->stop();
-            if (managed.transmitter->start()) {
+            const bool started = managed.transmitter->start();
+            setStreamRunning(managed, started);
+            if (started) {
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
@@ -1090,6 +1098,14 @@ void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
     if (streamRemovedCallback_) {
         streamRemovedCallback_(info);
     }
+}
+
+void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
+    // isActive says the stream's threads are up: a stream that could not
+    // start is kept (and saved), but is not reported as active (#151)
+    if (managed.info.isActive == running) return;
+    managed.info.isActive = running;
+    notifyStreamStatusChanged(managed.info);
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {

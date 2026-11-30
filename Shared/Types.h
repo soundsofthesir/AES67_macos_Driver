@@ -276,7 +276,6 @@ struct StreamInfo {
 /// Global device configuration with audio, network, and path settings.
 struct DeviceConfig {
     static constexpr size_t kMaxChannels = 128;   ///< Maximum device channels
-    static constexpr size_t kMaxStreams = 64;      ///< Maximum simultaneous streams
 
     // Audio settings
     double sampleRate{48000.0};

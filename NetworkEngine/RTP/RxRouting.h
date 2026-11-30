@@ -26,8 +26,11 @@ namespace AES67 {
 template<typename Buffer>
 class AudioRouting {
 public:
-    static constexpr size_t kMaxRoutes = 64;
     static constexpr uint32_t kDeviceChannels = 128;
+    // One route per device channel: every stream holds at least one channel
+    // of its own, so the table cannot fill while the channels can still take
+    // a stream (#151)
+    static constexpr size_t kMaxRoutes = kDeviceChannels;
 
     struct Route {
         Buffer* buffer;
