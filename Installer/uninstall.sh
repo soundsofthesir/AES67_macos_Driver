@@ -26,8 +26,15 @@ DRIVER_PATH="${INSTALL_DIR}/${DRIVER_NAME}"
 CONFIG_DIR="/Library/Application Support/AES67Driver"
 MANAGER_APP="/Applications/AES67Manager.app"
 
-# Check if driver is installed
-if [ ! -d "$DRIVER_PATH" ]; then
+# Check if driver is installed. A missing driver doesn't stop the rest of the
+# uninstall: the configuration and Manager app may remain from an earlier
+# install (#128).
+DRIVER_INSTALLED=false
+if [ -d "$DRIVER_PATH" ]; then
+    DRIVER_INSTALLED=true
+fi
+
+if [ "$DRIVER_INSTALLED" = false ] && [ ! -d "$CONFIG_DIR" ] && [ ! -d "$MANAGER_APP" ]; then
     echo "AES67 Driver is not currently installed at:"
     echo "  $DRIVER_PATH"
     echo ""
@@ -35,10 +42,16 @@ if [ ! -d "$DRIVER_PATH" ]; then
     exit 0
 fi
 
-echo "Found AES67 Driver at: $DRIVER_PATH"
+if [ "$DRIVER_INSTALLED" = true ]; then
+    echo "Found AES67 Driver at: $DRIVER_PATH"
+else
+    echo "AES67 Driver is not installed at: $DRIVER_PATH"
+fi
 echo ""
 echo "This will remove:"
-echo "  - Audio driver: $DRIVER_PATH"
+if [ "$DRIVER_INSTALLED" = true ]; then
+    echo "  - Audio driver: $DRIVER_PATH"
+fi
 
 # Check for optional components
 REMOVE_CONFIG=false
@@ -110,6 +123,10 @@ if [ "$REMOVE_MANAGER" = true ]; then
         echo "Manager application kept"
     fi
 fi
+
+# Forget the installer receipt so macOS no longer lists the package as installed.
+# Harmless if the receipt is absent.
+pkgutil --forget com.aes67.driver >/dev/null 2>&1 || true
 
 # Restart Core Audio
 echo ""
