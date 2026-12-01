@@ -13,7 +13,7 @@
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/Clock/PtpClockSource.h"
-#include "../NetworkEngine/RTP/RtpPlacement.h"
+#include "../NetworkEngine/Clock/NetworkTimeMapping.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include <aspl/Device.hpp>
 #include <aspl/Stream.hpp>
@@ -176,7 +176,7 @@ private:
 
     // Host clock source: start a new timeline at device time 0, running at the
     // nominal rate on the host clock (new seed)
-    void RestartTimeline(Float64 sampleRate);
+    void RestartTimeline(Float64 sampleRate, bool rateChanged);
 
     // Put the driver's rate, link offset, timeline and both streams' formats
     // on `rate` (the HAL and StreamManager are set by the caller)

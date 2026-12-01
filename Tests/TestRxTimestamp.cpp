@@ -10,6 +10,7 @@
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include "../NetworkEngine/Clock/TimestampedAudioBuffer.h"
+#include "../NetworkEngine/Clock/TimelineRestart.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -442,7 +443,7 @@ void testPtpMappingPlacesByTimestamp() {
     std::cout << "PTP mapping: packets land at PTP time plus the offset, whenever they arrive" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 123456789;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     CHECK(mapping.fixed() && mapping.anchored() && mapping.offset() == k, "fixed at PTP's offset");
 
     const uint32_t mediaclk = 3000000000u;  // the sender's SDP a=mediaclk:direct=
@@ -462,7 +463,7 @@ void testPtpMappingIsNeverMoved() {
     std::cout << "PTP mapping: a stream off PTP time anchors on its own; the mapping stays" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 5000000;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     RtpPlacement onPtp(config(), mapping);
     RtpPlacement offPtp(config(), mapping);
     int64_t p = 800000;
@@ -493,7 +494,7 @@ void testPtpMappingIgnoresStragglers() {
     std::cout << "PTP mapping: a first packet off PTP time is not trusted; a sustained run is" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 2000000;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     RtpPlacement stream(config(), mapping);
     int64_t p = 600000;
     // Two stragglers stamped before the sender moved onto PTP time
@@ -513,11 +514,96 @@ void testFixReplacesAnArrivalAnchor() {
     std::cout << "PTP fixing the mapping replaces an arrival anchor; a timeline restart clears it" << std::endl;
     NetworkTimeMapping mapping;
     CHECK(mapping.anchorIfUnset(777) == 777 && !mapping.fixed(), "anchored by a packet's arrival");
-    mapping.fix(999);
+    mapping.fix(999, NetworkTimeMapping::kAnyTimeline);
     CHECK(mapping.offset() == 999 && mapping.fixed(), "PTP's offset replaces it");
     CHECK(mapping.anchorIfUnset(1) == 999, "a first packet does not move it");
-    mapping.reset();
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);
     CHECK(!mapping.anchored() && !mapping.fixed(), "a restart clears it until PTP fixes it again");
+}
+
+// ---------------------------------------------------------------------------
+// Timeline restarts (#103)
+
+constexpr double kTicksPerSample = 0.01;  // any rate: these tests pass explicit host times
+constexpr int64_t kGap = int64_t{1} << 20;
+
+void testRestartCarriesPtpOffset() {
+    std::cout << "A timeline restart moves PTP's offset by the gap: PTP time maps to the same instant" << std::endl;
+    MediaClock clock;
+    NetworkTimeMapping mapping;
+    restartTimeline(clock, mapping, 1000, kTicksPerSample, kGap, true);
+    const MediaClock::Snapshot first = clock.snapshot();
+    CHECK(first.sampleAt(1000) == 0, "the first timeline starts at 0");
+    CHECK(!mapping.anchored() && mapping.belongsTo(first.generation), "with no anchor yet");
+    const int64_t offset = -86000000000000;  // media position minus PTP time in samples
+    mapping.fix(offset, first.generation);
+
+    const uint64_t restartHost = 1000 + 123457;  // mid-sample on the old timeline
+    restartTimeline(clock, mapping, restartHost, kTicksPerSample, kGap, true);
+    const MediaClock::Snapshot second = clock.snapshot();
+    CHECK(second.generation != first.generation, "a new generation");
+    CHECK(mapping.fixedOffsetFor(second.generation) == offset + kGap, "PTP's offset moved by the gap");
+    CHECK(!mapping.fixedOffsetFor(first.generation), "and no longer answers for the old timeline");
+    CHECK(mapping.belongsTo(second.generation) && !mapping.belongsTo(first.generation), "the mapping is the new timeline's");
+    for (const uint64_t host : {restartHost, restartHost + 50, restartHost + 99999}) {
+        const MediaPosition before = first.positionAt(host);
+        const MediaPosition after = second.positionAt(host);
+        const double moved = static_cast<double>((after.sample - (offset + kGap)) - (before.sample - offset)) +
+                             (after.fraction - before.fraction);
+        CHECK(std::fabs(moved) < 1e-6, "PTP time at host " << host << " is unchanged (moved " << moved << " samples)");
+    }
+    CHECK(second.sampleAt(restartHost) == first.sampleAt(restartHost) + kGap, "positions start beyond the old timeline");
+}
+
+void testRestartForgetsWhatItCannotCarry() {
+    std::cout << "A timeline restart forgets an arrival anchor, and PTP's offset when the rate changed" << std::endl;
+    {
+        MediaClock clock;
+        NetworkTimeMapping mapping;
+        restartTimeline(clock, mapping, 1000, kTicksPerSample, kGap, true);
+        mapping.anchorIfUnset(4242);  // from a packet's arrival, not PTP
+        restartTimeline(clock, mapping, 5000, kTicksPerSample, kGap, true);
+        CHECK(!mapping.anchored() && !mapping.fixed(), "an arrival anchor does not survive");
+        CHECK(mapping.belongsTo(clock.snapshot().generation), "the next anchor is the new timeline's");
+    }
+    {
+        MediaClock clock;
+        NetworkTimeMapping mapping;
+        restartTimeline(clock, mapping, 1000, kTicksPerSample, kGap, true);
+        mapping.fix(-777, clock.snapshot().generation);
+        restartTimeline(clock, mapping, 5000, 2 * kTicksPerSample, kGap, false);
+        const MediaClock::Snapshot now = clock.snapshot();
+        CHECK(!mapping.fixed() && !mapping.fixedOffsetFor(now.generation), "PTP's offset at another rate is not carried");
+        CHECK(now.positionAt(5000).fraction == 0.0, "and the new timeline starts on a whole sample");
+    }
+    {
+        // An offset fixed for an earlier timeline is not this one's to carry
+        MediaClock clock;
+        NetworkTimeMapping mapping;
+        restartTimeline(clock, mapping, 1000, kTicksPerSample, kGap, true);
+        mapping.fix(-777, clock.snapshot().generation + 5);
+        restartTimeline(clock, mapping, 5000, kTicksPerSample, kGap, true);
+        CHECK(!mapping.fixed(), "an offset for another timeline is forgotten");
+    }
+}
+
+void testPlacementSurvivesAMappingReset() {
+    std::cout << "A mapping forgotten under a running stream is re-anchored, not used unset" << std::endl;
+    NetworkTimeMapping mapping;
+    RtpPlacement placement(config(), mapping);
+    int64_t now = 100000;
+    uint32_t ts = 5000;
+    for (int i = 0; i < 10; ++i, now += kFrames, ts += kFrames) {
+        CHECK(placement.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted, "accepted before");
+    }
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);  // the device restarted the timeline; this stream has not noticed yet
+    now += kGap;
+    const RtpPlacement::Result r = placement.place(ts, kSsrcA, kFrames, now);
+    CHECK(r.verdict == RtpPlacement::Verdict::Accepted, "the next packet is accepted");
+    CHECK(r.position == now - kFrames, "at its arrival, as a first packet is (" << r.position << ")");
+    CHECK(mapping.anchored() && mapping.offset() == now - kFrames - static_cast<int64_t>(ts), "and it anchored the mapping");
+    CHECK(placement.reanchors() == 0 && placement.lateDrops() == 0 && placement.earlyDrops() == 0,
+          "with no drops or re-anchors");
 }
 
 int main() {
@@ -525,6 +611,9 @@ int main() {
     testPtpMappingIsNeverMoved();
     testPtpMappingIgnoresStragglers();
     testFixReplacesAnArrivalAnchor();
+    testRestartCarriesPtpOffset();
+    testRestartForgetsWhatItCannotCarry();
+    testPlacementSurvivesAMappingReset();
     testFirstPacketAnchors();
     testContiguousStreamAndWraparound();
     testMediaClockOffsetIsRemoved();

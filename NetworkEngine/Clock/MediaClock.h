@@ -33,6 +33,10 @@ struct MediaPosition {
 /// only retries if the writer moved on while it was reading.
 class MediaClock {
 public:
+    /// Never a timeline's generation, like 0 ("never set"): free for users of
+    /// the generation to mean something else (NetworkTimeMapping).
+    static constexpr uint32_t kReservedGeneration = UINT32_MAX;
+
     /// One published state of the clock. Pure value: safe to use after the
     /// clock has moved on.
     struct Snapshot {
@@ -90,9 +94,23 @@ public:
     // Writer side: call from one thread only.
 
     /// Start a new timeline at `sample`, which becomes its origin (new generation).
-    void reset(uint64_t host, int64_t sample, double samplesPerTick) noexcept {
-        Snapshot next{host, sample, 0.0, samplesPerTick, sample, nextGeneration()};
+    /// @param fraction Sub-sample part of the starting position, [0, 1).
+    void reset(uint64_t host, int64_t sample, double samplesPerTick, double fraction = 0.0) noexcept {
+        reset(host, sample, samplesPerTick, fraction, nextGeneration());
+    }
+
+    /// As above, publishing `generation`: the value nextGeneration() gave a
+    /// caller that had to write state for the new timeline before the clock
+    /// shows it (TimelineRestart.h).
+    void reset(uint64_t host, int64_t sample, double samplesPerTick, double fraction, uint32_t generation) noexcept {
+        Snapshot next{host, sample, fraction, samplesPerTick, sample, generation};
         publish(next);
+    }
+
+    /// The generation the next reset() or step() will publish.
+    uint32_t nextGeneration() const noexcept {
+        const uint32_t next = snapshot().generation + 1;
+        return next == 0 || next == kReservedGeneration ? 1 : next;
     }
 
     /// Change rate from `host` onwards, keeping the position and origin continuous.
@@ -119,11 +137,6 @@ private:
         current.anchorSample = position.sample;
         current.anchorFraction = position.fraction;
         return current;
-    }
-
-    uint32_t nextGeneration() const noexcept {
-        const uint32_t next = snapshot().generation + 1;
-        return next == 0 ? 1 : next;  // 0 is reserved for "never set"
     }
 
     void publish(const Snapshot& s) noexcept {

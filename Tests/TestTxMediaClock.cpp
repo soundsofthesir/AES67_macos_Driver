@@ -11,6 +11,7 @@
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/TxContext.h"
+#include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "RxTestSupport.h"
 #include "TestWait.h"
@@ -195,6 +196,7 @@ struct CapturedPacket {
     uint64_t arrivalHost;
     uint16_t sequence;
     uint32_t timestamp;
+    bool marker;
     std::vector<int32_t> channel0;  // PCM of the first channel, per frame
     std::vector<int32_t> channel1;
 };
@@ -248,7 +250,7 @@ private:
             uint64_t arrival = 0;
             if (socket_.receive(packet, buffer.data(), buffer.size(), &arrival) <= 0 || !packet.payload) continue;
             CapturedPacket captured{arrival != 0 ? arrival : hostTimeNow(), packet.header.sequenceNumber,
-                                    packet.header.timestamp, {}, {}};
+                                    packet.header.timestamp, packet.header.marker != 0, {}, {}};
             const size_t frames = packet.payloadSize / (3 * kChannels);
             for (size_t f = 0; f < frames; ++f) {
                 captured.channel0.push_back(decodeL24(packet.payload + (f * kChannels) * 3));
@@ -633,10 +635,10 @@ void testPtpTimestamps() {
     // Positions just before and just after PTP takes the clock: the main
     // thread can be descheduled between them on a loaded machine
     const int64_t beforeFix = h.clock.snapshot().sampleAt(hostTimeNow());
-    h.networkTime.fix(k);  // PTP takes the clock
+    h.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock
     const int64_t afterFix = h.clock.snapshot().sampleAt(hostTimeNow());
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
-    h.networkTime.reset();  // PTP lets go (a timeline restart without it)
+    h.networkTime.reset(NetworkTimeMapping::kAnyTimeline);  // PTP lets go (a timeline restart without it)
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     tx.stop();
     writer.stop();
@@ -698,10 +700,11 @@ void testPtpTimestamps() {
 
 // Our TX into our RX, both on PTP's fixed mapping: the receiver places each
 // packet by its timestamp at exactly the media position it was sent from
-void testPtpLoopbackIsSampleExact() {
-    std::cout << "PTP: TX to RX loopback through the fixed mapping lands each sample where it was sent from" << std::endl;
+void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
+    std::cout << "PTP: TX to RX loopback through the fixed mapping lands each sample where it was sent from"
+              << (restartTimelineMidway ? ", across a timeline restart (#103)" : "") << std::endl;
     RxHarness rx;
-    const int64_t k = -31415926;
+    int64_t k = -31415926;
     // Before PTP: another stream anchored the shared mapping somewhere this
     // one does not fit, so it anchors on its own
     rx.networkTime.anchorIfUnset(123456);
@@ -717,7 +720,17 @@ void testPtpLoopbackIsSampleExact() {
     CHECK(receiver.start(), "receiver should start");
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    rx.networkTime.fix(k);  // PTP takes the clock: both sides move onto PTP time
+    rx.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock: both sides move onto PTP time
+    if (restartTimelineMidway) {
+        // As StartIO does: PTP's offset moves with the timeline, and both
+        // threads pick up the new clock and the new offset together
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const int64_t gap = (int64_t{1} << 20) + 7;
+        restartTimeline(rx.clock, rx.networkTime, hostTimeNow(),
+                        MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current()), gap, true);
+        k += gap;
+    }
+    const uint64_t malformedBefore = receiver.getStatistics().malformedPackets;
     std::this_thread::sleep_for(std::chrono::milliseconds(900));
     // Skips and late drops from here on cover the positions read back below
     const uint64_t skippedBefore = skippedPackets(tx);
@@ -759,9 +772,160 @@ void testPtpLoopbackIsSampleExact() {
           "and at most a couple of packets not yet arrived (" << missing << ")");
     CHECK(receiver.getPlacementStatistics().reanchors == 0, "no re-anchors: it starts over on PTP's mapping");
     CHECK(rx.networkTime.offset() == k, "PTP's mapping was never moved");
+    if (restartTimelineMidway) {
+        // The restart is not a timestamp step, so the receiver has nothing to reject
+        CHECK(receiver.getStatistics().malformedPackets == malformedBefore, "no packet rejected at the restart");
+        CHECK(tx.getTransmitStatistics().timestampSteps <= 1 + skippedPackets(tx),
+              "the only timestamp step is the one onto PTP time (" << tx.getTransmitStatistics().timestampSteps << ")");
+    }
+}
+
+// #103: StartIO restarts the device timeline. With PTP holding the clock the
+// device carries PTP's offset over, so the transmitter must stay on PTP time
+// through the restart: no step in the timestamps, and nothing to mark
+void testPtpTimelineRestartStaysOnPtpTime() {
+    std::cout << "PTP: a timeline restart leaves RTP timestamps on PTP time, unbroken" << std::endl;
+    TxHarness h;
+    const int64_t k = 7777777;
+    // Not a multiple of the packet size, like the device's 2^20: each new
+    // timeline's packet grid is out of phase with the last, by a different
+    // amount each time, so the next packet falls both sides of the grid
+    const int64_t gap = 65536 + 7;
+    const int restarts = 12;
+    h.networkTime.fix(k, h.clock.snapshot().generation);
+    PositionWriter writer(h.clock, h.routing);
+    PacketCapture capture("239.69.99.52", 55094);
+    RTPTransmitter tx(txSdp("239.69.99.52", 55094), txMapping(0), h.context());
+    CHECK(tx.start(), "transmitter should start");
+    const double rate = MediaClock::samplesPerTick(kRate, 1.0, HostTimebase::current());
+    for (int restart = 0; restart < restarts; ++restart) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100 + 3 * restart));
+        restartTimeline(h.clock, h.networkTime, hostTimeNow(), rate, gap, true);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // The clock runs away from the transmitter for a moment, as it does from
+    // a descheduled thread: it has to skip. On these timelines its packets
+    // are off the timeline's own grid, and a skip must still be whole packets
+    // Both rate changes are given their host times up front, so the clock
+    // gains the same 400 ms (about 400 packets) however long this thread is
+    // kept waiting. Sleeping between them gained 13 minutes on a slow runner
+    const uint64_t runAwayAt = hostTimeNow();
+    const auto runAwayTicks = static_cast<uint64_t>(HostTimebase::current().ticksPerSecond() * 0.001);
+    h.clock.setRate(runAwayAt, rate * 400);
+    h.clock.setRate(runAwayAt + runAwayTicks, rate);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    tx.stop();
+    writer.stop();
+    const auto packets = settled(capture.stop());
+    const uint64_t skipped = skippedPackets(tx);
+
+    CHECK(h.networkTime.fixedOffsetFor(h.clock.snapshot().generation) == k + restarts * gap,
+          "the device carried PTP's offset over every restart");
+    CHECK(consecutive(packets, skipped), "timestamps step by one packet through every restart, and by whole packets "
+                                         "where the transmitter skipped");
+    CHECK(skipped > 0, "the transmitter skipped when the clock ran away from it");
+    // Every audible packet is on PTP time for the timeline its position is on
+    size_t heard = 0, onPtp = 0, marked = 0, timelines = 0;
+    int64_t lastOffset = -1;
+    for (const auto& p : packets) {
+        if (p.marker) ++marked;
+        if (!audible(p)) continue;
+        ++heard;
+        for (int n = 0; n <= restarts; ++n) {
+            const int64_t offset = k + n * gap;
+            if (p.timestamp != static_cast<uint32_t>(p.channel0.front() - offset)) continue;
+            ++onPtp;
+            if (offset != lastOffset) ++timelines;
+            lastOffset = offset;
+        }
+    }
+    std::cout << "  " << onPtp << " of " << heard << " audible packets on PTP time over " << timelines
+              << " timelines, " << marked << " marked, " << skipped << " skipped" << std::endl;
+    // The writer can't fill the packets sent while the clock ran away
+    CHECK(heard * 10 >= packets.size() * 8, "most packets are audible (" << heard << " of " << packets.size() << ")");
+    CHECK(onPtp == heard, "every audible packet is on PTP time (" << onPtp << " of " << heard << ")");
+    CHECK(timelines >= static_cast<size_t>(restarts) - 1, "packets from nearly every timeline (" << timelines << ")");
+    CHECK(marked <= skipped, "no packet is marked as a timestamp step (" << marked << ", " << skipped << " skipped)");
+    CHECK(tx.getTransmitStatistics().timestampSteps <= skipped, "and the transmitter counted none");
+    CHECK(tx.getTransmitStatistics().timelineRestarts == static_cast<uint64_t>(restarts),
+          "the transmitter followed every restart");
+}
+
+// #103: when the timestamps do move (onto PTP time, or PTP picks a new
+// offset) the packet that moves them carries the marker, and our receiver
+// follows it instead of dropping it as malformed
+void testTimestampStepsAreMarkedAndFollowed() {
+    std::cout << "PTP: a timestamp step is sent with the marker, and our receiver follows it" << std::endl;
+    RxHarness rx;
+    const int64_t k = -31415926;
+    TxRouting txRouting;
+    PositionWriter writer(rx.clock, txRouting);
+    SDPSession sdp = txSdp("239.69.99.53", 55096);
+    PacketCapture capture("239.69.99.53", 55096);
+    RTPTransmitter tx(sdp, txMapping(0), TxContext{rx.clock, txRouting, &rx.networkTime});
+    SDPSession rxSdp = sdp;
+    rxSdp.direction = "recvonly";
+    ChannelMapping rxMapping = txMapping(0);
+    RTPReceiver receiver(rxSdp, rxMapping, rx.context());
+    CHECK(receiver.start(), "receiver should start");
+    CHECK(tx.start(), "transmitter should start");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rx.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock: the timestamps move onto PTP time
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    rx.networkTime.fix(k + 5, NetworkTimeMapping::kAnyTimeline);  // PTP picks a new offset: they move by 5 samples
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    tx.stop();
+    receiver.stop();
+    writer.stop();
+    const auto packets = capture.stop();
+
+    size_t steps = 0, unmarkedSteps = 0, markedWithoutStep = 0;
+    for (size_t i = 1; i < packets.size(); ++i) {
+        if (static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) != 1) continue;
+        const bool step = packets[i].timestamp - packets[i - 1].timestamp != static_cast<uint32_t>(kFramesPerPacket);
+        if (step) ++steps;
+        if (step && !packets[i].marker) ++unmarkedSteps;
+        if (!step && packets[i].marker) ++markedWithoutStep;
+    }
+    const uint64_t sent = tx.getTransmitStatistics().timestampSteps;
+    const uint64_t resyncs = receiver.getPlacementStatistics().timestampResyncs;
+    const uint64_t malformed = receiver.getStatistics().malformedPackets;
+    std::cout << "  " << steps << " timestamp steps seen, " << sent << " counted by the transmitter, " << resyncs
+              << " followed by the receiver, " << malformed << " packets rejected" << std::endl;
+    CHECK(steps >= 2, "the timestamps moved onto PTP time and then to the new offset (" << steps << ")");
+    CHECK(unmarkedSteps == 0, "every step carries the marker (" << unmarkedSteps << " did not)");
+    CHECK(markedWithoutStep == 0, "and nothing else does (" << markedWithoutStep << ")");
+    CHECK(sent >= steps, "the transmitter counts its steps (" << sent << ")");
+    CHECK(malformed == 0, "the receiver rejects none of them as malformed (" << malformed << ")");
+    CHECK(resyncs >= 2 && resyncs <= sent, "and follows each one (" << resyncs << " of " << sent << ")");
 }
 
 // A stream's TTL comes from its SDP: tests use 0 so nothing leaves the host
+// The marker means the timestamps moved mid-stream. A transmitter started
+// again is a new stream start: its first packet is not a step, though PTP
+// time has moved on since the last packet of the earlier run
+void testARestartedTransmitterDoesNotMarkItsFirstPacket() {
+    std::cout << "A transmitter stopped and started on PTP time does not mark its first packet" << std::endl;
+    TxHarness h;
+    SDPSession sdp = txSdp("239.69.99.151", 55192);
+    sdp.mediaClockType = "direct=0";
+    h.networkTime.fix(1000000, NetworkTimeMapping::kAnyTimeline);
+    RTPTransmitter tx(sdp, txMapping(0), h.context());
+    CHECK(tx.start(), "transmitter should start");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    tx.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto first = tx.getTransmitStatistics();
+    CHECK(tx.start(), "transmitter should start again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    tx.stop();
+    const auto second = tx.getTransmitStatistics();
+    CHECK(second.packetsSent > first.packetsSent + 50, "packets go out after the second start");
+    // A stalled machine skips packets, and marks the packet after each skip
+    CHECK(second.timestampSteps == first.timestampSteps || second.packetsSkipped > first.packetsSkipped,
+          "no packet of the second run is marked (" << second.timestampSteps - first.timestampSteps << " were)");
+}
+
 void testMulticastTtlFollowsTheSdp() {
     std::cout << "TX multicast TTL follows the stream's SDP" << std::endl;
     TxHarness h;
@@ -846,7 +1010,7 @@ void testNaNSamplesGoOutAsSilence() {
     const int64_t k = 1000000;
     SDPSession sdp = txSdp("239.69.99.150", 55190);
     sdp.mediaClockType = "direct=0";
-    h.networkTime.fix(k);
+    h.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
 
@@ -901,6 +1065,10 @@ int main() {
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
     testPtpLoopbackIsSampleExact();
+    testPtpLoopbackIsSampleExact(true);
+    testPtpTimelineRestartStaysOnPtpTime();
+    testTimestampStepsAreMarkedAndFollowed();
+    testARestartedTransmitterDoesNotMarkItsFirstPacket();
     testPacketsCarryTheirMediaPositions();
     testSilenceFlowsWithoutTheIOThread();
     testFollowsTheMediaClockRate();

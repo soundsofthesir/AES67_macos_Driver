@@ -9,6 +9,7 @@
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "TxContext.h"
+#include <optional>
 #include "../../Driver/AudioThreadPriority.h"
 #include <thread>
 #include <atomic>
@@ -37,6 +38,7 @@ public:
         uint64_t packetsSent{0};
         uint64_t packetsSkipped{0};    // fell too far behind and were not sent
         uint64_t timelineRestarts{0};  // media clock generation changes followed
+        uint64_t timestampSteps{0};    // packets sent with the marker: the timestamps moved
     };
 
     /// @param sdp SDP session describing the TX stream configuration.
@@ -95,7 +97,10 @@ private:
     void sendPosition(int64_t position, uint32_t timestamp);
 
     // Send RTP packet
-    void sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp);
+    void sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker);
+
+    // PTP's offset for this timeline of the media clock, while PTP has the clock
+    std::optional<int64_t> ptpOffsetFor(uint32_t clockGeneration) const noexcept;
 
     // Configuration
     SDPSession sdp_;
@@ -120,10 +125,12 @@ private:
     std::atomic<uint64_t> packetsSent_{0};
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
+    std::atomic<uint64_t> timestampSteps_{0};
 
     // RTP state (transmit thread only while running)
     uint16_t sequenceNumber_{0};
     uint32_t nextTimestamp_{0};
+    bool timestampSent_{false};  // nextTimestamp_ follows a packet that was sent
     uint32_t ssrc_{0};
 
     // Reused to avoid allocation on the transmit thread
