@@ -13,7 +13,7 @@
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/Clock/PtpClockSource.h"
-#include "../NetworkEngine/RTP/RtpPlacement.h"
+#include "../NetworkEngine/Clock/NetworkTimeMapping.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include <aspl/Device.hpp>
 #include <aspl/Stream.hpp>

@@ -25,8 +25,8 @@ int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) n
     return reference + delta;
 }
 
-int64_t RtpPlacement::positionOf(uint32_t networkTimestamp, int64_t localArrival) const noexcept {
-    const int64_t offset = mapping_.offset() + privateAdjust_;
+int64_t RtpPlacement::positionOf(uint32_t networkTimestamp, int64_t localArrival, int64_t shared) const noexcept {
+    const int64_t offset = shared + privateAdjust_;
     return unwrapNear(networkTimestamp, localArrival - offset) + offset;
 }
 
@@ -44,10 +44,12 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     const uint32_t networkTimestamp = rtpTimestamp - config_.mediaClockOffset;
     const int64_t arrivalAnchor = localArrival - frames;  // a re-anchored packet ends at its arrival
 
-    if (haveSource_ && !mapping_.anchored()) {
-        // The mapping was forgotten under this stream (the local timeline
-        // restarted): start over, and never do arithmetic with kUnset (#103)
-        reset();
+    // The shared offset is read once and used for the whole packet: the
+    // device can forget the mapping at any moment (the local timeline
+    // restarted), and arithmetic with kUnset overflows (#103)
+    int64_t shared = mapping_.offset();
+    if (haveSource_ && shared == NetworkTimeMapping::kUnset) {
+        reset();  // forgotten under this stream: start over
     }
     if (!haveSource_) {
         // First packet: anchor the shared mapping if no stream has, then
@@ -56,8 +58,15 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         ssrc_ = ssrc;
         privateAdjust_ = 0;
         followsShared_ = true;
-        mapping_.anchorIfUnset(arrivalAnchor - static_cast<int64_t>(networkTimestamp));
-        int64_t position = positionOf(networkTimestamp, localArrival);
+        shared = mapping_.anchorIfUnset(arrivalAnchor - static_cast<int64_t>(networkTimestamp));
+        if (shared == NetworkTimeMapping::kUnset) {
+            // Forgotten again between the anchor and the read: this packet
+            // has no place, and the next one starts over
+            reset();
+            ++lateDrops_;
+            return {Verdict::Late, arrivalAnchor, false};
+        }
+        int64_t position = positionOf(networkTimestamp, localArrival, shared);
         if (inWindow(marginOf(position, frames, localArrival))) {
             return {Verdict::Accepted, position, false};
         }
@@ -71,7 +80,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         // no anchor of its own. Only a sustained run does, below.
     }
 
-    int64_t position = positionOf(networkTimestamp, localArrival);
+    int64_t position = positionOf(networkTimestamp, localArrival, shared);
     const int64_t margin = marginOf(position, frames, localArrival);
     if (ssrc == ssrc_ && inWindow(margin)) {
         candidateCount_ = 0;
@@ -126,7 +135,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
         // right by definition, and this stream has left PTP time)
-        mapping_.reanchor(mapping_.offset() + (arrivalAnchor - position));
+        mapping_.reanchor(shared + (arrivalAnchor - position));
     } else {
         // This stream's timeline changed on its own (new session offset or an
         // unrelated clock): adjust only this stream

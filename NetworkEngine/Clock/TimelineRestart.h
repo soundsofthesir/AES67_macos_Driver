@@ -4,7 +4,7 @@
 #pragma once
 
 #include "MediaClock.h"
-#include "../RTP/RtpPlacement.h"
+#include "NetworkTimeMapping.h"
 #include <cstdint>
 
 namespace AES67 {
@@ -19,9 +19,11 @@ namespace AES67 {
 ///
 /// With `keepNetworkTime` (the sample rate is unchanged) a mapping PTP has
 /// fixed moves by exactly the gap and stays fixed, and the new timeline keeps
-/// the old one's sub-sample phase and rate (`samplesPerTick` is not used). PTP time maps to the same instant before
-/// and after, so transmit timestamps stay on PTP time through the restart
-/// (#103). Otherwise the mapping is forgotten: PTP samples at another rate
+/// the old one's sub-sample phase and rate (`samplesPerTick` is not used).
+/// PTP time maps to the same instant before and after, so transmit timestamps
+/// stay on PTP time through the restart (#103). The carried offset is PTP's
+/// offset for the new timeline: PtpClockControl takes it from the mapping
+/// rather than picking one from its next estimate. Otherwise the mapping is forgotten: PTP samples at another rate
 /// are another offset, and an anchor made from packet arrivals has no meaning
 /// on a new timeline.
 inline void restartTimeline(MediaClock& clock, NetworkTimeMapping& networkTime, uint64_t host, double samplesPerTick,
@@ -30,7 +32,7 @@ inline void restartTimeline(MediaClock& clock, NetworkTimeMapping& networkTime, 
     const uint32_t generation = clock.nextGeneration();
     if (!previous.valid()) {
         networkTime.reset(generation);
-        clock.reset(host, 0, samplesPerTick);
+        clock.reset(host, 0, samplesPerTick, 0.0, generation);
         return;
     }
     const MediaPosition at = previous.positionAt(host);
@@ -41,11 +43,11 @@ inline void restartTimeline(MediaClock& clock, NetworkTimeMapping& networkTime, 
         // (125 ms) the clock would otherwise drift off by most of a sample,
         // and PTP would then pick the offset one sample along
         networkTime.fix(*fixedOffset + gapFrames, generation);
-        clock.reset(host, start, previous.samplesPerTick, at.fraction);
+        clock.reset(host, start, previous.samplesPerTick, at.fraction, generation);
         return;
     }
     networkTime.reset(generation);
-    clock.reset(host, start, samplesPerTick);
+    clock.reset(host, start, samplesPerTick, 0.0, generation);
 }
 
 } // namespace AES67

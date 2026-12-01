@@ -116,6 +116,7 @@ bool RTPTransmitter::start() {
     }
     published_ = true;
 
+    timestampSent_ = false;  // a stream start is not a timestamp step: its first packet is not marked
     running_ = true;
     // Wakes per packet, and at least every 1 ms (see transmitLoop)
     const auto wakePeriod = std::min<std::chrono::nanoseconds>(

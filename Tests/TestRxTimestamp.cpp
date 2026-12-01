@@ -443,7 +443,7 @@ void testPtpMappingPlacesByTimestamp() {
     std::cout << "PTP mapping: packets land at PTP time plus the offset, whenever they arrive" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 123456789;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     CHECK(mapping.fixed() && mapping.anchored() && mapping.offset() == k, "fixed at PTP's offset");
 
     const uint32_t mediaclk = 3000000000u;  // the sender's SDP a=mediaclk:direct=
@@ -463,7 +463,7 @@ void testPtpMappingIsNeverMoved() {
     std::cout << "PTP mapping: a stream off PTP time anchors on its own; the mapping stays" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 5000000;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     RtpPlacement onPtp(config(), mapping);
     RtpPlacement offPtp(config(), mapping);
     int64_t p = 800000;
@@ -494,7 +494,7 @@ void testPtpMappingIgnoresStragglers() {
     std::cout << "PTP mapping: a first packet off PTP time is not trusted; a sustained run is" << std::endl;
     NetworkTimeMapping mapping;
     const int64_t k = 2000000;
-    mapping.fix(k);
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
     RtpPlacement stream(config(), mapping);
     int64_t p = 600000;
     // Two stragglers stamped before the sender moved onto PTP time
@@ -514,10 +514,10 @@ void testFixReplacesAnArrivalAnchor() {
     std::cout << "PTP fixing the mapping replaces an arrival anchor; a timeline restart clears it" << std::endl;
     NetworkTimeMapping mapping;
     CHECK(mapping.anchorIfUnset(777) == 777 && !mapping.fixed(), "anchored by a packet's arrival");
-    mapping.fix(999);
+    mapping.fix(999, NetworkTimeMapping::kAnyTimeline);
     CHECK(mapping.offset() == 999 && mapping.fixed(), "PTP's offset replaces it");
     CHECK(mapping.anchorIfUnset(1) == 999, "a first packet does not move it");
-    mapping.reset();
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);
     CHECK(!mapping.anchored() && !mapping.fixed(), "a restart clears it until PTP fixes it again");
 }
 
@@ -596,7 +596,7 @@ void testPlacementSurvivesAMappingReset() {
     for (int i = 0; i < 10; ++i, now += kFrames, ts += kFrames) {
         CHECK(placement.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted, "accepted before");
     }
-    mapping.reset();  // the device restarted the timeline; this stream has not noticed yet
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);  // the device restarted the timeline; this stream has not noticed yet
     now += kGap;
     const RtpPlacement::Result r = placement.place(ts, kSsrcA, kFrames, now);
     CHECK(r.verdict == RtpPlacement::Verdict::Accepted, "the next packet is accepted");
