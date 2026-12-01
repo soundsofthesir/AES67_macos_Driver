@@ -22,10 +22,13 @@ MediaPosition ptpSamples(uint64_t ptpNanoseconds, double sampleRate) {
 }
 
 PtpClockControl::Update PtpClockControl::update(const MediaClock::Snapshot& clock, double sampleRate, uint64_t hostNow,
-                                                const PtpReference& reference) {
+                                                const PtpReference& reference,
+                                                std::optional<int64_t> carriedOffset) {
     Update update;
     if (clock.generation != clockGeneration_) {
-        offset_.reset();  // an offset belongs to one device timeline
+        // An offset belongs to one device timeline: the one the device
+        // carried over to this timeline, or none yet
+        offset_ = carriedOffset;
         clockGeneration_ = clock.generation;
     }
     if (!reference.following) {

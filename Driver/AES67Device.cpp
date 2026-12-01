@@ -371,7 +371,8 @@ void AES67Device::StartPtp() {
         config, mediaClock_, currentSampleRate_,
         [this](uint32_t generation, double samplesPerTick) { ApplyPtpRate(generation, samplesPerTick); },
         [this] { OnPtpChanged(); },
-        [this](uint32_t generation, int64_t offset) { ApplyPtpOffset(generation, offset); });
+        [this](uint32_t generation, int64_t offset) { ApplyPtpOffset(generation, offset); },
+        [this](uint32_t generation) { return networkTime_.fixedOffsetFor(generation); });
     ptpClock_->start();
     AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req", path.c_str(),
                settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),

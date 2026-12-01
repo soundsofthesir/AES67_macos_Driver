@@ -67,7 +67,8 @@ public:
     }
 
     // One update; the rate the control asked for, if any
-    PtpClockControl::Update tick() {
+    // @param carriedOffset As the device gives it: its mapping's PTP offset for the clock's timeline
+    PtpClockControl::Update tick(std::optional<int64_t> carriedOffset = std::nullopt) {
         hostTicks_ += timebase_.nanosToTicks(kTickNs);
         PtpReference reference;
         reference.following = following;
@@ -78,7 +79,7 @@ public:
         reference.estimate.masterAnchorNs =
             masterNs(now) + static_cast<uint64_t>(std::llround(unit(rng_) * s_.estimatePhaseNoiseNs));
         reference.estimate.rate = (1.0 + s_.skewPpm * 1e-6) * (1.0 + unit(rng_) * s_.estimateRateNoisePpm * 1e-6);
-        const auto update = control.update(clock.snapshot(), s_.sampleRate, hostTicks_, reference);
+        const auto update = control.update(clock.snapshot(), s_.sampleRate, hostTicks_, reference, carriedOffset);
         if (update.samplesPerTick) {
             clock.setRate(hostTicks_, *update.samplesPerTick);
         }
@@ -261,9 +262,12 @@ void testADeviceTimelineRestart() {
 // #103: the device carries PTP's offset over a restart at the same rate. The
 // control then has to pick that same offset, or transmit timestamps would
 // step by a sample at its next update
-void testARestartThatKeepsPtpTime() {
-    std::cout << "A device timeline restart that carries PTP's offset: the control picks the same one" << std::endl;
-    Simulation sim(Simulation::Settings{});
+void testARestartThatKeepsPtpTime(double estimatePhaseNoiseNs) {
+    std::cout << "A device timeline restart that carries PTP's offset, estimates within " << estimatePhaseNoiseNs
+              << " ns: the control keeps it" << std::endl;
+    Simulation::Settings settings;
+    settings.estimatePhaseNoiseNs = estimatePhaseNoiseNs;
+    Simulation sim(settings);
     NetworkTimeMapping mapping;
     sim.run(10);
     const int64_t gap = int64_t{1} << 20;
@@ -277,13 +281,17 @@ void testARestartThatKeepsPtpTime() {
         mapping.fix(before, sim.clock.snapshot().generation);
         restartTimeline(sim.clock, mapping, sim.hostTicks(), nominal, gap, true);
         const auto carried = mapping.fixedOffsetFor(sim.clock.snapshot().generation);
-        sim.tick();
+        sim.tick(carried);
         if (carried && sim.control.active() && *sim.control.offset() == *carried && *carried == before + gap) ++same;
         worstPhase = std::max(worstPhase, std::fabs(sim.phaseErrorSamples()));
     }
     CHECK(same == static_cast<size_t>(restarts), "the control's offset is the carried one after every restart (" << same << " of "
                                                                                               << restarts << ")");
-    CHECK(worstPhase < 0.05, "and the clock stays in phase with PTP (" << worstPhase << " samples)");
+    // Noisy estimates move the clock on their own (the control slews towards
+    // each one): allow half the noise, which a restart must not add to
+    const double allowedPhase = 0.05 + 0.5 * estimatePhaseNoiseNs * 1e-9 * 48000.0;
+    CHECK(worstPhase < allowedPhase,
+          "and the clock stays in phase with PTP (" << worstPhase << " samples, " << allowedPhase << " allowed)");
 }
 
 } // namespace
@@ -300,7 +308,8 @@ int main() {
     testLargeErrorsPickANewOffset();
     testANewPtpTimeline();
     testADeviceTimelineRestart();
-    testARestartThatKeepsPtpTime();
+    testARestartThatKeepsPtpTime(0.0);
+    testARestartThatKeepsPtpTime(200000.0);
 
     std::cout << "\nPTP clock control: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
