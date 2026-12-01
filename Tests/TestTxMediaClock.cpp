@@ -806,9 +806,13 @@ void testPtpTimelineRestartStaysOnPtpTime() {
     // The clock runs away from the transmitter for a moment, as it does from
     // a descheduled thread: it has to skip. On these timelines its packets
     // are off the timeline's own grid, and a skip must still be whole packets
-    h.clock.setRate(hostTimeNow(), rate * 400);  // faster than the transmitter can send
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    h.clock.setRate(hostTimeNow(), rate);
+    // Both rate changes are given their host times up front, so the clock
+    // gains the same 400 ms (about 400 packets) however long this thread is
+    // kept waiting. Sleeping between them gained 13 minutes on a slow runner
+    const uint64_t runAwayAt = hostTimeNow();
+    const auto runAwayTicks = static_cast<uint64_t>(HostTimebase::current().ticksPerSecond() * 0.001);
+    h.clock.setRate(runAwayAt, rate * 400);
+    h.clock.setRate(runAwayAt + runAwayTicks, rate);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     tx.stop();
     writer.stop();
