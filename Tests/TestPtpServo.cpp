@@ -318,6 +318,48 @@ void testStepDownWithoutDelayResponsesIsFollowed() {
     CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
 }
 
+// #145: the master answered Delay_Reqs, then stopped, then jumped down. No
+// Delay_Req will ever confirm the jump, so after a few unanswered intervals
+// the Syncs alone must
+void testStepDownAfterDelayResponsesStopIsFollowed() {
+    std::cout << "master stops answering Delay_Reqs, then jumps -20 ms: followed on the Syncs alone" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(60);
+    CHECK(sim.measure().state == Servo::State::Locked, "locked before the jump");
+    const uint32_t before = sim.measure().generation;
+    sim.delayReqHz = 1e-9;
+    sim.runUntil(62);  // the Delay_Req already due goes out, then no more
+    sim.master().stepNs = -20000000;
+    // Within the Delay_Req receipt timeout (4 s since the last answer) plus
+    // the Syncs that confirm a step
+    sim.runUntil(67);
+    CHECK(sim.measure().generation == before + 1, "a new timeline within 5 s of the jump ("
+                                                      << sim.measure().generation - before << ")");
+    sim.runUntil(100);
+    const Run r = sim.measure();
+    CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
+    CHECK(r.state == Servo::State::Locked, "locked on the new time");
+    // The new timeline never measures its path delay, so the phase is off by it
+    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
+}
+
+// Two Syncs with the same receive time (a duplicated packet) leave the hull
+// with two points at one x: the slope must stay finite
+void testDuplicateSyncTimesKeepTheSlopeFinite() {
+    std::cout << "Syncs with equal receive times: the estimate stays finite" << std::endl;
+    Servo servo;
+    Master master;
+    const uint64_t syncInterval = 125000000, pathDelay = 300000;
+    for (uint64_t i = 1; i <= 8 * 30; ++i) {
+        const uint64_t t = i * syncInterval;
+        servo.onSync(t + pathDelay, master.at(t), 0.0);
+        servo.onSync(t + pathDelay, master.at(t) - (i % 3) * 40000, 0.0);
+    }
+    const auto e = servo.estimate();
+    CHECK(e && std::isfinite(e->rate), "the rate is finite");
+    CHECK(e && std::fabs(e->rate - 1.00005) < 1e-6, "and is the master's (" << (e ? e->rate : 0.0) << ")");
+}
+
 // #145: a jump on a path where every other Sync is held 3 ms, so no two
 // consecutive Syncs after the jump agree to within 1 ms. They differ only by
 // queueing the path has already shown, which must not stop the jump being
@@ -557,6 +599,8 @@ int main() {
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
+    testStepDownAfterDelayResponsesStopIsFollowed();
+    testDuplicateSyncTimesKeepTheSlopeFinite();
     testStepOnAnAlternatingPathIsFollowed();
     testHoldover();
     testHoldoverStepIsNotLocked();

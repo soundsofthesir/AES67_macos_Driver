@@ -110,20 +110,25 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
                             congestionRecoveryCooldown_ == 0;
         const bool stepDown = error < -config_.downStepThresholdNs && downStepConfirmed;
         // Far off the line. Above it is a step. Below it, a settled line
-        // waits for the Delay_Req comparison, and falls back to the Syncs
-        // alone when there are too few earlier Delay_Reqs to compare with
+        // waits for the Delay_Req comparison. With no Delay_Reqs to compare
+        // (the master never answered them, or has stopped), the Syncs alone
+        // have to do, once enough in a row are below the line
+        const bool syncsAlone = downStep_ && (!downStep_->baselineMinNs || !delayReqsAnswered(sample.host));
         const bool farAbove = error > config_.stepThresholdNs;
-        const bool farBelow = error < -config_.stepThresholdNs &&
-                              (!settled() || downStepConfirmed || (downStep_ && !downStep_->baselineMinNs));
+        const bool farBelow = error < -config_.stepThresholdNs && (!settled() || downStepConfirmed || syncsAlone);
         const bool candidate = farAbove || farBelow || (settled() && (stepUp || stepDown));
         if (candidate) {
             // A step in the master's time, or a stray: only consecutive Syncs
             // that agree with each other confirm a step. After a step they
             // still differ by their queueing, so they agree to within the
-            // queueing this path has shown
+            // queueing this path has shown. Not so for Syncs below the line
+            // that no Delay_Req has confirmed: those may be queueing
+            // themselves, and close agreement is all that tells a step from it
+            const bool unconfirmedBelow = error < 0 && !downStepConfirmed;
+            const double tolerance = config_.stepAgreementNs + (unconfirmedBelow ? 0.0 : observedQueueingNs());
             const bool agrees = stepCandidates_.empty() ||
                 std::fabs(nanosBetween(sample.master, stepCandidates_.back().master) -
-                          nanosBetween(sample.host, stepCandidates_.back().host)) < 1e6 + observedQueueingNs();
+                          nanosBetween(sample.host, stepCandidates_.back().host)) < tolerance;
             if (!agrees) stepCandidates_.clear();
             stepCandidates_.push_back(sample);
             rejected_.push_back(true);
@@ -221,7 +226,7 @@ void Servo::refit() {
     // bends down to the queued end, and the vertices on the bend are queued
     // Syncs. A chord to one of them cuts under the hull: move that end in to
     // the vertex furthest above the chord until the hull between is straight
-    while (a + 1 < b) {
+    while (a + 1 < b && hull[b].x > hull[a].x) {
         const double chord = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
         size_t top = a;
         double sag = 0.0;
@@ -236,7 +241,7 @@ void Servo::refit() {
         if (hull[top].x - hull[a].x < hull[b].x - hull[top].x) a = top;
         else b = top;
     }
-    if (a + 1 < b && a > 0 && b + 1 < hull.size()) {
+    if (a + 1 < b && a > 0 && b + 1 < hull.size() && hull[b].x > hull[a].x) {
         slope_ = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
     }
 
@@ -272,6 +277,15 @@ double Servo::observedQueueingNs() const {
     double worst = 0.0;
     for (double error : predictionErrors_) worst = std::max(worst, -error);
     return worst;
+}
+
+bool Servo::delayReqsAnswered(uint64_t hostNowNs) const {
+    if (delays_.size() < std::max<size_t>(config_.downStepBaselineDelays, 2)) return false;
+    const double intervalNs = nanosBetween(delays_.back().hostSend, delays_.front().hostSend) /
+                              static_cast<double>(delays_.size() - 1);
+    const double timeoutNs = std::max(static_cast<double>(config_.delayReceiptTimeout) * intervalNs,
+                                      config_.minDelayReceiptTimeoutSeconds * 1e9);
+    return nanosBetween(hostNowNs, delays_.back().hostSend) <= timeoutNs;
 }
 
 bool Servo::congested() const {

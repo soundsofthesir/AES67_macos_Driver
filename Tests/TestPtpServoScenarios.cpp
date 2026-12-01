@@ -62,6 +62,7 @@ struct KnownGap {
 struct Scenario {
     std::string name;
     double syncHz{8.0};
+    double delayReqHz{1.0};  // 0: the master never answers Delay_Reqs
     Network network;
     std::function<void(Master&)> event;  // applied at kEventSeconds, if set
     Limits limits;
@@ -80,6 +81,7 @@ struct Result {
 
 Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
+    sim.delayReqHz = s.delayReqHz > 0 ? s.delayReqHz : 1e-9;
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
@@ -275,6 +277,36 @@ std::vector<Scenario> scenarios() {
         Scenario s = jump(ms);
         s.name += ", path jitter 3 ms";
         s.network.jitterNs = 3e6;
+        all.push_back(s);
+    }
+
+    // #236: a master that never answers Delay_Reqs leaves only the Syncs to
+    // tell a jump down from queueing. The path delay is never measured
+    // either, so the phase is off by it (300 us) while Locked. An episode
+    // shorter than the Syncs a step needs passes; a longer one of steady
+    // queueing is read as a jump down, then a jump back up
+    struct Alone { double minMs, maxMs, seconds; uint32_t maxRestarts; double minLocked; bool gap; };
+    for (const Alone h : {Alone{12.0, 12.5, 0.5, 2, 0.9, false}, Alone{20.0, 20.3, 2, 30, 0.45, true},
+                          Alone{15.0, 25.0, 3, 22, 0.5, true}}) {
+        Scenario s;
+        char name[96];
+        std::snprintf(name, sizeof name, "no Delay_Resp, Syncs held %g-%g ms for %g s every 20 s", h.minMs, h.maxMs,
+                      h.seconds);
+        s.name = name;
+        s.delayReqHz = 0;
+        s.network = congested(h.minMs, h.maxMs, h.seconds);
+        s.limits.maxRestarts = h.maxRestarts;
+        s.limits.minLockedFraction = h.minLocked;
+        s.limits.maxWrongWhileLockedSeconds = kEndSeconds;
+        s.limits.maxFinalPhaseUs = 400.0;
+        s.limits.maxFinalRatePpm = 2.0;
+        if (h.gap) {
+            Limits target = s.limits;
+            target.maxRestarts = 0;
+            target.minLockedFraction = 0.9;
+            target.maxFinalRatePpm = 1.0;
+            s.gap = KnownGap{"#236", target};
+        }
         all.push_back(s);
     }
 
