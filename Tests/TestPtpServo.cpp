@@ -301,6 +301,108 @@ void testQueueRecoveryAfterStartupBurstIsNotAStep() {
                                                                        << ", first change at " << changedAt << " s)");
 }
 
+// #145: with no Delay_Resp there is nothing to compare a step down against,
+// so the Syncs alone have to confirm it
+void testStepDownWithoutDelayResponsesIsFollowed() {
+    std::cout << "master jumps -20 ms, no Delay_Resp: followed on the Syncs alone" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.delayReqHz = 1e-9;
+    sim.runUntil(60);
+    const uint32_t before = sim.measure().generation;
+    sim.master().stepNs = -20000000;
+    sim.runUntil(90);
+    const Run r = sim.measure();
+    CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
+    CHECK(r.state == Servo::State::Locked, "locked on the new time");
+    // No path delay was ever measured, so the phase is off by it
+    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
+}
+
+// #145: the master answered Delay_Reqs, then stopped, then jumped down. No
+// Delay_Req will ever confirm the jump, so after a few unanswered intervals
+// the Syncs alone must
+void testStepDownAfterDelayResponsesStopIsFollowed() {
+    std::cout << "master stops answering Delay_Reqs, then jumps -20 ms: followed on the Syncs alone" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(60);
+    CHECK(sim.measure().state == Servo::State::Locked, "locked before the jump");
+    const uint32_t before = sim.measure().generation;
+    sim.delayReqHz = 1e-9;
+    sim.runUntil(62);  // the Delay_Req already due goes out, then no more
+    sim.master().stepNs = -20000000;
+    // Within the Delay_Req receipt timeout (4 s since the last answer) plus
+    // the Syncs that confirm a step
+    // Until then the servo can't tell the jump from queueing, and may stay
+    // Locked on the old time: no longer than it takes to confirm
+    double wrongWhileLockedSeconds = 0.0;
+    for (double t = 62.125; t <= 67.0; t += 0.125) {
+        sim.runUntil(t);
+        const Run m = sim.measure();
+        if (m.state == Servo::State::Locked && std::fabs(m.phaseErrorNs) > 1e6) wrongWhileLockedSeconds += 0.125;
+    }
+    CHECK(sim.measure().generation == before + 1, "a new timeline within 5 s of the jump ("
+                                                      << sim.measure().generation - before << ")");
+    CHECK(wrongWhileLockedSeconds <= 5.0, "Locked on the old time no longer than that (" << wrongWhileLockedSeconds
+                                                                                         << " s)");
+    sim.runUntil(75);
+    CHECK(sim.measure().state != Servo::State::Locked || std::fabs(sim.measure().phaseErrorNs) < 1e6,
+          "and not again once the jump is confirmed");
+    sim.runUntil(100);
+    const Run r = sim.measure();
+    CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
+    CHECK(r.state == Servo::State::Locked, "locked on the new time");
+    // The new timeline never measures its path delay, so the phase is off by it
+    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
+}
+
+// Two Syncs with the same receive time (a duplicated packet) leave the hull
+// with two points at one x: the slope must stay finite
+void testDuplicateSyncTimesKeepTheSlopeFinite() {
+    std::cout << "Syncs with equal receive times: the estimate stays finite" << std::endl;
+    Servo servo;
+    Master master;
+    const uint64_t syncInterval = 125000000, pathDelay = 300000;
+    for (uint64_t i = 1; i <= 8 * 30; ++i) {
+        const uint64_t t = i * syncInterval;
+        servo.onSync(t + pathDelay, master.at(t), 0.0);
+        servo.onSync(t + pathDelay, master.at(t) - (i % 3) * 40000, 0.0);
+    }
+    const auto e = servo.estimate();
+    CHECK(e && std::isfinite(e->rate), "the rate is finite");
+    CHECK(e && std::fabs(e->rate - 1.00005) < 1e-6, "and is the master's (" << (e ? e->rate : 0.0) << ")");
+}
+
+// #145: a jump on a path where every other Sync is held 3 ms, so no two
+// consecutive Syncs after the jump agree to within 1 ms. They differ only by
+// queueing the path has already shown, which must not stop the jump being
+// confirmed
+void testStepOnAnAlternatingPathIsFollowed() {
+    std::cout << "master jumps +/-20 ms, every other Sync held 3 ms: followed" << std::endl;
+    for (const int64_t stepNs : {int64_t{20000000}, int64_t{-20000000}}) {
+        Servo servo;
+        Master master;
+        const uint64_t syncInterval = 125000000, pathDelay = 300000;
+        uint32_t before = 0;
+        for (uint64_t i = 1; i <= 8 * 150; ++i) {
+            const uint64_t t = i * syncInterval;
+            if (i == 8 * 120) {
+                before = servo.generation();
+                CHECK(servo.state() == Servo::State::Locked, "locked before the jump");
+                master.stepNs = stepNs;
+            }
+            servo.onSync(t + pathDelay + (i % 2 ? 3000000 : 0), master.at(t), 0.0);
+            if (i % 8 == 4) servo.onDelay(t + 1000, master.at(t + 1000 + pathDelay), 0.0);
+        }
+        const uint64_t now = 8 * 150 * syncInterval;
+        const auto e = servo.estimate();
+        const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(now) - master.at(now))) : 1e18;
+        CHECK(servo.generation() == before + 1, "one new timeline after a " << stepNs << " ns jump ("
+                                                    << servo.generation() - before << ")");
+        CHECK(servo.state() == Servo::State::Locked, "locked 30 s after a " << stepNs << " ns jump");
+        CHECK(std::fabs(phase) < 20000, "phase within 20 us (" << phase << " ns)");
+    }
+}
+
 void testHoldover() {
     std::cout << "Holdover keeps time when the master goes quiet, then resumes" << std::endl;
     Simulation sim(Master{}, Network{}, 4.0, 7);
@@ -508,6 +610,10 @@ int main() {
     testIsolatedPositiveExcursionIsNotAStep();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
+    testStepDownWithoutDelayResponsesIsFollowed();
+    testStepDownAfterDelayResponsesStopIsFollowed();
+    testDuplicateSyncTimesKeepTheSlopeFinite();
+    testStepOnAnAlternatingPathIsFollowed();
     testHoldover();
     testHoldoverStepIsNotLocked();
     testNoHoldoverBeforeLock();

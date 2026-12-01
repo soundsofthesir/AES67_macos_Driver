@@ -62,6 +62,7 @@ struct KnownGap {
 struct Scenario {
     std::string name;
     double syncHz{8.0};
+    double delayReqHz{1.0};  // 0: the master never answers Delay_Reqs
     Network network;
     std::function<void(Master&)> event;  // applied at kEventSeconds, if set
     Limits limits;
@@ -80,6 +81,7 @@ struct Result {
 
 Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
+    sim.delayReqHz = s.delayReqHz > 0 ? s.delayReqHz : 1e-9;
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
@@ -244,6 +246,69 @@ std::vector<Scenario> scenarios() {
     // lock, so its line is still moving
     for (double ms : {+20.0, -20.0, +1.0}) all.push_back(jump(ms, 1.0));
     all.push_back(smallDownJump(-1.0, 1.0));
+
+    // #145: Syncs held over the 10 ms step threshold by nearly the same
+    // amount each time look like a step down. Nothing about the master
+    // changed, so nothing may restart
+    struct Held { double minMs, maxMs, seconds; bool syncOnly; };
+    for (const Held h : {Held{12.0, 12.5, 0.5, false}, Held{20.0, 20.3, 2, false}, Held{20.0, 20.3, 2, true},
+                         Held{15.0, 25.0, 3, false}}) {
+        Scenario s;
+        char name[96];
+        std::snprintf(name, sizeof name, "%s held %g-%g ms for %g s every 20 s",
+                      h.syncOnly ? "Syncs" : "all packets", h.minMs, h.maxMs, h.seconds);
+        s.name = name;
+        s.network = congested(h.minMs, h.maxMs, h.seconds, h.syncOnly);
+        all.push_back(s);
+    }
+    {
+        // One long excursion: the servo may lose lock while no Sync is
+        // clean, but must not follow the queue as if it were the master
+        Scenario s;
+        s.name = "all packets held 20-20.3 ms for 20 s, once";
+        s.network = congested(20.0, 20.3, 20, false, kEventSeconds);
+        s.network.congestion.everySeconds = 1e9;
+        s.limits.minLockedFraction = 0.85;
+        all.push_back(s);
+    }
+    // #145: a real jump on a path whose delay varies by more than 1 ms from
+    // one Sync to the next still has to be followed
+    for (double ms : {+20.0, -20.0, +1000.0, -1000.0}) {
+        Scenario s = jump(ms);
+        s.name += ", path jitter 3 ms";
+        s.network.jitterNs = 3e6;
+        all.push_back(s);
+    }
+
+    // #236: a master that never answers Delay_Reqs leaves only the Syncs to
+    // tell a jump down from queueing. The path delay is never measured
+    // either, so the phase is off by it (300 us) while Locked. An episode
+    // shorter than the Syncs a step needs passes; a longer one of steady
+    // queueing is read as a jump down, then a jump back up
+    struct Alone { double minMs, maxMs, seconds; uint32_t maxRestarts; double minLocked; bool gap; };
+    for (const Alone h : {Alone{12.0, 12.5, 0.5, 2, 0.9, false}, Alone{20.0, 20.3, 2, 30, 0.45, true},
+                          Alone{15.0, 25.0, 3, 22, 0.5, true}}) {
+        Scenario s;
+        char name[96];
+        std::snprintf(name, sizeof name, "no Delay_Resp, Syncs held %g-%g ms for %g s every 20 s", h.minMs, h.maxMs,
+                      h.seconds);
+        s.name = name;
+        s.delayReqHz = 0;
+        s.network = congested(h.minMs, h.maxMs, h.seconds);
+        s.limits.maxRestarts = h.maxRestarts;
+        s.limits.minLockedFraction = h.minLocked;
+        s.limits.maxWrongWhileLockedSeconds = kEndSeconds;
+        s.limits.maxFinalPhaseUs = 400.0;
+        s.limits.maxFinalRatePpm = 2.0;
+        if (h.gap) {
+            Limits target = s.limits;
+            target.maxRestarts = 0;
+            target.minLockedFraction = 0.9;
+            target.maxFinalRatePpm = 1.0;
+            s.gap = KnownGap{"#236", target};
+        }
+        all.push_back(s);
+    }
 
     {
         Scenario s;
