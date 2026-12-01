@@ -256,7 +256,9 @@ public:
         streamRemovedCallback_ = callback;
     }
 
-    // Register callback for stream status changed
+    // Register callback for stream status changed. It runs with the streams
+    // lock held, on the thread that changed the status (Core Audio StartIO,
+    // or the network monitor): it must not call back into StreamManager
     void setStreamStatusCallback(StreamCallback callback) {
         streamStatusCallback_ = callback;
     }

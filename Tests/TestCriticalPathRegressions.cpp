@@ -1171,6 +1171,8 @@ void testInputAndOutputChannelsAreSeparate() {
 // and reported active, and never routed. Send streams use the same table
 // (TestRxTimestamp fills both); 128 transmitters would each send 1000 packets
 // a second, which is more than this test needs to load the machine with.
+// The 128 sockets and receive threads already make this the slowest test in
+// the file (about 40 s locally, longer under ThreadSanitizer).
 // ---------------------------------------------------------------------------
 void testEveryDeviceChannelCanCarryAStream() {
     std::cout << "#151: 128 mono receive streams are all routed" << std::endl;
@@ -1180,17 +1182,18 @@ void testEveryDeviceChannelCanCarryAStream() {
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
 
     size_t added = 0;
-    for (uint16_t channel = 0; channel < 128; ++channel) {
+    const uint32_t kChannels = RxRouting::kDeviceChannels;
+    for (uint16_t channel = 0; channel < kChannels; ++channel) {
         const std::string group = "239.69.110." + std::to_string(channel + 1);
         SDPSession sdp = makeRxSDP(group.c_str(), static_cast<uint16_t>(56000 + 2 * channel), 1);
         sdp.sessionName = "Mono RX " + std::to_string(channel);
         if (!manager.addStream(sdp, makeMapping(1, channel)).isNull()) ++added;
     }
-    CHECK(added == 128, "128 mono RX streams fit 128 input channels (" << added << ")");
+    CHECK(added == kChannels, "128 mono RX streams fit 128 input channels (" << added << ")");
     CHECK(manager.getAvailableChannelCount(StreamManager::Direction::Receive) == 0, "every input channel is in use");
 
-    auto routes = [](const auto& routing) {
-        std::vector<bool> channels(128, false);
+    auto routes = [kChannels](const auto& routing) {
+        std::vector<bool> channels(kChannels, false);
         size_t count = 0;
         routing.read([&](const auto& route) {
             ++count;
@@ -1200,9 +1203,9 @@ void testEveryDeviceChannelCanCarryAStream() {
     };
     manager.setIOActive(true);
     const auto rx = routes(harness.routing);
-    CHECK(rx.first == 128 && rx.second == 128,
+    CHECK(rx.first == kChannels && rx.second == kChannels,
           "IO start routes all 128, one per input channel (" << rx.first << " routes, " << rx.second << " channels)");
-    CHECK(manager.getActiveStreams().size() == 128, "and all 128 are reported active");
+    CHECK(manager.getActiveStreams().size() == kChannels, "and all 128 are reported active");
 
     manager.setIOActive(false);
     manager.removeAllStreams();
@@ -1244,6 +1247,45 @@ void testStreamThatCannotStartIsNotReportedActive() {
     manager.setIOActive(true);
     CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "the next IO start starts it");
     CHECK(reported.size() == 2 && reported[1].second, "and the status callback reports it running");
+    manager.setIOActive(false);
+}
+
+// #151: a receiver that failed to start is also tried again when its
+// interface changes, and reported active once it starts
+void testFailedReceiverStartsWhenItsInterfaceChanges() {
+    std::cout << "#151: a receiver that failed to start is retried when its interface changes" << std::endl;
+    useEmptyConfig("startfailureiface");
+    std::mutex stateMutex;
+    auto loopback = NetworkInterfaceDetection::currentState("lo0");
+    CHECK(loopback.has_value(), "lo0 should exist");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+    };
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    const StreamID id = manager.addStream(makeRxSDP("239.69.110.201", 56902, 2), makeMapping(2, 0), "lo0");
+    CHECK(!id.isNull(), "the stream is added while IO is stopped");
+
+    std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+    for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+        blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+        CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+    }
+    manager.setIOActive(true);
+    CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive, "with no free route it is not active");
+
+    for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        loopback->ipv4 = "127.0.0.2";
+    }
+    TestWait::waitUntil([&] { return manager.getNetworkRestartCount() >= 1; });
+    CHECK(manager.getNetworkRestartCount() == 1, "the interface change restarts it");
+    CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "and it is reported active again");
     manager.setIOActive(false);
 }
 
@@ -2804,6 +2846,7 @@ int main() {
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
     testStreamThatCannotStartIsNotReportedActive();
+    testFailedReceiverStartsWhenItsInterfaceChanges();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
     testTxAnnouncesTheLiveSourceAddress();

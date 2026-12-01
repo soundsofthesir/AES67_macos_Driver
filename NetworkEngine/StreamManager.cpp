@@ -239,6 +239,9 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Only start receiver if IO is active (a Core Audio client has called StartIO).
     // Otherwise the stream is created dormant and will be started by setIOActive(true).
+    // A start that fails here refuses the new stream, so the caller hears of
+    // it. A stream that already exists and fails at a later IO start is kept
+    // and reported inactive instead (setIOActive).
     if (ioActive_.load()) {
         if (!managed.receiver->start()) {
             AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
@@ -1050,6 +1053,8 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
+                // Only an interface change retries a transmitter: IO start
+                // starts receivers alone (#158)
                 AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; retried on its next change",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
@@ -1101,8 +1106,10 @@ void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
 }
 
 void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
-    // isActive says the stream's threads are up: a stream that could not
-    // start is kept (and saved), but is not reported as active (#151)
+    // isActive says the stream is configured and its last start did not
+    // fail. It stays true for a receiver that is stopped because IO is, or
+    // that was added while IO was stopped. A stream that could not start is
+    // kept (and saved), but is not reported as active (#151)
     if (managed.info.isActive == running) return;
     managed.info.isActive = running;
     notifyStreamStatusChanged(managed.info);

@@ -37,6 +37,9 @@ public:
         uint32_t deviceChannelStart;
     };
 
+    /// The caller must give each route device channels no other route uses
+    /// (StreamChannelMapper does): the table has a slot per channel, so
+    /// overlapping routes could fill it while channels are still free.
     /// @return false if the table is full or the channels do not fit the device.
     bool publish(Buffer* buffer, uint32_t deviceChannelStart) noexcept {
         if (!buffer || deviceChannelStart + buffer->channels() > kDeviceChannels) {

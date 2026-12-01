@@ -309,7 +309,7 @@ void testRoutingPublishAndRead() {
 
 // #151: one route per device channel, so 128 mono streams all get one, in
 // the receive table and in the send table
-template<typename Routing, typename AudioBuffer>
+template<typename Routing>
 void checkRoutePerDeviceChannel(const char* name) {
     Routing routing;
     std::vector<std::unique_ptr<TimestampedAudioBuffer>> buffers;
@@ -331,8 +331,8 @@ void checkRoutePerDeviceChannel(const char* name) {
 
 void testRoutingHoldsARoutePerDeviceChannel() {
     std::cout << "RxRouting and TxRouting hold a route for every device channel" << std::endl;
-    checkRoutePerDeviceChannel<RxRouting, const TimestampedAudioBuffer>("RX");
-    checkRoutePerDeviceChannel<TxRouting, TimestampedAudioBuffer>("TX");
+    checkRoutePerDeviceChannel<RxRouting>("RX");
+    checkRoutePerDeviceChannel<TxRouting>("TX");
 }
 
 // Routes are published, unpublished and their buffers destroyed while an IO
