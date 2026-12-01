@@ -332,9 +332,21 @@ void testStepDownAfterDelayResponsesStopIsFollowed() {
     sim.master().stepNs = -20000000;
     // Within the Delay_Req receipt timeout (4 s since the last answer) plus
     // the Syncs that confirm a step
-    sim.runUntil(67);
+    // Until then the servo can't tell the jump from queueing, and may stay
+    // Locked on the old time: no longer than it takes to confirm
+    double wrongWhileLockedSeconds = 0.0;
+    for (double t = 62.125; t <= 67.0; t += 0.125) {
+        sim.runUntil(t);
+        const Run m = sim.measure();
+        if (m.state == Servo::State::Locked && std::fabs(m.phaseErrorNs) > 1e6) wrongWhileLockedSeconds += 0.125;
+    }
     CHECK(sim.measure().generation == before + 1, "a new timeline within 5 s of the jump ("
                                                       << sim.measure().generation - before << ")");
+    CHECK(wrongWhileLockedSeconds <= 5.0, "Locked on the old time no longer than that (" << wrongWhileLockedSeconds
+                                                                                         << " s)");
+    sim.runUntil(75);
+    CHECK(sim.measure().state != Servo::State::Locked || std::fabs(sim.measure().phaseErrorNs) < 1e6,
+          "and not again once the jump is confirmed");
     sim.runUntil(100);
     const Run r = sim.measure();
     CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
