@@ -26,14 +26,20 @@ namespace AES67 {
 template<typename Buffer>
 class AudioRouting {
 public:
-    static constexpr size_t kMaxRoutes = 64;
     static constexpr uint32_t kDeviceChannels = 128;
+    // One route per device channel: every stream holds at least one channel
+    // of its own, so the table cannot fill while the channels can still take
+    // a stream (#151)
+    static constexpr size_t kMaxRoutes = kDeviceChannels;
 
     struct Route {
         Buffer* buffer;
         uint32_t deviceChannelStart;
     };
 
+    /// The caller must give each route device channels no other route uses
+    /// (StreamChannelMapper does): the table has a slot per channel, so
+    /// overlapping routes could fill it while channels are still free.
     /// @return false if the table is full or the channels do not fit the device.
     bool publish(Buffer* buffer, uint32_t deviceChannelStart) noexcept {
         if (!buffer || deviceChannelStart + buffer->channels() > kDeviceChannels) {

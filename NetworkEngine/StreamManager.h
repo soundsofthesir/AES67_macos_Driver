@@ -256,7 +256,9 @@ public:
         streamRemovedCallback_ = callback;
     }
 
-    // Register callback for stream status changed
+    // Register callback for stream status changed. It runs with the streams
+    // lock held, on the thread that changed the status (Core Audio StartIO,
+    // or the network monitor): it must not call back into StreamManager
     void setStreamStatusCallback(StreamCallback callback) {
         streamStatusCallback_ = callback;
     }
@@ -297,6 +299,7 @@ private:
     // Callback invocation
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
+    void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP (caller holds streamsMutex_)

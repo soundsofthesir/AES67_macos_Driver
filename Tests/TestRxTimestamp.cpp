@@ -11,6 +11,7 @@
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include "../NetworkEngine/Clock/TimestampedAudioBuffer.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -305,6 +306,34 @@ void testRoutingPublishAndRead() {
     visits = 0;
     routing.read([&](const RxRouting::Route& route) { ++visits; CHECK(route.buffer == &b, "only b should remain"); });
     CHECK(visits == 1, "an unpublished route should no longer be visited");
+}
+
+// #151: one route per device channel, so 128 mono streams all get one, in
+// the receive table and in the send table
+template<typename Routing>
+void checkRoutePerDeviceChannel(const char* name) {
+    Routing routing;
+    std::vector<std::unique_ptr<TimestampedAudioBuffer>> buffers;
+    size_t published = 0;
+    for (uint32_t channel = 0; channel < Routing::kDeviceChannels; ++channel) {
+        buffers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 64));
+        if (routing.publish(buffers.back().get(), channel)) ++published;
+    }
+    CHECK(published == Routing::kDeviceChannels, name << ": 128 mono routes are published (" << published << ")");
+    std::vector<int> visitsPerChannel(Routing::kDeviceChannels, 0);
+    routing.read([&](const typename Routing::Route& route) { ++visitsPerChannel[route.deviceChannelStart]; });
+    CHECK(std::all_of(visitsPerChannel.begin(), visitsPerChannel.end(), [](int v) { return v == 1; }),
+          name << ": the IO thread visits each exactly once");
+    TimestampedAudioBuffer extra(1, 64);
+    CHECK(!routing.publish(&extra, 0), name << ": a full table refuses another route");
+    for (const auto& buffer : buffers) routing.unpublish(buffer.get());
+    CHECK(routing.publish(&extra, 0), name << ": and takes one again once routes are removed");
+}
+
+void testRoutingHoldsARoutePerDeviceChannel() {
+    std::cout << "RxRouting and TxRouting hold a route for every device channel" << std::endl;
+    checkRoutePerDeviceChannel<RxRouting>("RX");
+    checkRoutePerDeviceChannel<TxRouting>("TX");
 }
 
 // Routes are published, unpublished and their buffers destroyed while an IO
@@ -627,6 +656,7 @@ int main() {
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();
     testRoutingPublishAndRead();
+    testRoutingHoldsARoutePerDeviceChannel();
     testRoutingReclamationUnderLoad();
 
     std::cout << "\nRX timestamp placement: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
