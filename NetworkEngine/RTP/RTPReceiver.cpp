@@ -146,6 +146,8 @@ bool RTPReceiver::startStreaming() {
     placement_ = std::make_unique<RtpPlacement>(placementConfig, context_.networkTime);
     lastClockGeneration_ = 0;
     lastPacket_ = LastPacket{};
+    goodSteps_ = 0;
+    timestampResyncs_.store(0, std::memory_order_relaxed);
     missedPlayout_.store(0, std::memory_order_relaxed);
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
@@ -220,7 +222,8 @@ StatisticsSnapshot RTPReceiver::getStatistics() const {
 RTPReceiver::PlacementStatistics RTPReceiver::getPlacementStatistics() const {
     return {lateDrops_.load(std::memory_order_relaxed), earlyDrops_.load(std::memory_order_relaxed),
             foreignDrops_.load(std::memory_order_relaxed), missedPlayout_.load(std::memory_order_relaxed),
-            reanchors_.load(std::memory_order_relaxed)};
+            reanchors_.load(std::memory_order_relaxed),
+            timestampResyncs_.load(std::memory_order_relaxed)};
 }
 
 void RTPReceiver::resetStatistics() {
@@ -344,13 +347,26 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const bool follows = previous.valid && previous.ssrc == packet.header.ssrc &&
                          static_cast<uint16_t>(previous.sequence + 1) == packet.header.sequenceNumber;
     const bool stepMatches = !follows || packet.header.timestamp - previous.timestamp == previous.frames;
+    // A stream whose packets have been stepping correctly has shown its
+    // packet size fits. A jump from it is the sender moving its timestamps
+    // (onto PTP time, or after skipping packets): placement decides where the
+    // packet goes. A stream configured with the wrong packet size never
+    // steps correctly, so it never gets here (#59)
+    const bool resync = follows && !stepMatches && goodSteps_ >= kProvenSteps;
+    if (previous.valid && previous.ssrc != packet.header.ssrc) {
+        goodSteps_ = 0;
+    } else if (follows) {
+        goodSteps_ = stepMatches ? goodSteps_ + 1 : 0;  // a lost packet proves nothing either way
+    }
 
     // Keep a structurally valid packet as the next reference even when its
     // timestamp does not step correctly: a real sender restart or timestamp
     // jump costs one packet, not the rest of the stream.
     lastPacket_ = LastPacket{true, packet.header.ssrc, packet.header.sequenceNumber, packet.header.timestamp,
                              static_cast<uint32_t>(frames)};
-    if (!stepMatches) {
+    if (resync) {
+        timestampResyncs_.fetch_add(1, std::memory_order_relaxed);
+    } else if (!stepMatches) {
         rejectMalformed(packet, "timestamp step");
         return;
     }
@@ -362,9 +378,14 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         std::memory_order_release);
     updateStats(packet.header.sequenceNumber, packet.payloadSize);
 
-    const MediaClock::Snapshot clock = context_.clock.snapshot();
-    if (!clock.valid()) {
-        return;
+    MediaClock::Snapshot clock = context_.clock.snapshot();
+    if (clock.valid() && !context_.networkTime.belongsTo(clock.generation)) {
+        // The device is part-way through a timeline restart: it writes the
+        // mapping, then publishes the clock
+        clock = context_.clock.snapshot();
+    }
+    if (!clock.valid() || !context_.networkTime.belongsTo(clock.generation)) {
+        return;  // placing by another timeline's mapping would anchor it wrongly
     }
     bool marginsJumped = false;
     if (clock.generation != lastClockGeneration_) {
@@ -392,6 +413,15 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const MediaPosition arrival = clock.positionAt(arrivalHostTime);
     const RtpPlacement::Result placed = placement_->place(
         packet.header.timestamp, packet.header.ssrc, static_cast<uint32_t>(frames), arrival.sample);
+    if (context_.clock.snapshot().generation != clock.generation) {
+        // The timeline restarted between the snapshot and the placement, so
+        // this packet was placed by the old clock, and may have anchored the
+        // new timeline's mapping with it. Take that anchor back and drop the
+        // packet: the next one starts over on the new timeline
+        context_.networkTime.unanchorIf(context_.networkTime.offset());
+        placement_->reset();
+        return;
+    }
     publishPlacementStatistics();
 
     if (placed.reanchored) {

@@ -34,6 +34,9 @@ public:
     /// A new offset (media position minus PTP time, samples) for timeline
     /// `clockGeneration`: the device fixes its network time mapping at it.
     using OffsetWriter = std::function<void(uint32_t clockGeneration, int64_t offset)>;
+    /// PTP's offset for timeline `clockGeneration`, if the device carried it
+    /// over a timeline restart (NetworkTimeMapping::fixedOffsetFor).
+    using OffsetReader = std::function<std::optional<int64_t>(uint32_t clockGeneration)>;
 
     struct Config {
         Ptp::TimeReceiver::Config receiver;
@@ -51,7 +54,7 @@ public:
     };
 
     PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate, RateWriter writer,
-                   ChangeListener listener = {}, OffsetWriter offsetWriter = {});
+                   ChangeListener listener = {}, OffsetWriter offsetWriter = {}, OffsetReader offsetReader = {});
     ~PtpClockSource();
     PtpClockSource(const PtpClockSource&) = delete;
     PtpClockSource& operator=(const PtpClockSource&) = delete;
@@ -93,6 +96,7 @@ private:
     const RateWriter writer_;
     const ChangeListener listener_;
     const OffsetWriter offsetWriter_;
+    const OffsetReader offsetReader_;
     Ptp::TimeReceiver receiver_;
     PtpClockControl control_;  // run thread only
 

@@ -26,7 +26,8 @@ struct PtpReference {
 /// pulled in by a small rate correction (at most maxSlewPpm, removing phase
 /// error over slewSeconds). A new PTP timeline, a new device timeline, or a
 /// phase error beyond maxPhaseErrorSeconds (the clock was left to run on its
-/// own, say) picks a new offset instead.
+/// own, say) picks a new offset instead. A new device timeline that carried
+/// the offset over keeps it.
 ///
 /// While PTP is not following (before lock, or a new master being
 /// acquired) the clock keeps its last rate. Deterministic; not thread-safe.
@@ -48,8 +49,13 @@ public:
 
     /// Call regularly (a few times per second).
     /// @param clock The media clock now; its generation tells a timeline restart.
+    /// @param carriedOffset PTP's offset for the clock's timeline, if the
+    ///        device carried one over a restart (TimelineRestart.h). The
+    ///        control takes it on a new timeline. Picking one from the next
+    ///        estimate instead would move the offset by the estimate's noise
+    ///        and step transmit timestamps by part of a packet (#103).
     Update update(const MediaClock::Snapshot& clock, double sampleRate, uint64_t hostNow,
-                  const PtpReference& reference);
+                  const PtpReference& reference, std::optional<int64_t> carriedOffset = std::nullopt);
 
     /// PTP has the clock: it set the offset for the clock's current timeline.
     bool active() const { return offset_.has_value(); }

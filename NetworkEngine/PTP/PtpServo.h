@@ -37,8 +37,14 @@ namespace Ptp {
 /// young line can predict well enough while it is still being corrected.
 /// Holding lock is judged more leniently than acquiring it. A jump in the
 /// master's time (a new grandmaster epoch) is confirmed by consecutive
-/// agreeing Syncs, then starts a new timeline (generation). A line further
-/// from the host clock's rate than any real clock could be never locks.
+/// agreeing Syncs, then starts a new timeline (generation). Syncs above the
+/// line can only be a jump up. Syncs below it, by however much, may be
+/// queueing, so a jump down also needs a Delay_Req that moved down with them.
+/// When the master does not answer Delay_Reqs, or has stopped, Syncs far
+/// below the line confirm a jump down on their own, and a long spell of
+/// steady queueing over stepThresholdNs can then pass for one. A line
+/// further from the host clock's rate than any real clock could be never
+/// locks.
 ///
 /// Holdover keeps a locked line when the master goes (its Announces time
 /// out) or its Syncs stop; an unlocked line is never held over. Holdover
@@ -50,6 +56,9 @@ public:
         double windowSeconds{64.0};      // Syncs used for the estimate
         size_t minSamples{8};            // before lock can be declared
         double minSpanSeconds{8.0};
+        // The hull may rise this far above the chord the slope is taken from;
+        // further, and an end of the chord is a queued Sync
+        double maxChordSagNs{25000};
         size_t delaySamples{64};         // Delay_Req exchanges kept for the path delay: it is
                                          // stable, and a long history all but ensures an unqueued one
         size_t lockHistory{16};          // predictions judged to acquire lock
@@ -65,7 +74,14 @@ public:
         // spoil a second's worth of Syncs while the estimate stays good
         size_t holdHistory{64};
         double holdGoodFraction{0.125};
-        double stepThresholdNs{10e6};    // a Sync this far off is a step candidate
+        // A Sync this far above the line is a step candidate even on a young
+        // line. This far below, it is one on a young line, and on a settled
+        // line only as a step down is (or when Delay_Reqs go unanswered)
+        double stepThresholdNs{10e6};
+        // Consecutive step candidates agree when they differ by less than
+        // this, plus the queueing the path has shown when queueing can't
+        // explain the candidates themselves
+        double stepAgreementNs{1e6};
         // Queueing only delays a Sync, so a Sync this far above the line can't be
         // queueing: a step candidate on its own
         double positiveStepThresholdNs{0.5e6};
@@ -75,6 +91,10 @@ public:
         size_t downStepSamples{3};
         double downStepThresholdNs{0.5e6};
         size_t downStepBaselineDelays{16};  // earlier Delay_Reqs needed for that comparison
+        // Delay_Req intervals without an answer before the master counts as
+        // not answering them, and the Syncs alone decide a step down
+        size_t delayReceiptTimeout{4};
+        double minDelayReceiptTimeoutSeconds{4.0};
         // Recent Syncs with a median this far below the line mean receive
         // queueing; after it, Syncs above the line may be the line catching up
         size_t stepBiasSamples{8};
@@ -160,6 +180,8 @@ private:
     void updatePathDelay();
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
+    double observedQueueingNs() const;  // the most any recent accepted Sync was held up
+    bool delayReqsAnswered(uint64_t hostNowNs) const;  // enough of them, and recently
     bool congested() const;  // the median of recent errors is well below the line
     void trackDownStep();
     bool downStepEvidence() const;  // a Delay_Req moved down too, ruling out Sync queueing

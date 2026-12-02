@@ -629,6 +629,54 @@ void testPtpTakesTheDeviceClock() {
             ptpSamples(master.clockAt(HostTimebase::current().ticksToNanos(arrival)), 48000.0);
         lag.push_back(static_cast<int32_t>(static_cast<uint32_t>(ptp.sample) - (packet.header.timestamp + kFramesPerPacket)));
     }
+    // #103: restarting IO starts a new device timeline. With PTP locked the
+    // transmitter stays on the master's time through it: timestamps step by
+    // whole packets with nothing marked, and still read the master's time
+    struct Sent { uint16_t sequence; uint32_t timestamp; bool marker; int64_t lag; };
+    std::vector<Sent> around;
+    const auto restartAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    const auto restartEnd = restartAt + std::chrono::seconds(1);
+    bool restarted = false;
+    size_t sentBeforeRestart = 0;
+    while (std::chrono::steady_clock::now() < restartEnd) {
+        if (!restarted && std::chrono::steady_clock::now() >= restartAt) {
+            device->StopIO(device->GetID(), 0);
+            CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should restart");
+            restarted = true;
+            sentBeforeRestart = around.size();
+        }
+        RTP::RTPPacket packet;
+        uint64_t arrival = 0;
+        if (capture.receive(packet, buffer.data(), buffer.size(), &arrival) <= 0 || arrival == 0) continue;
+        const MediaPosition ptp =
+            ptpSamples(master.clockAt(HostTimebase::current().ticksToNanos(arrival)), 48000.0);
+        around.push_back({packet.header.sequenceNumber, packet.header.timestamp, packet.header.marker != 0,
+                          static_cast<int32_t>(static_cast<uint32_t>(ptp.sample) -
+                                               (packet.header.timestamp + kFramesPerPacket))});
+    }
+    CHECK(device->GetMediaClock().snapshot().generation != generation, "the IO restart started a new timeline");
+    size_t partSteps = 0, marked = 0, sequenceBreaks = 0, skips = 0;
+    int64_t earliest = 0, latest = 0;
+    for (size_t i = 0; i < around.size(); ++i) {
+        if (around[i].marker) ++marked;
+        if (i >= sentBeforeRestart) {
+            earliest = std::min(earliest, around[i].lag);
+            latest = std::max(latest, around[i].lag);
+        }
+        if (i == 0) continue;
+        if (static_cast<uint16_t>(around[i].sequence - around[i - 1].sequence) != 1) ++sequenceBreaks;
+        else if ((around[i].timestamp - around[i - 1].timestamp) % kFramesPerPacket != 0) ++partSteps;
+        else if (around[i].timestamp - around[i - 1].timestamp != kFramesPerPacket) ++skips;  // a stalled machine
+    }
+    std::cout << "  across an IO restart: " << around.size() << " TX packets (" << around.size() - sentBeforeRestart
+              << " after it), " << partSteps << " part-packet timestamp steps, " << marked << " marked, lag after it "
+              << earliest << " to " << latest << " samples" << std::endl;
+    CHECK(sentBeforeRestart > 300 && around.size() - sentBeforeRestart > 600, "TX packets before and after the restart");
+    CHECK(sequenceBreaks == 0, "sequence numbers carry on (" << sequenceBreaks << " breaks)");
+    CHECK(partSteps == 0, "timestamps step by whole packets through the restart (" << partSteps << " did not)");
+    CHECK(marked == skips, "no packet is marked as a timestamp step (" << marked << ", " << skips << " skipped ahead)");
+    CHECK(earliest > -5 && latest < 480, "and still read the master's time (" << earliest << " to " << latest << ")");
+
     device->GetStreamManager()->removeStream(tx);
     capture.close();
     std::sort(lag.begin(), lag.end());
@@ -1192,7 +1240,7 @@ void testEveryDeviceChannelCanCarryAStream() {
     CHECK(added == kChannels, "128 mono RX streams fit 128 input channels (" << added << ")");
     CHECK(manager.getAvailableChannelCount(StreamManager::Direction::Receive) == 0, "every input channel is in use");
 
-    auto routes = [kChannels](const auto& routing) {
+    auto routes = [](const auto& routing) {
         std::vector<bool> channels(kChannels, false);
         size_t count = 0;
         routing.read([&](const auto& route) {
@@ -2267,33 +2315,59 @@ void testRejectedPacketDoesNotDropTheNext() {
 }
 
 // The other half of #144: a structurally valid packet whose timestamp does not
-// step correctly is still dropped, but must become the reference so the next
-// packet can resume. Latching only accepted packets would lock the stream out.
+// step correctly must become the reference so the next packet can resume.
+// Latching only accepted packets would lock the stream out.
+//
+// #103: whether the packet itself is dropped depends on the stream. One that
+// has stepped correctly for 8 packets has shown its packet size fits, so a
+// jump is its sender moving the timestamps and is followed. One that has not
+// may be a stream of another packet size (#59), and the packet is dropped.
 void testTimestampStepResyncsAfterOnePacket() {
-    std::cout << "#144: a timestamp step costs one packet, then the stream resumes" << std::endl;
+    std::cout << "#144, #103: a timestamp step is followed on a proven stream, and costs one packet on a new one"
+              << std::endl;
 
-    RxHarness harness;
-    RTPReceiver receiver(makeRxSDP("239.69.99.202", 55304, 2), makeMapping(2, 0), harness.context());
-    CHECK(receiver.start(), "receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    LoopbackSender sender("239.69.99.202", 55304);
+    struct Case {
+        const char* what;
+        const char* group;
+        uint16_t port;
+        int packetsBefore;
+        uint64_t malformed;
+        uint64_t resyncs;
+    };
+    const Case cases[] = {
+        {"after 10 packets", "239.69.99.202", 55304, 10, 0, 1},
+        {"after 4 packets", "239.69.99.203", 55306, 4, 1, 0},
+    };
+    for (const auto& c : cases) {
+        RxHarness harness;
+        RTPReceiver receiver(makeRxSDP(c.group, c.port, 2), makeMapping(2, 0), harness.context());
+        CHECK(receiver.start(), c.what << ": receiver should start");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        LoopbackSender sender(c.group, c.port);
 
-    SendPacer pacer;
-    sendRun(sender, pacer, 2000, 0, 10, 0.25f, 0x12345678);
-    // Contiguous sequence, timestamp jumps by 1000 frames: valid RTP, wrong
-    // place on the timeline.
-    sender.sendL24(2010, 1432, 2, 0.5f, 0x12345678);
-    pacer.wait();
-    sendRun(sender, pacer, 2011, 1480, 10, 0.25f, 0x12345678);
+        SendPacer pacer;
+        const auto n = static_cast<uint16_t>(c.packetsBefore);
+        sendRun(sender, pacer, 2000, 0, n, 0.25f, 0x12345678);
+        // Contiguous sequence, timestamp jumps by 1000 frames: valid RTP,
+        // another place on the timeline.
+        const uint32_t jumped = static_cast<uint32_t>(n - 1) * kFramesPerPacket + 1000;
+        sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678);
+        pacer.wait();
+        sendRun(sender, pacer, static_cast<uint16_t>(2001 + n), jumped + kFramesPerPacket, 10, 0.25f, 0x12345678);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    const auto stats = receiver.getStatistics();
-    receiver.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto stats = receiver.getStatistics();
+        const auto placement = receiver.getPlacementStatistics();
+        receiver.stop();
 
-    CHECK(stats.packetsReceived == 20,
-          "20 packets should be accepted (got " << stats.packetsReceived << ")");
-    CHECK(stats.malformedPackets == 1,
-          "only the timestamp-step packet should be dropped (got " << stats.malformedPackets << ")");
+        const uint64_t expected = static_cast<uint64_t>(c.packetsBefore) + 10 + (c.malformed ? 0 : 1);
+        CHECK(stats.packetsReceived == expected,
+              c.what << ": " << expected << " packets should be accepted (got " << stats.packetsReceived << ")");
+        CHECK(stats.malformedPackets == c.malformed,
+              c.what << ": " << c.malformed << " packet(s) dropped for the step (got " << stats.malformedPackets << ")");
+        CHECK(placement.timestampResyncs == c.resyncs,
+              c.what << ": " << c.resyncs << " step(s) followed (got " << placement.timestampResyncs << ")");
+    }
 }
 
 void testReceiverFollowsSenderRestart() {

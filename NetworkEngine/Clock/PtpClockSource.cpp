@@ -8,13 +8,15 @@
 namespace AES67 {
 
 PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate,
-                               RateWriter writer, ChangeListener listener, OffsetWriter offsetWriter)
+                               RateWriter writer, ChangeListener listener, OffsetWriter offsetWriter,
+                               OffsetReader offsetReader)
     : config_(std::move(config)),
       clock_(clock),
       sampleRate_(sampleRate),
       writer_(std::move(writer)),
       listener_(std::move(listener)),
       offsetWriter_(std::move(offsetWriter)),
+      offsetReader_(std::move(offsetReader)),
       receiver_(config_.receiver),
       control_(config_.control) {}
 
@@ -138,7 +140,10 @@ void PtpClockSource::step() {
     }
 
     const MediaClock::Snapshot clock = clock_.snapshot();
-    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference);
+    // The device writes a carried offset before it publishes the timeline
+    // it is for, so it is there for any snapshot of that timeline
+    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
+    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
     if (update.offsetChanged) {
         AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
                    static_cast<long long>(*control_.offset()), clock.generation, received.generation,
