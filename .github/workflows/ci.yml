@@ -242,6 +242,9 @@ jobs:
       - name: actionlint
         run: actionlint
 
+      - name: Uninstaller test
+        run: bash Tests/Installer/test-uninstall.sh
+
       - name: Whitespace
         run: |
           status=0
