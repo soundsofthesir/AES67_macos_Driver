@@ -25,47 +25,35 @@ INSTALL_DIR="/Library/Audio/Plug-Ins/HAL"
 DRIVER_PATH="${INSTALL_DIR}/${DRIVER_NAME}"
 CONFIG_DIR="/Library/Application Support/AES67Driver"
 MANAGER_APP="/Applications/AES67Manager.app"
+KEEPALIVE_PLIST="/Library/LaunchDaemons/com.aes67driver.keepalive.plist"
+KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"
+CTL_PATH="/usr/local/bin/aes67ctl"
+PKG_ID="com.aes67.driver"
 
-# Check if driver is installed. A missing driver doesn't stop the rest of the
-# uninstall: the configuration and Manager app may remain from an earlier
-# install (#128).
-DRIVER_INSTALLED=false
-if [ -d "$DRIVER_PATH" ]; then
-    DRIVER_INSTALLED=true
-fi
+# Find what is installed. Any one piece left over from an earlier install is
+# enough to run the uninstall, not only the driver (#128).
+HAS_DRIVER=false; [ -d "$DRIVER_PATH" ] && HAS_DRIVER=true
+HAS_CONFIG=false; [ -d "$CONFIG_DIR" ] && HAS_CONFIG=true
+HAS_MANAGER=false; [ -d "$MANAGER_APP" ] && HAS_MANAGER=true
+HAS_KEEPALIVE=false; [ -f "$KEEPALIVE_PLIST" ] && HAS_KEEPALIVE=true
+HAS_CTL=false; [ -f "$CTL_PATH" ] && HAS_CTL=true
+HAS_RECEIPT=false; pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && HAS_RECEIPT=true
 
-if [ "$DRIVER_INSTALLED" = false ] && [ ! -d "$CONFIG_DIR" ] && [ ! -d "$MANAGER_APP" ]; then
-    echo "AES67 Driver is not currently installed at:"
-    echo "  $DRIVER_PATH"
+if [ "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_RECEIPT" = \
+     "falsefalsefalsefalsefalsefalse" ]; then
+    echo "AES67 Driver is not installed."
     echo ""
     echo "Nothing to uninstall."
     exit 0
 fi
 
-if [ "$DRIVER_INSTALLED" = true ]; then
-    echo "Found AES67 Driver at: $DRIVER_PATH"
-else
-    echo "AES67 Driver is not installed at: $DRIVER_PATH"
-fi
-echo ""
 echo "This will remove:"
-if [ "$DRIVER_INSTALLED" = true ]; then
-    echo "  - Audio driver: $DRIVER_PATH"
-fi
-
-# Check for optional components
-REMOVE_CONFIG=false
-REMOVE_MANAGER=false
-
-if [ -d "$CONFIG_DIR" ]; then
-    echo "  - Configuration: $CONFIG_DIR"
-    REMOVE_CONFIG=true
-fi
-
-if [ -d "$MANAGER_APP" ]; then
-    echo "  - Manager App: $MANAGER_APP"
-    REMOVE_MANAGER=true
-fi
+[ "$HAS_DRIVER" = true ] && echo "  - Audio driver: $DRIVER_PATH"
+[ "$HAS_KEEPALIVE" = true ] && echo "  - Keepalive service: $KEEPALIVE_PLIST"
+[ "$HAS_CTL" = true ] && echo "  - Command-line tool: $CTL_PATH"
+[ "$HAS_CONFIG" = true ] && echo "  - Configuration (asks first): $CONFIG_DIR"
+[ "$HAS_MANAGER" = true ] && echo "  - Manager App (asks first): $MANAGER_APP"
+[ "$HAS_RECEIPT" = true ] && echo "  - Installer receipt: $PKG_ID"
 
 echo ""
 read -p "Continue with uninstallation? (y/N): " -n 1 -r
@@ -79,27 +67,27 @@ echo ""
 echo "Removing AES67 Driver..."
 
 # Remove the driver
-if [ -d "$DRIVER_PATH" ]; then
+if [ "$HAS_DRIVER" = true ]; then
     echo "Removing driver bundle..."
     rm -rf "$DRIVER_PATH"
     echo "✓ Driver removed"
 fi
 
 # Stop and remove the keepalive service (#201)
-if [ -f /Library/LaunchDaemons/com.aes67driver.keepalive.plist ]; then
+if [ "$HAS_KEEPALIVE" = true ]; then
     launchctl bootout system/com.aes67driver.keepalive 2>/dev/null || true
-    rm -f /Library/LaunchDaemons/com.aes67driver.keepalive.plist /var/log/aes67driver-keepalive.log
+    rm -f "$KEEPALIVE_PLIST" "$KEEPALIVE_LOG"
     echo "Keepalive service removed"
 fi
 
 # Remove the command-line tool
-if [ -f /usr/local/bin/aes67ctl ]; then
-    rm -f /usr/local/bin/aes67ctl
+if [ "$HAS_CTL" = true ]; then
+    rm -f "$CTL_PATH"
     echo "✓ aes67ctl removed"
 fi
 
 # Remove configuration (ask first)
-if [ "$REMOVE_CONFIG" = true ]; then
+if [ "$HAS_CONFIG" = true ]; then
     echo ""
     read -p "Remove configuration files? (y/N): " -n 1 -r
     echo
@@ -112,7 +100,7 @@ if [ "$REMOVE_CONFIG" = true ]; then
 fi
 
 # Remove Manager app (ask first)
-if [ "$REMOVE_MANAGER" = true ]; then
+if [ "$HAS_MANAGER" = true ]; then
     echo ""
     read -p "Remove AES67 Manager application? (y/N): " -n 1 -r
     echo
@@ -125,8 +113,10 @@ if [ "$REMOVE_MANAGER" = true ]; then
 fi
 
 # Forget the installer receipt so macOS no longer lists the package as installed.
-# Harmless if the receipt is absent.
-pkgutil --forget com.aes67.driver >/dev/null 2>&1 || true
+if [ "$HAS_RECEIPT" = true ]; then
+    pkgutil --forget "$PKG_ID" >/dev/null 2>&1 || true
+    echo "Installer receipt removed"
+fi
 
 # Restart Core Audio
 echo ""
