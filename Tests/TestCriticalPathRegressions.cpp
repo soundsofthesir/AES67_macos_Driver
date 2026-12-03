@@ -656,22 +656,44 @@ void testPtpTakesTheDeviceClock() {
     }
     CHECK(device->GetMediaClock().snapshot().generation != generation, "the IO restart started a new timeline");
     size_t partSteps = 0, marked = 0, sequenceBreaks = 0, skips = 0;
-    int64_t earliest = 0, latest = 0;
+    std::vector<size_t> skipAt;
     for (size_t i = 0; i < around.size(); ++i) {
         if (around[i].marker) ++marked;
-        if (i >= sentBeforeRestart) {
-            earliest = std::min(earliest, around[i].lag);
-            latest = std::max(latest, around[i].lag);
-        }
         if (i == 0) continue;
+        const auto step = static_cast<int32_t>(around[i].timestamp - around[i - 1].timestamp);
         if (static_cast<uint16_t>(around[i].sequence - around[i - 1].sequence) != 1) ++sequenceBreaks;
-        else if ((around[i].timestamp - around[i - 1].timestamp) % kFramesPerPacket != 0) ++partSteps;
-        else if (around[i].timestamp - around[i - 1].timestamp != kFramesPerPacket) ++skips;  // a stalled machine
+        else if (step <= 0 || step % kFramesPerPacket != 0) ++partSteps;  // backwards counts too
+        else if (step != kFramesPerPacket) {
+            ++skips;  // a stalled machine
+            skipAt.push_back(i);
+        }
+    }
+    // A transmitter that stalls sends the packets it was holding late and
+    // then skips ahead (#239, #240). Those packets say how long the thread
+    // was stalled, not what the timestamps read, so the lag is judged on the
+    // rest: a transmitter off the master's time is off on every packet.
+    // The one packet before the skip would do by the transmitter's logic;
+    // the window also takes a burst of late packets ahead of the stall.
+    // A late packet is never early, so that limit is on every packet
+    const size_t lateWindow = static_cast<size_t>(RTPTransmitter::kMaxLatePackets) + 1;
+    size_t judged = 0, sentLate = 0;
+    int64_t earliest = 0, latest = 0;
+    for (size_t i = sentBeforeRestart; i < around.size(); ++i) {
+        earliest = std::min(earliest, around[i].lag);
+        const auto nextSkip = std::upper_bound(skipAt.begin(), skipAt.end(), i);
+        if (nextSkip != skipAt.end() && *nextSkip - i <= lateWindow) {
+            ++sentLate;
+            continue;
+        }
+        ++judged;
+        latest = std::max(latest, around[i].lag);
     }
     std::cout << "  across an IO restart: " << around.size() << " TX packets (" << around.size() - sentBeforeRestart
               << " after it), " << partSteps << " part-packet timestamp steps, " << marked << " marked, lag after it "
-              << earliest << " to " << latest << " samples" << std::endl;
-    CHECK(sentBeforeRestart > 300 && around.size() - sentBeforeRestart > 600, "TX packets before and after the restart");
+              << earliest << " to " << latest << " samples (" << sentLate << " sent late before a skip left out)"
+              << std::endl;
+    CHECK(sentBeforeRestart > 300 && judged > 600,
+          "TX packets before the restart, and nearly all after it judged (" << sentBeforeRestart << ", " << judged << ")");
     CHECK(sequenceBreaks == 0, "sequence numbers carry on (" << sequenceBreaks << " breaks)");
     CHECK(partSteps == 0, "timestamps step by whole packets through the restart (" << partSteps << " did not)");
     CHECK(marked == skips, "no packet is marked as a timestamp step (" << marked << ", " << skips << " skipped ahead)");

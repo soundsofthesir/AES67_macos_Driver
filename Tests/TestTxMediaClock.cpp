@@ -620,8 +620,9 @@ void testLoopbackThroughOurReceiverIsSampleExact() {
 
 // With PTP, RTP timestamps are PTP time plus the SDP's mediaclk offset; the
 // device's fixed mapping (media position minus PTP time) converts
-void testPtpTimestamps() {
-    std::cout << "PTP: RTP = media position - PTP offset + mediaclk; continuous again after PTP" << std::endl;
+void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
+    std::cout << "PTP: RTP = media position - PTP offset + mediaclk; continuous again after PTP"
+              << (skipAsPtpLetsGo ? ", with packets skipped as PTP lets go" : "") << std::endl;
     TxHarness h;
     PositionWriter writer(h.clock, h.routing);
     PacketCapture capture("239.69.99.47", 55084);
@@ -638,6 +639,15 @@ void testPtpTimestamps() {
     h.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock
     const int64_t afterFix = h.clock.snapshot().sampleAt(hostTimeNow());
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    if (skipAsPtpLetsGo) {
+        // The clock moves 10 packets on, on the same timeline: the
+        // transmitter finds itself that far behind, as after a stall, and
+        // skips. The skip must move the timestamps though PTP has let go
+        const auto s = h.clock.snapshot();
+        const uint64_t at = hostTimeNow();
+        const auto p = s.positionAt(at);
+        h.clock.reset(at, p.sample + 10 * kFramesPerPacket, s.samplesPerTick, p.fraction, s.generation);
+    }
     h.networkTime.reset(NetworkTimeMapping::kAnyTimeline);  // PTP lets go (a timeline restart without it)
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     tx.stop();
@@ -696,6 +706,7 @@ void testPtpTimestamps() {
     CHECK(stamped == heard.size() - firstStamped, "every packet from then on is on that line");
     CHECK(jumps == 1, "one jump, onto PTP time; none on leaving it (" << jumps << ", " << skipped << " skipped)");
     CHECK(sequenceBreaks == 0, "sequence numbers never break");
+    if (skipAsPtpLetsGo) CHECK(skipped >= 10, "the transmitter skipped the packets the clock moved past (" << skipped << ")");
 }
 
 // Our TX into our RX, both on PTP's fixed mapping: the receiver places each
@@ -1064,6 +1075,7 @@ void testNaNSamplesGoOutAsSilence() {
 int main() {
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
+    testPtpTimestamps(true);
     testPtpLoopbackIsSampleExact();
     testPtpLoopbackIsSampleExact(true);
     testPtpTimelineRestartStaysOnPtpTime();
