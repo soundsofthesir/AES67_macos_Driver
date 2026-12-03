@@ -197,7 +197,6 @@ void RTPTransmitter::transmitLoop() {
     bool haveTimeline = false;
     int64_t position = 0;     // media position of the next packet's first frame
     uint32_t rtpOffset = 0;   // RTP timestamp = position + rtpOffset (mod 2^32), without PTP
-    bool onPtp = false;
     const uint32_t mediaClockOffset = parseMediaClockOffset(sdp_.mediaClockType);
     CriticalWait wait;
 
@@ -262,19 +261,14 @@ void RTPTransmitter::transmitLoop() {
         }
 
         // With PTP: PTP time plus the SDP's mediaclk offset. Without: carry on
-        // from the last timestamp sent, so leaving PTP does not jump
+        // along the line the last PTP packet was on, so leaving PTP does not
+        // jump. The line, not the last timestamp: packets skipped just before
+        // PTP let go must still move the timestamps
         const auto ptpOffset = ptpOffsetFor(clock.generation);
-        uint32_t timestamp = 0;
         if (ptpOffset) {
-            timestamp = static_cast<uint32_t>(position - *ptpOffset) + mediaClockOffset;
-            onPtp = true;
-        } else {
-            if (onPtp) {
-                rtpOffset = nextTimestamp_ - static_cast<uint32_t>(position);
-                onPtp = false;
-            }
-            timestamp = static_cast<uint32_t>(position) + rtpOffset;
+            rtpOffset = mediaClockOffset - static_cast<uint32_t>(*ptpOffset);
         }
+        const uint32_t timestamp = static_cast<uint32_t>(position) + rtpOffset;
         sendPosition(position, timestamp);
         position += frames;
     }
