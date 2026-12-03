@@ -196,7 +196,7 @@ void RTPTransmitter::transmitLoop() {
     uint32_t generation = 0;
     bool haveTimeline = false;
     int64_t position = 0;     // media position of the next packet's first frame
-    uint32_t rtpOffset = 0;   // RTP timestamp = position + rtpOffset (mod 2^32), without PTP
+    uint32_t rtpOffset = 0;   // RTP timestamp = position + rtpOffset (mod 2^32); with PTP, the PTP line
     const uint32_t mediaClockOffset = parseMediaClockOffset(sdp_.mediaClockType);
     CriticalWait wait;
 
