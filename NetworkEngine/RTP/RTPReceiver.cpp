@@ -355,7 +355,10 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const bool resync = follows && !stepMatches && goodSteps_ >= kProvenSteps;
     if (previous.valid && previous.ssrc != packet.header.ssrc) {
         goodSteps_ = 0;
-    } else if (follows) {
+    } else if (follows && !resync) {
+        // A followed jump leaves the stream proven: its packet size still
+        // fits, and a sender that skips twice in a row (a descheduled
+        // transmitter catching up) moves its timestamps twice
         goodSteps_ = stepMatches ? goodSteps_ + 1 : 0;  // a lost packet proves nothing either way
     }
 
