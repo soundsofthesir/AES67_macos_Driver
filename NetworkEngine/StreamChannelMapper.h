@@ -97,9 +97,6 @@ public:
     // Query Functions
     //
 
-    // Get which stream owns a specific device channel
-    std::optional<StreamID> getStreamForDeviceChannel(int deviceCh) const;
-
     // Get all unassigned device channels
     std::vector<int> getUnassignedDeviceChannels() const;
 

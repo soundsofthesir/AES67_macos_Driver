@@ -210,7 +210,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 ### Phase 2: RX by timestamp (done; verified in the real HAL)
 
 - Receive thread decodes into PlayoutBuffers; IO handler reads by sample time with link offset; consume thread and jitter buffer deleted; link offset reported as latency.
-- Add a tone-continuity analyser tool (extend `QuickCapture`) for long hardware captures.
+- Add a tone-continuity analyser tool for long hardware captures.
 - Exit: simulated two-stream alignment exact; loss, restart, outage and second-sender tests pass against the new design; two-client reads identical.
 - Implementation:
   - `RtpPlacement` maps RTP timestamps (minus the SDP mediaclk offset) to media positions through one device-wide `NetworkTimeMapping`, so streams on the same network timeline stay sample-aligned.
