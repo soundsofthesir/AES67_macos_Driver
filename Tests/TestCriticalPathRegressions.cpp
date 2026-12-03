@@ -2331,12 +2331,15 @@ void testTimestampStepResyncsAfterOnePacket() {
         const char* group;
         uint16_t port;
         int packetsBefore;
+        int packetsBetween;  // before a second jump; 0 for none
         uint64_t malformed;
         uint64_t resyncs;
     };
     const Case cases[] = {
-        {"after 10 packets", "239.69.99.202", 55304, 10, 0, 1},
-        {"after 4 packets", "239.69.99.203", 55306, 4, 1, 0},
+        {"after 10 packets", "239.69.99.202", 55304, 10, 0, 0, 1},
+        {"after 4 packets", "239.69.99.203", 55306, 4, 0, 1, 0},
+        // A transmitter catching up skips twice within a few packets
+        {"twice, 3 packets apart", "239.69.99.204", 55308, 10, 3, 0, 2},
     };
     for (const auto& c : cases) {
         RxHarness harness;
@@ -2353,14 +2356,24 @@ void testTimestampStepResyncsAfterOnePacket() {
         const uint32_t jumped = static_cast<uint32_t>(n - 1) * kFramesPerPacket + 1000;
         sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678);
         pacer.wait();
-        sendRun(sender, pacer, static_cast<uint16_t>(2001 + n), jumped + kFramesPerPacket, 10, 0.25f, 0x12345678);
+        auto sequence = static_cast<uint16_t>(2001 + n);
+        uint32_t timestamp = jumped + kFramesPerPacket;
+        int extra = 0;
+        if (c.packetsBetween > 0) {
+            const auto between = static_cast<uint16_t>(c.packetsBetween);
+            sendRun(sender, pacer, sequence, timestamp, between, 0.25f, 0x12345678);
+            sequence = static_cast<uint16_t>(sequence + between);
+            timestamp += between * kFramesPerPacket + 1000;
+            extra = c.packetsBetween;
+        }
+        sendRun(sender, pacer, sequence, timestamp, 10, 0.25f, 0x12345678);
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto stats = receiver.getStatistics();
         const auto placement = receiver.getPlacementStatistics();
         receiver.stop();
 
-        const uint64_t expected = static_cast<uint64_t>(c.packetsBefore) + 10 + (c.malformed ? 0 : 1);
+        const uint64_t expected = static_cast<uint64_t>(c.packetsBefore + extra) + 10 + (c.malformed ? 0 : 1);
         CHECK(stats.packetsReceived == expected,
               c.what << ": " << expected << " packets should be accepted (got " << stats.packetsReceived << ")");
         CHECK(stats.malformedPackets == c.malformed,
