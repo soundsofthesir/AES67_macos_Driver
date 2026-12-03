@@ -99,26 +99,6 @@ public:
      * @return IPv4 address, or empty string if it cannot be resolved
      */
     static std::string resolveIPv4Address(const std::string& interfaceSetting);
-
-    /**
-     * Check if an interface supports multicast
-     * @param interfaceName Name of the interface to check
-     * @return true if interface supports multicast, false otherwise
-     */
-    static bool supportsMulticast(const std::string& interfaceName);
-
-    /**
-     * Get all multicast-capable ethernet interfaces
-     * @return Vector of interface names that support multicast and are active
-     */
-    static std::vector<std::string> getMulticastCapableInterfaces();
-
-    /**
-     * Detect the best interface for PTP/AES67 operation
-     * Prefers interfaces with audio/aes67 naming, then ethernet interfaces
-     * @return Name of the best interface for PTP, or empty string if none found
-     */
-    static std::string detectPTPInterface();
 };
 
 } // namespace AES67

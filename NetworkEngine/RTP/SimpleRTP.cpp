@@ -134,11 +134,6 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
 
     isReceiver_ = true;
 
-    // Store multicast address for reference
-    multicastAddr_.sin_family = AF_INET;
-    multicastAddr_.sin_addr.s_addr = inet_addr(multicastIP);
-    multicastAddr_.sin_port = htons(port);
-
     return true;
 }
 

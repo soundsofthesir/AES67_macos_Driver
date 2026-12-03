@@ -93,12 +93,6 @@ public:
     // Validate a mapping (check ranges, no overlaps)
     bool validateMapping(const ChannelMapping& mapping, std::string* errorOut = nullptr) const;
 
-    // Check if mapping would overlap with existing mappings
-    bool hasOverlap(const ChannelMapping& mapping) const;
-
-    // Get all overlapping mappings
-    std::vector<StreamID> getOverlappingStreams(const ChannelMapping& mapping) const;
-
     //
     // Query Functions
     //
@@ -120,22 +114,6 @@ public:
 
     /// Find first contiguous block of N free channels. Returns start index or nullopt.
     std::optional<int> findContiguousBlock(size_t numChannels) const;
-
-    //
-    // Persistence
-    //
-
-    // Save mappings to JSON file
-    bool save(const std::string& filepath);
-
-    // Load mappings from JSON file
-    bool load(const std::string& filepath);
-
-    // Export mappings as JSON string
-    std::string toJSON() const;
-
-    // Import mappings from JSON string
-    bool fromJSON(const std::string& json);
 
 private:
     // Internal storage

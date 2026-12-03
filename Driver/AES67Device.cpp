@@ -456,42 +456,6 @@ std::vector<AudioValueRange> AES67Device::GetAvailableSampleRates() const {
     return ranges;
 }
 
-UInt32 AES67Device::GetBufferSize() const {
-    return currentBufferSize_.load();
-}
-
-OSStatus AES67Device::SetBufferSize(UInt32 bufferSize) {
-    // Validate buffer size
-    bool isValid = false;
-    for (auto validSize : kSupportedBufferSizes) {
-        if (bufferSize == validSize) {
-            isValid = true;
-            break;
-        }
-    }
-
-    if (!isValid) {
-        return kAudioHardwareUnsupportedOperationError;
-    }
-
-    // Update current buffer size
-    currentBufferSize_.store(bufferSize);
-
-    return kAudioHardwareNoError;
-}
-
-std::vector<UInt32> AES67Device::GetAvailableBufferSizes() const {
-    return std::vector<UInt32>(kSupportedBufferSizes.begin(), kSupportedBufferSizes.end());
-}
-
-std::string AES67Device::GetDeviceName() const {
-    return "AES67 Device";
-}
-
-std::string AES67Device::GetDeviceManufacturer() const {
-    return "AES67 Driver";
-}
-
 std::string AES67Device::GetDeviceUID() const {
     return "com.aes67.driver.device";
 }
@@ -555,15 +519,6 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
     }
 
     return RunHalCallback("StopIO", [&] { return aspl::Device::StopIOImpl(clientID, startCount); });
-}
-
-void AES67Device::ResetStatistics() {
-    inputUnderruns_.store(0);
-    outputUnderruns_.store(0);
-}
-
-OSStatus AES67Device::OnSetBufferSize(UInt32 bufferSize) {
-    return SetBufferSize(bufferSize);
 }
 
 } // namespace AES67

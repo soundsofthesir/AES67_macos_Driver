@@ -92,17 +92,3 @@ void* Create() {
 }
 
 } // extern "C"
-
-//
-// Plugin Factory (Alternative modern C++ API)
-//
-
-namespace AES67 {
-
-std::shared_ptr<aspl::Driver> CreateDriver() {
-    auto context = std::make_shared<aspl::Context>();
-    auto plugin = std::make_shared<AES67Plugin>(context);
-    return std::make_shared<aspl::Driver>(context, plugin);
-}
-
-} // namespace AES67

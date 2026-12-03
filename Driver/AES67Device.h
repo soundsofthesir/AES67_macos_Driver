@@ -56,11 +56,6 @@ public:
         176400.0, 192000.0, 352800.0, 384000.0
     };
 
-    // Supported buffer sizes (in samples)
-    static constexpr std::array<UInt32, 8> kSupportedBufferSizes = {
-        16, 32, 48, 64, 128, 192, 288, 480
-    };
-
     //
     // Constructor
     //
@@ -80,19 +75,10 @@ public:
     // Rates offered to the HAL: supported rates that every active stream can deliver
     std::vector<AudioValueRange> GetAvailableSampleRates() const override;
 
-    // Get/Set buffer size
-    UInt32 GetBufferSize() const;
-    OSStatus SetBufferSize(UInt32 bufferSize);
-
-    // Get available buffer sizes
-    std::vector<UInt32> GetAvailableBufferSizes() const;
-
     //
     // Device Information
     //
 
-    std::string GetDeviceName() const;
-    std::string GetDeviceManufacturer() const;
     std::string GetDeviceUID() const override;
 
     // Get channel count
@@ -150,14 +136,6 @@ public:
     OSStatus StartIOImpl(UInt32 clientID, UInt32 startCount) override;
     OSStatus StopIOImpl(UInt32 clientID, UInt32 startCount) override;
 
-    //
-    // Statistics
-    //
-
-    uint64_t GetInputUnderrunCount() const { return inputUnderruns_.load(); }
-    uint64_t GetOutputUnderrunCount() const { return outputUnderruns_.load(); }
-    void ResetStatistics();
-
 protected:
     // Invoked by libASPL (inside a HAL configuration change) when a client sets
     // kAudioDevicePropertyNominalSampleRate. Applies the rate to the driver,
@@ -169,9 +147,6 @@ protected:
                                   UInt64* outSeed) override;
 
 private:
-    // Internal handlers
-    OSStatus OnSetBufferSize(UInt32 bufferSize);
-
     static bool IsSupportedSampleRate(Float64 sampleRate);
 
     // Host clock source: start a new timeline at device time 0, running at the
@@ -207,7 +182,6 @@ private:
 
     // Current configuration
     std::atomic<Float64> currentSampleRate_{static_cast<Float64>(kDefaultSampleRate)};
-    std::atomic<UInt32> currentBufferSize_{64};
 
     // State
     std::atomic<bool> ioRunning_{false};

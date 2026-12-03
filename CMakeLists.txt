@@ -152,10 +152,7 @@ endif()
 # Common source files for both driver and tests
 set(SHARED_SOURCES
     Shared/Types.cpp
-    Shared/Config.cpp
     Shared/NonBlockingLogger.cpp
-    Shared/ResourceCleanupManager.cpp
-    Shared/ErrorRecoveryManager.cpp
 )
 
 # Driver source files
@@ -176,7 +173,6 @@ set(NETWORK_SOURCES
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
     NetworkEngine/RTP/RtpPlacement.cpp
-    NetworkEngine/RTP/BufferStatusMonitor.cpp
     NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     NetworkEngine/Clock/RecoveredClockSource.cpp
     NetworkEngine/Clock/PtpClockControl.cpp
@@ -188,7 +184,6 @@ set(NETWORK_SOURCES
     NetworkEngine/PTP/PtpTimeReceiver.cpp
     NetworkEngine/PTP/PtpSettings.cpp
     NetworkEngine/NetworkUtils.cpp
-    NetworkEngine/NetworkErrorHandler.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
     NetworkEngine/NetworkMonitor.cpp
     NetworkEngine/DoPDecoder.cpp
