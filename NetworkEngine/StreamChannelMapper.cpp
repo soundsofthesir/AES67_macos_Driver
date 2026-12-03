@@ -306,15 +306,10 @@ bool StreamChannelMapper::save(const std::string& filepath) {
 }
 
 bool StreamChannelMapper::load(const std::string& filepath) {
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
-        return false;
-    }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-
-    return fromJSON(buffer.str());
+    // Restoring mappings from JSON is not implemented yet. Report failure
+    // rather than claim success while discarding the mappings.
+    (void)filepath;
+    return false;
 }
 
 std::string StreamChannelMapper::toJSON() const {
@@ -339,14 +334,6 @@ std::string StreamChannelMapper::toJSON() const {
 
     json << "\n  ]\n}";
     return json.str();
-}
-
-bool StreamChannelMapper::fromJSON(const std::string& json) {
-    // Simple JSON parsing (would use a library in production)
-    // For now, just clear and return true
-    // TODO: Implement full JSON parsing
-    clearAll();
-    return true;
 }
 
 // ============================================================================

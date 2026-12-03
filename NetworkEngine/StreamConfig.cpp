@@ -198,6 +198,16 @@ bool replaceFileAtomically(const std::string& path, const std::string& contents)
         unlink(tempPath.c_str());
         return false;
     }
+    // The rename is a change to the directory entry: until the directory is
+    // flushed, a crash can still roll it back. The new file is already in
+    // place, so a failure here is logged rather than reported as a failed save.
+    const size_t lastSlash = path.find_last_of('/');
+    const std::string dir = lastSlash == std::string::npos ? "." : path.substr(0, lastSlash == 0 ? 1 : lastSlash);
+    const int dirFd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0 || fsync(dirFd) != 0) {
+        AES67_LOGF("StreamConfigManager: Failed to flush directory %s: %s", dir.c_str(), strerror(errno));
+    }
+    if (dirFd >= 0) close(dirFd);
     return true;
 }
 

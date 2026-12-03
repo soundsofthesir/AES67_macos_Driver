@@ -128,14 +128,12 @@ public:
     // Save mappings to JSON file
     bool save(const std::string& filepath);
 
-    // Load mappings from JSON file
+    // Load mappings from JSON file. Not implemented yet: always returns false
+    // and leaves the mappings unchanged.
     bool load(const std::string& filepath);
 
     // Export mappings as JSON string
     std::string toJSON() const;
-
-    // Import mappings from JSON string
-    bool fromJSON(const std::string& json);
 
 private:
     // Internal storage
