@@ -5,8 +5,6 @@
 //
 
 #include "StreamChannelMapper.h"
-#include <fstream>
-#include <sstream>
 #include <algorithm>
 
 namespace AES67 {
@@ -198,45 +196,6 @@ bool StreamChannelMapper::validateMapping(const ChannelMapping& mapping, std::st
     return true;
 }
 
-bool StreamChannelMapper::hasOverlap(const ChannelMapping& mapping) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return isOverlapWithStream(mapping, mapping.streamID);
-}
-
-std::vector<StreamID> StreamChannelMapper::getOverlappingStreams(const ChannelMapping& mapping) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    std::vector<StreamID> overlaps;
-
-    for (uint16_t i = 0; i < mapping.deviceChannelCount; i++) {
-        int deviceCh = mapping.deviceChannelStart + i;
-        const StreamID& owner = deviceChannelOwners_[deviceCh];
-
-        if (!owner.isNull() && owner != mapping.streamID) {
-            if (std::find(overlaps.begin(), overlaps.end(), owner) == overlaps.end()) {
-                overlaps.push_back(owner);
-            }
-        }
-    }
-
-    return overlaps;
-}
-
-std::optional<StreamID> StreamChannelMapper::getStreamForDeviceChannel(int deviceCh) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    if (deviceCh < 0 || deviceCh >= static_cast<int>(kMaxDeviceChannels)) {
-        return std::nullopt;
-    }
-
-    const StreamID& owner = deviceChannelOwners_[deviceCh];
-    if (owner.isNull()) {
-        return std::nullopt;
-    }
-
-    return owner;
-}
-
 std::vector<int> StreamChannelMapper::getUnassignedDeviceChannels() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -292,53 +251,6 @@ std::optional<int> StreamChannelMapper::findContiguousBlock(size_t numChannels) 
 
     return std::nullopt;  // No block found
 }
-
-bool StreamChannelMapper::save(const std::string& filepath) {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    std::ofstream file(filepath);
-    if (!file.is_open()) {
-        return false;
-    }
-
-    file << toJSON();
-    return true;
-}
-
-bool StreamChannelMapper::load(const std::string& filepath) {
-    // Restoring mappings from JSON is not implemented yet. Report failure
-    // rather than claim success while discarding the mappings.
-    (void)filepath;
-    return false;
-}
-
-std::string StreamChannelMapper::toJSON() const {
-    // Simple JSON generation (would use a library in production)
-    std::ostringstream json;
-    json << "{\n  \"mappings\": [\n";
-
-    bool first = true;
-    for (const auto& [id, mapping] : mappings_) {
-        if (!first) json << ",\n";
-        first = false;
-
-        json << "    {\n"
-             << "      \"streamID\": \"" << mapping.streamID.toString() << "\",\n"
-             << "      \"streamName\": \"" << mapping.streamName << "\",\n"
-             << "      \"streamChannelCount\": " << mapping.streamChannelCount << ",\n"
-             << "      \"streamChannelOffset\": " << mapping.streamChannelOffset << ",\n"
-             << "      \"deviceChannelStart\": " << mapping.deviceChannelStart << ",\n"
-             << "      \"deviceChannelCount\": " << mapping.deviceChannelCount << "\n"
-             << "    }";
-    }
-
-    json << "\n  ]\n}";
-    return json.str();
-}
-
-// ============================================================================
-// Private Helper Functions
-// ============================================================================
 
 void StreamChannelMapper::updateDeviceChannelOwners(const ChannelMapping& mapping) {
     // Note: Caller must hold lock

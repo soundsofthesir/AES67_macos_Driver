@@ -23,7 +23,6 @@ fi
 echo "Building AES67 Manager..."
 
 # Compile Swift files - include all Views and Models
-# Note: SDPProcessor.swift disabled - needs compatibility fixes
 SOURCES=(
   Models/StreamInfo.swift
   Models/DriverManager.swift

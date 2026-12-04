@@ -286,7 +286,6 @@ private:
     std::unique_ptr<RTPReceiver> createReceiver(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
-        size_t jitterBufferDepth = 0,
         const std::string& networkInterface = ""
     );
 

@@ -93,18 +93,9 @@ public:
     // Validate a mapping (check ranges, no overlaps)
     bool validateMapping(const ChannelMapping& mapping, std::string* errorOut = nullptr) const;
 
-    // Check if mapping would overlap with existing mappings
-    bool hasOverlap(const ChannelMapping& mapping) const;
-
-    // Get all overlapping mappings
-    std::vector<StreamID> getOverlappingStreams(const ChannelMapping& mapping) const;
-
     //
     // Query Functions
     //
-
-    // Get which stream owns a specific device channel
-    std::optional<StreamID> getStreamForDeviceChannel(int deviceCh) const;
 
     // Get all unassigned device channels
     std::vector<int> getUnassignedDeviceChannels() const;
@@ -120,20 +111,6 @@ public:
 
     /// Find first contiguous block of N free channels. Returns start index or nullopt.
     std::optional<int> findContiguousBlock(size_t numChannels) const;
-
-    //
-    // Persistence
-    //
-
-    // Save mappings to JSON file
-    bool save(const std::string& filepath);
-
-    // Load mappings from JSON file. Not implemented yet: always returns false
-    // and leaves the mappings unchanged.
-    bool load(const std::string& filepath);
-
-    // Export mappings as JSON string
-    std::string toJSON() const;
 
 private:
     // Internal storage

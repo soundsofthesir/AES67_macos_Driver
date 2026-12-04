@@ -204,7 +204,7 @@ bool replaceFileAtomically(const std::string& path, const std::string& contents)
     const size_t lastSlash = path.find_last_of('/');
     const std::string dir = lastSlash == std::string::npos ? "." : path.substr(0, lastSlash == 0 ? 1 : lastSlash);
     const int dirFd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirFd < 0 || fsync(dirFd) != 0) {
+    if (dirFd < 0 || (fcntl(dirFd, F_FULLFSYNC) != 0 && fsync(dirFd) != 0)) {
         AES67_LOGF("StreamConfigManager: Failed to flush directory %s: %s", dir.c_str(), strerror(errno));
     }
     if (dirFd >= 0) close(dirFd);
@@ -313,7 +313,6 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
         .add("description", JsonValue::string(config.description))
         .add("createdTimestamp", JsonValue::number(config.createdTimestamp))
         .add("modifiedTimestamp", JsonValue::number(config.modifiedTimestamp))
-        .add("jitterBufferDepth", JsonValue::number(static_cast<uint64_t>(config.jitterBufferDepth)))
         .add("networkInterface", JsonValue::string(config.networkInterface))
         .add("sdp", sdpToJSON(config.sdp))
         .add("mapping", mappingToJSON(config.mapping));
@@ -505,7 +504,6 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     r.text("description", config.description);
     r.unsignedInt("createdTimestamp", config.createdTimestamp);
     r.unsignedInt("modifiedTimestamp", config.modifiedTimestamp);
-    r.unsignedInt("jitterBufferDepth", config.jitterBufferDepth);
     // Kept as written ("en0", an IPv4 address, or "auto"/""): streams
     // resolve it each time they start. Resolving it here froze the
     // address of the moment, and saving then made it permanent.

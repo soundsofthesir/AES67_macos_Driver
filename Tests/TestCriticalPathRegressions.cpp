@@ -2479,6 +2479,7 @@ void testInterleavedSecondSourceIsIgnored() {
     std::cout << "RX ignores an interleaved second source" << std::endl;
 
     constexpr uint16_t kPackets = 100;
+    RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
     const auto region = heardRegion(receiveAndListen("239.69.99.6", 55018, [&](LoopbackSender& sender) {
         for (uint16_t i = 0; i < kPackets; ++i) {
@@ -2486,15 +2487,25 @@ void testInterleavedSecondSourceIsIgnored() {
             sender.sendL24(static_cast<uint16_t>(20000 + i), 777 + i * kFramesPerPacket, 2, 0.9f, 0xBBBB0002);
             pacer.wait();
         }
-    }));
+    }, &stats));
 
-    const size_t played = countNear(region, 0.25f) / kFramesPerPacket;
-    std::cout << "  first source: " << played << " of " << kPackets << " packets played, " << pacer.lateSends()
-              << " sent late (worst " << pacer.maxBehindMs() << " ms behind)" << std::endl;
+    // As in checkHeardRun: a send the machine delayed, or a packet counted as
+    // missedPlayout, may cost up to a packet of tone, and a packet that
+    // arrives as playout passes it is heard in part. With neither, every
+    // sample of the first source is heard.
+    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+    const size_t tone = countNear(region, 0.25f);
+    const size_t silence = countNear(region, 0.0f);
+    const size_t want = static_cast<size_t>(kPackets) * kFramesPerPacket;
+    std::cout << "  first source: " << tone << " of " << want << " samples played; " << dropSummary(stats, pacer)
+              << std::endl;
     CHECK(countNear(region, 0.9f) == 0, "the second source should never be played");
-    CHECK(countNear(region, 0.25f) % kFramesPerPacket == 0 && played + pacer.lateSends() >= kPackets,
-          "the first source should play uninterrupted (got " << played << " packets, " << pacer.lateSends()
-                                                             << " sent late)");
+    CHECK(tone <= want && tone + late * kFramesPerPacket >= want,
+          "the first source should play uninterrupted (got " << tone << " of " << want << " samples; "
+                                                             << dropSummary(stats, pacer) << ")");
+    CHECK(silence <= late * kFramesPerPacket,
+          "the second source should not cause silence (got " << silence << " samples; " << dropSummary(stats, pacer)
+                                                             << ")");
 }
 
 void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartSsrc, const char* label) {

@@ -94,7 +94,7 @@ Override `GetZeroTimeStampImpl`:
 - Reads are non-destructive, so any number of clients read identical input.
 - Counters: late (arrived after playout), early (beyond the buffer horizon, signals clock mismatch), missing.
 - Keep the step 1 SSRC gate so a second sender on the group cannot interleave.
-- `linkOffset` is configurable and reported to the HAL as input latency.
+- `linkOffset` is reported to the HAL as input latency. It is a compile-time constant (8 ms) until #169 makes it configurable.
 
 ### TX: timestamps from the media clock
 
@@ -210,7 +210,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 ### Phase 2: RX by timestamp (done; verified in the real HAL)
 
 - Receive thread decodes into PlayoutBuffers; IO handler reads by sample time with link offset; consume thread and jitter buffer deleted; link offset reported as latency.
-- Add a tone-continuity analyser tool (extend `QuickCapture`) for long hardware captures.
+- Add a tone-continuity analyser tool for long hardware captures.
 - Exit: simulated two-stream alignment exact; loss, restart, outage and second-sender tests pass against the new design; two-client reads identical.
 - Implementation:
   - `RtpPlacement` maps RTP timestamps (minus the SDP mediaclk offset) to media positions through one device-wide `NetworkTimeMapping`, so streams on the same network timeline stay sample-aligned.
@@ -374,7 +374,7 @@ marcnnn's fork (`feat/aes67-wing-interop`, 33 commits, September 2026) was revie
 
 ## Decisions needed
 
-1. **Default link offset: decided, 8 x packet time (8 ms at 1 ms packets), configurable 0.25-20 ms.** Matches the target network's receive buffer convention, favouring robustness on a busy network; revisit after spike S3 measures jitter and PTP accuracy.
+1. **Default link offset: decided, 8 x packet time (8 ms at 1 ms packets). Not configurable yet (#169).** Matches the target network's receive buffer convention, favouring robustness on a busy network; revisit after spike S3 measures jitter and PTP accuracy.
 2. **Stream-recovered mode (Phase 3).** Recommended, because it delivers drift-free RX from the Riedel before PTP lands.
 3. **PTP placement.** Resolved by spike S1: in-process.
 4. **ASRC.** Defer to Phase 6, choose the library then.
