@@ -138,18 +138,42 @@ jobs:
           echo "driver is $archs; the tests below execute it through Rosetta"
 
       # The test binaries are x86_64 too: the OS runs them through Rosetta,
-      # and ctest itself stays native
+      # and ctest itself stays native. ClockFoundations runs in its own step
+      # below; everything else runs once, so a flake here still fails the job.
       - name: Full suite (Rosetta)
         env:
           AES67_TEST_RELAXED_TIMING: "1"
         run: >
           sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME
           "$(command -v ctest)" --test-dir build-intel --output-on-failure --timeout 900
-          --parallel 2 --output-junit "$PWD/build-intel/intel-junit.xml"
+          --parallel 2 -E "^ClockFoundations$" --output-junit "$PWD/build-intel/intel-junit.xml"
+
+      # Rosetta on this runner (a 3-CPU VM) now and then gives a thread a
+      # wrong value: a loop that writes and reads back its own buffer and
+      # clock, with nothing shared between threads, saw about 20 wrong values
+      # a minute as x86_64 and none as arm64. The same x86_64 binary ran 600
+      # times on a real Mac without one. ClockFoundations is the test that
+      # has failed from it (18 of 200 runs on the runner), so it alone is run
+      # again when it fails, up to 3 times. A deterministic fault still fails
+      # every time; an intermittent one could pass on a retry. No other test
+      # or job retries. Runner runs with the numbers:
+      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47280678289
+      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47283388610
+      - name: ClockFoundations (Rosetta, up to 3 tries)
+        if: ${{ !cancelled() }}
+        env:
+          AES67_TEST_RELAXED_TIMING: "1"
+        run: >
+          sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME
+          "$(command -v ctest)" --test-dir build-intel --output-on-failure --timeout 900
+          -R "^ClockFoundations$" --repeat until-pass:3 --no-tests=error
+          --output-junit "$PWD/build-intel/intel-clock-junit.xml"
 
       - name: Summary
         if: always()
-        run: python3 .github/scripts/test-summary.py --title "Intel slice (nightly)" build-intel/intel-junit.xml
+        run: >
+          python3 .github/scripts/test-summary.py --title "Intel slice (nightly)"
+          build-intel/intel-junit.xml build-intel/intel-clock-junit.xml
 
       - name: Upload results
         if: always()
@@ -158,6 +182,7 @@ jobs:
           name: nightly-intel
           path: |
             build-intel/intel-junit.xml
+            build-intel/intel-clock-junit.xml
             build-intel/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14
