@@ -124,7 +124,7 @@ void useOneStreamConfig(const std::string& name) {
     SDPSession sdp;
     sdp.sessionName = "HAL exceptions RX";
     sdp.connectionAddress = "239.69.97.1";
-    sdp.port = 53008;
+    sdp.port = 23008;
     sdp.numChannels = 8;
     sdp.sampleRate = 48000;
     sdp.encoding = "L24";
@@ -432,7 +432,7 @@ ChannelMapping makeMapping() {
 void testReceiverStartAllocationFailures() {
     std::cout << "#147: a receiver start that throws leaves nothing behind" << std::endl;
     RxHarness harness;
-    RTPReceiver receiver(makeSdp("239.69.97.50", 53090, "recvonly"), makeMapping(), harness.context());
+    RTPReceiver receiver(makeSdp("239.69.97.50", 23090, "recvonly"), makeMapping(), harness.context());
 
     long n = 1;
     int leftBehind = 0;
@@ -474,7 +474,7 @@ void testTransmitterStartAllocationFailures() {
     clock.reset(hostTimeNow(), 0, MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current()));
     TxRouting routing;
     // TTL 0 on the loopback interface: never leaves this machine
-    RTPTransmitter transmitter(makeSdp("239.69.97.51", 53092, "sendonly"), makeMapping(), TxContext{clock, routing},
+    RTPTransmitter transmitter(makeSdp("239.69.97.51", 23092, "sendonly"), makeMapping(), TxContext{clock, routing},
                                "127.0.0.1");
 
     auto routes = [&] {

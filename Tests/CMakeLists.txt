@@ -577,15 +577,21 @@ endif()
 
 # Multicast groups and UDP ports, one range per test binary (#132). A new
 # test takes addresses from its binary's row; a new binary takes a new row.
+#
+# Every port is below 32768. macOS hands out 49152-65535 (Linux 32768-60999)
+# to sockets that don't ask for a port, without SO_REUSEPORT: a test port in
+# that range is now and then already taken by some other socket on the
+# machine, and the test's bind() fails with "Address already in use".
+#
 # None may use 239.1.1.1:5004, the driver's built-in stream: an installed
 # driver would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
-#   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   55000-56999   31339   19875
-#   TestTxMediaClock             239.69.98.x                 54000-54999
-#   TestHalExceptions            239.69.97.x                 53000-53999
-#   TestClockRecovery            239.69.96.x                 52000-52999
+#   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
+#   TestTxMediaClock             239.69.98.x                 24000-24999
+#   TestHalExceptions            239.69.97.x                 23000-23999
+#   TestClockRecovery            239.69.96.x                 22000-22999
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15999
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329

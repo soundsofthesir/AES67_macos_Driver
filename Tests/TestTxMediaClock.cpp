@@ -395,8 +395,8 @@ void testPacketsCarryTheirMediaPositions() {
     std::cout << "TX packets carry the media positions they are stamped with, and leave on time" << std::endl;
     TxHarness h;
     PositionWriter writer(h.clock, h.routing);
-    PacketCapture capture("239.69.98.40", 54070);
-    RTPTransmitter tx(txSdp("239.69.98.40", 54070), txMapping(4), h.context());
+    PacketCapture capture("239.69.98.40", 24070);
+    RTPTransmitter tx(txSdp("239.69.98.40", 24070), txMapping(4), h.context());
     CHECK(tx.framesPerPacket() == kFramesPerPacket, "48 kHz at 1 ms should be 48 frames per packet");
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -456,8 +456,8 @@ void testPacketsCarryTheirMediaPositions() {
 void testSilenceFlowsWithoutTheIOThread() {
     std::cout << "TX sends silence, continuously, when nothing writes the buffer" << std::endl;
     TxHarness h;
-    PacketCapture capture("239.69.98.41", 54072);
-    RTPTransmitter tx(txSdp("239.69.98.41", 54072), txMapping(0), h.context());
+    PacketCapture capture("239.69.98.41", 24072);
+    RTPTransmitter tx(txSdp("239.69.98.41", 24072), txMapping(0), h.context());
     const int64_t startPosition = h.clock.snapshot().sampleAt(hostTimeNow());
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
@@ -487,8 +487,8 @@ void testFollowsTheMediaClockRate() {
     std::cout << "TX follows the media clock's rate (e.g. a recovered clock)" << std::endl;
     TxHarness h;
     h.clock.setRate(hostTimeNow(), MediaClock::samplesPerTick(kRate, 1.0 + 1000e-6, HostTimebase::current()));
-    PacketCapture capture("239.69.98.42", 54074);
-    RTPTransmitter tx(txSdp("239.69.98.42", 54074), txMapping(0), h.context());
+    PacketCapture capture("239.69.98.42", 24074);
+    RTPTransmitter tx(txSdp("239.69.98.42", 24074), txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(2000));
     tx.stop();
@@ -514,8 +514,8 @@ void testTimelineRestartKeepsRtpContinuous() {
     std::cout << "A timeline restart keeps the RTP stream continuous" << std::endl;
     TxHarness h;
     PositionWriter writer(h.clock, h.routing);
-    PacketCapture capture("239.69.98.43", 54076);
-    RTPTransmitter tx(txSdp("239.69.98.43", 54076), txMapping(0), h.context());
+    PacketCapture capture("239.69.98.43", 24076);
+    RTPTransmitter tx(txSdp("239.69.98.43", 24076), txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     // IO restart, as the device does it: a new timeline (generation) whose
@@ -568,8 +568,8 @@ void testLoopbackThroughOurReceiverIsSampleExact() {
     RxHarness rx;
     TxRouting txRouting;
     PositionWriter writer(rx.clock, txRouting);
-    RTPTransmitter tx(txSdp("239.69.98.44", 54078), txMapping(0), TxContext{rx.clock, txRouting});
-    SDPSession rxSdp = txSdp("239.69.98.44", 54078);
+    RTPTransmitter tx(txSdp("239.69.98.44", 24078), txMapping(0), TxContext{rx.clock, txRouting});
+    SDPSession rxSdp = txSdp("239.69.98.44", 24078);
     rxSdp.direction = "recvonly";
     ChannelMapping rxMapping = txMapping(0);
     RTPReceiver receiver(rxSdp, rxMapping, rx.context());
@@ -625,8 +625,8 @@ void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
               << (skipAsPtpLetsGo ? ", with packets skipped as PTP lets go" : "") << std::endl;
     TxHarness h;
     PositionWriter writer(h.clock, h.routing);
-    PacketCapture capture("239.69.98.47", 54084);
-    SDPSession sdp = txSdp("239.69.98.47", 54084);
+    PacketCapture capture("239.69.98.47", 24084);
+    SDPSession sdp = txSdp("239.69.98.47", 24084);
     const uint32_t mediaclk = 4000000000u;
     sdp.mediaClockType = "direct=" + std::to_string(mediaclk);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
@@ -721,7 +721,7 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     rx.networkTime.anchorIfUnset(123456);
     TxRouting txRouting;
     PositionWriter writer(rx.clock, txRouting);
-    SDPSession sdp = txSdp("239.69.98.48", 54086);
+    SDPSession sdp = txSdp("239.69.98.48", 24086);
     sdp.mediaClockType = "direct=2718281828";
     RTPTransmitter tx(sdp, txMapping(0), TxContext{rx.clock, txRouting, &rx.networkTime});
     SDPSession rxSdp = sdp;
@@ -805,8 +805,8 @@ void testPtpTimelineRestartStaysOnPtpTime() {
     const int restarts = 12;
     h.networkTime.fix(k, h.clock.snapshot().generation);
     PositionWriter writer(h.clock, h.routing);
-    PacketCapture capture("239.69.98.52", 54094);
-    RTPTransmitter tx(txSdp("239.69.98.52", 54094), txMapping(0), h.context());
+    PacketCapture capture("239.69.98.52", 24094);
+    RTPTransmitter tx(txSdp("239.69.98.52", 24094), txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
     const double rate = MediaClock::samplesPerTick(kRate, 1.0, HostTimebase::current());
     for (int restart = 0; restart < restarts; ++restart) {
@@ -871,8 +871,8 @@ void testTimestampStepsAreMarkedAndFollowed() {
     const int64_t k = -31415926;
     TxRouting txRouting;
     PositionWriter writer(rx.clock, txRouting);
-    SDPSession sdp = txSdp("239.69.98.53", 54096);
-    PacketCapture capture("239.69.98.53", 54096);
+    SDPSession sdp = txSdp("239.69.98.53", 24096);
+    PacketCapture capture("239.69.98.53", 24096);
     RTPTransmitter tx(sdp, txMapping(0), TxContext{rx.clock, txRouting, &rx.networkTime});
     SDPSession rxSdp = sdp;
     rxSdp.direction = "recvonly";
@@ -918,7 +918,7 @@ void testTimestampStepsAreMarkedAndFollowed() {
 void testARestartedTransmitterDoesNotMarkItsFirstPacket() {
     std::cout << "A transmitter stopped and started on PTP time does not mark its first packet" << std::endl;
     TxHarness h;
-    SDPSession sdp = txSdp("239.69.98.151", 54192);
+    SDPSession sdp = txSdp("239.69.98.151", 24192);
     sdp.mediaClockType = "direct=0";
     h.networkTime.fix(1000000, NetworkTimeMapping::kAnyTimeline);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
@@ -940,12 +940,12 @@ void testARestartedTransmitterDoesNotMarkItsFirstPacket() {
 void testMulticastTtlFollowsTheSdp() {
     std::cout << "TX multicast TTL follows the stream's SDP" << std::endl;
     TxHarness h;
-    RTPTransmitter hostOnly(txSdp("239.69.98.45", 54080), txMapping(0), h.context());
+    RTPTransmitter hostOnly(txSdp("239.69.98.45", 24080), txMapping(0), h.context());
     CHECK(hostOnly.start(), "transmitter should start");
     CHECK(hostOnly.multicastTtl() == 0, "a TTL 0 stream should stay on this host (TTL " << int(hostOnly.multicastTtl()) << ")");
     hostOnly.stop();
 
-    SDPSession routed = txSdp("239.69.98.45", 54080);
+    SDPSession routed = txSdp("239.69.98.45", 24080);
     routed.ttl = 16;
     RTPTransmitter network(routed, txMapping(2), h.context(), "127.0.0.1");  // loopback interface only
     CHECK(network.start(), "transmitter should start");
@@ -960,14 +960,14 @@ void testStreamsBindByInterfaceName() {
     RxHarness rx;
     TxRouting txRouting;
     PositionWriter writer(rx.clock, txRouting);
-    SDPSession rxSdp = txSdp("239.69.98.46", 54082);
+    SDPSession rxSdp = txSdp("239.69.98.46", 24082);
     rxSdp.direction = "recvonly";
 
     {
         RTPReceiver receiver(rxSdp, txMapping(0), rx.context(), "lo0");
         CHECK(receiver.start(), "a receiver on lo0 should start");
         PlayoutReader reader(rx, 0);
-        RTPTransmitter tx(txSdp("239.69.98.46", 54082), txMapping(0), TxContext{rx.clock, txRouting}, "lo0");
+        RTPTransmitter tx(txSdp("239.69.98.46", 24082), txMapping(0), TxContext{rx.clock, txRouting}, "lo0");
         CHECK(tx.start(), "a transmitter on lo0 (by name) should start");
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
         tx.stop();
@@ -978,7 +978,7 @@ void testStreamsBindByInterfaceName() {
     {
         RTPReceiver receiver(rxSdp, txMapping(0), rx.context(), "lo0");
         CHECK(receiver.start(), "a receiver on lo0 should start");
-        RTPTransmitter tx(txSdp("239.69.98.46", 54082), txMapping(0), TxContext{rx.clock, txRouting});
+        RTPTransmitter tx(txSdp("239.69.98.46", 24082), txMapping(0), TxContext{rx.clock, txRouting});
         CHECK(tx.start(), "a transmitter on the default interface should start");
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         tx.stop();
@@ -999,7 +999,7 @@ void testFramesPerPacketFollowsPtime() {
     const Case cases[] = {{0.125, 48000, 6}, {0.25, 48000, 12}, {0.333, 48000, 16}, {1.0, 48000, 48},
                           {4.0, 48000, 192}, {0.25, 96000, 24}, {1.0, 44100, 44}};
     for (const auto& c : cases) {
-        SDPSession sdp = txSdp("239.69.98.47", 54084);
+        SDPSession sdp = txSdp("239.69.98.47", 24084);
         sdp.ptime = c.ptime;
         sdp.sampleRate = c.rate;
         RTPTransmitter tx(sdp, txMapping(0), h.context());
@@ -1014,12 +1014,12 @@ void testFramesPerPacketFollowsPtime() {
 void testNaNSamplesGoOutAsSilence() {
     std::cout << "#60: NaN samples go out as silence, infinities as full scale" << std::endl;
     TxHarness h;
-    PacketCapture capture("239.69.98.150", 54190);
+    PacketCapture capture("239.69.98.150", 24190);
     // On a fixed PTP mapping each packet's timestamp gives its media position,
     // so only packets whose positions were written are judged: a NaN sends 0,
     // which can't be told apart from a position nothing wrote
     const int64_t k = 1000000;
-    SDPSession sdp = txSdp("239.69.98.150", 54190);
+    SDPSession sdp = txSdp("239.69.98.150", 24190);
     sdp.mediaClockType = "direct=0";
     h.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
