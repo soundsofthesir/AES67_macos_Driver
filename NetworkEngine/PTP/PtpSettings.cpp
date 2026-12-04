@@ -157,6 +157,15 @@ Settings Settings::parse(const std::string& json, std::string* error) {
     return s;
 }
 
+std::optional<uint16_t> Settings::eventPortOverride() {
+    const char* text = std::getenv("AES67_PTP_EVENT_PORT");
+    if (!text || !std::isdigit(static_cast<unsigned char>(text[0]))) return std::nullopt;
+    char* end = nullptr;
+    const long port = std::strtol(text, &end, 10);
+    if (*end != '\0' || port < 1024 || port > 65534) return std::nullopt;
+    return static_cast<uint16_t>(port);
+}
+
 std::vector<std::string> Settings::searchPaths() {
     std::vector<std::string> paths;
     if (const char* override = std::getenv("AES67_PTP_CONFIG_PATH"); override && override[0] != '\0') {

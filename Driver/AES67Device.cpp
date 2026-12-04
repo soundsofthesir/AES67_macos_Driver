@@ -367,6 +367,13 @@ void AES67Device::StartPtp() {
     config.receiver.networkInterface = settings.networkInterface;
     config.receiver.domain = settings.domain;
     config.receiver.unicastDelayRequests = settings.unicastDelayRequests;
+    if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
+        // Tests only: a master on lo0 that stays off the real PTP ports (#132)
+        config.receiver.eventPort = *eventPort;
+        config.receiver.generalPort = static_cast<uint16_t>(*eventPort + 1);
+        AES67_LOGF("PTP: AES67_PTP_EVENT_PORT moves the ports to %u and %u",
+                   static_cast<unsigned>(config.receiver.eventPort), static_cast<unsigned>(config.receiver.generalPort));
+    }
     ptpClock_ = std::make_unique<PtpClockSource>(
         config, mediaClock_, currentSampleRate_,
         [this](uint32_t generation, double samplesPerTick) { ApplyPtpRate(generation, samplesPerTick); },

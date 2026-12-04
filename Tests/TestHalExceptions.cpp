@@ -31,6 +31,7 @@
 #include <CoreAudio/AudioHardwareBase.h>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -116,12 +117,33 @@ int checksFailed = 0;
 // Every allocation in each callback is failed once; none takes this many
 constexpr long kMaxAllocations = 2000;
 
-// Point the config search at a file that doesn't exist: the device then starts
-// with its built-in RX stream on 239.1.1.1:5004 (8 channels).
-void useNoConfig(const std::string& name) {
+// A config with one 8-channel RX stream on device channels 0-7: the driver's
+// built-in test stream, moved off 239.1.1.1:5004 so that an installed driver
+// and this test don't hear each other's packets (#132).
+void useOneStreamConfig(const std::string& name) {
+    SDPSession sdp;
+    sdp.sessionName = "HAL exceptions RX";
+    sdp.connectionAddress = "239.69.97.1";
+    sdp.port = 53008;
+    sdp.numChannels = 8;
+    sdp.sampleRate = 48000;
+    sdp.encoding = "L24";
+    sdp.payloadType = 97;
+    sdp.ptime = 1;
+    sdp.framecount = 48;
+    sdp.ttl = 0;  // host-only
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamName = sdp.sessionName;
+    mapping.streamChannelCount = 8;
+    mapping.deviceChannelStart = 0;
+    mapping.deviceChannelCount = 8;
+
     const char* tmp = std::getenv("TMPDIR");
     const std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_halexceptions_" + name + ".json";
-    std::remove(path.c_str());
+    std::ofstream(path) << "{\"version\": \"1.0\", \"streams\": ["
+                        << StreamConfigManager::configToJSON(StreamConfigManager::createConfig(sdp, mapping)).dump()
+                        << "]}";
     setenv("AES67_CONFIG_PATH", path.c_str(), 1);
 }
 
@@ -142,7 +164,7 @@ std::shared_ptr<TestDevice> makeDevice() {
 
 void testDeviceChannelConfiguration() {
     std::cout << "#152: the device advertises its discrete 128-channel layout" << std::endl;
-    useNoConfig("channel_configuration");
+    useOneStreamConfig("channel_configuration");
     auto device = makeDevice();
     CHECK(device->GetInputChannelCount() == AES67Device::kNumChannels, "input channel count should be 128");
     CHECK(device->GetOutputChannelCount() == AES67Device::kNumChannels, "output channel count should be 128");
@@ -185,7 +207,7 @@ constexpr UInt32 kClient = 1;
 // ---------------------------------------------------------------------------
 void testStartIOAllocationFailures() {
     std::cout << "#147: StartIO turns a throw into an error and rolls back" << std::endl;
-    useNoConfig("startio");
+    useOneStreamConfig("startio");
     auto device = makeDevice();
     CHECK(device->GetStreamManager()->getStreamCount() == 1, "the device should load its built-in RX stream");
 
@@ -262,7 +284,7 @@ public:
 // and the receivers it started are stopped again.
 void testBaseStartIOThrow() {
     std::cout << "#147: a throw in the base StartIO stops the network side" << std::endl;
-    useNoConfig("basestart");
+    useOneStreamConfig("basestart");
     auto device = makeDevice();
     auto control = std::make_shared<ThrowingControl>();
     device->SetControlHandler(control);
@@ -290,7 +312,7 @@ void testBaseStartIOThrow() {
 // side is already stopped by then.
 void testBaseStopIOThrow() {
     std::cout << "#147: a throw in the base StopIO is an error" << std::endl;
-    useNoConfig("basestop");
+    useOneStreamConfig("basestop");
     auto device = makeDevice();
     auto control = std::make_shared<ThrowingControl>();
     device->SetControlHandler(control);
@@ -327,7 +349,7 @@ bool allAt(TestDevice& device, Float64 rate) {
 
 void testSampleRateAllocationFailures() {
     std::cout << "#147: a rate change turns a throw into an error and keeps the old rate" << std::endl;
-    useNoConfig("rate");
+    useOneStreamConfig("rate");
     auto device = makeDevice();
     device->GetStreamManager()->removeAllStreams();  // no stream pins the rate
     CHECK(allAt(*device, 48000.0), "the device should start at 48 kHz");
@@ -410,7 +432,7 @@ ChannelMapping makeMapping() {
 void testReceiverStartAllocationFailures() {
     std::cout << "#147: a receiver start that throws leaves nothing behind" << std::endl;
     RxHarness harness;
-    RTPReceiver receiver(makeSdp("239.69.99.50", 55090, "recvonly"), makeMapping(), harness.context());
+    RTPReceiver receiver(makeSdp("239.69.97.50", 53090, "recvonly"), makeMapping(), harness.context());
 
     long n = 1;
     int leftBehind = 0;
@@ -452,7 +474,7 @@ void testTransmitterStartAllocationFailures() {
     clock.reset(hostTimeNow(), 0, MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current()));
     TxRouting routing;
     // TTL 0 on the loopback interface: never leaves this machine
-    RTPTransmitter transmitter(makeSdp("239.69.99.51", 55092, "sendonly"), makeMapping(), TxContext{clock, routing},
+    RTPTransmitter transmitter(makeSdp("239.69.97.51", 53092, "sendonly"), makeMapping(), TxContext{clock, routing},
                                "127.0.0.1");
 
     auto routes = [&] {

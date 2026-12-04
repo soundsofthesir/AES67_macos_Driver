@@ -175,6 +175,20 @@ ChannelMapping makeMapping(uint16_t channels, uint16_t deviceStart) {
     return mapping;
 }
 
+std::string savedEntry(const SDPSession& sdp, const ChannelMapping& mapping, bool enabled);
+void writeStreamsFile(const std::string& path, const std::vector<std::string>& entries);
+
+// A config with one 8-channel RX stream on device channels 0-7: the driver's
+// built-in test stream, moved off 239.1.1.1:5004 so that an installed driver
+// and this test don't hear each other's packets (#132).
+constexpr const char* kDeviceRxGroup = "239.69.99.1";
+constexpr uint16_t kDeviceRxPort = 55008;
+std::string useDeviceRxConfig(const std::string& name) {
+    const std::string path = useEmptyConfig(name);
+    writeStreamsFile(path, {savedEntry(makeRxSDP(kDeviceRxGroup, kDeviceRxPort, 8), makeMapping(8, 0), true)});
+    return path;
+}
+
 // Runs a receiver against a fresh device context, sends with `send`, and
 // returns what the IO thread would have heard on device channel 0.
 template<typename SendFn>
@@ -489,16 +503,16 @@ void testDeviceClockFromMediaClock() {
 // ---------------------------------------------------------------------------
 void testDeviceClockFollowsReceivedStream() {
     std::cout << "Device clock follows a received stream" << std::endl;
-    useNoConfig("recovered");
+    useDeviceRxConfig("recovered");
 
     auto context = std::make_shared<aspl::Context>();
     auto device = std::make_shared<AES67Device>(context);
-    device->Initialize();  // no config: the built-in RX stream on 239.1.1.1:5004, 8 ch
+    device->Initialize();
     CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
     const double nominal = MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current());
 
     // A sender 1500 ppm fast for 3 s: the device clock must speed up towards it
-    LoopbackSender sender("239.1.1.1", 5004);
+    LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / 1.0015));
     auto next = std::chrono::steady_clock::now();
@@ -531,6 +545,8 @@ void usePtpSettings(const std::string& json) {
     const std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_ptp_settings.json";
     std::ofstream(path) << json;
     setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
+    // The device's time receiver uses this binary's test ports, not 319 and 320
+    setenv("AES67_PTP_EVENT_PORT", std::to_string(PtpTest::kEventPort).c_str(), 1);
 }
 
 void noPtpSettings() { setenv("AES67_PTP_CONFIG_PATH", "/nonexistent/aes67-ptp.json", 1); }
@@ -553,7 +569,7 @@ void testPtpIsOffByDefault() {
 
 void testPtpTakesTheDeviceClock() {
     std::cout << "PTP on lo0: takes the device clock; a received stream no longer steers it" << std::endl;
-    useNoConfig("ptp");  // the built-in RX stream on 239.1.1.1:5004
+    useDeviceRxConfig("ptp");
     usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
     auto context = std::make_shared<aspl::Context>();
     auto device = std::make_shared<AES67Device>(context);
@@ -562,10 +578,8 @@ void testPtpTakesTheDeviceClock() {
     CHECK(device->GetPtpClockSource() != nullptr, "a PTP clock source");
     CHECK(!device->GetClockIsStable() && device->GetClockDomain() == 0, "not stable, no domain, before a master");
 
-    // A master on the real PTP ports, on lo0 only (TTL 0)
+    // A master on this binary's PTP test ports, on lo0 only (TTL 0)
     PtpTest::ScriptedMaster::Settings settings;
-    settings.eventPort = 319;
-    settings.generalPort = 320;
     PtpTest::ScriptedMaster master(settings);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
     while (!device->GetClockIsStable() && std::chrono::steady_clock::now() < deadline) {
@@ -593,7 +607,7 @@ void testPtpTakesTheDeviceClock() {
           "the clock at the servo's rate (" << rateNow() << " vs " << servoRate() << ")");
 
     // A sender 1500 ppm fast: the recovered clock would chase it; PTP must not let it
-    LoopbackSender sender("239.1.1.1", 5004);
+    LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / 1.0015));
     auto next = std::chrono::steady_clock::now();
@@ -2921,7 +2935,7 @@ const AudioServerPlugInHostInterface host = {propertiesChanged, copyFromStorage,
 
 void testPtpLockChangeDuringTeardown() {
     std::cout << "PTP: a lock change while the device is destroyed" << std::endl;
-    useNoConfig("ptp-teardown");
+    useEmptyConfig("ptp-teardown");
     usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
     auto context = std::make_shared<aspl::Context>();
     context->Host = &teardown::host;
@@ -2929,8 +2943,6 @@ void testPtpLockChangeDuringTeardown() {
     device->Initialize();
 
     PtpTest::ScriptedMaster::Settings settings;
-    settings.eventPort = 319;
-    settings.generalPort = 320;
     PtpTest::ScriptedMaster master(settings);
     {
         std::unique_lock<std::mutex> lock(teardown::mutex);
