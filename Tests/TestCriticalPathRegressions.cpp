@@ -105,7 +105,8 @@ std::string useEmptyConfig(const std::string& name) {
 }
 
 // Point the driver's config search at a file that doesn't exist: a device
-// then starts with its built-in RX test stream on 239.1.1.1:5004.
+// then starts with its built-in RX test stream on 239.1.1.1:5004. Only for
+// tests that never start IO: the receiver opens its socket in start().
 std::string useNoConfig(const std::string& name) {
     const char* tmp = std::getenv("TMPDIR");
     std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_" + name + ".json";

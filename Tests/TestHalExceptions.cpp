@@ -521,6 +521,9 @@ void testTransmitterStartAllocationFailures() {
 
 int main() {
     std::cout << "=== HAL exception tests (#147) ===" << std::endl;
+    // No test may pick up a real ptp.json: an enabled one would bind UDP 319/320
+    // and send Delay_Req onto its interface
+    setenv("AES67_PTP_CONFIG_PATH", "/nonexistent/aes67-ptp.json", 1);
     testDeviceChannelConfiguration();
     testReceiverStartAllocationFailures();
     testTransmitterStartAllocationFailures();

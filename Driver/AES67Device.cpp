@@ -371,7 +371,7 @@ void AES67Device::StartPtp() {
         // Tests only: a master on lo0 that stays off the real PTP ports (#132)
         config.receiver.eventPort = *eventPort;
         config.receiver.generalPort = static_cast<uint16_t>(*eventPort + 1);
-        AES67_LOGF("PTP: AES67_PTP_EVENT_PORT moves the ports to %u and %u",
+        AES67_NOTICEF("PTP: AES67_PTP_EVENT_PORT moves the ports to %u and %u",
                    static_cast<unsigned>(config.receiver.eventPort), static_cast<unsigned>(config.receiver.generalPort));
     }
     ptpClock_ = std::make_unique<PtpClockSource>(
