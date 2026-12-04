@@ -303,7 +303,6 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
         .add("description", JsonValue::string(config.description))
         .add("createdTimestamp", JsonValue::number(config.createdTimestamp))
         .add("modifiedTimestamp", JsonValue::number(config.modifiedTimestamp))
-        .add("jitterBufferDepth", JsonValue::number(static_cast<uint64_t>(config.jitterBufferDepth)))
         .add("networkInterface", JsonValue::string(config.networkInterface))
         .add("sdp", sdpToJSON(config.sdp))
         .add("mapping", mappingToJSON(config.mapping));
@@ -495,7 +494,6 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     r.text("description", config.description);
     r.unsignedInt("createdTimestamp", config.createdTimestamp);
     r.unsignedInt("modifiedTimestamp", config.modifiedTimestamp);
-    r.unsignedInt("jitterBufferDepth", config.jitterBufferDepth);
     // Kept as written ("en0", an IPv4 address, or "auto"/""): streams
     // resolve it each time they start. Resolving it here froze the
     // address of the moment, and saving then made it permanent.

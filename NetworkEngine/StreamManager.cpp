@@ -232,7 +232,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     managed.networkInterface = networkInterface;
 
     // Create RTP receiver
-    managed.receiver = createReceiver(sdp, completeMapping, 0, networkInterface);
+    managed.receiver = createReceiver(sdp, completeMapping, networkInterface);
     if (!managed.receiver) {
         AES67_LOGF("StreamManager::addStream: failed to create RTP receiver for '%s'",
                    sdp.sessionName.c_str());
@@ -926,13 +926,9 @@ bool StreamManager::validateUniqueGroup(const SDPSession& sdp, std::string* erro
 std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
-    size_t jitterBufferDepth,
     const std::string& networkInterface
 ) {
-    // Receivers place decoded network audio by timestamp (Network → Core Audio).
-    // jitterBufferDepth is a legacy setting: the playout buffer is sized from
-    // the link offset instead.
-    (void)jitterBufferDepth;
+    // Receivers place decoded network audio by timestamp (Network → Core Audio)
     return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface);
 }
 
@@ -1332,7 +1328,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config) {
             return false;
         }
     } else {
-        managed.receiver = createReceiver(config.sdp, mapping, config.jitterBufferDepth, config.networkInterface);
+        managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
         if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
             mapper.removeMapping(id);
             return false;

@@ -221,8 +221,6 @@ struct PTPConfig {
     int domain{0};              ///< PTP domain number (-1 = no PTP)
     std::string masterMAC;      ///< Master clock MAC address
     bool enabled{true};
-
-    bool isValid() const;
 };
 
 // ============================================================================
@@ -248,12 +246,6 @@ struct StreamInfo {
     // Timing
     uint32_t ptime;         ///< Packet time in microseconds
     uint32_t framecount;    ///< Samples per RTP packet
-
-    // Jitter buffer configuration
-    // Number of slots in the lock-free jitter buffer.
-    // Will be rounded up to the next power of 2 (min 32, max 4096).
-    // 0 means use the default (256 slots).
-    size_t jitterBufferDepth{0};
 
     // PTP
     PTPConfig ptp;
@@ -285,8 +277,7 @@ struct DeviceConfig {
     bool ptpEnabled{true};
     bool sapDiscoveryEnabled{true};
 
-    // Ring buffer settings (deprecated - calculated dynamically based on sample rate)
-    // See AES67Device::CalculateRingBufferSize() for actual sizing logic
+    // Ring buffer settings (deprecated)
     size_t ringBufferSize{512};  // Minimum size (power of 2)
 
     // Device identification

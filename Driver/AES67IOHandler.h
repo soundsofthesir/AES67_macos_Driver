@@ -8,7 +8,6 @@
 #pragma once
 
 #include "../Shared/Types.h"
-#include "../Shared/RingBuffer.hpp"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include <aspl/IORequestHandler.hpp>
 #include <aspl/Client.hpp>
@@ -37,8 +36,6 @@ namespace AES67 {
 //
 class AES67IOHandler : public aspl::IORequestHandler {
 public:
-    using DeviceChannelBuffers = std::array<SPSCRingBuffer<float>, 128>;
-
     //
     // Constructor
     //

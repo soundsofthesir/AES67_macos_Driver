@@ -253,7 +253,7 @@ void testOldFormatStillLoads() {
       "description": "",
       "createdTimestamp": 1759400000,
       "modifiedTimestamp": 1759400000,
-      "jitterBufferDepth": 0,
+      "jitterBufferDepth": 512,
       "networkInterface": "en0",
       "sdp": {
         "sessionName": "Riedel 1",
@@ -303,6 +303,10 @@ void testOldFormatStillLoads() {
     CHECK(config.mapping.deviceChannelStart == 16 && config.networkInterface == "en0", "mapping and interface");
     CHECK(config.mapping.streamID.toString() == StreamID("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0").toString(),
           "stream ID");
+    // #41: the jitter buffer is gone. Its setting is read past, and not written again
+    CHECK(manager.saveConfig({config}), "should save");
+    CHECK(readFile(path).find("jitterBufferDepth") == std::string::npos, "jitterBufferDepth is not written back");
+    CHECK(manager.loadConfig().entries.size() == 1, "and the file still loads");
 }
 
 void testBadValuesOnlyLoseTheirEntry() {
