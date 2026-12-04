@@ -431,6 +431,18 @@ void testSaveIsAtomic() {
     CHECK(manager.loadConfig().entries.size() == 2, "the old file should still load");
 }
 
+void testAtomicSaveFlushesCurrentDirectoryForRelativePath() {
+    std::cout << "An atomic save to a relative path uses the current directory" << std::endl;
+    const std::string path = "stream-config-relative-save-test.json";
+    std::filesystem::remove(path);
+
+    CHECK(StreamConfigManager::writeFileAtomically(path, "relative save\n"),
+          "the atomic write and best-effort directory flush should succeed");
+    CHECK(readFile(path) == "relative save\n", "the renamed file should contain the new contents");
+
+    std::filesystem::remove(path);
+}
+
 void testSaveAfterCorruptLoadKeepsTheBackup() {
     std::cout << "Saving over a corrupt file leaves the copy in .bak" << std::endl;
     const std::string path = testDir() + "/streams.json";
@@ -528,6 +540,7 @@ int main() {
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testSaveIsAtomic();
+    testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testSaveAfterCorruptLoadKeepsTheBackup();
     testSaveWritesThroughSymlink();
     testByteOrderMarkIsIgnored();
