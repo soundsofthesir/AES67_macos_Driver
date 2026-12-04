@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,12 @@ struct Settings {
     static Settings load(std::string* foundAt = nullptr, std::string* error = nullptr);
 
     static std::vector<std::string> searchPaths();
+
+    /// For tests: AES67_PTP_EVENT_PORT moves the event port off 319, and the
+    /// general port to the one after it, so a test master on lo0 doesn't
+    /// meet a PTP daemon on the host. Unset, or not a port from 1024 to
+    /// 65534: no override. Not a setting: 1588 fixes the ports at 319 and 320.
+    static std::optional<uint16_t> eventPortOverride();
 };
 
 } // namespace Ptp

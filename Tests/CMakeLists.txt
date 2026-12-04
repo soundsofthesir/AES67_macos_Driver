@@ -518,9 +518,11 @@ target_include_directories(TestPtpClockSource PRIVATE
 target_compile_features(TestPtpClockSource PRIVATE cxx_std_17)
 
 # PTP test ports on lo0, one pair per binary so ctest -j can run them side by
-# side (Tests/PtpTestMaster.h). CriticalPathRegressions uses 319/320.
+# side (Tests/PtpTestMaster.h). The device under test takes the pair from
+# AES67_PTP_EVENT_PORT, which the test sets (Ptp::Settings::eventPortOverride).
 target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_PTP_TEST_EVENT_PORT=31319)
 target_compile_definitions(TestPtpClockSource PRIVATE AES67_PTP_TEST_EVENT_PORT=31329)
+target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EVENT_PORT=31339)
 
 # SAP test ports, one per binary that announces (Tests/SapTestSupport.h)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_SAP_TEST_PORT=19875)
@@ -573,7 +575,32 @@ if(TARGET AES67Driver)
              COMMAND codesign --verify --strict $<TARGET_BUNDLE_DIR:AES67Driver>)
 endif()
 
-# Tests that open sockets, join multicast groups or share ports (#132). The
+# Multicast groups and UDP ports, one range per test binary (#132). A new
+# test takes addresses from its binary's row; a new binary takes a new row.
+#
+# Every port is below 32768. macOS hands out 49152-65535 (Linux 32768-60999)
+# to sockets that don't ask for a port, without SO_REUSEPORT: a test port in
+# that range is now and then already taken by some other socket on the
+# machine, and the test's bind() fails with "Address already in use".
+#
+# None may use 239.1.1.1:5004, the driver's built-in stream: an installed
+# driver would hear the test. (TestCriticalPathRegressions listens once on
+# 239.1.1.2:5004 to show that the driver sends nothing there.)
+#
+# TestRtspClient is not in the table: it talks TCP on 127.0.0.1 to a port the
+# system picks.
+#
+#   Binary                       Groups                      RTP ports     PTP     SAP
+#   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
+#   TestTxMediaClock             239.69.98.x                 24000-24999
+#   TestHalExceptions            239.69.97.x                 23000-23999
+#   TestClockRecovery            239.69.96.x                 22000-22999
+#   TestIntegrationAudioPath     239.69.69.x                 15000-15999
+#   TestPtpTimeReceiver                                                    31319
+#   TestPtpClockSource                                                     31329
+#   TestSAPAnnouncer                                                               19885
+#
+# Tests that open sockets or join multicast groups. The
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
 # keeps the rest of the suite off the machine while one runs: their pacing and
 # PTP limits are measured in wall-clock time. Everything else runs in parallel.

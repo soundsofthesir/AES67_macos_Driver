@@ -96,11 +96,25 @@ void testLoadsFromTheOverridePath() {
 
 } // namespace
 
+void testEventPortOverride() {
+    std::cout << "AES67_PTP_EVENT_PORT moves the PTP ports for tests" << std::endl;
+    unsetenv("AES67_PTP_EVENT_PORT");
+    CHECK(!Settings::eventPortOverride(), "unset: the real ports");
+    setenv("AES67_PTP_EVENT_PORT", "31339", 1);
+    CHECK(Settings::eventPortOverride() == std::optional<uint16_t>(31339), "a port is taken");
+    for (const char* bad : {"", "319", "1023", "65535", "70000", "-5", "31339x", "abc", " 31339"}) {
+        setenv("AES67_PTP_EVENT_PORT", bad, 1);
+        CHECK(!Settings::eventPortOverride(), "'" << bad << "' is not taken");
+    }
+    unsetenv("AES67_PTP_EVENT_PORT");
+}
+
 int main() {
     testParsesAllFields();
     testDefaults();
     testRejectsBadFiles();
     testLoadsFromTheOverridePath();
+    testEventPortOverride();
 
     std::cout << "\nPTP settings: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
