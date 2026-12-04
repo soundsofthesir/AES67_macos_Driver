@@ -145,7 +145,11 @@ jobs:
       # clock, with nothing shared between threads, saw about 20 wrong values
       # a minute as x86_64 and none as arm64. The same x86_64 binary ran 600
       # times on a real Mac without one. So a failed test is run again, up to
-      # 3 times: a real fault in the Intel slice fails every time.
+      # 3 times: a real fault in the Intel slice fails every time. The retry
+      # is for this job only; the arm64 jobs still fail on the first failure.
+      # Runner runs with the numbers:
+      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47280678289
+      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47283388610
       - name: Full suite (Rosetta)
         env:
           AES67_TEST_RELAXED_TIMING: "1"
