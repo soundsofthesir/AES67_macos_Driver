@@ -32,11 +32,12 @@ PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](
 
 **Not done yet:**
 
-- Sending to Dante or RAVENNA receivers.
+- Receiving from or sending to Dante or RAVENNA devices.
+- Intel Macs. A nightly CI run executes the tests on the Intel build under Rosetta, but the driver hasn't been run on an Intel Mac.
 - Stereo and 8-channel streams on hardware.
 - Runs of several hours, grandmaster changes, and stopping and restarting a send stream while a receiver is playing it.
 
-Progress is tracked in the [step 2 plan](Docs/Step2-Clocking-Plan.md).
+The clocking design is in the [step 2 plan](Docs/Step2-Clocking-Plan.md).
 
 ## Roadmap
 
@@ -201,7 +202,7 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks, SwiftLint and `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
 - `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`) with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each parser for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
-- `ctest` runs 32 test suites and a check of the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
+- `ctest` runs 34 tests and a check of the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
 - Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live.
@@ -215,7 +216,7 @@ Shared/          Common types
 Tools/           aes67ctl, test sender, receiver and probes
 Tests/           Test suites
 Docs/            Design plan and investigation write-ups
-Installer/       Installer package scripts (unsigned)
+Installer/       Installer package scripts
 Examples/        Channel mapper and SDP parser examples
 ManagerApp/      SwiftUI app (not yet connected)
 ```
