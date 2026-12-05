@@ -33,7 +33,7 @@ PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](
 **Not done yet:**
 
 - Receiving from or sending to Dante or RAVENNA devices.
-- Intel Macs. A nightly CI run executes the tests on the Intel build under Rosetta, but the driver hasn't been run on an Intel Mac.
+- Intel Macs are untested. A nightly CI run executes the tests on the Intel build under Rosetta.
 - Stereo and 8-channel streams on hardware.
 - Runs of several hours, grandmaster changes, and stopping and restarting a send stream while a receiver is playing it.
 
@@ -57,25 +57,24 @@ Next up is more hardware testing (Dante, RAVENNA, longer runs, more channels), t
 
 ## Installing
 
-Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, and needs macOS 13 or later on Apple Silicon. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream).
+Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, and runs on Apple Silicon only. The v0.1.0-alpha.1 package needs macOS 27.2 or later. A build from current source targets macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream).
 
 ## Building
-
 
 ```bash
 brew install cmake
 
 # libASPL isn't in Homebrew: build it universal and install into /usr/local
 git clone --depth 1 --branch v3.1.2 https://github.com/gavv/libASPL.git
-cmake -S libASPL -B libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-cmake --build libASPL/build -j
+cmake -S libASPL -B libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+cmake --build libASPL/build -j4
 sudo cmake --install libASPL/build
 
 git clone https://github.com/soundsofthesir/AES67_macos_Driver.git
 cd AES67_macos_Driver
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j
+make -j4
 ctest --output-on-failure
 ```
 
@@ -199,10 +198,10 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 ## Testing tools
 
 - CI (`.github/workflows/ci.yml`) builds and runs `ctest` on macOS in Release (universal), with AddressSanitizer + UndefinedBehaviorSanitizer (`-DAES67_SANITIZE=ON`) and with ThreadSanitizer (`-DAES67_SANITIZE_THREAD=ON`). On Linux it runs the tests that need no Apple frameworks with both sanitizers (`Tests/Linux/run-portable-tests.sh`) under both g++ and clang++.
-- CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks, SwiftLint and `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
+- CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks and SwiftLint, and a separate job runs `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
 - `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`) with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each parser for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
-- `ctest` runs 34 tests and a check of the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
+- `ctest` runs 35 tests, one of which checks the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
 - Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live.
