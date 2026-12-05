@@ -84,12 +84,7 @@ struct Device {
 };
 
 bool waitFor(const std::function<bool()>& condition, double seconds) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000));
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (condition()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return condition();
+    return TestWait::waitUntil(condition, std::chrono::milliseconds(static_cast<int>(seconds * 1000)));
 }
 
 // The master's true time in samples plus the offset, minus the media position

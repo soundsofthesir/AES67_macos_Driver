@@ -84,6 +84,15 @@ Result waitForLock(TimeReceiver& receiver, const ScriptedMaster& master, double 
     return r;
 }
 
+// Generous: these normally take a second or two; a loaded machine or a
+// sanitizer build gets the rest
+constexpr std::chrono::seconds kStateTimeout{10};
+
+bool follows(TimeReceiver& receiver, const ScriptedMaster& master) {
+    const auto status = receiver.status();
+    return status.master && status.master->sender == master.identity();
+}
+
 void testFollowsATwoStepMaster() {
     std::cout << "Two-step master, multicast Delay_Req, correction fields" << std::endl;
     ScriptedMaster::Settings s;
@@ -142,7 +151,7 @@ void testIgnoresAWorseMastersSyncs() {
     ScriptedMaster master(good);
     TimeReceiver receiver(receiverConfig());
     CHECK(receiver.start(), "the receiver should start");
-    std::this_thread::sleep_for(std::chrono::seconds(1));  // following the good master
+    CHECK(TestWait::waitUntil([&] { return follows(receiver, master); }, kStateTimeout), "selects the good master");
     ScriptedMaster::Settings rogue;
     rogue.identityByte = 0x02;
     rogue.priority1 = 200;
@@ -173,7 +182,8 @@ void testSwitchesToABetterMaster() {
     second.epochNs = first.epochNs + 3000000ULL;
     second.skewPpm = 100.0;
     ScriptedMaster b(second);
-    std::this_thread::sleep_for(std::chrono::seconds(1));  // two announces qualify it
+    // Two announces qualify it
+    CHECK(TestWait::waitUntil([&] { return follows(receiver, b); }, kStateTimeout), "selects the better master");
     const Result after = waitForLock(receiver, b, 20);
     CHECK(after.status.master && after.status.master->sender == b.identity(), "switches to the better master");
     CHECK(after.status.generation == before.status.generation + 1, "starting a new timeline");
@@ -190,10 +200,15 @@ void testHoldoverWhenTheMasterGoes() {
     const Result before = waitForLock(receiver, *master, 20);
     CHECK(before.locked, "locks");
     master->stop();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));  // announce timeout is 0.75 s
-    const auto quiet = receiver.status();
-    CHECK(quiet.state == Servo::State::Holdover && !quiet.master, "holdover with no master (state "
-                                                                       << int(quiet.state) << ")");
+    // The announce timeout is 0.75 s
+    TimeReceiver::Status quiet;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  quiet = receiver.status();
+                  return quiet.state == Servo::State::Holdover && !quiet.master;
+              },
+              kStateTimeout),
+          "holdover with no master (state " << int(quiet.state) << ")");
     master = std::make_unique<ScriptedMaster>(s);
     const Result after = waitForLock(receiver, *master, 20);
     CHECK(after.locked && after.status.generation == before.status.generation,
@@ -211,14 +226,24 @@ void testHoldoverWhenSyncsStop() {
     const Result before = waitForLock(receiver, master, 20);
     CHECK(before.locked, "locks");
     master.stopSyncs();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));  // Sync timeout: 1 s at 16 per second
-    const auto quiet = receiver.status();
-    CHECK(quiet.state == Servo::State::Holdover && quiet.master, "holdover, with the master still announcing (state "
-                                                                     << int(quiet.state) << ")");
-    std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-    const auto gaveUp = receiver.status();
-    CHECK(gaveUp.state == Servo::State::Acquiring && !gaveUp.estimate, "acquiring once holdover runs out (state "
-                                                                           << int(gaveUp.state) << ")");
+    // The Sync timeout is 1 s at 16 per second. Holdover lasts 2 s here, and
+    // the wait looks every millisecond, so it cannot pass unseen
+    TimeReceiver::Status quiet;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  quiet = receiver.status();
+                  return quiet.state == Servo::State::Holdover && quiet.master;
+              },
+              kStateTimeout),
+          "holdover, with the master still announcing (state " << int(quiet.state) << ")");
+    TimeReceiver::Status gaveUp;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  gaveUp = receiver.status();
+                  return gaveUp.state == Servo::State::Acquiring && !gaveUp.estimate;
+              },
+              kStateTimeout),
+          "acquiring once holdover runs out (state " << int(gaveUp.state) << ")");
     receiver.stop();
 }
 
@@ -241,10 +266,7 @@ void testKernelReceiveTimeIsHostTime() {
     uint64_t received = 0;
     uint32_t source = 0;
     long bytes = 0;
-    for (int i = 0; i < 200 && bytes == 0; ++i) {
-        bytes = socket.receive(buffer, sizeof(buffer), received, source);
-        if (bytes == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    TestWait::waitUntil([&] { return (bytes = socket.receive(buffer, sizeof(buffer), received, source)) != 0; });
     const uint64_t after = hostTimeNow();
     CHECK(bytes == 1 && received != 0, "receives with a kernel timestamp");
     CHECK(received >= before && received <= after,
