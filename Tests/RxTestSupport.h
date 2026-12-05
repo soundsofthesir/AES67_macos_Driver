@@ -14,6 +14,7 @@
 #include "../NetworkEngine/RTP/RxContext.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include "../Driver/AudioThreadPriority.h"
+#include "TestWait.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -112,6 +113,19 @@ private:
     std::atomic<bool> running_{true};
     std::thread thread_;
 };
+
+/// Waits until the receiver has judged `count` datagrams: each one it reads is
+/// counted as received or as malformed. Returns whether it got that far.
+template <typename Receiver>
+bool waitForDatagrams(Receiver& receiver, uint64_t count,
+                      std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
+    return TestWait::waitUntil(
+        [&] {
+            const auto stats = receiver.getStatistics();
+            return stats.packetsReceived + stats.malformedPackets >= count;
+        },
+        timeout);
+}
 
 /// Number of non-silent samples.
 inline size_t countNonSilent(const std::vector<float>& samples) {

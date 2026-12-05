@@ -793,7 +793,7 @@ bool testReceiverStatistics() {
         }
         pacer.wait();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 11), "The receiver should read all 11 packets");
 
     StatisticsSnapshot stats = receiver.getStatistics();
     TEST_ASSERT(stats.packetsReceived == 11, "Should receive all 11 packets sent");
@@ -842,7 +842,7 @@ bool testReceiverLossWithReordering() {
                          payload.data(), payload.size());
         pacer.wait();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 16), "The receiver should read all 16 packets");
     receiver.stop();
 
     const StatisticsSnapshot stats = receiver.getStatistics();
@@ -891,7 +891,8 @@ bool testReceiverLossAfterSenderRestart() {
         timestamp += 48;
         pacer.wait();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, sequences.size()),
+                "The receiver should read all " << sequences.size() << " packets");
     receiver.stop();
 
     const StatisticsSnapshot stats = receiver.getStatistics();
@@ -925,11 +926,8 @@ bool testTransmitterContinuousFlow() {
     bool started = transmitter.start();
     TEST_ASSERT(started, "Transmitter should start with nothing written");
 
-    // Let it run for 50ms -- it should still be sending packets (silence)
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    StatisticsSnapshot stats = transmitter.getStatistics();
-    TEST_ASSERT(stats.bytesSent > 0,
+    // Nothing is written, and it should still send packets (silence)
+    TEST_ASSERT(TestWait::waitUntil([&] { return transmitter.getStatistics().bytesSent > 0; }),
                 "Transmitter should send silence packets when nothing is written");
 
     transmitter.stop();

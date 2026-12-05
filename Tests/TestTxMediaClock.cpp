@@ -923,15 +923,16 @@ void testARestartedTransmitterDoesNotMarkItsFirstPacket() {
     h.networkTime.fix(1000000, NetworkTimeMapping::kAnyTimeline);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
     CHECK(tx.start(), "transmitter should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(TestWait::waitUntil([&] { return tx.getTransmitStatistics().packetsSent > 50; }),
+          "packets go out after the first start");
     tx.stop();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     const auto first = tx.getTransmitStatistics();
     CHECK(tx.start(), "transmitter should start again");
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(TestWait::waitUntil([&] { return tx.getTransmitStatistics().packetsSent > first.packetsSent + 50; }),
+          "packets go out after the second start");
     tx.stop();
     const auto second = tx.getTransmitStatistics();
-    CHECK(second.packetsSent > first.packetsSent + 50, "packets go out after the second start");
     // A stalled machine skips packets, and marks the packet after each skip
     CHECK(second.timestampSteps == first.timestampSteps || second.packetsSkipped > first.packetsSkipped,
           "no packet of the second run is marked (" << second.timestampSteps - first.timestampSteps << " were)");

@@ -266,7 +266,10 @@ void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t 
 // kSourceSwitchSeconds whose arrival margins agree within a quarter of the
 // link offset. A sender stall longer than that breaks the run, which starts
 // again: counted with this threshold, each stall may cost one more run plus
-// the packets it delayed. Nothing excuses a receiver that never follows.
+// the packets it delayed. Only what the sender did is excused. Packets the
+// receive thread wrote after playout had passed them (missedPlayout, #185)
+// are printed and not excused: a receiver that stalls again and again would
+// excuse its own fault.
 constexpr auto kSwitchStallThreshold = std::chrono::microseconds(kTestLinkOffset / 4 * 1000 / 48);
 constexpr size_t kSwitchRunPackets = static_cast<size_t>(RtpPlacement::kSourceSwitchSeconds * 1000 + 0.5);  // 1 ms packets
 
@@ -582,11 +585,8 @@ void testPtpTakesTheDeviceClock() {
     // A master on this binary's PTP test ports, on lo0 only (TTL 0)
     PtpTest::ScriptedMaster::Settings settings;
     PtpTest::ScriptedMaster master(settings);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
-    while (!device->GetClockIsStable() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    CHECK(device->GetClockIsStable(), "stable once the master is followed");
+    CHECK(TestWait::waitUntil([&] { return device->GetClockIsStable(); }, std::chrono::seconds(25)),
+          "stable once the master is followed");
     CHECK(device->GetClockDomain() == PtpClockSource::clockDomainFor(master.identity().clock, 0),
           "in the grandmaster's clock domain");
     std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -1003,6 +1003,22 @@ std::vector<SDPSession> announcedSessions(const std::vector<Received>& packets, 
     return sessions;
 }
 
+std::vector<Received> packetsFrom(SapCapture& capture, size_t from) {
+    const auto packets = capture.packets();
+    if (packets.size() <= from) return {};
+    return std::vector<Received>(packets.begin() + static_cast<ptrdiff_t>(from), packets.end());
+}
+
+size_t countDeletions(const std::vector<Received>& packets) {
+    return static_cast<size_t>(std::count_if(packets.begin(), packets.end(), isDeletion));
+}
+
+// Waits until the capture holds an announcement of `name` among the packets
+// from index `from` on. Returns whether one came.
+bool waitForAnnouncement(SapCapture& capture, const std::string& name, size_t from = 0) {
+    return TestWait::waitUntil([&] { return !announcedSessions(packetsFrom(capture, from), name).empty(); });
+}
+
 void testTxStreamIsAnnounced() {
     std::cout << "TX streams are announced over SAP while configured" << std::endl;
     useEmptyConfig("sap");
@@ -1023,7 +1039,8 @@ void testTxStreamIsAnnounced() {
               "TX stream A should be created");
         const StreamID idB = manager.createTxStream("SAP TX B", "239.69.99.8", 25030, 2, makeMapping(2, 2), kHostOnly);
         CHECK(!idB.isNull(), "TX stream B should be created");
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(waitForAnnouncement(capture, "SAP TX A") && waitForAnnouncement(capture, "SAP TX B"),
+              "both streams are announced once created");
 
         // Removing a stream withdraws it at once, while the manager runs
         const size_t before = capture.packets().size();
@@ -1038,7 +1055,8 @@ void testTxStreamIsAnnounced() {
     }
     CHECK(deletionsWhileRunning == 1, "removing a stream should send its deletion (got " << deletionsWhileRunning << ")");
     CHECK(announcementsOfBAfterRemoval == 0, "a removed stream should no longer be announced");
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // The manager is gone: B's deletion came earlier, A's comes now
+    TestWait::waitUntil([&] { return countDeletions(capture.packets()) >= 2; });
     const auto first = capture.packets();
 
     const auto a = announcedSessions(first, "SAP TX A");
@@ -1065,7 +1083,7 @@ void testTxStreamIsAnnounced() {
     {
         StreamManager reloaded(harness.context(), txContext, testSap());
         CHECK(reloaded.loadSavedStreams(), "saved TX streams should load");
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(waitForAnnouncement(capture, "SAP TX A", first.size()), "the reloaded stream is announced");
     }
     const auto all = capture.packets();
     const auto reloadedA = announcedSessions(std::vector<Received>(all.begin() + static_cast<ptrdiff_t>(first.size()), all.end()),
@@ -1169,13 +1187,25 @@ void testTxAnnouncesThePtpGrandmaster() {
     StreamManager manager(harness.context(), txContext, testSap());
     CHECK(!manager.createTxStream("SAP PTP", "239.69.99.9", 25032, 2, makeMapping(2, 0), kHostOnly).isNull(),
           "TX stream should be created");
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(waitForAnnouncement(capture, "SAP PTP"), "the stream is announced once created");
     const size_t beforePtp = capture.packets().size();
     const auto local = announcedSessions(capture.packets(), "SAP PTP");
     CHECK(!local.empty() && local.back().ptpDomain == -1, "before PTP: no PTP reference");
 
     manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // The old description withdrawn and one naming the grandmaster announced.
+    // A periodic re-announcement of the old one may sit between the two.
+    const auto announcesGrandmaster = [&](size_t from, const char* grandmaster) {
+        return TestWait::waitUntil([&] {
+            const auto since = packetsFrom(capture, from);
+            const auto described = announcedTexts(since, "SAP PTP");
+            return countDeletions(since) >= 1 && !described.empty() &&
+                   described.back().find(grandmaster) != std::string::npos;
+        });
+    };
+    CHECK(announcesGrandmaster(beforePtp, "00-1D-C1-FF-FE-12-34-56"), "re-announced with the grandmaster");
+    // Nothing more may follow: a second deletion would arrive in this time
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
     auto packets = capture.packets();
     const std::vector<Received> afterFirst(packets.begin() + static_cast<ptrdiff_t>(beforePtp), packets.end());
     const auto texts = announcedTexts(afterFirst, "SAP PTP");
@@ -1205,7 +1235,7 @@ void testTxAnnouncesThePtpGrandmaster() {
     // Another grandmaster: another version
     const size_t beforeNew = capture.packets().size();
     manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"AC-DE-48-FF-FE-00-11-22", 0});
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(announcesGrandmaster(beforeNew, "AC-DE-48-FF-FE-00-11-22"), "re-announced with the new grandmaster");
     packets = capture.packets();
     const std::vector<Received> afterNew(packets.begin() + static_cast<ptrdiff_t>(beforeNew), packets.end());
     const auto newTexts = announcedTexts(afterNew, "SAP PTP");
@@ -1971,7 +2001,9 @@ void testUnicastTxUsesItsTtlAndInterface() {
               "a unicast TX stream should be created");
         CHECK(!manager.createTxStream("SAP multicast", "239.69.99.92", 25154, 2, makeMapping(2, 2), kHostOnly).isNull(),
               "a multicast TX stream should be created");
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        // Both streams were created by now: one for the unicast stream would
+        // have been sent before this one
+        CHECK(waitForAnnouncement(capture, "SAP multicast"), "the multicast TX stream is announced once created");
     }
     const auto packets = capture.packets();
     CHECK(!announcedSessions(packets, "SAP multicast").empty(), "the multicast TX stream should be announced");
@@ -2269,7 +2301,7 @@ void testPacketsMustMatchTheStream() {
                            0x12345678, c.frames, c.extraBytes);
             std::this_thread::sleep_for(std::chrono::microseconds(300));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(waitForDatagrams(receiver, kPackets), c.what << ": the receiver should read every packet");
         const auto stats = receiver.getStatistics();
         receiver.stop();
         if (c.accepted) {
@@ -2340,7 +2372,7 @@ void testRejectedPacketDoesNotDropTheNext() {
 
         sendRun(sender, pacer, 1011, 11 * kFramesPerPacket, 10, 0.25f, 0x12345678);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(waitForDatagrams(receiver, 21), c.what << ": the receiver should read all 21 packets");
         const auto stats = receiver.getStatistics();
         receiver.stop();
 
@@ -2405,10 +2437,11 @@ void testTimestampStepResyncsAfterOnePacket() {
         }
         sendRun(sender, pacer, sequence, timestamp, 10, 0.25f, 0x12345678);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const uint64_t sent = static_cast<uint64_t>(c.packetsBefore + extra) + 11;
+        CHECK(waitForDatagrams(receiver, sent), c.what << ": the receiver should read all " << sent << " packets");
+        receiver.stop();
         const auto stats = receiver.getStatistics();
         const auto placement = receiver.getPlacementStatistics();
-        receiver.stop();
 
         const uint64_t expected = static_cast<uint64_t>(c.packetsBefore + extra) + 10 + (c.malformed ? 0 : 1);
         CHECK(stats.packetsReceived == expected,
@@ -2439,9 +2472,10 @@ void testReceiverFollowsSenderRestart() {
     const size_t restarted = countNear(samples, -0.5f) / kFramesPerPacket;
     const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(150, 75), pacer);
     std::cout << "  restarted sender: " << restarted << " of " << sent << " packets played, " << stallSummary(pacer)
-              << std::endl;
+              << ", missed playout " << stats.missedPlayout << std::endl;
     CHECK(restarted >= limit, "audio from the restarted sender should play promptly (got " << restarted
-                                  << " packets, want " << limit << ", " << pacer.stalls() << " sender stalls)");
+                                  << " packets, want " << limit << ", " << pacer.stalls() << " sender stalls, "
+                                  << dropSummary(stats, pacer) << ")");
     CHECK(stats.reanchors >= 1, "the restart should re-anchor");
 }
 
@@ -2524,6 +2558,7 @@ void testInterleavedSecondSourceIsIgnored() {
 }
 
 void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartSsrc, const char* label) {
+    RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer = restartPacer();
     uint16_t sent = 0;
     const auto samples = receiveAndListen(group, port, [restartSsrc, &pacer, &sent](LoopbackSender& sender) {
@@ -2531,16 +2566,17 @@ void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartS
         pacer.clearCounts();
         // Restart with timestamps ~150 packets behind where playout has reached
         sent = sendRestartRun(sender, pacer, 5900, 110 * kFramesPerPacket, 150, -0.5f, restartSsrc);
-    });
+    }, &stats);
 
     const size_t played = countNear(samples, -0.5f) / kFramesPerPacket;
     const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(100, 30), pacer);
     std::cout << "  " << label << ": " << played << " of " << sent << " packets played, " << stallSummary(pacer)
-              << std::endl;
+              << ", missed playout " << stats.missedPlayout << std::endl;
     // As above: how soon the restart is followed is a timing limit
     CHECK(played >= limit, label << ": the restarted stream should play (got " << played << " of " << sent
                                  << " packets, want "
-                                 << limit << ", " << pacer.stalls() << " sender stalls)");
+                                 << limit << ", " << pacer.stalls() << " sender stalls, " << dropSummary(stats, pacer)
+                                 << ")");
 }
 
 void testRestartBehindPlayoutIsFollowed() {
@@ -2754,11 +2790,7 @@ void testLargeIoBufferReadsTheWholeCycle() {
 
         // Let the receive thread drain the socket before reading. Slower builds
         // (sanitizers) must not turn this capacity test into a scheduling test.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (receiver.getStatistics().packetsReceived < kPackets &&
-               std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+        TestWait::waitUntil([&] { return receiver.getStatistics().packetsReceived >= kPackets; });
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
         // The oldest cycle the HAL can ask for: one IO buffer behind the read
@@ -2882,16 +2914,22 @@ void testRealTimePriorityReportsSuccess() {
         CHECK(!manager.createTxStream("RT TX", "239.69.99.141", 25172, 2, makeMapping(2, 0), kHostOnly).isNull(),
               "a TX stream should be created");
         manager.setIOActive(true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-        std::vector<int64_t> added = timeConstraintPeriods();
-        for (int64_t period : before) {
-            const auto it = std::find(added.begin(), added.end(), period);
-            if (it != added.end()) added.erase(it);
-        }
+        // Each thread sets its own policy once it runs
+        const std::vector<int64_t> wanted{125, 1000};
+        const auto addedPeriods = [&] {
+            std::vector<int64_t> periods = timeConstraintPeriods();
+            for (int64_t period : before) {
+                const auto it = std::find(periods.begin(), periods.end(), period);
+                if (it != periods.end()) periods.erase(it);
+            }
+            return periods;
+        };
+        TestWait::waitUntil([&] { return addedPeriods() == wanted; });
+        const std::vector<int64_t> added = addedPeriods();
         std::ostringstream periods;
         for (int64_t period : added) periods << period << " ";
-        CHECK(added == (std::vector<int64_t>{125, 1000}),
+        CHECK(added == wanted,
               "the RX thread runs at 125 us and the TX thread at 1000 us (got: " << periods.str() << ")");
         manager.setIOActive(false);
     }
