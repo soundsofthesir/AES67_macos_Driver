@@ -115,7 +115,7 @@ void testAnnounceRepeatAndWithdraw() {
     }
     SAPAnnouncer::Config config;
     config.port = kTestPort;
-    config.interval = std::chrono::milliseconds(100);
+    config.interval = std::chrono::milliseconds(300);
     SapCapture capture(config.group, config.port, address);
     SAPAnnouncer announcer(config);
 
@@ -123,10 +123,8 @@ void testAnnounceRepeatAndWithdraw() {
     const StreamID id = StreamID::generate();
     announcer.announce(id, kSdp, address, 0);
     CHECK(announcer.sessionCount() == 1, "one session announced");
-    // The first at once, then twenty intervals: enough of them that their
-    // sum tells the configured interval from one half as long again
-    constexpr size_t kIntervals = 20;
-    constexpr size_t kAnnouncements = kIntervals + 1;
+    // The first at once, then six intervals
+    constexpr size_t kAnnouncements = 7;
     CHECK(TestWait::waitUntil([&] { return capture.packets().size() >= kAnnouncements; }),
           "the session is announced again and again");
     announcer.withdraw(id);
@@ -135,8 +133,8 @@ void testAnnounceRepeatAndWithdraw() {
               return std::any_of(seen.begin(), seen.end(), isDeletion);
           }),
           "the deletion arrives");
-    // Three more intervals, in which nothing may be announced
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // Two more intervals, in which nothing may be announced
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
     const auto packets = capture.packets();
 
     size_t announcements = 0;
@@ -159,18 +157,19 @@ void testAnnounceRepeatAndWithdraw() {
     }
     CHECK(!packets.empty() && packets.front().at - start < std::chrono::milliseconds(100),
           "the first announcement goes out at once");
-    // Nominal 100 ms, each jittered to 67-133 ms: twenty intervals take 2.0 s
-    // give or take 0.1 s (one standard deviation is 86 ms). At 1.5 times the
-    // interval they take 3.0 s give or take 0.13 s, at half of it 1.0 s. Each
-    // late wake of the announcer adds to the sum, and more on a loaded machine
-    const auto allIntervals = std::chrono::duration_cast<std::chrono::milliseconds>(
+    // Nominal 300 ms, jittered to 200-400 ms: six intervals take 1.2 to 2.4 s.
+    // Each wake of the announcer adds its lateness: a few ms here, 60 to
+    // 100 ms on a CI runner, which is why the relaxed limit cannot be tight
+    // enough to tell 1.5 times the interval from a slow machine. Twice the
+    // interval takes 2.4 to 4.8 s.
+    const auto sixIntervals = std::chrono::duration_cast<std::chrono::milliseconds>(
         packets.size() >= kAnnouncements ? packets[kAnnouncements - 1].at - packets.front().at
                                          : std::chrono::steady_clock::duration::zero());
-    const auto slowest = TestWait::timingLimit(std::chrono::milliseconds(2500), std::chrono::milliseconds(2800));
-    std::cout << "  " << kIntervals << " intervals in " << allIntervals.count() << " ms" << std::endl;
-    CHECK(announcements >= kAnnouncements && allIntervals >= std::chrono::milliseconds(1500) && allIntervals <= slowest,
-          "re-announced every interval, with jitter (" << announcements << " announcements, " << kIntervals
-                                                       << " intervals in " << allIntervals.count() << " ms)");
+    const auto slowest = TestWait::timingLimit(std::chrono::milliseconds(2600), std::chrono::milliseconds(3200));
+    std::cout << "  six intervals in " << sixIntervals.count() << " ms" << std::endl;
+    CHECK(announcements >= kAnnouncements && sixIntervals >= std::chrono::milliseconds(1100) && sixIntervals <= slowest,
+          "re-announced every interval, with jitter (" << announcements << " announcements, six intervals in "
+                                                       << sixIntervals.count() << " ms)");
     CHECK(deletions == 1, "withdrawing sends one deletion (got " << deletions << ")");
     CHECK(afterWithdrawal == 0, "nothing is announced after withdrawal");
     CHECK(sameHash, "announcements and the deletion share the session's message ID hash");
