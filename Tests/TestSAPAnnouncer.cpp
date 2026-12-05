@@ -115,7 +115,7 @@ void testAnnounceRepeatAndWithdraw() {
     }
     SAPAnnouncer::Config config;
     config.port = kTestPort;
-    config.interval = std::chrono::milliseconds(300);
+    config.interval = std::chrono::milliseconds(100);
     SapCapture capture(config.group, config.port, address);
     SAPAnnouncer announcer(config);
 
@@ -123,8 +123,10 @@ void testAnnounceRepeatAndWithdraw() {
     const StreamID id = StreamID::generate();
     announcer.announce(id, kSdp, address, 0);
     CHECK(announcer.sessionCount() == 1, "one session announced");
-    // The first at once, then six intervals
-    constexpr size_t kAnnouncements = 7;
+    // The first at once, then twenty intervals: enough of them that their
+    // sum tells the configured interval from one half as long again
+    constexpr size_t kIntervals = 20;
+    constexpr size_t kAnnouncements = kIntervals + 1;
     CHECK(TestWait::waitUntil([&] { return capture.packets().size() >= kAnnouncements; }),
           "the session is announced again and again");
     announcer.withdraw(id);
@@ -133,8 +135,8 @@ void testAnnounceRepeatAndWithdraw() {
               return std::any_of(seen.begin(), seen.end(), isDeletion);
           }),
           "the deletion arrives");
-    // Two more intervals, in which nothing may be announced
-    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    // Three more intervals, in which nothing may be announced
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const auto packets = capture.packets();
 
     size_t announcements = 0;
@@ -157,15 +159,18 @@ void testAnnounceRepeatAndWithdraw() {
     }
     CHECK(!packets.empty() && packets.front().at - start < std::chrono::milliseconds(100),
           "the first announcement goes out at once");
-    // Nominal 300 ms, jittered to 200-400 ms: six intervals take 1.2 to 2.4 s.
-    // The capture thread's stamps add a little, and more on a loaded machine
-    const auto sixIntervals = std::chrono::duration_cast<std::chrono::milliseconds>(
+    // Nominal 100 ms, each jittered to 67-133 ms: twenty intervals take 2.0 s
+    // give or take 0.1 s (one standard deviation is 86 ms). At 1.5 times the
+    // interval they take 3.0 s give or take 0.13 s, at half of it 1.0 s. Each
+    // late wake of the announcer adds to the sum, and more on a loaded machine
+    const auto allIntervals = std::chrono::duration_cast<std::chrono::milliseconds>(
         packets.size() >= kAnnouncements ? packets[kAnnouncements - 1].at - packets.front().at
                                          : std::chrono::steady_clock::duration::zero());
-    const auto slowest = TestWait::timingLimit(std::chrono::milliseconds(2600), std::chrono::milliseconds(4000));
-    CHECK(announcements >= kAnnouncements && sixIntervals >= std::chrono::milliseconds(1100) && sixIntervals <= slowest,
-          "re-announced every interval, with jitter (" << announcements << " announcements, six intervals in "
-                                                       << sixIntervals.count() << " ms)");
+    const auto slowest = TestWait::timingLimit(std::chrono::milliseconds(2500), std::chrono::milliseconds(2800));
+    std::cout << "  " << kIntervals << " intervals in " << allIntervals.count() << " ms" << std::endl;
+    CHECK(announcements >= kAnnouncements && allIntervals >= std::chrono::milliseconds(1500) && allIntervals <= slowest,
+          "re-announced every interval, with jitter (" << announcements << " announcements, " << kIntervals
+                                                       << " intervals in " << allIntervals.count() << " ms)");
     CHECK(deletions == 1, "withdrawing sends one deletion (got " << deletions << ")");
     CHECK(afterWithdrawal == 0, "nothing is announced after withdrawal");
     CHECK(sameHash, "announcements and the deletion share the session's message ID hash");

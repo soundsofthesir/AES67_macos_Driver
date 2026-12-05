@@ -266,18 +266,17 @@ void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t 
 // kSourceSwitchSeconds whose arrival margins agree within a quarter of the
 // link offset. A sender stall longer than that breaks the run, which starts
 // again: counted with this threshold, each stall may cost one more run plus
-// the packets it delayed. A packet the receive thread wrote after playout had
-// passed it (missedPlayout, #185) was followed and is not heard: a machine
-// that keeps that thread off the CPU costs those too. Nothing excuses a
-// receiver that never follows: it writes nothing, so it misses no playout.
+// the packets it delayed. Only what the sender did is excused. Packets the
+// receive thread wrote after playout had passed them (missedPlayout, #185)
+// are printed and not excused: a receiver that stalls again and again would
+// excuse its own fault.
 constexpr auto kSwitchStallThreshold = std::chrono::microseconds(kTestLinkOffset / 4 * 1000 / 48);
 constexpr size_t kSwitchRunPackets = static_cast<size_t>(RtpPlacement::kSourceSwitchSeconds * 1000 + 0.5);  // 1 ms packets
 
 SendPacer restartPacer() { return SendPacer(std::chrono::milliseconds(1), kSwitchStallThreshold); }
 
-size_t restartPlayLimit(size_t quietLimit, const SendPacer& pacer, const RTPReceiver::PlacementStatistics& stats) {
-    const size_t excused =
-        pacer.stalls() * kSwitchRunPackets + pacer.stalledSends() + static_cast<size_t>(stats.missedPlayout);
+size_t restartPlayLimit(size_t quietLimit, const SendPacer& pacer) {
+    const size_t excused = pacer.stalls() * kSwitchRunPackets + pacer.stalledSends();
     return quietLimit > excused ? quietLimit - excused : 1;
 }
 
@@ -1205,6 +1204,8 @@ void testTxAnnouncesThePtpGrandmaster() {
         });
     };
     CHECK(announcesGrandmaster(beforePtp, "00-1D-C1-FF-FE-12-34-56"), "re-announced with the grandmaster");
+    // Nothing more may follow: a second deletion would arrive in this time
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
     auto packets = capture.packets();
     const std::vector<Received> afterFirst(packets.begin() + static_cast<ptrdiff_t>(beforePtp), packets.end());
     const auto texts = announcedTexts(afterFirst, "SAP PTP");
@@ -2438,9 +2439,9 @@ void testTimestampStepResyncsAfterOnePacket() {
 
         const uint64_t sent = static_cast<uint64_t>(c.packetsBefore + extra) + 11;
         CHECK(waitForDatagrams(receiver, sent), c.what << ": the receiver should read all " << sent << " packets");
+        receiver.stop();
         const auto stats = receiver.getStatistics();
         const auto placement = receiver.getPlacementStatistics();
-        receiver.stop();
 
         const uint64_t expected = static_cast<uint64_t>(c.packetsBefore + extra) + 10 + (c.malformed ? 0 : 1);
         CHECK(stats.packetsReceived == expected,
@@ -2469,7 +2470,7 @@ void testReceiverFollowsSenderRestart() {
     // machine restarts that run, so the quiet limit is a timing limit, and
     // each sender stall may cost one more run (never following plays none)
     const size_t restarted = countNear(samples, -0.5f) / kFramesPerPacket;
-    const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(150, 75), pacer, stats);
+    const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(150, 75), pacer);
     std::cout << "  restarted sender: " << restarted << " of " << sent << " packets played, " << stallSummary(pacer)
               << ", missed playout " << stats.missedPlayout << std::endl;
     CHECK(restarted >= limit, "audio from the restarted sender should play promptly (got " << restarted
@@ -2568,7 +2569,7 @@ void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartS
     }, &stats);
 
     const size_t played = countNear(samples, -0.5f) / kFramesPerPacket;
-    const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(100, 30), pacer, stats);
+    const size_t limit = restartPlayLimit(TestWait::timingLimit<size_t>(100, 30), pacer);
     std::cout << "  " << label << ": " << played << " of " << sent << " packets played, " << stallSummary(pacer)
               << ", missed playout " << stats.missedPlayout << std::endl;
     // As above: how soon the restart is followed is a timing limit
