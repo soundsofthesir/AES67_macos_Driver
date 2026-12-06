@@ -329,7 +329,6 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
 
     RTPReceiver receiver(sdp, mapping, context);
     CHECK(receiver.start(), "receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     PlayoutReader reader(harness, 0);
     LoopbackSender sender(group, port);

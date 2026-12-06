@@ -197,7 +197,6 @@ std::vector<float> receiveAndListen(const char* group, uint16_t port, SendFn sen
     RxHarness harness;
     RTPReceiver receiver(makeRxSDP(group, port, 2), makeMapping(2, 0), harness.context());
     CHECK(receiver.start(), "receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     PlayoutReader reader(harness, 0);
     LoopbackSender sender(group, port);
@@ -2288,7 +2287,6 @@ void testPacketsMustMatchTheStream() {
         sdp.sampleRate = c.sampleRate;
         RTPReceiver receiver(sdp, makeMapping(8, 0), harness.context());
         CHECK(receiver.start(), c.what << ": receiver should start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
         LoopbackSender sender(group.c_str(), port);
         for (int i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(i), static_cast<uint32_t>(i * c.frames), c.sentChannels, 0.25f,
@@ -2336,7 +2334,6 @@ void testRejectedPacketDoesNotDropTheNext() {
         RxHarness harness;
         RTPReceiver receiver(makeRxSDP(c.group, c.port, 2), makeMapping(2, 0), harness.context());
         CHECK(receiver.start(), c.what << ": receiver should start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
         LoopbackSender sender(c.group, c.port);
 
         SendPacer pacer;
@@ -2408,7 +2405,6 @@ void testTimestampStepResyncsAfterOnePacket() {
         RxHarness harness;
         RTPReceiver receiver(makeRxSDP(c.group, c.port, 2), makeMapping(2, 0), harness.context());
         CHECK(receiver.start(), c.what << ": receiver should start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
         LoopbackSender sender(c.group, c.port);
 
         SendPacer pacer;
@@ -2630,6 +2626,7 @@ MissedPlayoutRun runMissedPlayout(const char* group, uint16_t port, uint16_t pac
     const std::vector<thread_act_t> before = taskThreads();
     RTPReceiver receiver(makeRxSDP(group, port, 2), makeMapping(2, 0), harness.context());
     CHECK(receiver.start(), "receiver should start");
+    // Stays: lets the receive thread reach select() before it is suspended, which the receiver has no signal for
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // The receiver's thread is the one start() created
@@ -2763,7 +2760,6 @@ void testLargeIoBufferReadsTheWholeCycle() {
         RxHarness harness;
         RTPReceiver receiver(makeRxSDP("239.69.99.203", 25306, 2), makeMapping(2, 0), harness.context());
         CHECK(receiver.start(), "receiver should start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
         LoopbackSender sender("239.69.99.203", 25306);
         AudioThreadPriority::configureForRealTime();

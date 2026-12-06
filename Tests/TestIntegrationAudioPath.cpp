@@ -245,7 +245,6 @@ bool testRTPReceiveToRingBuffer() {
     TEST_ASSERT(!receiver.isRunning(), "Receiver should not be running before start");
     TEST_ASSERT(receiver.start(), "Receiver should start successfully");
     TEST_ASSERT(receiver.isRunning(), "Receiver should be running after start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     TestSupport::PlayoutReader reader(harness, {0, 1, 2, 3});
 
@@ -379,7 +378,6 @@ bool testFullLoopback() {
 
     RTPReceiver receiver(rxSDP, rxMapping, harness.context());
     TEST_ASSERT(receiver.start(), "Loopback receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     TestSupport::PlayoutReader reader(harness, {0, 1});
 
     RTPTransmitter transmitter(txSDP, txMapping, TxContext{harness.clock, txRouting});
@@ -454,7 +452,6 @@ bool testUnderrunBehavior() {
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
     TEST_ASSERT(receiver.start(), "Underrun test receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     TestSupport::PlayoutReader reader(harness, 0);
 
     std::vector<float> audio(48 * 2, 0.1f);
@@ -502,7 +499,6 @@ bool testMultiStreamChannelIsolation() {
     RTPReceiver receiverB(sdpB, mappingB, harness.context());
     TEST_ASSERT(receiverA.start(), "Receiver A should start");
     TEST_ASSERT(receiverB.start(), "Receiver B should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     TestSupport::PlayoutReader reader(harness, {0, 1, 2, 3, 4, 5});
 
     std::vector<float> audioA(48 * channels, 0.3f);
@@ -616,7 +612,6 @@ bool testChannelMappingThroughReceiver() {
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
     TEST_ASSERT(receiver.start(), "Mapped receiver should start");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     std::vector<uint32_t> listen;
     for (uint32_t ch = 0; ch < 24; ++ch) listen.push_back(ch);
     TestSupport::PlayoutReader reader(harness, listen);
@@ -671,7 +666,6 @@ bool testReceiverStatistics() {
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
     receiver.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::vector<float> audio(48 * 2, 0.0f);
     std::vector<uint8_t> payload(audio.size() * 2);
@@ -717,7 +711,6 @@ bool testReceiverLossWithReordering() {
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
     receiver.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::vector<float> audio(48 * 2, 0.0f);
     std::vector<uint8_t> payload(audio.size() * 2);
@@ -760,7 +753,6 @@ bool testReceiverLossAfterSenderRestart() {
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
     receiver.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::vector<float> audio(48 * 2, 0.0f);
     std::vector<uint8_t> payload(audio.size() * 2);
