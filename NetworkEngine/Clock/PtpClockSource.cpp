@@ -65,9 +65,25 @@ void PtpClockSource::stop() {
     }
     receiver_.stop();
     receiving_.store(false, std::memory_order_release);
-    active_.store(false, std::memory_order_release);
+    activeTimeline_.store(0, std::memory_order_release);
     locked_.store(false, std::memory_order_release);
     clockDomain_.store(0, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    status_ = Status{};
+}
+
+bool PtpClockSource::active() const {
+    const uint64_t timeline = activeTimeline_.load(std::memory_order_acquire);
+    if ((timeline & kActiveBit) == 0) {
+        return false;
+    }
+    const uint32_t current = clock_.snapshot().generation;
+    if (static_cast<uint32_t>(timeline) == current) {
+        return true;
+    }
+    // The device timeline restarted since the last update: PTP keeps the
+    // clock only if the device carried its offset over
+    return offsetReader_ && offsetReader_(current).has_value();
 }
 
 PtpClockSource::Status PtpClockSource::status() const {
@@ -160,7 +176,7 @@ void PtpClockSource::step() {
     const uint32_t domain = locked && received.master
         ? clockDomainFor(received.master->announce.grandmasterIdentity, config_.receiver.domain)
         : 0;
-    active_.store(control_.active(), std::memory_order_release);
+    activeTimeline_.store(control_.active() ? kActiveBit | clock.generation : 0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
         status_.receiver = received;
