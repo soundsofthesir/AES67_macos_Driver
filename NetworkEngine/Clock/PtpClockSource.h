@@ -68,8 +68,9 @@ public:
     uint64_t receiverRestarts() const { return receiverRestarts_.load(std::memory_order_acquire); }
     void stop();
 
-    /// PTP has the clock (until the device timeline restarts without it).
-    bool active() const { return active_.load(std::memory_order_acquire); }
+    /// PTP has the clock: it set the offset for the device's current
+    /// timeline, or the device carried PTP's offset over to it (#244).
+    bool active() const;
     /// PTP is being followed: the clock is stable and on the grandmaster.
     bool locked() const { return locked_.load(std::memory_order_acquire); }
     /// Non-zero while locked: devices on the same grandmaster and domain share it.
@@ -77,6 +78,7 @@ public:
     /// The PTP domain it runs on.
     uint8_t domain() const { return config_.receiver.domain; }
 
+    /// As of the last update; all defaults once stopped.
     Status status() const;
 
     /// A stable non-zero ID for a grandmaster on a domain.
@@ -104,7 +106,9 @@ private:
     std::atomic<uint64_t> receiverRestarts_{0};
     std::atomic<bool> interfaceChanged_{false};
     std::unique_ptr<NetworkMonitor> monitor_;
-    std::atomic<bool> active_{false};
+    // kActiveBit plus the clock generation PTP set the offset for; 0 while not active
+    static constexpr uint64_t kActiveBit = 1ULL << 32;
+    std::atomic<uint64_t> activeTimeline_{0};
     std::atomic<bool> locked_{false};
     std::atomic<uint32_t> clockDomain_{0};
 

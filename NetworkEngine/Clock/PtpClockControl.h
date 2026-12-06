@@ -57,7 +57,8 @@ public:
     Update update(const MediaClock::Snapshot& clock, double sampleRate, uint64_t hostNow,
                   const PtpReference& reference, std::optional<int64_t> carriedOffset = std::nullopt);
 
-    /// PTP has the clock: it set the offset for the clock's current timeline.
+    /// PTP has the clock: it set the offset for the clock's timeline as of
+    /// the last update. A timeline restart shows only at the next update.
     bool active() const { return offset_.has_value(); }
 
     /// Media position minus PTP time in samples, while active.

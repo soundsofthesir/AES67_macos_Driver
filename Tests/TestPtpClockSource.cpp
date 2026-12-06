@@ -53,11 +53,17 @@ struct Device {
     std::atomic<int> changes{0};
     std::atomic<int64_t> fixedOffset{0};
     std::atomic<uint32_t> fixedGeneration{0};
+    std::atomic<bool> carryOffset{false};  // a restart carries PTP's offset over
 
     Device() { restart(7000000); }
 
     void restart(int64_t at) {
         std::lock_guard<std::mutex> lock(writeMutex);
+        restartHeld(at);
+    }
+
+    // With writeMutex held
+    void restartHeld(int64_t at) {
         clock.reset(hostTimeNow(), at, MediaClock::samplesPerTick(sampleRate.load(), 1.0, HostTimebase::current()));
     }
 
@@ -79,7 +85,8 @@ struct Device {
             [this](uint32_t generation, int64_t offset) {
                 fixedGeneration = generation;
                 fixedOffset = offset;
-            });
+            },
+            [this](uint32_t) { return carryOffset ? std::optional<int64_t>(fixedOffset.load()) : std::nullopt; });
     }
 };
 
@@ -158,6 +165,35 @@ void testFollowsAMaster() {
     }
     source->stop();
     CHECK(!source->locked() && source->clockDomain() == 0, "stopped: neither locked nor in a domain");
+    // #244: status() kept the last receiver status, active and offset
+    const PtpClockSource::Status stopped = source->status();
+    CHECK(!source->active() && !stopped.active && !stopped.offset && !stopped.receiver.estimate &&
+              !stopped.receiver.master && stopped.phaseErrorSamples == 0.0,
+          "stopped: not active, and status() reports nothing from before");
+}
+
+// #244: active() reported the old timeline's state until the next update
+// (up to 125 ms) after the device timeline restarted
+void testActiveFollowsTheDeviceTimeline() {
+    std::cout << "#244: active() follows a device timeline restart at once" << std::endl;
+    Device device;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    auto source = device.makeSource();
+    source->start();
+    CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
+    {
+        // Holding the rate writer's lock keeps this deterministic: an update
+        // that sees the new timeline while PTP is followed writes a rate
+        // (blocked here) before it reports active
+        std::lock_guard<std::mutex> lock(device.writeMutex);
+        device.restartHeld(device.clock.snapshot().sampleAt(hostTimeNow()) + (1 << 20));
+        CHECK(!source->active(), "a restart that did not carry the offset: PTP no longer has the clock");
+    }
+    CHECK(waitFor([&] { return source->active(); }, 2), "until it takes the new timeline over");
+    device.carryOffset = true;
+    device.restart(device.clock.snapshot().sampleAt(hostTimeNow()) + (1 << 20));
+    CHECK(source->active(), "a restart that carried the offset: PTP keeps the clock");
+    source->stop();
 }
 
 void testADeviceTimelineRestart() {
@@ -283,6 +319,7 @@ int main() {
     testKeepsTryingWithoutItsInterface();
     testFollowsAMaster();
     testADeviceTimelineRestart();
+    testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();
     testSurvivesExceptionsInItsThread();
 
