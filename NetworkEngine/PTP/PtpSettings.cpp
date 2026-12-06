@@ -2,7 +2,9 @@
 
 #include "PtpSettings.h"
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -182,13 +184,30 @@ std::vector<std::string> Settings::searchPaths() {
 Settings Settings::load(std::string* foundAt, std::string* error) {
     if (foundAt) foundAt->clear();
     if (error) error->clear();
+    // A file that exists but cannot be opened is reported, not logged as missing. The
+    // search still moves on, so a fallback file keeps working; the unreadable one is
+    // reported only when no other file is found.
+    std::string unreadablePath;
+    std::string unreadableError;
     for (const auto& path : searchPaths()) {
         std::ifstream file(path);
-        if (!file) continue;
+        if (!file) {
+            const int openError = errno;
+            if (openError == ENOENT || openError == ENOTDIR) continue;
+            if (unreadablePath.empty()) {
+                unreadablePath = path;
+                unreadableError = std::string("cannot read: ") + std::strerror(openError);
+            }
+            continue;
+        }
         std::stringstream contents;
         contents << file.rdbuf();
         if (foundAt) *foundAt = path;
         return parse(contents.str(), error);
+    }
+    if (!unreadablePath.empty()) {
+        if (foundAt) *foundAt = unreadablePath;
+        if (error) *error = unreadableError;
     }
     return Settings{};
 }

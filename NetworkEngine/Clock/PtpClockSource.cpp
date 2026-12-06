@@ -100,11 +100,19 @@ void PtpClockSource::run() {
             if (interfaceChanged_.exchange(false)) {
                 restartReceiver();
             }
-            if (!receiving_.load(std::memory_order_relaxed) && interfaceExists() && receiver_.start()) {
-                receiving_.store(true, std::memory_order_release);
-                AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
-                           static_cast<unsigned>(config_.receiver.domain),
-                           receiver_.identity().clock.toString().c_str());
+            if (!receiving_.load(std::memory_order_relaxed) && interfaceExists()) {
+                if (receiver_.start()) {
+                    loggedStartFailure_.clear();
+                    receiving_.store(true, std::memory_order_release);
+                    AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
+                               static_cast<unsigned>(config_.receiver.domain),
+                               receiver_.identity().clock.toString().c_str());
+                } else if (receiver_.startFailure() != loggedStartFailure_) {
+                    // Logged on the first failure and whenever the reason changes, not on every retry
+                    loggedStartFailure_ = receiver_.startFailure();
+                    AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(),
+                                  loggedStartFailure_.c_str());
+                }
             }
             if (receiving_.load(std::memory_order_relaxed)) {
                 step();

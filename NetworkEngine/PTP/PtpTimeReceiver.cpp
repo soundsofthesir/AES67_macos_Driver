@@ -62,12 +62,15 @@ bool TimeReceiver::start() {
     }
     self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
 
-    if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl}) ||
-        !general_.open(Socket::Options{config_.generalPort, "", config_.group, index, config_.ttl})) {
+    std::string failure;
+    if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl}, &failure) ||
+        !general_.open(Socket::Options{config_.generalPort, "", config_.group, index, config_.ttl}, &failure)) {
         event_.close();
         general_.close();
+        startFailure_ = failure;
         return false;
     }
+    startFailure_.clear();
 
     BestMaster::Config bestMaster = config_.bestMaster;
     bestMaster.domain = config_.domain;

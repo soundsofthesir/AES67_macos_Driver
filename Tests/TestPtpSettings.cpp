@@ -96,6 +96,20 @@ void testLoadsFromTheOverridePath() {
 
 } // namespace
 
+void testUnreadableFileIsReported() {
+    std::cout << "An unreadable ptp.json is reported as unreadable, not as missing" << std::endl;
+    // A file name over NAME_MAX makes open() fail with ENAMETOOLONG for every user, root
+    // included (chmod 0 does not stop root), so the file never has to exist
+    const std::string path = "/tmp/" + std::string(300, 'x') + "/ptp.json";
+    setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
+    std::string foundAt;
+    std::string error;
+    const Settings s = Settings::load(&foundAt, &error);
+    CHECK(!s.enabled && foundAt == path && error.find("cannot read") != std::string::npos,
+          "error: '" << error << "' at '" << foundAt << "'");
+    unsetenv("AES67_PTP_CONFIG_PATH");
+}
+
 void testEventPortOverride() {
     std::cout << "AES67_PTP_EVENT_PORT moves the PTP ports for tests" << std::endl;
     unsetenv("AES67_PTP_EVENT_PORT");
@@ -114,6 +128,7 @@ int main() {
     testDefaults();
     testRejectsBadFiles();
     testLoadsFromTheOverridePath();
+    testUnreadableFileIsReported();
     testEventPortOverride();
 
     std::cout << "\nPTP settings: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
