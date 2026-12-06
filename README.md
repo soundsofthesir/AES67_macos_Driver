@@ -8,7 +8,7 @@ An open-source AES67 network audio driver for macOS. It runs as a user-space Cor
 
 ## Status
 
-**Tested with real hardware (Riedel Artist intercom, 18 November 2026):**
+**Tested with real hardware:**
 
 - Receiving a 1-channel L24 stream from Riedel gear, with and without PTP. The stream had no packet loss over 10 minutes, and the audio played in Core Audio with no dropouts.
 - Sending a 1-channel L24 stream, 48 kHz with 1 ms packets, that Artist plays. The packets went out on the interface named in the config, not the Mac's default route.
