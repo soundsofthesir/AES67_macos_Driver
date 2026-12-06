@@ -53,26 +53,6 @@ public:
     static std::string getPrimaryEthernetInterface();
     
     /**
-     * Get all available network interfaces
-     * @return Vector of interface names
-     */
-    static std::vector<std::string> getAllInterfaces();
-    
-    /**
-     * Check if an interface is active (up and running)
-     * @param interfaceName Name of the interface to check
-     * @return true if interface is active, false otherwise
-     */
-    static bool isInterfaceActive(const std::string& interfaceName);
-    
-    /**
-     * Check if an interface is an ethernet interface
-     * @param interfaceName Name of the interface to check
-     * @return true if interface is ethernet, false otherwise
-     */
-    static bool isEthernetInterface(const std::string& interfaceName);
-    
-    /**
      * Get the IP address of an interface
      * @param interfaceName Name of the interface
      * @return IP address as string, or empty string if not found

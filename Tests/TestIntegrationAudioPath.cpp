@@ -17,7 +17,6 @@
 #include "../NetworkEngine/RTP/TxContext.h"
 #include "../NetworkEngine/StreamChannelMapper.h"
 #include "../Driver/SDPParser.h"
-#include "../Shared/RingBuffer.hpp"
 #include "../Shared/Types.h"
 #include <iostream>
 #include <cassert>
@@ -49,26 +48,8 @@ static int testsFailed = 0;
         testsPassed++; \
     }
 
-// ============================================================================
-// Helper: Create initialized ring buffer array (128 channels)
-// Same pattern as BenchmarkIOHandler.cpp
-// ============================================================================
-
 namespace {
-    template<size_t... Is>
-    auto MakeRingBufferArray(size_t bufferSize, std::index_sequence<Is...>) {
-        return std::array<SPSCRingBuffer<float>, sizeof...(Is)>{
-            ((void)Is, SPSCRingBuffer<float>(bufferSize))...
-        };
-    }
-
-    template<size_t N>
-    auto MakeRingBufferArray(size_t bufferSize) {
-        return MakeRingBufferArray(bufferSize, std::make_index_sequence<N>{});
-    }
-
     constexpr size_t kNumChannels = 128;
-    constexpr size_t kRingBufferSize = 4096;
 
     // Plays Core Audio's output write: puts `frames` frames of a 128-channel
     // mix (value per device channel) into every published TX buffer, starting
@@ -466,11 +447,6 @@ bool testFullLoopback() {
 bool testUnderrunBehavior() {
     std::cout << "Test: Underrun Behavior (stream stops -> silence)... ";
 
-    // Empty ring buffers (still used for TX) read nothing
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
-    std::vector<float> readBuffer(48, 999.0f);
-    TEST_ASSERT(deviceBuffers[0].read(readBuffer.data(), 48) == 0, "Read from empty buffer should return 0");
-
     // A receiver whose sender stops: playout goes silent at exactly the point
     // the audio ends, rather than stalling or repeating
     SDPSession sdp = createTestSDP("Underrun RX", "239.69.69.4", 15010, 2, "L16");
@@ -502,72 +478,6 @@ bool testUnderrunBehavior() {
     const auto last = std::find_if(heard.rbegin(), heard.rend(), [](float v) { return v != 0.0f; });
     const size_t trailingSilence = static_cast<size_t>(last - heard.rbegin());
     TEST_ASSERT(trailingSilence > 48 * 100, "Playout should continue in silence after the sender stops");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-// ============================================================================
-// Test 5: Overrun Behavior
-// ============================================================================
-
-bool testOverrunBehavior() {
-    std::cout << "Test: Overrun Behavior (ring buffer overflow)... ";
-
-    // Create ring buffers with a SMALL capacity to easily trigger overrun
-    const size_t smallCapacity = 64;
-
-    // We need the full 128-channel array but with small buffers
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(smallCapacity);
-
-    // Fill the ring buffer to capacity
-    std::vector<float> fillData(smallCapacity, 0.5f);
-    size_t written = deviceBuffers[0].write(fillData.data(), smallCapacity);
-    TEST_ASSERT(written == smallCapacity, "Should fill buffer to capacity");
-    TEST_ASSERT(deviceBuffers[0].isFull(), "Buffer should be full after fill");
-
-    // Try to write more -- should return 0 (overrun)
-    float extraSample = 0.99f;
-    size_t overflowWritten = deviceBuffers[0].write(&extraSample, 1);
-    TEST_ASSERT(overflowWritten == 0, "Write to full buffer should return 0 (overrun)");
-
-    // Verify the buffer data is intact (old data preserved, not corrupted)
-    std::vector<float> readBack(smallCapacity);
-    size_t readCount = deviceBuffers[0].read(readBack.data(), smallCapacity);
-    TEST_ASSERT(readCount == smallCapacity, "Should read back all original data");
-
-    bool dataIntact = true;
-    for (size_t i = 0; i < readCount; ++i) {
-        if (std::abs(readBack[i] - 0.5f) > 0.001f) {
-            dataIntact = false;
-            break;
-        }
-    }
-    TEST_ASSERT(dataIntact, "Original data should be preserved after overrun");
-
-    // Test overrun tracking: simulate Core Audio writing to output buffers
-    // when the network consumer is too slow. Fill all channels, then try
-    // to write more.
-    auto outputBuffers = MakeRingBufferArray<kNumChannels>(smallCapacity);
-    std::atomic<uint64_t> overrunCounter{0};
-
-    // Fill channel 0 and 1
-    outputBuffers[0].write(fillData.data(), smallCapacity);
-    outputBuffers[1].write(fillData.data(), smallCapacity);
-
-    // Simulate processOutput behavior: try to write and track overruns
-    float newData[48];
-    std::memset(newData, 0, sizeof(newData));
-
-    for (size_t ch = 0; ch < 2; ++ch) {
-        size_t samplesWritten = outputBuffers[ch].write(newData, 48);
-        if (samplesWritten < 48) {
-            overrunCounter.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-
-    TEST_ASSERT(overrunCounter.load() == 2,
-                "Should detect overrun on both channels");
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -639,14 +549,14 @@ bool testMultiStreamChannelIsolation() {
 }
 
 // ============================================================================
-// Test 7: L16 vs L24 Encoding Round-Trip via Ring Buffers
+// Test 7: L16 vs L24 Encoding Round-Trip
 // ============================================================================
 
 bool testEncodingRoundTrip() {
-    std::cout << "Test: L16/L24 Encoding Round-Trip via Ring Buffers... ";
+    std::cout << "Test: L16/L24 Encoding Round-Trip... ";
 
-    // Test that encoding -> ring buffer -> decoding preserves audio data
-    // at the expected precision for each codec.
+    // Test that encoding -> decoding preserves audio data at the expected
+    // precision for each codec.
 
     const size_t numSamples = 256;
     std::vector<float> original(numSamples);
@@ -662,20 +572,11 @@ bool testEncodingRoundTrip() {
         L16Codec::encode(original.data(), numSamples, encoded.data());
         L16Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Write decoded to ring buffer and read back
-        SPSCRingBuffer<float> ringBuffer(kRingBufferSize);
-        size_t written = ringBuffer.write(decoded.data(), numSamples);
-        TEST_ASSERT(written == numSamples, "L16: should write all samples to ring buffer");
-
-        std::vector<float> readBack(numSamples);
-        size_t readCount = ringBuffer.read(readBack.data(), numSamples);
-        TEST_ASSERT(readCount == numSamples, "L16: should read all samples from ring buffer");
-
         // Verify L16 precision: within 1 LSB. The sine peaks at exactly +1.0,
         // which has no int16 code, so the worst error is exactly 1 LSB.
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
-            maxError = std::max(maxError, static_cast<double>(std::abs(readBack[i] - original[i])));
+            maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
         TEST_ASSERT(maxError <= 1.0 / 32768.0, "L16 round-trip error should be <= 1 LSB");
     }
@@ -688,19 +589,10 @@ bool testEncodingRoundTrip() {
         L24Codec::encode(original.data(), numSamples, encoded.data());
         L24Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Write decoded to ring buffer and read back
-        SPSCRingBuffer<float> ringBuffer(kRingBufferSize);
-        size_t written = ringBuffer.write(decoded.data(), numSamples);
-        TEST_ASSERT(written == numSamples, "L24: should write all samples to ring buffer");
-
-        std::vector<float> readBack(numSamples);
-        size_t readCount = ringBuffer.read(readBack.data(), numSamples);
-        TEST_ASSERT(readCount == numSamples, "L24: should read all samples from ring buffer");
-
         // Verify L24 precision: within 1 LSB (same +1.0 peak as above)
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
-            maxError = std::max(maxError, static_cast<double>(std::abs(readBack[i] - original[i])));
+            maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
         TEST_ASSERT(maxError <= 1.0 / 8388608.0, "L24 round-trip error should be <= 1 LSB");
     }
@@ -968,7 +860,6 @@ int main() {
     std::cout << "Buffer Edge Case Tests:" << std::endl;
     std::cout << "----------------------" << std::endl;
     testUnderrunBehavior();
-    testOverrunBehavior();
     std::cout << std::endl;
 
     std::cout << "Channel Isolation Tests:" << std::endl;

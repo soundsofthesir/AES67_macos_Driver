@@ -1878,7 +1878,7 @@ void testDuplicateGroupIsRejected() {
 
 void testStreamAddressesAreParsed() {
     std::cout << "#106: any multicast group or unicast address is accepted, malformed ones refused" << std::endl;
-    const std::string configPath = useEmptyConfig("addresses");
+    useEmptyConfig("addresses");
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
@@ -1906,12 +1906,6 @@ void testStreamAddressesAreParsed() {
         if (capture.receive(packet, buffer.data(), buffer.size()) > 0) ++received;
     }
     CHECK(received > 0, "packets sent to 127.0.0.1 should arrive on the unicast socket");
-    const std::string sdpPath = configPath + ".unicast.sdp";
-    CHECK(manager.exportSDPFile(tx, sdpPath), "the unicast stream's SDP should export");
-    std::ifstream sdpFile(sdpPath);
-    const std::string sdp((std::istreambuf_iterator<char>(sdpFile)), std::istreambuf_iterator<char>());
-    CHECK(sdp.find("c=IN IP4 127.0.0.1\r\n") != std::string::npos, "a unicast c= line has no /ttl (" << sdp << ")");
-    std::remove(sdpPath.c_str());
     manager.removeAllStreams();
     capture.close();
 }

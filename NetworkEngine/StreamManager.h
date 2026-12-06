@@ -92,9 +92,6 @@ public:
     /// for the primary interface), resolved each time the stream starts.
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping, const std::string& networkInterface);
 
-    /// Import an RX stream from an SDP file on disk.
-    StreamID importSDPFile(const std::string& filepath);
-
     /// Remove a stream, running or only saved (see getStreamsNotLoaded()).
     bool removeStream(const StreamID& id);
 
@@ -124,9 +121,6 @@ public:
         uint16_t numChannels,
         const ChannelMapping& mapping
     );
-
-    // Export stream to SDP file
-    bool exportSDPFile(const StreamID& id, const std::string& filepath);
 
     //
     // Channel Mapping

@@ -7,7 +7,6 @@
 #pragma once
 
 #include <cstdint>
-#include <ctime>
 #include <random>
 
 namespace aes67::util {
@@ -23,19 +22,6 @@ template <class Engine>
 inline uint8_t randomByte(Engine& engine) {
     std::uniform_int_distribution<unsigned> distribution(0u, 255u);
     return static_cast<uint8_t>(distribution(engine));
-}
-
-/// Thread-safe replacement for std::localtime.
-///
-/// std::localtime returns a pointer to one shared static std::tm, which
-/// concurrent callers overwrite. This writes into a buffer the caller owns.
-/// Returns false if the conversion fails.
-inline bool safeLocalTime(std::time_t time, std::tm& out) {
-#if defined(_WIN32)
-    return localtime_s(&out, &time) == 0;
-#else
-    return localtime_r(&time, &out) != nullptr;
-#endif
 }
 
 } // namespace aes67::util
