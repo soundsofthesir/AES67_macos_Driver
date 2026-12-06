@@ -59,6 +59,11 @@ struct Device {
 
     void restart(int64_t at) {
         std::lock_guard<std::mutex> lock(writeMutex);
+        restartHeld(at);
+    }
+
+    // With writeMutex held
+    void restartHeld(int64_t at) {
         clock.reset(hostTimeNow(), at, MediaClock::samplesPerTick(sampleRate.load(), 1.0, HostTimebase::current()));
     }
 
@@ -176,8 +181,14 @@ void testActiveFollowsTheDeviceTimeline() {
     auto source = device.makeSource();
     source->start();
     CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
-    device.restart(device.clock.snapshot().sampleAt(hostTimeNow()) + (1 << 20));
-    CHECK(!source->active(), "a restart that did not carry the offset: PTP no longer has the clock");
+    {
+        // Holding the rate writer's lock keeps this deterministic: an update
+        // that sees the new timeline while PTP is followed writes a rate
+        // (blocked here) before it reports active
+        std::lock_guard<std::mutex> lock(device.writeMutex);
+        device.restartHeld(device.clock.snapshot().sampleAt(hostTimeNow()) + (1 << 20));
+        CHECK(!source->active(), "a restart that did not carry the offset: PTP no longer has the clock");
+    }
     CHECK(waitFor([&] { return source->active(); }, 2), "until it takes the new timeline over");
     device.carryOffset = true;
     device.restart(device.clock.snapshot().sampleAt(hostTimeNow()) + (1 << 20));
