@@ -35,22 +35,10 @@ target_include_directories(TestChannelMapper PRIVATE
 
 target_compile_features(TestChannelMapper PRIVATE cxx_std_17)
 
-# Test: Ring Buffer
-add_executable(TestRingBuffer
-    TestRingBuffer.cpp
-)
-
-target_include_directories(TestRingBuffer PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_features(TestRingBuffer PRIVATE cxx_std_17)
-
 # Test: regression tests for the undefined-behaviour fixes (#124)
 add_executable(TestUBFixes
     TestUBFixes.cpp
     ../Shared/Types.cpp
-    ../Shared/NonBlockingLogger.cpp
 )
 
 target_include_directories(TestUBFixes PRIVATE
@@ -537,7 +525,6 @@ add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
-add_test(NAME RingBuffer COMMAND TestRingBuffer)
 add_test(NAME UBFixes COMMAND TestUBFixes)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
@@ -625,7 +612,6 @@ set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
 message(STATUS "Tests configured:")
 message(STATUS "  - TestSDPParser")
 message(STATUS "  - TestChannelMapper")
-message(STATUS "  - TestRingBuffer")
 message(STATUS "  - TestRTPReceiver")
 message(STATUS "  - TestRTPTransmitter")
 message(STATUS "  - TestStreamManager")

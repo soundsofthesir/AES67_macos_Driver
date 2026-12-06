@@ -10,10 +10,8 @@
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <functional>
 #include <optional>
-#include <sstream>
 #include <thread>
 #include <ctime>
 #include <arpa/inet.h>
@@ -306,27 +304,6 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     return id;
 }
 
-StreamID StreamManager::importSDPFile(const std::string& filepath) {
-    // Read SDP file
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
-        return StreamID::null();
-    }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string sdpContent = buffer.str();
-
-    // Parse SDP
-    auto sdpSession = SDPParser::parseString(sdpContent);
-    if (!sdpSession) {
-        return StreamID::null();
-    }
-
-    // Add stream with auto-mapping
-    return addStream(*sdpSession);
-}
-
 bool StreamManager::removeStream(const StreamID& id) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
@@ -516,30 +493,6 @@ StreamID StreamManager::createTxStream(
     autoSaveIfEnabled();
 
     return id;
-}
-
-bool StreamManager::exportSDPFile(const StreamID& id, const std::string& filepath) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-
-    auto it = streams_.find(id);
-    if (it == streams_.end()) {
-        return false;
-    }
-
-    // Generate SDP content
-    std::string sdpContent = SDPParser::generate(it->second.sdp);
-    if (sdpContent.empty()) {
-        return false;
-    }
-
-    // Write to file
-    std::ofstream file(filepath);
-    if (!file.is_open()) {
-        return false;
-    }
-
-    file << sdpContent;
-    return true;
 }
 
 //

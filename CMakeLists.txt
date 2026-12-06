@@ -154,7 +154,6 @@ endif()
 # Common source files for both driver and tests
 set(SHARED_SOURCES
     Shared/Types.cpp
-    Shared/NonBlockingLogger.cpp
 )
 
 # Driver source files
