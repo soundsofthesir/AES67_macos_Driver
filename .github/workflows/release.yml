@@ -155,14 +155,19 @@ jobs:
           shasum -a 256 "$(basename "$PKG")" > "$(basename "$PKG").sha256"
           cat "$(basename "$PKG").sha256"
 
-      - name: Publish the release
+      # A draft, so the owner reads the notes and publishes it by hand. A tag
+      # with a suffix such as -alpha.2 is marked as a prerelease.
+      - name: Create a draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: >
-          gh release create "$TAG" "$PKG" "$PKG.sha256"
-          --title "AES67 Driver $(sed -E 's/-build\..*$//' VERSION.txt)"
-          --generate-notes
+        run: |
+          set -euo pipefail
+          prerelease=false
+          case "$TAG" in *-*) prerelease=true ;; esac
+          gh release create "$TAG" "$PKG" "$PKG.sha256" --draft \
+            --prerelease="$prerelease" \
+            --title "AES67 Driver ${TAG#v}" --generate-notes
 
       - name: Remove the signing keychain
         if: always()
