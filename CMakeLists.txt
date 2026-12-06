@@ -15,6 +15,8 @@ endif()
 
 # Read version from VERSION.txt
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt" VERSION_STRING)
+# Re-run CMake when the version changes, or an incremental build keeps the old one
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION.txt)
 string(STRIP "${VERSION_STRING}" VERSION_STRING)
 string(REGEX MATCH "([0-9]+)\\.([0-9]+)\\.([0-9]+)-build\\.([0-9]+)" _ "${VERSION_STRING}")
 set(VERSION_MAJOR ${CMAKE_MATCH_1})
