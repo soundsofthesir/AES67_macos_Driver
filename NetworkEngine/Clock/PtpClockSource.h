@@ -105,6 +105,7 @@ private:
     std::atomic<bool> receiving_{false};
     std::atomic<uint64_t> receiverRestarts_{0};
     std::atomic<bool> interfaceChanged_{false};
+    std::string loggedStartFailure_;  // run thread only: the last start failure logged
     std::unique_ptr<NetworkMonitor> monitor_;
     // kActiveBit plus the clock generation PTP set the offset for; 0 while not active
     static constexpr uint64_t kActiveBit = 1ULL << 32;

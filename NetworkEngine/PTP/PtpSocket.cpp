@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cstring>
+#include <string>
 
 namespace AES67 {
 namespace Ptp {
@@ -23,11 +24,17 @@ void Socket::close() {
     }
 }
 
-bool Socket::open(const Options& options) {
+bool Socket::open(const Options& options, std::string* failure) {
     close();
+    // Names the step that failed and its errno; captured before close() can change errno
+    const auto fail = [&](const std::string& step) {
+        if (failure) *failure = step + ": " + std::strerror(errno);
+        close();
+        return false;
+    };
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd_ < 0) {
-        return false;
+        return fail("socket");
     }
     const int on = 1;
     ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
@@ -38,8 +45,7 @@ bool Socket::open(const Options& options) {
     ::setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
     if (options.interfaceIndex != 0 &&
         ::setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_IFINDEX, &options.interfaceIndex, sizeof(options.interfaceIndex)) < 0) {
-        close();
-        return false;
+        return fail("set multicast interface");
     }
 
     if (options.port != 0) {
@@ -48,8 +54,7 @@ bool Socket::open(const Options& options) {
         local.sin_port = htons(options.port);
         local.sin_addr.s_addr = options.bindAddress.empty() ? htonl(INADDR_ANY) : ::inet_addr(options.bindAddress.c_str());
         if (::bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0) {
-            close();
-            return false;
+            return fail("bind port " + std::to_string(options.port));
         }
     }
 
@@ -73,8 +78,7 @@ bool Socket::open(const Options& options) {
             joined = ::setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
         }
         if (joined < 0) {
-            close();
-            return false;
+            return fail("join multicast group " + options.group);
         }
     }
 

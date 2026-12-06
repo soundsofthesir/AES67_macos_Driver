@@ -69,6 +69,9 @@ public:
     bool start();
     void stop();
 
+    /// Why the last start() failed, e.g. "bind port 319: Address already in use"; empty if none
+    const std::string& startFailure() const { return startFailure_; }
+
     Status status() const;
     PortIdentity identity() const { return self_; }
 
@@ -92,6 +95,7 @@ private:
     PortIdentity self_;
     Socket event_;
     Socket general_;
+    std::string startFailure_;  // set by start() on the calling thread
 
     // Thread-owned state
     std::optional<BestMaster> bestMaster_;

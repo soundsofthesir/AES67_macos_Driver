@@ -30,7 +30,9 @@ public:
     Socket(const Socket&) = delete;
     Socket& operator=(const Socket&) = delete;
 
-    bool open(const Options& options);
+    /// @param failure If not null, set on failure to the step that failed and its
+    /// strerror, e.g. "bind port 319: Address already in use".
+    bool open(const Options& options, std::string* failure = nullptr);
     void close();
     bool isOpen() const { return fd_ >= 0; }
     int fd() const { return fd_; }
