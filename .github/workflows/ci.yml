@@ -19,8 +19,55 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    # A PR that changes only Markdown skips the build and test jobs. Their
+    # checks report skipped, or success from docs-only-skip, and branch
+    # protection accepts both. Pushes, schedules and any other file run all.
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # The PR merge commit's first parent is the base branch tip
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          printf '%s\n' "$files"
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qv '\.md$'; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  docs-only-skip:
+    # A skipped matrix job reports its name with the matrix unexpanded, so the
+    # required macOS and Linux checks would never arrive. This job reports
+    # them instead on docs-only PRs. Keep the names in step with those jobs.
+    name: ${{ matrix.check }}
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        check:
+          - macOS (release)
+          - macOS (sanitizers)
+          - macOS (thread-sanitizer)
+          - Linux portable tests (g++)
+          - Linux portable tests (clang++)
+    steps:
+      - run: echo "Only Markdown changed"
+
   macos:
     name: macOS (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     # macos-14 runners are no longer offered ("configuration not supported")
     runs-on: macos-15
     timeout-minutes: 60
@@ -143,6 +190,8 @@ jobs:
     # The tests that don't need Core Audio or macOS socket options, under
     # ASan + UBSan with a second standard library and compiler
     name: Linux portable tests (${{ matrix.cxx }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -174,6 +223,8 @@ jobs:
     # tests actually reach. The full macOS suite is too expensive to instrument
     # on every PR; this is the half that changes most.
     name: Portable coverage
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -272,6 +323,8 @@ jobs:
     # until a baseline run on the runner confirms the LLVM in the image parses
     # the SDK; see the comment on the step.
     name: clang-tidy (changed lines)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -327,6 +380,8 @@ jobs:
     # jumps (Tests/TestPtpServoScenarios.cpp), under ASan + UBSan. Its own
     # job so a failure shows by name on the PR; ctest also runs it locally.
     name: PTP servo scenarios
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

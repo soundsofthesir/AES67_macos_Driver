@@ -7,7 +7,11 @@ name: CodeQL
 on:
   push:
     branches: [main]
+  # A PR that changes only Markdown has nothing to analyse. CodeQL is not a
+  # required check, so skipping the whole workflow cannot block a merge.
   pull_request:
+    paths-ignore:
+      - "**.md"
   schedule:
     - cron: "27 4 * * 1"
   workflow_dispatch:
