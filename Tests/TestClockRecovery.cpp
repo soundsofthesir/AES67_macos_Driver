@@ -290,11 +290,16 @@ void testStableOnlyOnceSettled() {
     CHECK(source.stable() && notifications == 0, "with no reference stream nothing pulls the rate: stable");
 
     int stream = 0;
-    // The sender's clock is 100 ppm slow against the Mac's: margins shrink by 4.8 samples a second
+    // The sender's clock is 100 ppm slow against the Mac's. Closed loop: the
+    // margin moves by sampleRate * (ratio - sender) a second, so at the
+    // nominal rate it shrinks by 4.8 samples a second
+    const double senderRatio = 1.0 - 100e-6;
+    double margin = 384.0;
     int i = 0;
     auto run = [&](int packets) {
         for (int end = i + packets; i < end; ++i) {
-            source.observe(&stream, static_cast<uint64_t>(i) * 1000000, 384.0 - i * 0.0048);
+            source.observe(&stream, static_cast<uint64_t>(i) * 1000000, margin);
+            margin -= 48000.0 * (source.ratio() - senderRatio) * 0.001;
         }
     };
     run(1);
