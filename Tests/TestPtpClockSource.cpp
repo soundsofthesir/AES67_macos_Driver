@@ -270,11 +270,14 @@ void testRejoinsWhenItsInterfaceChanges() {
     }
     CHECK(waitFor([&] { return !source.receiving(); }, 2), "gone: not receiving");
     CHECK(!source.locked() && source.clockDomain() == 0, "and not reported locked while it cannot hear the master");
+    CHECK(!source.active() && !source.status().active && !source.status().offset,
+          "and PTP lets go of the clock, so a received stream can steer it (#153)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
     }
     CHECK(waitFor([&] { return source.receiving(); }, 2), "back: receiving again");
+    CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "and PTP takes the clock again");
     source.stop();
 }
 
@@ -362,6 +365,7 @@ void testKeepsTheDomainWhenAnnouncesStop() {
     CHECK(waitFor([&] { return !source->status().receiver.master; }, 5), "the master's Announces time out");
     CHECK(source->status().receiver.state == Ptp::Servo::State::Holdover, "in holdover");
     CHECK(source->locked() && source->clockDomain() == expected, "still locked, and the domain is unchanged");
+    CHECK(source->active(), "and PTP keeps the clock through holdover (#153)");
     source->stop();
 }
 
@@ -372,6 +376,7 @@ void testLetsGoWhenHoldoverExpires() {
     Device device;
     auto master = std::make_unique<ScriptedMaster>(ScriptedMaster::Settings{});
     auto source = device.makeSource(1.0);
+    const uint32_t generation = device.clock.snapshot().generation;
     source->start();
     CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
     const int changes = device.changes;
@@ -384,6 +389,7 @@ void testLetsGoWhenHoldoverExpires() {
     const int writes = device.rateWrites;
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(device.rateWrites == writes, "PTP writes no more rates, so the recovered clock steers alone");
+    CHECK(device.clock.snapshot().generation == generation, "handing the clock back starts no new device timeline");
     source->stop();
 }
 

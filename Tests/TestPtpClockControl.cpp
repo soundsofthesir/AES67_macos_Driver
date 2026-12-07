@@ -253,6 +253,7 @@ void testLetsGoWhenNoLongerFollowed() {
     Simulation sim(Simulation::Settings{});
     sim.run(10);
     CHECK(sim.control.active(), "PTP has the clock while followed");
+    const uint32_t clockGeneration = sim.clock.snapshot().generation;
     const double rate = sim.clock.snapshot().samplesPerTick;
     sim.following = false;
     sim.servoGeneration = 2;  // holdover expiry starts a new servo timeline
@@ -261,6 +262,7 @@ void testLetsGoWhenNoLongerFollowed() {
     bool touched = update.samplesPerTick.has_value();
     for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
     CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "and sets no rate, so another source may");
+    CHECK(sim.clock.snapshot().generation == clockGeneration, "letting go starts no new device timeline");
     CHECK(!sim.control.active(), "still not active while unfollowed");
     sim.following = true;
     CHECK(sim.tick().offsetChanged && sim.control.active(), "followed again: PTP takes the clock with a new offset");
