@@ -46,9 +46,10 @@ public:
         double estimatePhaseNoiseNs{0.0}; // either way, on each estimate
         double estimateRateNoisePpm{0.0};
         uint32_t seed{1};
+        double unfollowedLimitSeconds{60.0};
     };
 
-    explicit Simulation(Settings s) : s_(s), rng_(s.seed) {
+    explicit Simulation(Settings s) : control(controlConfig(s)), s_(s), rng_(s.seed) {
         hostTicks_ = timebase_.nanosToTicks(1000ULL * 1000000000ULL);
         clock.reset(hostTicks_, 5000000,
                     MediaClock::samplesPerTick(s_.sampleRate, 1.0 + s_.deviceStartPpm * 1e-6, timebase_));
@@ -108,7 +109,16 @@ public:
 
     uint64_t hostTicks() const { return hostTicks_; }
 
+    // A rate set by another source (the recovered clock, through the device)
+    void setRateElsewhere(double ratio) { clock.setRate(hostTicks_, MediaClock::samplesPerTick(s_.sampleRate, ratio, timebase_)); }
+
 private:
+    static PtpClockControl::Config controlConfig(const Settings& s) {
+        PtpClockControl::Config config;
+        config.unfollowedLimitSeconds = s.unfollowedLimitSeconds;
+        return config;
+    }
+
     Settings s_;
     std::mt19937 rng_;
     HostTimebase timebase_{HostTimebase::current()};
@@ -296,6 +306,32 @@ void testKeepsTheClockThroughABriefLossOfLock() {
     CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase (" << sim.phaseErrorSamples() << ")");
 }
 
+// Review of #153: lock lost on the same servo timeline and never regained
+// (the master then went, or its Syncs stayed bad) kept the clock forever
+void testLetsGoWhenLockStaysLost() {
+    std::cout << "Lock lost on the same servo timeline for longer than the limit: PTP lets go" << std::endl;
+    Simulation::Settings settings;
+    settings.unfollowedLimitSeconds = 2.0;
+    Simulation sim(settings);
+    sim.run(10);
+    const int64_t offset = *sim.control.offset();
+    sim.following = false;  // Locked to Acquiring, same generation, and it stays so
+    sim.run(1.5);
+    CHECK(sim.control.active() && *sim.control.offset() == offset, "within the limit PTP keeps the clock");
+    sim.run(1.0);
+    CHECK(!sim.control.active() && !sim.control.offset(), "beyond it PTP lets go");
+    const uint32_t generation = sim.clock.snapshot().generation;
+    sim.setRateElsewhere(1.0 + 30e-6);
+    const double recovered = sim.clock.snapshot().samplesPerTick;
+    bool touched = false;
+    for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
+    CHECK(!touched && sim.clock.snapshot().samplesPerTick == recovered && !sim.control.active(),
+          "and the recovered rate stays applied");
+    CHECK(sim.clock.snapshot().generation == generation, "with no new device timeline");
+    sim.following = true;
+    CHECK(sim.tick().offsetChanged && sim.control.active(), "lock regained: PTP takes the clock with a new offset");
+}
+
 void testADeviceTimelineRestart() {
     std::cout << "A device timeline restart (IO start, new sample rate): a new offset on the next update" << std::endl;
     Simulation sim(Simulation::Settings{});
@@ -360,6 +396,7 @@ int main() {
     testANewPtpTimeline();
     testLetsGoWhenNoLongerFollowed();
     testKeepsTheClockThroughABriefLossOfLock();
+    testLetsGoWhenLockStaysLost();
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);

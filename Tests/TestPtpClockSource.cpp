@@ -269,8 +269,10 @@ void testRejoinsWhenItsInterfaceChanges() {
         state.reset();  // the interface is gone
     }
     CHECK(waitFor([&] { return !source.receiving(); }, 2), "gone: not receiving");
-    CHECK(!source.locked() && source.clockDomain() == 0, "and not reported locked while it cannot hear the master");
-    CHECK(!source.active() && !source.status().active && !source.status().offset,
+    // receiving() turns false before the rest is published: wait for it
+    CHECK(waitFor([&] { return !source.locked() && source.clockDomain() == 0; }, 1),
+          "and not reported locked while it cannot hear the master");
+    CHECK(waitFor([&] { return !source.active() && !source.status().active && !source.status().offset; }, 1),
           "and PTP lets go of the clock, so a received stream can steer it (#153)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);

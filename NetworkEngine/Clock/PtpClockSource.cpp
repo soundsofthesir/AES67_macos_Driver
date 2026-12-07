@@ -7,6 +7,17 @@
 
 namespace AES67 {
 
+namespace {
+
+// A lock lost on the same servo timeline is held as long as holdover is (#153)
+PtpClockControl::Config controlConfigFor(const PtpClockSource::Config& config) {
+    PtpClockControl::Config control = config.control;
+    control.unfollowedLimitSeconds = config.receiver.servo.holdoverLimitSeconds;
+    return control;
+}
+
+} // namespace
+
 PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate,
                                RateWriter writer, ChangeListener listener, OffsetWriter offsetWriter,
                                OffsetReader offsetReader)
@@ -18,7 +29,7 @@ PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std
       offsetWriter_(std::move(offsetWriter)),
       offsetReader_(std::move(offsetReader)),
       receiver_(config_.receiver),
-      control_(config_.control) {}
+      control_(controlConfigFor(config_)) {}
 
 PtpClockSource::~PtpClockSource() { stop(); }
 
