@@ -22,7 +22,10 @@ namespace AES67 {
 /// Runs a PTP time receiver and, a few times a second, steers the media
 /// clock to it (PtpClockControl). When the receiver's interface changes (a
 /// new address, link down and up, an adapter replugged) the receiver starts
-/// again on it as it is now, as streams do; meanwhile the clock keeps its rate. The device applies each rate through
+/// again on it as it is now, as streams do; meanwhile PTP lets go of the
+/// clock, which keeps its rate unless a received stream steers it. PTP also
+/// lets go when holdover expires, or when lock has been lost for as long as
+/// the holdover limit (#153). The device applies each rate through
 /// RateWriter, which must ignore a rate meant for a timeline that has since
 /// restarted. While active() the device must not let other sources steer.
 class PtpClockSource {

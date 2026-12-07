@@ -48,7 +48,8 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
         .ClockIsStable = true,
         .ClockAlgorithm = kAudioDeviceClockAlgorithmRaw
     })
-    , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); })
+    , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
+                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); })
 {
     AES67_LOGF("AES67Device constructor: Starting initialization, version %s", kVersionString);
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
@@ -332,8 +333,8 @@ void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
     // touched, so no buffer slot from before reads as current. Device sample
     // time still starts at 0, counted from the new origin. A mapping PTP has
     // fixed is carried over while PTP is locked and the rate is unchanged
-    // (#103). Without lock the restart is where PTP lets go of the clock, as
-    // before: nothing else would ever clear its offset.
+    // (#103). Without lock the restart is where PTP lets go of the clock,
+    // unless a servo reset or expired holdover already made it (#153).
     const bool keepPtpTime = !rateChanged && ptpClock_ && ptpClock_->locked();
     restartTimeline(mediaClock_, networkTime_, hostTimeNow(),
                     MediaClock::samplesPerTick(sampleRate, 1.0, HostTimebase::current()), kTimelineGapFrames,
@@ -421,7 +422,8 @@ void AES67Device::OnPtpChanged() {
 }
 
 bool AES67Device::GetClockIsStable() const {
-    return ptpClock_ ? ptpClock_->locked() : aspl::Device::GetClockIsStable();
+    // Without PTP: stable unless a received stream is pulling the rate (#153)
+    return ptpClock_ ? ptpClock_->locked() : clockRecovery_.stable();
 }
 
 UInt32 AES67Device::GetClockDomain() const {

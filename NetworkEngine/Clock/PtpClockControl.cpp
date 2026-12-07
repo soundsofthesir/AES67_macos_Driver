@@ -32,8 +32,23 @@ PtpClockControl::Update PtpClockControl::update(const MediaClock::Snapshot& cloc
         clockGeneration_ = clock.generation;
     }
     if (!reference.following) {
-        return update;  // hold the rate until PTP can be followed again
+        // Let go of the clock, so the device can steer it to a received
+        // stream meanwhile (#153), when the servo reset (a new master, or
+        // its holdover expired) or lock has been lost for longer than
+        // unfollowedLimitSeconds. A brief loss of lock on the same servo
+        // timeline keeps the offset, so relocking does not step network time.
+        if (!unfollowedSince_) {
+            unfollowedSince_ = hostNow;
+        }
+        const bool tooLong = hostNow > *unfollowedSince_ &&
+                             HostTimebase::current().ticksToNanos(hostNow - *unfollowedSince_) >
+                                 config_.unfollowedLimitSeconds * 1e9;
+        if (reference.generation != servoGeneration_ || tooLong) {
+            offset_.reset();
+        }
+        return update;  // the rate is left as it is
     }
+    unfollowedSince_.reset();
 
     const HostTimebase timebase = HostTimebase::current();
     const MediaPosition ptp = ptpSamples(reference.estimate.masterAt(timebase.ticksToNanos(hostNow)), sampleRate);

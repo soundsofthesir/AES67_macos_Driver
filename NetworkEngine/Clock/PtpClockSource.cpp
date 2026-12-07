@@ -7,6 +7,17 @@
 
 namespace AES67 {
 
+namespace {
+
+// A lock lost on the same servo timeline is held as long as holdover is (#153)
+PtpClockControl::Config controlConfigFor(const PtpClockSource::Config& config) {
+    PtpClockControl::Config control = config.control;
+    control.unfollowedLimitSeconds = config.receiver.servo.holdoverLimitSeconds;
+    return control;
+}
+
+} // namespace
+
 PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate,
                                RateWriter writer, ChangeListener listener, OffsetWriter offsetWriter,
                                OffsetReader offsetReader)
@@ -18,7 +29,7 @@ PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std
       offsetWriter_(std::move(offsetWriter)),
       offsetReader_(std::move(offsetReader)),
       receiver_(config_.receiver),
-      control_(config_.control) {}
+      control_(controlConfigFor(config_)) {}
 
 PtpClockSource::~PtpClockSource() { stop(); }
 
@@ -149,11 +160,21 @@ void PtpClockSource::restartReceiver() {
         return;  // not started yet: the next attempt uses the interface as it is
     }
     // Its sockets joined the interface as it was. Until it locks again the
-    // clock keeps its rate, and Core Audio is told it is not locked.
+    // clock keeps its rate unless a received stream steers it, and Core
+    // Audio is told it is not locked.
     AES67_LOGF("PTP: interface '%s' changed: starting the receiver again", interfaceName().c_str());
     receiver_.stop();
     receiving_.store(false, std::memory_order_release);
     receiverRestarts_.fetch_add(1, std::memory_order_acq_rel);
+    // Let go of the clock, as on holdover expiry: the receiver comes back on
+    // a new servo timeline, and if the interface is gone for good a received
+    // stream steers the clock meanwhile (#153)
+    activeTimeline_.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        status_.active = false;
+        status_.offset.reset();
+    }
     publishLock(false, 0);
 }
 
@@ -211,7 +232,7 @@ void PtpClockSource::step() {
                        received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
                        received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
         } else if (!locked) {
-            AES67_NOTICEF("PTP: not locked (%s); the clock keeps its rate", received.master ? "acquiring" : "no master");
+            AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
         }
     }
     publishLock(locked, domain);

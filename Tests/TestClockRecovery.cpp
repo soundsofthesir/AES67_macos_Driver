@@ -279,6 +279,48 @@ void testReanchorReacquires() {
                                                           << (source.ratio() - settled) * 1e6 << " ppm)");
 }
 
+// #153: without PTP the device reported a constant stable clock while a
+// received stream was still pulling its rate
+void testStableOnlyOnceSettled() {
+    std::cout << "#153: the recovered clock is stable only once its servo has settled" << std::endl;
+
+    int notifications = 0;
+    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1},
+                                [&] { ++notifications; });
+    CHECK(source.stable() && notifications == 0, "with no reference stream nothing pulls the rate: stable");
+
+    int stream = 0;
+    // The sender's clock is 100 ppm slow against the Mac's. Closed loop: the
+    // margin moves by sampleRate * (ratio - sender) a second, so at the
+    // nominal rate it shrinks by 4.8 samples a second
+    const double senderRatio = 1.0 - 100e-6;
+    double margin = 384.0;
+    int i = 0;
+    auto run = [&](int packets) {
+        for (int end = i + packets; i < end; ++i) {
+            source.observe(&stream, static_cast<uint64_t>(i) * 1000000, margin);
+            margin -= 48000.0 * (source.ratio() - senderRatio) * 0.001;
+        }
+    };
+    run(1);
+    CHECK(!source.stable() && notifications == 1, "a reference stream's first packet: not stable, and the device is told");
+    run(20000);
+    CHECK(!source.stable(), "20 s in, still settling (ratio " << source.ratio() << ")");
+    run(180000);
+    CHECK(source.stable() && notifications == 2, "settled by 200 s, and the device is told");
+
+    source.streamReanchored(&stream);
+    CHECK(!source.stable() && notifications == 3, "a re-anchor: not stable again while the margin is re-learned");
+    run(30000);
+    CHECK(source.stable() && notifications == 4, "stable again once re-learned (ratio held at " << source.ratio() << ")");
+
+    source.streamStopped(&stream);
+    CHECK(source.stable() && notifications == 4, "stopped: the rate is held, nothing pulls it");
+
+    ClockServo servo;
+    CHECK(!servo.settled(), "a new servo has not settled");
+}
+
 void testOutageDoesNotKickTheRate() {
     std::cout << "An outage in the reference stream does not kick the rate" << std::endl;
 
@@ -440,6 +482,7 @@ int main() {
     testReferenceSelection();
     testGainsFollowTheSampleRate();
     testReanchorReacquires();
+    testStableOnlyOnceSettled();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
     testLoopbackDriftingSender();

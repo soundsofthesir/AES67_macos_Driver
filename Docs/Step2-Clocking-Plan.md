@@ -83,7 +83,7 @@ Override `GetZeroTimeStampImpl`:
 
 - At `StartIO`, choose `mediaBase` (a multiple of the period near the current media position), so device sample time `T = M - mediaBase` starts near 0.
 - Zero timestamp: `k = floor((media(now) - mediaBase) / P)`, return `sampleTime = k * P`, `hostTime = host(mediaBase + k * P)`, `seed = generation`.
-- `GetClockAlgorithm` returns Raw; `GetClockIsStable` reflects lock state; `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised.
+- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, on an interface restart, or when no master is selected outside holdover (#110).
 - Sample rate changes rebase `mediaBase`.
 
 ### RX: playout by timestamp
@@ -289,7 +289,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - Once a grandmaster is followed, TX streams announce `ts-refclk:ptp=IEEE1588-2008:<grandmaster>:<domain>` (AES67's form, as Dante and RAVENNA write it) and `mediaclk:direct=<offset>`. A new grandmaster re-announces them with a new session version.
     - Result: TX into our own RX through the fixed mapping lands every sample at the position it was sent from. On loopback with a scripted master, the device's TX packets arrive 3 to 22 samples after the master's time reaches their end (send latency only).
   - **Ready for hardware** (2026-10-05):
-    - When the PTP interface changes (new address, link down and up, adapter replugged), the receiver starts again on it, as streams do. Its timeline numbers keep rising, so a different master behind the new link is never mistaken for the old one. Meanwhile the clock keeps its rate and is reported unlocked.
+    - When the PTP interface changes (new address, link down and up, adapter replugged), the receiver starts again on it, as streams do. Its timeline numbers keep rising, so a different master behind the new link is never mistaken for the old one. Meanwhile PTP lets go of the clock, which keeps its rate unless a received stream steers it, and is reported unlocked. PTP also lets go when holdover expires, or when lock has been lost for as long as the holdover limit (60 s); a shorter loss of lock keeps PTP's offset (#153).
     - Transitions are logged (`log stream --info --predicate 'subsystem == "com.aes67driver"'`): receiving, locked to which grandmaster with path delay and rate, not locked, each new offset, interface changes.
     - SDP lines end in CRLF (RFC 4566).
   - Pending: a hardware run (needs sign-off: the slave sends Delay_Req), and criterion 4 with a Dante or RAVENNA receiver.

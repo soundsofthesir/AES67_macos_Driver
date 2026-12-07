@@ -123,8 +123,12 @@ public:
     // PTP, if enabled (null otherwise)
     const PtpClockSource* GetPtpClockSource() const { return ptpClock_.get(); }
 
-    // Stable unless PTP is enabled and not yet followed (it will steer the rate);
-    // the clock domain is the grandmaster's while it is followed
+    // With PTP: stable while it is followed. Without: stable unless a
+    // received stream's servo is still settling or re-learning (#153).
+    // The clock domain is the grandmaster's, set on the first lock and
+    // changed when another grandmaster is selected. It is kept through loss
+    // of lock and holdover, and cleared (0) on stop, on an interface
+    // restart, or when no master is selected outside holdover (#110).
     bool GetClockIsStable() const override;
     UInt32 GetClockDomain() const override;
 
