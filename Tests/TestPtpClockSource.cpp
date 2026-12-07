@@ -312,6 +312,56 @@ void testSurvivesExceptionsInItsThread() {
     source.stop();
 }
 
+// #110: the clock domain dropped to 0 on every loss of lock and on an
+// Announce timeout during holdover, so HAL clients saw it flap
+void testClockDomainRule() {
+    std::cout << "#110: the clock domain stays with the grandmaster through unlock and holdover" << std::endl;
+    using State = Ptp::Servo::State;
+    const auto status = [](State state, std::optional<uint8_t> grandmasterByte) {
+        Ptp::TimeReceiver::Status s;
+        s.state = state;
+        if (grandmasterByte) {
+            Ptp::Candidate candidate;
+            candidate.announce.grandmasterIdentity =
+                Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, *grandmasterByte}};
+            s.master = candidate;
+        }
+        return s;
+    };
+    const uint32_t a = PtpClockSource::clockDomainFor(
+        Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0A}}, 0);
+    const uint32_t b = PtpClockSource::clockDomainFor(
+        Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0B}}, 0);
+    CHECK(a != b && a != 0 && b != 0, "two grandmasters, two domains");
+
+    CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, 0x0A), false, 0, 0) == 0,
+          "acquiring a first master: no domain yet");
+    CHECK(PtpClockSource::nextClockDomain(status(State::Locked, 0x0A), true, 0, 0) == a, "locked: its domain");
+    CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, 0x0A), false, 0, a) == a,
+          "lock lost, same grandmaster: the domain is kept");
+    CHECK(PtpClockSource::nextClockDomain(status(State::Holdover, std::nullopt), true, 0, a) == a,
+          "Announces timed out during holdover: the domain is kept");
+    CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, 0x0B), false, 0, a) == b,
+          "a different grandmaster selected: its domain");
+    CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, std::nullopt), false, 0, a) == 0,
+          "no master and holdover expired: no domain");
+}
+
+void testKeepsTheDomainWhenAnnouncesStop() {
+    std::cout << "#110: Announces stop while locked: holdover keeps the domain" << std::endl;
+    Device device;
+    auto master = std::make_unique<ScriptedMaster>(ScriptedMaster::Settings{});
+    const uint32_t expected = PtpClockSource::clockDomainFor(master->identity().clock, 0);
+    auto source = device.makeSource();
+    source->start();
+    CHECK(waitFor([&] { return source->locked() && source->clockDomain() == expected; }, 20), "locks, in its domain");
+    master->stop();
+    CHECK(waitFor([&] { return !source->status().receiver.master; }, 5), "the master's Announces time out");
+    CHECK(source->status().receiver.state == Ptp::Servo::State::Holdover, "in holdover");
+    CHECK(source->locked() && source->clockDomain() == expected, "still locked, and the domain is unchanged");
+    source->stop();
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +372,8 @@ int main() {
     testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();
     testSurvivesExceptionsInItsThread();
+    testClockDomainRule();
+    testKeepsTheDomainWhenAnnouncesStop();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

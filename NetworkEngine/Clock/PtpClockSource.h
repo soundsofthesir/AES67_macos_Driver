@@ -73,7 +73,10 @@ public:
     bool active() const;
     /// PTP is being followed: the clock is stable and on the grandmaster.
     bool locked() const { return locked_.load(std::memory_order_acquire); }
-    /// Non-zero while locked: devices on the same grandmaster and domain share it.
+    /// Devices on the same grandmaster and domain share it. Set on the first
+    /// lock, kept while unlocked or in holdover, changed when a different
+    /// grandmaster is selected, and 0 once stopped or when no master is
+    /// selected outside holdover (#110).
     uint32_t clockDomain() const { return clockDomain_.load(std::memory_order_acquire); }
     /// The PTP domain it runs on.
     uint8_t domain() const { return config_.receiver.domain; }
@@ -83,6 +86,10 @@ public:
 
     /// A stable non-zero ID for a grandmaster on a domain.
     static uint32_t clockDomainFor(const Ptp::ClockIdentity& grandmaster, uint8_t domain);
+    /// The clock domain to publish next, given the receiver's status, whether
+    /// PTP is followed, the PTP domain and the domain published now.
+    static uint32_t nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
+                                    uint32_t current);
 
 private:
     void run();

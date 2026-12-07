@@ -34,6 +34,19 @@ uint32_t PtpClockSource::clockDomainFor(const Ptp::ClockIdentity& grandmaster, u
     return hash == 0 ? 1 : hash;
 }
 
+uint32_t PtpClockSource::nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
+                                         uint32_t current) {
+    if (received.master) {
+        const uint32_t selected = clockDomainFor(received.master->announce.grandmasterIdentity, domain);
+        // The first domain comes with the first lock; after that it follows
+        // the selected grandmaster, locked or not (#110)
+        return locked || current != 0 ? selected : 0;
+    }
+    // No master selected (its Announces timed out): keep the last
+    // grandmaster's domain while the servo holds over on its line
+    return received.state == Ptp::Servo::State::Holdover ? current : 0;
+}
+
 void PtpClockSource::start() {
     if (thread_.joinable()) {
         return;
@@ -181,9 +194,8 @@ void PtpClockSource::step() {
     }
 
     const bool locked = reference.following;
-    const uint32_t domain = locked && received.master
-        ? clockDomainFor(received.master->announce.grandmasterIdentity, config_.receiver.domain)
-        : 0;
+    const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,
+                                            clockDomain_.load(std::memory_order_acquire));
     activeTimeline_.store(control_.active() ? kActiveBit | clock.generation : 0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
