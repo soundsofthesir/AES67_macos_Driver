@@ -67,9 +67,12 @@ struct Device {
         clock.reset(hostTimeNow(), at, MediaClock::samplesPerTick(sampleRate.load(), 1.0, HostTimebase::current()));
     }
 
-    std::unique_ptr<PtpClockSource> makeSource() {
+    std::unique_ptr<PtpClockSource> makeSource(std::optional<double> holdoverLimitSeconds = std::nullopt) {
         PtpClockSource::Config config;
         config.receiver = receiverConfig();
+        if (holdoverLimitSeconds) {
+            config.receiver.servo.holdoverLimitSeconds = *holdoverLimitSeconds;
+        }
         return std::make_unique<PtpClockSource>(
             config, clock, sampleRate,
             [this](uint32_t generation, double samplesPerTick) {
@@ -257,7 +260,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(waitFor([&] { return source.locked(); }, 20), "locks again");
     CHECK(source.status().receiver.generation > generation,
           "on a new timeline number (" << source.status().receiver.generation << " after " << generation << ")");
-    CHECK(source.active(), "PTP kept the clock throughout");
+    CHECK(source.active(), "PTP has the clock again");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
     {
@@ -362,6 +365,28 @@ void testKeepsTheDomainWhenAnnouncesStop() {
     source->stop();
 }
 
+// #153: after holdover expired PTP kept the clock, so ApplyRecoveredRate
+// (which steps aside while active()) never let a received stream steer it
+void testLetsGoWhenHoldoverExpires() {
+    std::cout << "#153: the master stops and holdover expires: PTP lets go of the clock and says so" << std::endl;
+    Device device;
+    auto master = std::make_unique<ScriptedMaster>(ScriptedMaster::Settings{});
+    auto source = device.makeSource(1.0);
+    source->start();
+    CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
+    const int changes = device.changes;
+    master->stop();
+    CHECK(waitFor([&] { return !source->active(); }, 10), "holdover expires: PTP lets go of the clock");
+    const PtpClockSource::Status status = source->status();
+    CHECK(status.receiver.state != Ptp::Servo::State::Holdover && !status.active && !status.offset,
+          "out of holdover, status() reports no offset");
+    CHECK(!source->locked() && device.changes > changes, "not locked, and the device was told");
+    const int writes = device.rateWrites;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(device.rateWrites == writes, "PTP writes no more rates, so the recovered clock steers alone");
+    source->stop();
+}
+
 } // namespace
 
 int main() {
@@ -374,6 +399,7 @@ int main() {
     testSurvivesExceptionsInItsThread();
     testClockDomainRule();
     testKeepsTheDomainWhenAnnouncesStop();
+    testLetsGoWhenHoldoverExpires();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

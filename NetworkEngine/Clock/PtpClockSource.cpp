@@ -211,7 +211,7 @@ void PtpClockSource::step() {
                        received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
                        received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
         } else if (!locked) {
-            AES67_NOTICEF("PTP: not locked (%s); the clock keeps its rate", received.master ? "acquiring" : "no master");
+            AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
         }
     }
     publishLock(locked, domain);

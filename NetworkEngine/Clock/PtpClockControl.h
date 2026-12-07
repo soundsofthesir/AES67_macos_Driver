@@ -29,8 +29,10 @@ struct PtpReference {
 /// own, say) picks a new offset instead. A new device timeline that carried
 /// the offset over keeps it.
 ///
-/// While PTP is not following (before lock, or a new master being
-/// acquired) the clock keeps its last rate. Deterministic; not thread-safe.
+/// While PTP is not following (before lock, a new master being acquired,
+/// or after holdover expired) the control lets go of the clock: no offset,
+/// not active, no rate set, so the device may steer it another way (#153).
+/// Deterministic; not thread-safe.
 class PtpClockControl {
 public:
     struct Config {
@@ -58,7 +60,8 @@ public:
                   const PtpReference& reference, std::optional<int64_t> carriedOffset = std::nullopt);
 
     /// PTP has the clock: it set the offset for the clock's timeline as of
-    /// the last update. A timeline restart shows only at the next update.
+    /// the last update, and PTP was followed then. A timeline restart shows
+    /// only at the next update.
     bool active() const { return offset_.has_value(); }
 
     /// Media position minus PTP time in samples, while active.

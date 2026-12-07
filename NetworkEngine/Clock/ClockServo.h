@@ -33,6 +33,10 @@ public:
         double dampingRatio{1.0};        // critically damped: no overshoot
         double windowSeconds{0.1};       // margin measurement window
         double maxRatioOffset{2000e-6};  // never steer beyond +/-2000 ppm
+        // Settled once the margin error has stayed within settleErrorSeconds
+        // for settleSeconds: the rate has stopped moving much (#153)
+        double settleErrorSeconds{100e-6};
+        double settleSeconds{10.0};
     };
 
     // Delegating rather than `Config config = Config{}`: a nested struct's
@@ -77,6 +81,9 @@ public:
         // an outage that would weigh one stale error by the outage's length
         integral_ = std::clamp(integral_ + error * config_.windowSeconds, -integralLimit, integralLimit);
         lastError_ = error;
+        settledSeconds_ = std::fabs(error) <= config_.settleErrorSeconds * config_.sampleRate
+                              ? settledSeconds_ + config_.windowSeconds
+                              : 0.0;
         ratio_ = 1.0 - std::clamp(proportionalGain_ * error + integralGain_ * integral_,
                                   -config_.maxRatioOffset, config_.maxRatioOffset);
         return ratio_;
@@ -90,6 +97,7 @@ public:
         acquired_ = false;
         integral_ = 0.0;
         lastError_ = 0.0;
+        settledSeconds_ = 0.0;
         ratio_ = 1.0;
     }
 
@@ -103,10 +111,14 @@ public:
         recentNext_ = 0;
         recentCount_ = 0;
         acquired_ = false;
+        settledSeconds_ = 0.0;
     }
 
     double ratio() const noexcept { return ratio_; }
     bool acquired() const noexcept { return acquired_; }
+    /// The margin has held near its reference long enough that the rate
+    /// is no longer being pulled. False again after reset() or reacquire().
+    bool settled() const noexcept { return acquired_ && settledSeconds_ >= config_.settleSeconds; }
 
 private:
     void openWindow(double seconds, double margin) noexcept {
@@ -146,6 +158,7 @@ private:
     double reference_{0.0};
     double integral_{0.0};
     double lastError_{0.0};
+    double settledSeconds_{0.0};  // how long the error has been within settleErrorSeconds
     double ratio_{1.0};
 };
 

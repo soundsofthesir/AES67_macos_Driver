@@ -528,6 +528,8 @@ void testDeviceClockFollowsReceivedStream() {
     const double steered = device->GetMediaClock().snapshot().samplesPerTick / nominal - 1.0;
     CHECK(steered > 300e-6 && steered <= 2000e-6,
           "the device clock should speed up towards a fast sender (" << steered * 1e6 << " ppm)");
+    // #153: it was reported stable all along
+    CHECK(!device->GetClockIsStable(), "a clock still being pulled towards the sender is not stable");
 
     // IO restart = new timeline at the nominal rate, recovery starts over
     const uint32_t generation = device->GetMediaClock().snapshot().generation;

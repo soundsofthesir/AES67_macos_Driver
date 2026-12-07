@@ -236,13 +236,36 @@ void testANewPtpTimeline() {
     bool touched = false;
     for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
     CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "the rate is held while it is acquired");
-    CHECK(sim.control.active(), "and PTP keeps the clock meanwhile");
+    CHECK(!sim.control.active(), "and PTP lets go of the clock meanwhile (#153)");
     sim.following = true;
     const auto update = sim.tick();
     CHECK(update.offsetChanged && *sim.control.offset() == offset - 29,
           "a new offset for the new timeline (" << *sim.control.offset() - offset << " samples), not a slew");
     sim.run(10);
     CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase with it (" << sim.phaseErrorSamples() << ")");
+}
+
+// #153: once locked, PTP kept the clock after holdover expired or the servo
+// reset, so the recovered clock could never take over
+void testLetsGoWhenNoLongerFollowed() {
+    std::cout << "#153: holdover expires (the servo resets): PTP lets go of the clock until it is followed again"
+              << std::endl;
+    Simulation sim(Simulation::Settings{});
+    sim.run(10);
+    CHECK(sim.control.active(), "PTP has the clock while followed");
+    const double rate = sim.clock.snapshot().samplesPerTick;
+    sim.following = false;
+    sim.servoGeneration = 2;  // holdover expiry starts a new servo timeline
+    const auto update = sim.tick();
+    CHECK(!sim.control.active() && !sim.control.offset(), "PTP lets go at once: no offset, not active");
+    bool touched = update.samplesPerTick.has_value();
+    for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
+    CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "and sets no rate, so another source may");
+    CHECK(!sim.control.active(), "still not active while unfollowed");
+    sim.following = true;
+    CHECK(sim.tick().offsetChanged && sim.control.active(), "followed again: PTP takes the clock with a new offset");
+    sim.run(10);
+    CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase (" << sim.phaseErrorSamples() << ")");
 }
 
 void testADeviceTimelineRestart() {
@@ -307,6 +330,7 @@ int main() {
     testSlewsSmallErrorsAtACappedRate();
     testLargeErrorsPickANewOffset();
     testANewPtpTimeline();
+    testLetsGoWhenNoLongerFollowed();
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);

@@ -32,7 +32,11 @@ PtpClockControl::Update PtpClockControl::update(const MediaClock::Snapshot& cloc
         clockGeneration_ = clock.generation;
     }
     if (!reference.following) {
-        return update;  // hold the rate until PTP can be followed again
+        // The servo reset or its holdover expired: let go of the clock, so
+        // the device can steer it to a received stream meanwhile (#153).
+        // The rate is left as it is; following again picks a new offset.
+        offset_.reset();
+        return update;
     }
 
     const HostTimebase timebase = HostTimebase::current();

@@ -83,7 +83,7 @@ Override `GetZeroTimeStampImpl`:
 
 - At `StartIO`, choose `mediaBase` (a multiple of the period near the current media position), so device sample time `T = M - mediaBase` starts near 0.
 - Zero timestamp: `k = floor((media(now) - mediaBase) / P)`, return `sampleTime = k * P`, `hostTime = host(mediaBase + k * P)`, `seed = generation`.
-- `GetClockAlgorithm` returns Raw; `GetClockIsStable` reflects lock state; `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised.
+- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, on an interface restart, or when no master is selected outside holdover (#110).
 - Sample rate changes rebase `mediaBase`.
 
 ### RX: playout by timestamp

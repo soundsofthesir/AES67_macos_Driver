@@ -5,6 +5,7 @@
 
 #include "ClockServo.h"
 #include "HostTime.h"
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -30,11 +31,14 @@ class RecoveredClockSource {
 public:
     /// Called with (host time, rate ratio) whenever the servo updates the rate.
     using RateWriter = std::function<void(uint64_t hostTime, double ratio)>;
+    /// stable() changed (the device tells Core Audio). Called from the
+    /// reporting receive thread, outside this object's lock.
+    using StabilityListener = std::function<void()>;
 
     static constexpr double kTakeoverSilenceSeconds = 1.0;
 
     RecoveredClockSource(ClockServo::Config config, RateWriter writer,
-                         HostTimebase timebase = HostTimebase::current());
+                         HostTimebase timebase = HostTimebase::current(), StabilityListener listener = {});
 
     /// An accepted packet from `stream` arrived at `arrivalHostTime` with `margin` samples.
     void observe(const void* stream, uint64_t arrivalHostTime, double margin);
@@ -55,10 +59,22 @@ public:
     const void* reference() const;
     double ratio() const;
 
+    /// The rate is not being pulled: no reference stream steers it, or the
+    /// reference's servo has settled. False from a reference's first report
+    /// until it settles, and again when it re-anchors or hands over. Lock-free.
+    /// reset() leaves it to the next report: a restart runs inside StartIO or
+    /// a configuration change, where Core Audio must not be notified.
+    bool stable() const { return stable_.load(std::memory_order_acquire); }
+
 private:
     double secondsOf(uint64_t hostTime) const;
+    void observeLocked(const void* stream, uint64_t arrivalHostTime, double margin);
+    /// With mutex_ held: update stable_; true if it changed.
+    bool updateStable();
+    void notifyIf(bool changed) const;
 
     const RateWriter writer_;
+    const StabilityListener listener_;
     const HostTimebase timebase_;
 
     mutable std::mutex mutex_;
@@ -66,6 +82,7 @@ private:
     ClockServo servo_;
     const void* reference_{nullptr};
     uint64_t lastReferenceArrival_{0};
+    std::atomic<bool> stable_{true};
 };
 
 } // namespace AES67
