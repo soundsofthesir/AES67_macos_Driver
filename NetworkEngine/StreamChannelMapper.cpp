@@ -176,7 +176,6 @@ std::optional<ChannelMapping> StreamChannelMapper::createDefaultMapping(
     mapping.streamID = streamID;
     mapping.streamName = streamName;
     mapping.streamChannelCount = numChannels;
-    mapping.streamChannelOffset = 0;
     mapping.deviceChannelStart = *blockStart;
     mapping.deviceChannelCount = numChannels;
 

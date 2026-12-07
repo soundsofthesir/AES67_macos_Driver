@@ -152,7 +152,6 @@ static ChannelMapping createTestMapping(
     mapping.streamID = id;
     mapping.streamName = name;
     mapping.streamChannelCount = streamChannels;
-    mapping.streamChannelOffset = 0;
     mapping.deviceChannelStart = deviceStart;
     mapping.deviceChannelCount = streamChannels;
     return mapping;

@@ -34,7 +34,6 @@
         "streamID": "e7ff298a-89ac-488e-9048-e125bb210be6",
         "streamName": "Riedel",
         "streamChannelCount": 8,
-        "streamChannelOffset": 0,
         "deviceChannelStart": 0,
         "deviceChannelCount": 8
       }
@@ -72,7 +71,6 @@
         "streamID": "1ad6349c-7681-4185-8dad-724a6bc1d2cc",
         "streamName": "Riedel",
         "streamChannelCount": 8,
-        "streamChannelOffset": 0,
         "deviceChannelStart": 8,
         "deviceChannelCount": 8
       }

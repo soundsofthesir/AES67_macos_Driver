@@ -62,7 +62,6 @@ ChannelMapping createMapping(const StreamID& streamID,
     mapping.streamID = streamID;
     mapping.streamName = name;
     mapping.streamChannelCount = streamChannels;
-    mapping.streamChannelOffset = 0;
     mapping.deviceChannelStart = deviceStart;
     mapping.deviceChannelCount = streamChannels;
 

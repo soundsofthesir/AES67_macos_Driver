@@ -50,7 +50,6 @@ struct ChannelMappingInfo: Codable {
     var streamID: UUID
     var streamName: String
     var streamChannelCount: UInt16
-    var streamChannelOffset: UInt16 = 0
     var deviceChannelStart: UInt16
     var deviceChannelCount: UInt16
 }

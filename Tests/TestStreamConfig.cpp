@@ -281,7 +281,7 @@ void testOldFormatStillLoads() {
         "streamID": "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0",
         "streamName": "Riedel 1",
         "streamChannelCount": 8,
-        "streamChannelOffset": 0,
+        "streamChannelOffset": 3,
         "deviceChannelStart": 16,
         "deviceChannelCount": 8,
         "channelMap": []
@@ -306,6 +306,10 @@ void testOldFormatStillLoads() {
     // #41: the jitter buffer is gone. Its setting is read past, and not written again
     CHECK(manager.saveConfig({config}), "should save");
     CHECK(readFile(path).find("jitterBufferDepth") == std::string::npos, "jitterBufferDepth is not written back");
+    // #265: streamChannelOffset was never applied. Old files that set it still load, and it is not written again
+    CHECK(config.mapping.streamChannelCount == 8 && config.mapping.deviceChannelCount == 8,
+          "the mapping around streamChannelOffset is read");
+    CHECK(readFile(path).find("streamChannelOffset") == std::string::npos, "streamChannelOffset is not written back");
     CHECK(manager.loadConfig().entries.size() == 1, "and the file still loads");
 }
 

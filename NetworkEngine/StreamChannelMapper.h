@@ -21,7 +21,6 @@ struct ChannelMapping {
     std::string streamName;
 
     uint16_t streamChannelCount{0};      ///< Total channels in the stream
-    uint16_t streamChannelOffset{0};     ///< First stream channel to use
 
     uint16_t deviceChannelStart{0};      ///< First device channel (0-127)
     uint16_t deviceChannelCount{0};      ///< Number of channels to map

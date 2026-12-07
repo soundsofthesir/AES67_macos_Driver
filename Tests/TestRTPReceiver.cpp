@@ -203,7 +203,6 @@ bool testChannelMappingCreation() {
     mapping.streamID = StreamID::generate();
     mapping.streamName = "Test Stream";
     mapping.streamChannelCount = 8;
-    mapping.streamChannelOffset = 0;
     mapping.deviceChannelStart = 16;
     mapping.deviceChannelCount = 8;
 

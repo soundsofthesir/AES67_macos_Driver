@@ -56,7 +56,6 @@ ChannelMapping createTestMapping(uint16_t streamChannels = 2,
     mapping.streamID = StreamID::generate();
     mapping.streamName = "Test Mapping";
     mapping.streamChannelCount = streamChannels;
-    mapping.streamChannelOffset = 0;
     mapping.deviceChannelStart = deviceStart;
     mapping.deviceChannelCount = streamChannels;
 
