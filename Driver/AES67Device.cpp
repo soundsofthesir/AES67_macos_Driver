@@ -323,7 +323,8 @@ void AES67Device::ApplySampleRate(Float64 rate) {
 
 void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
     // First, so no rate steered against the old timeline lands on the new one
-    clockRecovery_.reset();
+    // Also rebuilds the servo for this rate: margins are in samples (#121)
+    clockRecovery_.reset(sampleRate);
 
     std::lock_guard<std::mutex> lock(clockWriteMutex_);
     // Media positions are never reused: the new timeline starts beyond any

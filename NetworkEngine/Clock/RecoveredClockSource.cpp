@@ -7,6 +7,7 @@ namespace AES67 {
 RecoveredClockSource::RecoveredClockSource(ClockServo::Config config, RateWriter writer, HostTimebase timebase)
     : writer_(std::move(writer))
     , timebase_(timebase)
+    , config_(config)
     , servo_(config)
 {
 }
@@ -51,9 +52,10 @@ void RecoveredClockSource::streamStopped(const void* stream) {
     }
 }
 
-void RecoveredClockSource::reset() {
+void RecoveredClockSource::reset(double sampleRate) {
     std::lock_guard<std::mutex> lock(mutex_);
-    servo_.reset();
+    config_.sampleRate = sampleRate;
+    servo_ = ClockServo(config_);
     reference_ = nullptr;
     lastReferenceArrival_ = 0;
 }

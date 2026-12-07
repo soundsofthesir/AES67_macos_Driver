@@ -14,6 +14,7 @@
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RxTestSupport.h"
 #include "TestWait.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -219,8 +220,42 @@ void testReferenceSelection() {
     CHECK(source.ratio() == before, "takeover must keep the current rate");
 
     // A timeline restart returns to nominal rate with no reference
-    source.reset();
+    source.reset(config.sampleRate);
     CHECK(source.reference() == nullptr && source.ratio() == 1.0, "reset should clear the reference and the rate");
+}
+
+// The rates the servo publishes for one margin history given in seconds, on a
+// device restarted at `sampleRate`
+std::vector<double> ratiosAtSampleRate(double sampleRate) {
+    std::vector<double> ratios;
+    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t, double ratio) { ratios.push_back(ratio); },
+                                HostTimebase{1, 1});
+    source.reset(sampleRate);
+    int stream = 0;
+    // 8 ms of margin shrinking by 100 us per second: the local clock is 100 ppm fast
+    for (int i = 0; i < 20000; ++i) {
+        const double marginSeconds = 0.008 - i * 1e-7;
+        source.observe(&stream, static_cast<uint64_t>(i) * 1000000, marginSeconds * sampleRate);
+    }
+    return ratios;
+}
+
+void testGainsFollowTheSampleRate() {
+    std::cout << "The servo responds the same in seconds at every sample rate (#121)" << std::endl;
+
+    const std::vector<double> at48k = ratiosAtSampleRate(48000.0);
+    CHECK(!at48k.empty() && at48k.back() < 1.0 - 20e-6,
+          "the 48 kHz servo should be steering (ratio " << (at48k.empty() ? 1.0 : at48k.back()) << ")");
+    for (double sampleRate : {44100.0, 96000.0, 192000.0}) {
+        const std::vector<double> ratios = ratiosAtSampleRate(sampleRate);
+        double worst = 0.0;
+        for (size_t i = 0; i < std::min(ratios.size(), at48k.size()); ++i) {
+            worst = std::max(worst, std::fabs(ratios[i] - at48k[i]));
+        }
+        CHECK(ratios.size() == at48k.size() && worst < 1e-9,
+              "at " << sampleRate << " Hz the rate should follow the 48 kHz design (differs by up to " << worst * 1e6
+                    << " ppm)");
+    }
 }
 
 void testReanchorReacquires() {
@@ -403,6 +438,7 @@ int main() {
     testEightHoursAtPlusMinus100ppm();
     testTransientsStayInsideTheWindow();
     testReferenceSelection();
+    testGainsFollowTheSampleRate();
     testReanchorReacquires();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();

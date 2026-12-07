@@ -128,9 +128,11 @@ private:
         return sorted[recentCount_ / 2];
     }
 
-    const Config config_;
-    const double proportionalGain_;
-    const double integralGain_;
+    // Fixed after construction. Not const, so a servo for a new sample rate
+    // can replace this one by assignment.
+    Config config_;
+    double proportionalGain_;
+    double integralGain_;
 
     bool windowOpen_{false};
     double windowStart_{0.0};
