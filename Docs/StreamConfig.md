@@ -47,7 +47,6 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
         "streamID": "609097ea-20a4-4493-b256-ec048978c223",
         "streamName": "Intercom feed",
         "streamChannelCount": 1,
-        "streamChannelOffset": 0,
         "deviceChannelStart": 0,
         "deviceChannelCount": 1
       }
@@ -75,7 +74,6 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
         "streamID": "0f7d4a52-6c55-4f61-9d0e-0d6a4b0f2a77",
         "streamName": "Studio Mac out",
         "streamChannelCount": 2,
-        "streamChannelOffset": 0,
         "deviceChannelStart": 0,
         "deviceChannelCount": 2
       }

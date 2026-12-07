@@ -347,7 +347,6 @@ JsonValue StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
         .add("streamID", JsonValue::string(mapping.streamID.toString()))
         .add("streamName", JsonValue::string(mapping.streamName))
         .add("streamChannelCount", JsonValue::number(static_cast<uint64_t>(mapping.streamChannelCount)))
-        .add("streamChannelOffset", JsonValue::number(static_cast<uint64_t>(mapping.streamChannelOffset)))
         .add("deviceChannelStart", JsonValue::number(static_cast<uint64_t>(mapping.deviceChannelStart)))
         .add("deviceChannelCount", JsonValue::number(static_cast<uint64_t>(mapping.deviceChannelCount)));
 }
@@ -459,7 +458,6 @@ bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
     mapping.streamID = StreamID(streamID);  // malformed reads as null, which isValid() refuses
     r.text("streamName", mapping.streamName);
     r.unsignedInt("streamChannelCount", mapping.streamChannelCount);
-    r.unsignedInt("streamChannelOffset", mapping.streamChannelOffset);
     r.unsignedInt("deviceChannelStart", mapping.deviceChannelStart);
     r.unsignedInt("deviceChannelCount", mapping.deviceChannelCount);
     return r.ok();

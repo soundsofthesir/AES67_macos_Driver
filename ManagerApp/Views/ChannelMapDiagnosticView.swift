@@ -196,7 +196,7 @@ struct ChannelMapDiagnosticView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text("\(mapping.streamChannelOffset) - \(mapping.streamChannelOffset + mapping.streamChannelCount - 1)")
+                    Text("0 - \(mapping.streamChannelCount - 1)")
                         .font(.caption)
                         .fontWeight(.medium)
                 }
@@ -225,7 +225,7 @@ struct ChannelMapDiagnosticView: View {
                     infoRow(label: "Stream Address", value: "\(streamInfo.multicastIP):\(streamInfo.port)")
 
                     if let mapping = streamInfo.mapping {
-                        let streamCh = channel - Int(mapping.deviceChannelStart) + Int(mapping.streamChannelOffset)
+                        let streamCh = channel - Int(mapping.deviceChannelStart)
                         infoRow(label: "Stream Channel", value: "\(streamCh)")
                         infoRow(label: "Total Channels", value: "\(mapping.streamChannelCount)")
                     }
@@ -311,7 +311,6 @@ struct ChannelMapDiagnosticView: View {
                     "name": stream.name,
                     "deviceChannelStart": mapping.deviceChannelStart,
                     "deviceChannelCount": mapping.deviceChannelCount,
-                    "streamChannelOffset": mapping.streamChannelOffset,
                     "streamChannelCount": mapping.streamChannelCount
                 ])
             }
