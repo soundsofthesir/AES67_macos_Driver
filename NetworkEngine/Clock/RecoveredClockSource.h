@@ -48,7 +48,9 @@ public:
     void streamStopped(const void* stream);
 
     /// The device timeline restarted at the nominal rate: start over.
-    void reset();
+    /// Margins are counted in samples, so the servo is rebuilt with gains for
+    /// `sampleRate`; its time constant and damping stay the same in seconds.
+    void reset(double sampleRate);
 
     const void* reference() const;
     double ratio() const;
@@ -60,6 +62,7 @@ private:
     const HostTimebase timebase_;
 
     mutable std::mutex mutex_;
+    ClockServo::Config config_;  // sampleRate follows the last reset()
     ClockServo servo_;
     const void* reference_{nullptr};
     uint64_t lastReferenceArrival_{0};
