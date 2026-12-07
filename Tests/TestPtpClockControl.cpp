@@ -268,6 +268,32 @@ void testLetsGoWhenNoLongerFollowed() {
     CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase (" << sim.phaseErrorSamples() << ")");
 }
 
+// Review of #153: a brief loss of lock on the same servo timeline (lock
+// judged lost, or down-step evidence) must not hand the clock over, or the
+// offset is picked again on relock and network time steps
+void testKeepsTheClockThroughABriefLossOfLock() {
+    std::cout << "Lock lost and regained on the same servo timeline: PTP keeps the clock and its offset" << std::endl;
+    Simulation sim(Simulation::Settings{});
+    sim.run(10);
+    const int64_t offset = *sim.control.offset();
+    const double rate = sim.clock.snapshot().samplesPerTick;
+    sim.following = false;  // Locked to Acquiring, same generation
+    bool touched = false;
+    bool active = true;
+    for (int i = 0; i < 8; ++i) {
+        touched = touched || sim.tick().samplesPerTick.has_value();
+        active = active && sim.control.active();
+    }
+    CHECK(active && *sim.control.offset() == offset, "PTP keeps the clock and its offset while unlocked");
+    CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "and holds the rate");
+    sim.following = true;
+    const auto update = sim.tick();
+    CHECK(!update.offsetChanged && sim.control.active() && *sim.control.offset() == offset,
+          "relocked: the same offset, no step in network time");
+    sim.run(10);
+    CHECK(std::fabs(sim.phaseErrorSamples()) < 0.01, "in phase (" << sim.phaseErrorSamples() << ")");
+}
+
 void testADeviceTimelineRestart() {
     std::cout << "A device timeline restart (IO start, new sample rate): a new offset on the next update" << std::endl;
     Simulation sim(Simulation::Settings{});
@@ -331,6 +357,7 @@ int main() {
     testLargeErrorsPickANewOffset();
     testANewPtpTimeline();
     testLetsGoWhenNoLongerFollowed();
+    testKeepsTheClockThroughABriefLossOfLock();
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);

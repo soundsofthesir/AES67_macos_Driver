@@ -333,8 +333,8 @@ void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
     // touched, so no buffer slot from before reads as current. Device sample
     // time still starts at 0, counted from the new origin. A mapping PTP has
     // fixed is carried over while PTP is locked and the rate is unchanged
-    // (#103). Without lock PTP has already let go of the clock (#153), and
-    // the restart drops its mapping too.
+    // (#103). Without lock the restart is where PTP lets go of the clock,
+    // unless a servo reset or expired holdover already made it (#153).
     const bool keepPtpTime = !rateChanged && ptpClock_ && ptpClock_->locked();
     restartTimeline(mediaClock_, networkTime_, hostTimeNow(),
                     MediaClock::samplesPerTick(sampleRate, 1.0, HostTimebase::current()), kTimelineGapFrames,
