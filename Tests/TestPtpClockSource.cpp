@@ -387,7 +387,9 @@ void testLetsGoWhenHoldoverExpires() {
     const PtpClockSource::Status status = source->status();
     CHECK(status.receiver.state != Ptp::Servo::State::Holdover && !status.active && !status.offset,
           "out of holdover, status() reports no offset");
-    CHECK(!source->locked() && device.changes > changes, "not locked, and the device was told");
+    // Published just after active(): the source's thread may not be there yet
+    CHECK(waitFor([&] { return !source->locked() && device.changes > changes; }, 1),
+          "not locked, and the device was told");
     const int writes = device.rateWrites;
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(device.rateWrites == writes, "PTP writes no more rates, so the recovered clock steers alone");
