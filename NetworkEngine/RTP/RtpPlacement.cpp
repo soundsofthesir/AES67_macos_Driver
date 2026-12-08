@@ -130,13 +130,24 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         return {Verdict::Accepted, position, false};
     }
 
-    ++reanchors_;
     if (sameSource && followsShared_ && !mapping_.fixed()) {
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
-        // right by definition, and this stream has left PTP time)
-        mapping_.reanchor(shared + (arrivalAnchor - position));
+        // right by definition, and this stream has left PTP time). Only from
+        // the offset this packet was placed by: if PTP fixed the mapping or
+        // another stream re-anchored it since, theirs stands, and this packet,
+        // placed by the old offset, is dropped (#112)
+        if (!mapping_.reanchorIf(shared, shared + (arrivalAnchor - position))) {
+            if (margin <= 0) {
+                ++lateDrops_;
+                return {Verdict::Late, position, false};
+            }
+            ++earlyDrops_;
+            return {Verdict::Early, position, false};
+        }
+        ++reanchors_;
     } else {
+        ++reanchors_;
         // This stream's timeline changed on its own (new session offset or an
         // unrelated clock): adjust only this stream
         privateAdjust_ += arrivalAnchor - position;

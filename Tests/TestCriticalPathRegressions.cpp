@@ -572,6 +572,38 @@ void testPtpIsOffByDefault() {
     noPtpSettings();
 }
 
+// HAL property reads while StartPtp publishes the PTP clock source. Before
+// #112 the assignment and these reads did not share a lock: a data race
+// (the thread-sanitizer job reports it), and with the destructor's locked
+// clear, a read that could use a freed source.
+void testClockPropertiesReadWhilePtpStarts() {
+    std::cout << "PTP: clock properties read on another thread while PTP starts" << std::endl;
+    useEmptyConfig("ptp-start-reads");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
+    auto context = std::make_shared<aspl::Context>();
+    auto device = std::make_shared<AES67Device>(context);
+    std::atomic<bool> reading{true};
+    std::atomic<uint64_t> reads{0};
+    std::thread hal([&] {
+        while (reading.load(std::memory_order_acquire)) {
+            (void)device->GetClockIsStable();
+            (void)device->GetClockDomain();
+            reads.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    CHECK(TestWait::waitUntil([&] { return reads.load(std::memory_order_relaxed) > 0; }), "reads started");
+    device->Initialize();
+    const uint64_t before = reads.load(std::memory_order_relaxed);
+    const bool readAfter =
+        TestWait::waitUntil([&] { return reads.load(std::memory_order_relaxed) > before; });
+    reading.store(false, std::memory_order_release);
+    hal.join();
+    CHECK(readAfter, "reads continued after PTP started");
+    CHECK(device->GetPtpClockSource() != nullptr, "PTP started");
+    device.reset();
+    noPtpSettings();
+}
+
 void testPtpTakesTheDeviceClock() {
     std::cout << "PTP on lo0: takes the device clock; a received stream no longer steers it" << std::endl;
     useDeviceRxConfig("ptp");
@@ -2999,6 +3031,7 @@ int main() {
     testIOStartStopLeavesStreamActivityToHAL();
     testDeviceClockFollowsReceivedStream();
     testPtpIsOffByDefault();
+    testClockPropertiesReadWhilePtpStarts();
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
     testTxOptionsAreSaved();

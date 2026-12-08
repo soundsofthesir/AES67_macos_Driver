@@ -121,7 +121,10 @@ public:
     const MediaClock& GetMediaClock() const { return mediaClock_; }
 
     // PTP, if enabled (null otherwise)
-    const PtpClockSource* GetPtpClockSource() const { return ptpClock_.get(); }
+    const PtpClockSource* GetPtpClockSource() const {
+        std::lock_guard<std::mutex> lock(clockWriteMutex_);
+        return ptpClock_.get();
+    }
 
     // With PTP: stable while it is followed. Without: stable unless a
     // received stream's servo is still settling or re-learning (#153).
@@ -193,7 +196,7 @@ private:
     // Media clock. Writers (timeline restarts, recovered rate) are serialised by clockWriteMutex_;
     // readers, including GetZeroTimeStampImpl on the IO thread, never lock.
     MediaClock mediaClock_;
-    std::mutex clockWriteMutex_;
+    mutable std::mutex clockWriteMutex_;  // also guards ptpClock_
 
     // Receive path (step 2 phase 2): network time -> media position, where the
     // IO thread finds each stream's buffer, and the playout delay in frames
@@ -228,6 +231,8 @@ private:
     std::atomic<uint64_t> inputUnderruns_{0};
     std::atomic<uint64_t> outputUnderruns_{0};
 
+    // Set (StartPtp) and cleared (destructor) under clockWriteMutex_, and read
+    // under it everywhere but on PTP's own thread, which runs only between the two
     std::unique_ptr<PtpClockSource> ptpClock_;
 };
 

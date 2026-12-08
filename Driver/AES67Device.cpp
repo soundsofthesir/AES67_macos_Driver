@@ -376,13 +376,20 @@ void AES67Device::StartPtp() {
         AES67_NOTICEF("PTP: AES67_PTP_EVENT_PORT moves the ports to %u and %u",
                    static_cast<unsigned>(config.receiver.eventPort), static_cast<unsigned>(config.receiver.generalPort));
     }
-    ptpClock_ = std::make_unique<PtpClockSource>(
+    auto clock = std::make_unique<PtpClockSource>(
         config, mediaClock_, currentSampleRate_,
         [this](uint32_t generation, double samplesPerTick) { ApplyPtpRate(generation, samplesPerTick); },
         [this] { OnPtpChanged(); },
         [this](uint32_t generation, int64_t offset) { ApplyPtpOffset(generation, offset); },
         [this](uint32_t generation) { return networkTime_.fixedOffsetFor(generation); });
-    ptpClock_->start();
+    PtpClockSource* const started = clock.get();
+    {
+        // HAL property reads and receive threads read ptpClock_ under this lock (#112)
+        std::lock_guard<std::mutex> lock(clockWriteMutex_);
+        ptpClock_ = std::move(clock);
+    }
+    // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
+    started->start();
     AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req", path.c_str(),
                settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),
                static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast");
@@ -421,13 +428,29 @@ void AES67Device::OnPtpChanged() {
     }
 }
 
+// HAL threads: ptpClock_ under clockWriteMutex_, as the destructor frees it
+// under that lock (#112). Never the IO thread. Both reads are atomics, so the
+// lock is held only for as long as a rate write or timeline restart holds it.
+
 bool AES67Device::GetClockIsStable() const {
+    {
+        std::lock_guard<std::mutex> lock(clockWriteMutex_);
+        if (ptpClock_) {
+            return ptpClock_->locked();
+        }
+    }
     // Without PTP: stable unless a received stream is pulling the rate (#153)
-    return ptpClock_ ? ptpClock_->locked() : clockRecovery_.stable();
+    return clockRecovery_.stable();
 }
 
 UInt32 AES67Device::GetClockDomain() const {
-    return ptpClock_ ? ptpClock_->clockDomain() : aspl::Device::GetClockDomain();
+    {
+        std::lock_guard<std::mutex> lock(clockWriteMutex_);
+        if (ptpClock_) {
+            return ptpClock_->clockDomain();
+        }
+    }
+    return aspl::Device::GetClockDomain();
 }
 
 int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) {
