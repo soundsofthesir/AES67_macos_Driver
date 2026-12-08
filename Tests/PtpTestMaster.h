@@ -107,13 +107,14 @@ public:
     /// the gap shows how long delivery stalled between sockets.
     std::string syncReport() const {
         std::lock_guard<std::mutex> lock(recordsMutex_);
-        std::vector<int64_t> sendCall, ownMinusWitness;
+        std::vector<int64_t> sendCall, ownMinusWitness, readToOwn;
         size_t fallback = 0, noWitness = 0;
         struct Outlier { int64_t ahead; double atSeconds; uint16_t seq; };
         std::vector<Outlier> outliers;
         const uint64_t start = records_.empty() ? 0 : records_.front().preNs;
         for (const auto& r : records_) {
             sendCall.push_back(static_cast<int64_t>(r.postNs - r.preNs));
+            if (r.ownNs != 0) readToOwn.push_back(static_cast<int64_t>(r.ownNs - r.preNs));
             if (r.ownNs == 0 && r.witnessNs == 0) ++fallback;
             if (r.ownNs == 0 || r.witnessNs == 0) { ++noWitness; continue; }
             const int64_t ahead = static_cast<int64_t>(r.ownNs - r.witnessNs);
@@ -133,6 +134,7 @@ public:
         o << "  master: " << records_.size() << " Syncs, " << fallback << " Follow_Ups with the time read before sending, "
           << noWitness << " with a copy missing\n"
           << "  send call: " << summary(sendCall) << "\n"
+          << "  clock read to own copy (a one-step t1's error): " << summary(readToOwn) << "\n"
           << "  own copy minus witness copy: " << summary(ownMinusWitness) << "\n"
           << "  furthest apart:";
         std::sort(outliers.begin(), outliers.end(),
@@ -153,6 +155,14 @@ private:
     Timestamp originOf(uint64_t t1) const { return timestampOf(t1 - static_cast<uint64_t>(s_.followUpCorrectionNs)); }
     int64_t scaledCorrection() const { return s_.followUpCorrectionNs * 65536; }
 
+    // A Sync's originTimestamp is its last 10 bytes: 48-bit seconds, then
+    // 32-bit nanoseconds, big-endian
+    static void writeOrigin(std::vector<uint8_t>& sync, const Timestamp& t) {
+        uint8_t* p = sync.data() + sync.size() - 10;
+        for (int i = 0; i < 6; ++i) p[i] = static_cast<uint8_t>(t.seconds >> (8 * (5 - i)));
+        for (int i = 0; i < 4; ++i) p[6 + i] = static_cast<uint8_t>(t.nanoseconds >> (8 * (3 - i)));
+    }
+
     void sendSync() {
         const uint16_t seq = syncSequence_++;
         if (s_.twoStep) {
@@ -160,15 +170,23 @@ private:
             witness_.close();
             witness_.open(Socket::Options{s_.eventPort, "", kGroup, lo0_, 0});
         }
+        // Built before the clock is read: a one-step Sync carries t1 itself,
+        // and anything between reading t1 and the send is error in it. Only
+        // writing the timestamp's bytes is left there (#256: a sanitizer
+        // build on a loaded machine made building the message slow)
+        std::vector<uint8_t> sync = s_.twoStep
+            ? buildSync(identity_, 0, seq, s_.logSyncInterval, true, Timestamp{})
+            : buildSync(identity_, 0, seq, s_.logSyncInterval, false, Timestamp{}, scaledCorrection());
         const uint64_t preNs = hostNanos();
         const uint64_t t1 = clockAt(preNs);  // just before it leaves
         if (s_.twoStep) {
             // The Follow_Up goes when the Sync comes back on lo0, with the
             // kernel's time for it (or this one, should it not come back)
-            sendGroup(s_.eventPort, buildSync(identity_, 0, seq, s_.logSyncInterval, true, Timestamp{}));
+            sendGroup(s_.eventPort, sync);
             pendingFollowUp_ = PendingFollowUp{seq, t1, hostNanos(), 0, 0};
         } else {
-            sendGroup(s_.eventPort, buildSync(identity_, 0, seq, s_.logSyncInterval, false, originOf(t1), scaledCorrection()));
+            writeOrigin(sync, originOf(t1));
+            sendGroup(s_.eventPort, sync);
         }
         const uint64_t postNs = hostNanos();
         note(seq, [preNs, postNs](SyncRecord& r) { r.preNs = preNs; r.postNs = postNs; });

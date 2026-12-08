@@ -746,6 +746,7 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     // Skips and late drops from here on cover the positions read back below
     const uint64_t skippedBefore = skippedPackets(tx);
     const uint64_t lateBefore = receiver.getPlacementStatistics().lateDrops;
+    const uint64_t missedBefore = receiver.getPlacementStatistics().missedPlayout;
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     // Read back recent positions straight from the receive buffer: each must
@@ -768,18 +769,30 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
             ++wrong;
         }
     }
+    // A stalled machine can make TX skip packets or deliver them past their
+    // playout point. Packets still on their way at the read-back (#256: a TX
+    // or receive thread held off the CPU for tens of ms) come in after it:
+    // late by their arrival time, or on time but after the read (missed
+    // playout). Give them time to arrive, so they are counted, not lost.
+    uint64_t skipped = 0;
+    uint64_t lateDrops = 0;
+    uint64_t missedPlayout = 0;
+    const auto accountedFor = [&] {
+        const RTPReceiver::PlacementStatistics placement = receiver.getPlacementStatistics();
+        skipped = skippedPackets(tx) - skippedBefore;
+        lateDrops = placement.lateDrops - lateBefore;
+        missedPlayout = placement.missedPlayout - missedBefore;
+        return missing <= (2 + skipped + lateDrops + missedPlayout) * kFramesPerPacket;
+    };
+    TestWait::waitUntil(accountedFor, std::chrono::milliseconds(2000));
     tx.stop();
     receiver.stop();
     writer.stop();
-    // A stalled machine can make TX skip packets or deliver them past their playout point
-    const uint64_t skipped = skippedPackets(tx) - skippedBefore;
-    const uint64_t lateDrops = receiver.getPlacementStatistics().lateDrops - lateBefore;
     std::cout << "  " << checked << " positions read back: " << wrong << " wrong, " << missing << " missing, "
-              << lateWritten << " written late; in the last 100 ms " << skipped << " packets skipped, " << lateDrops
-              << " dropped late"
-              << std::endl;
+              << lateWritten << " written late; since 100 ms before " << skipped << " packets skipped, " << lateDrops
+              << " dropped late, " << missedPlayout << " placed after the read-back" << std::endl;
     CHECK(checked == 2000 && wrong == 0, wrong << " of " << checked << " positions hold another position's sample");
-    CHECK(missing <= (2 + skipped + lateDrops) * kFramesPerPacket,
+    CHECK(missing <= (2 + skipped + lateDrops + missedPlayout) * kFramesPerPacket,
           "and at most a couple of packets not yet arrived (" << missing << ")");
     CHECK(receiver.getPlacementStatistics().reanchors == 0, "no re-anchors: it starts over on PTP's mapping");
     CHECK(rx.networkTime.offset() == k, "PTP's mapping was never moved");
