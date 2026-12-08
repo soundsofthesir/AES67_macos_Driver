@@ -550,6 +550,46 @@ void testFixReplacesAnArrivalAnchor() {
     CHECK(!mapping.anchored() && !mapping.fixed(), "a restart clears it until PTP fixes it again");
 }
 
+void testReanchorLosesToFix() {
+    std::cout << "A re-anchor placed by the arrival anchor does not overwrite PTP's offset (#112)" << std::endl;
+    NetworkTimeMapping mapping;
+    const int64_t shared = mapping.anchorIfUnset(1000);
+    // A placement checked fixed() and read `shared`; PTP fixes the mapping
+    // before the placement writes its re-anchor
+    CHECK(!mapping.fixed(), "an arrival anchor, so placement may move it");
+    mapping.fix(5000000, NetworkTimeMapping::kAnyTimeline);
+    CHECK(!mapping.reanchorIf(shared, shared + 300), "the stale re-anchor fails");
+    CHECK(mapping.offset() == 5000000 && mapping.fixed(), "PTP's offset stands");
+}
+
+void testConcurrentReanchorsDoNotDoubleCorrect() {
+    std::cout << "Two streams re-anchoring from the same offset move the mapping once (#112)" << std::endl;
+    NetworkTimeMapping mapping;
+    const int64_t shared = mapping.anchorIfUnset(1000);
+    // Both streams placed by `shared` and saw the same drift
+    CHECK(mapping.reanchorIf(shared, shared + 300), "the first re-anchor moves it");
+    CHECK(!mapping.reanchorIf(shared, shared + 300), "the second, placed by the old offset, fails");
+    CHECK(mapping.offset() == shared + 300, "moved by the drift once (" << mapping.offset() - shared << ")");
+    CHECK(mapping.reanchorIf(shared + 300, shared + 310), "a re-anchor from the current offset still moves it");
+}
+
+void testPlacementReanchorUsesTheOffsetItPlacedBy() {
+    std::cout << "A drifting stream re-anchors from the offset it placed by" << std::endl;
+    NetworkTimeMapping mapping;
+    RtpPlacement stream(config(), mapping);
+    int64_t p = 600000;
+    const int64_t k = 1000;
+    stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    const int64_t anchored = mapping.offset();
+    RtpPlacement::Result r{};
+    for (int i = 0; i < kSwitchPackets + 2 && !r.reanchored; ++i) {
+        p += kFrames;
+        r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50 + 3 * kLinkOffset);
+    }
+    CHECK(r.reanchored && stream.reanchors() == 1, "it re-anchors the shared mapping");
+    CHECK(mapping.offset() == anchored + 3 * kLinkOffset, "by the drift (" << mapping.offset() - anchored << ")");
+}
+
 // ---------------------------------------------------------------------------
 // Timeline restarts (#103)
 
@@ -640,6 +680,9 @@ int main() {
     testPtpMappingIsNeverMoved();
     testPtpMappingIgnoresStragglers();
     testFixReplacesAnArrivalAnchor();
+    testReanchorLosesToFix();
+    testConcurrentReanchorsDoNotDoubleCorrect();
+    testPlacementReanchorUsesTheOffsetItPlacedBy();
     testRestartCarriesPtpOffset();
     testRestartForgetsWhatItCannotCarry();
     testPlacementSurvivesAMappingReset();

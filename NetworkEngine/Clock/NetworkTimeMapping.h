@@ -38,14 +38,26 @@ public:
         return offset_.load(std::memory_order_acquire);
     }
 
-    void reanchor(int64_t offset) noexcept { offset_.store(offset, std::memory_order_release); }
+    /// Move an arrival anchor to `offset`, if it is still `expected` (the
+    /// offset the caller placed by) and not PTP's. Fails when fix() or another
+    /// stream's re-anchor got there first: theirs is newer (#112). One gap, as
+    /// for unanchorIf(): fix() landing between the check and the exchange with
+    /// an offset equal to `expected` is overwritten. PTP's offset and an
+    /// arrival anchor are unrelated numbers, so they do not meet in practice.
+    /// @return The mapping moved.
+    bool reanchorIf(int64_t expected, int64_t offset) noexcept {
+        if (fixed_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return offset_.compare_exchange_strong(expected, offset, std::memory_order_acq_rel);
+    }
 
     /// Take back an arrival anchor that turned out to be made with a clock
     /// snapshot from before a timeline restart. Not PTP's offset, with one
     /// gap: fix() can land between the check and the exchange, and its offset
     /// is then cleared if it equals `offset`. The stale anchor is for the old
     /// timeline, 2^20 frames from any offset for the new one, so they do not
-    /// meet in practice. Closing the gap needs both fields in one word (#112).
+    /// meet in practice.
     void unanchorIf(int64_t offset) noexcept {
         if (!fixed_.load(std::memory_order_acquire)) {
             offset_.compare_exchange_strong(offset, kUnset, std::memory_order_acq_rel);
