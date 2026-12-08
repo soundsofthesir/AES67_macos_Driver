@@ -16,6 +16,7 @@
 #include "../Driver/AudioThreadPriority.h"
 #include "TestWait.h"
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -146,15 +147,21 @@ inline size_t countNear(const std::vector<float>& samples, float value) {
                                              [value](float s) { return std::fabs(s - value) < 1e-3f; }));
 }
 
-/// Multicast sender that only delivers to this host (TTL 0).
+/// Multicast sender that only delivers to this host (TTL 0). Sends on the
+/// interface the routing table picks for the group, or on `interfaceName`
+/// ("lo0") for a receiver joined there.
 class LoopbackSender {
 public:
-    LoopbackSender(const char* group, uint16_t port) {
+    LoopbackSender(const char* group, uint16_t port, const char* interfaceName = nullptr) {
         fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         unsigned char ttl = 0;
         unsigned char loop = 1;
         setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
         setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
+        if (interfaceName) {
+            const unsigned int index = if_nametoindex(interfaceName);
+            setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_IFINDEX, &index, sizeof(index));
+        }
         dest_.sin_family = AF_INET;
         dest_.sin_port = htons(port);
         dest_.sin_addr.s_addr = inet_addr(group);

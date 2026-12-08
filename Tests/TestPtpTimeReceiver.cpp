@@ -138,9 +138,16 @@ void testFollowsAOneStepMaster() {
     s.followUpCorrectionNs = 120000;  // carried in the Sync
     ScriptedMaster master(s);
     TimeReceiver receiver(receiverConfig());
+    const int failedBefore = checksFailed;
     CHECK(receiver.start(), "the receiver should start");
     const Result r = waitForLock(receiver, master, 20);
-    CHECK(r.locked && std::fabs(r.phaseErrorNs) < kPhaseLimitNs, "locks within " << kPhaseLimitNs / 1000 << " us (" << r.phaseErrorNs << " ns)");
+    CHECK(r.locked, "locks to the master within 20 s");
+    CHECK(std::fabs(r.phaseErrorNs) < kPhaseLimitNs,
+          "knows the master's time within " << kPhaseLimitNs / 1000 << " us (" << r.phaseErrorNs << " ns)");
+    // The master's own Sync times show whether it was the one held up (#256)
+    if (checksFailed > failedBefore || AES67::TestWait::relaxedTiming()) {
+        std::cerr << describe(receiver.status(), master) << std::endl;
+    }
     receiver.stop();
 }
 

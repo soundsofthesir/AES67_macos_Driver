@@ -404,11 +404,14 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     mapping.deviceChannelStart = 0;
     mapping.deviceChannelCount = 2;
 
-    RTPReceiver receiver(sdp, mapping, context);
+    // On lo0 by name, both ends: joining on the default interface needs a
+    // route for the group, and a machine without one at that moment (a VPN
+    // or a network change) refuses the join with EADDRNOTAVAIL (#256)
+    RTPReceiver receiver(sdp, mapping, context, "lo0");
     CHECK(receiver.start(), "receiver should start");
 
     PlayoutReader reader(harness, 0);
-    LoopbackSender sender(group, port);
+    LoopbackSender sender(group, port, "lo0");
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / (1.0 + senderPpm * 1e-6)));
     const auto packets = static_cast<uint32_t>(seconds * 1000.0);
