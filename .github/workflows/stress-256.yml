@@ -63,7 +63,9 @@ jobs:
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
         run: |
-          for _ in $(seq $(( 2 * $(sysctl -n hw.ncpu) ))); do (while :; do :; done) & done
+          busy=$(( 2 * $(sysctl -n hw.ncpu) ))
+          pids=()
+          for _ in $(seq "$busy"); do (while :; do :; done) & pids+=("$!"); done
           end=$(( $(date +%s) + 50 * 60 ))
           mkdir -p logs
           round=0
@@ -71,7 +73,9 @@ jobs:
             round=$((round + 1))
             for t in TestTxMediaClock TestPtpTimeReceiver TestClockRecovery; do
               [ "$(date +%s)" -lt "$end" ] || break
-              if sudo --preserve-env=TSAN_OPTIONS "$(find build -name "$t" -type f -perm -u+x | head -1)" > "logs/$t-$round.log" 2>&1; then
+              bin=$(find build -name "$t" -type f -perm -u+x | head -1)
+              # shellcheck disable=SC2024 # the log belongs to the runner user
+              if sudo --preserve-env=TSAN_OPTIONS "$bin" > "logs/$t-$round.log" 2>&1; then
                 echo "$t round $round: pass"
                 rm "logs/$t-$round.log"
               else
@@ -80,7 +84,7 @@ jobs:
               fi
             done
           done
-          kill $(jobs -p) 2>/dev/null || true
+          kill "${pids[@]}" 2>/dev/null || true
 
       - name: Upload failing logs
         if: always()
