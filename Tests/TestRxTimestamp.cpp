@@ -590,6 +590,69 @@ void testPlacementReanchorUsesTheOffsetItPlacedBy() {
     CHECK(mapping.offset() == anchored + 3 * kLinkOffset, "by the drift (" << mapping.offset() - anchored << ")");
 }
 
+// A stream drifts by `drift` frames until it confirms the drift and tries to
+// re-anchor the shared mapping. `change` runs on the mapping just before that
+// re-anchor, as another thread's fix() or re-anchor would after the placement
+// read the offset, so the placement's compare-exchange fails (#275).
+void checkReanchorLosesTheRace(int64_t drift, RtpPlacement::Verdict expected,
+                               void (*change)(NetworkTimeMapping&, int64_t anchored, int64_t drift)) {
+    NetworkTimeMapping mapping;
+    RtpPlacement stream(config(), mapping);
+    int64_t p = 600000;
+    const int64_t k = 1000;
+    stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    const int64_t anchored = mapping.offset();
+    bool changed = false;
+    mapping.beforeReanchorIf = [&](NetworkTimeMapping& m) {
+        change(m, anchored, drift);
+        changed = true;
+    };
+
+    RtpPlacement::Result r{};
+    uint64_t lateBefore = 0;
+    uint64_t earlyBefore = 0;
+    for (int i = 0; i < kSwitchPackets + 2 && !changed; ++i) {
+        p += kFrames;
+        lateBefore = stream.lateDrops();
+        earlyBefore = stream.earlyDrops();
+        r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50 + drift);
+    }
+    const int64_t winner = mapping.offset();
+    CHECK(changed, "the stream tried to re-anchor");
+    CHECK(r.verdict == expected && !r.reanchored, "the packet that lost the re-anchor is dropped");
+    const bool late = expected == RtpPlacement::Verdict::Late;
+    CHECK(stream.lateDrops() == lateBefore + (late ? 1 : 0), "late drops " << stream.lateDrops() - lateBefore);
+    CHECK(stream.earlyDrops() == earlyBefore + (late ? 0 : 1), "early drops " << stream.earlyDrops() - earlyBefore);
+    CHECK(stream.reanchors() == 0, "no re-anchor is counted");
+    CHECK(winner == anchored + drift, "the winner's offset stands (" << winner - anchored << ")");
+
+    p += kFrames;
+    const int64_t arrival = p + kFrames + k + 50 + drift;
+    const auto next = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival);
+    CHECK(next.verdict == RtpPlacement::Verdict::Accepted && !next.reanchored, "the next packet is accepted");
+    CHECK(next.position == p + winner, "placed by the winner's offset (" << next.position - (p + winner) << " off)");
+    CHECK(marginOf(next, arrival) == kLinkOffset, "a link offset ahead of the read point");
+    CHECK(mapping.offset() == winner && stream.reanchors() == 0, "and the mapping is not moved again");
+}
+
+void testPlacementReanchorLosesToAnotherStream() {
+    std::cout << "A late stream whose re-anchor loses to another stream's drops the packet (#275)" << std::endl;
+    // Another stream saw the same drift and re-anchored first
+    checkReanchorLosesTheRace(3 * kLinkOffset, RtpPlacement::Verdict::Late,
+                              [](NetworkTimeMapping& m, int64_t anchored, int64_t drift) {
+                                  CHECK(m.reanchorIf(anchored, anchored + drift), "the other stream re-anchors");
+                              });
+}
+
+void testPlacementReanchorLosesToFix() {
+    std::cout << "An early stream whose re-anchor loses to PTP's fix() drops the packet (#275)" << std::endl;
+    // PTP fixes the mapping where this stream's packets now belong
+    checkReanchorLosesTheRace(-3 * kLinkOffset, RtpPlacement::Verdict::Early,
+                              [](NetworkTimeMapping& m, int64_t anchored, int64_t drift) {
+                                  m.fix(anchored + drift, NetworkTimeMapping::kAnyTimeline);
+                              });
+}
+
 // ---------------------------------------------------------------------------
 // Timeline restarts (#103)
 
@@ -683,6 +746,8 @@ int main() {
     testReanchorLosesToFix();
     testConcurrentReanchorsDoNotDoubleCorrect();
     testPlacementReanchorUsesTheOffsetItPlacedBy();
+    testPlacementReanchorLosesToAnotherStream();
+    testPlacementReanchorLosesToFix();
     testRestartCarriesPtpOffset();
     testRestartForgetsWhatItCannotCarry();
     testPlacementSurvivesAMappingReset();
