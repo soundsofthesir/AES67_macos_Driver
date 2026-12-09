@@ -608,7 +608,9 @@ struct SimpleStreamRow: View {
 
                     // Mapping status
                     if let mapping = stream.mapping {
-                        Label("Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))",
+                        let range = channelRangeText(start: mapping.deviceChannelStart,
+                                                     count: mapping.deviceChannelCount)
+                        Label("Ch \(range)",
                               systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)

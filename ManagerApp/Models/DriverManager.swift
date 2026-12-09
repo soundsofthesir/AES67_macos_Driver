@@ -388,7 +388,8 @@ class DriverManager: ObservableObject {
                 showAlert(title: "SDP Not Imported", message: problem)
             case .channelLimitExceeded:
                 showAlert(title: "SDP Not Imported",
-                          message: "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit")
+                          message: "Adding \(numChannels) channels would exceed the " +
+                              "\(deviceChannelLimit) channel limit")
             case .success, .sampleRateMismatch:
                 break
             }
