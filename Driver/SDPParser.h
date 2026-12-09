@@ -75,6 +75,11 @@ struct SDPSession {
     std::vector<std::string> getValidationErrors() const;
 };
 
+/// The first SDP field of `session` holding CR, LF or NUL, or nullptr if
+/// none does. generate() writes fields as they are, so a line break in one
+/// (from streams.json, say) would add lines of its own to the SDP (#118).
+const char* fieldWithLineBreak(const SDPSession& session);
+
 /// The most frames a packet may carry: what the receiver decodes (4 ms at
 /// 96 kHz, 2 ms at 192 kHz). Sessions asking for more are invalid.
 constexpr uint32_t kMaxFramesPerPacket = 512;

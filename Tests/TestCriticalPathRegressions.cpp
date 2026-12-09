@@ -1106,6 +1106,17 @@ void testTxStreamIsAnnounced() {
         const auto refclk = sdp.customAttributes.find("ts-refclk");
         CHECK(refclk != sdp.customAttributes.end() && refclk->second.rfind("localmac=", 0) == 0,
               "the reference clock is signalled as this Mac's own (ts-refclk:localmac=)");
+        // #118: without PTP the RTP timestamps start at a random value, so
+        // no media clock offset is announced. Checked in the text: the parser
+        // fills in direct=0 when a=mediaclk is missing
+        for (const auto& p : first) {
+            if (isDeletion(p)) continue;
+            const auto sap =
+                SAPListener::parseAnnouncement(reinterpret_cast<const char*>(p.bytes.data()), p.bytes.size(), "");
+            if (sap.sessionDescription.find("s=SAP TX A\r\n") == std::string::npos) continue;
+            CHECK(sap.sessionDescription.find("a=mediaclk") == std::string::npos,
+                  "no a=mediaclk is announced without PTP");
+        }
         CHECK(a.front().sessionID != b.front().sessionID && a.front().sessionID != 0,
               "each stream has its own session ID");
     }
@@ -1499,6 +1510,26 @@ void testTimelineRestartNeverReusesPositions() {
 // With no configuration the device creates its RX test stream only: a TX test
 // stream would now transmit (and be announced) continuously on every install.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// #118: a line break in a TX stream's name would add lines (a second c=, say)
+// to the SDP announced over SAP. The stream is refused instead.
+// ---------------------------------------------------------------------------
+void testTxNameWithLineBreakIsRefused() {
+    std::cout << "A TX stream whose name holds a line break is refused" << std::endl;
+    useEmptyConfig("linebreak");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.createTxStream("Evil\r\nc=IN IP4 239.69.99.99/32", "239.69.99.20", 25052, 2, makeMapping(2, 0),
+                                 kHostOnly)
+              .isNull(),
+          "a TX stream named with CR LF should be refused");
+    CHECK(manager.createTxStream(std::string("Nul\0name", 8), "239.69.99.20", 25052, 2, makeMapping(2, 0), kHostOnly)
+              .isNull(),
+          "a TX stream named with NUL should be refused");
+    CHECK(manager.getStreamCount() == 0, "no stream was added");
+}
+
 void testNoDefaultTxStream() {
     std::cout << "No built-in TX stream without a configuration" << std::endl;
     useNoConfig("defaults");
@@ -3045,6 +3076,7 @@ int main() {
     testFailedReceiverStartsWhenItsInterfaceChanges();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
+    testTxNameWithLineBreakIsRefused();
     testTxAnnouncesTheLiveSourceAddress();
     testTxAnnouncesThePtpGrandmaster();
     testTimelineRestartNeverReusesPositions();

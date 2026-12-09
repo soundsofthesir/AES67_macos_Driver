@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <utility>
 #include <optional>
 
 namespace AES67 {
@@ -68,6 +69,37 @@ std::string beforeSlash(const std::string& text) {
 // Validation
 // ============================================================================
 
+const char* fieldWithLineBreak(const SDPSession& session) {
+    const auto breaks = [](const std::string& text) {
+        return text.find_first_of(std::string("\r\n\0", 3)) != std::string::npos;
+    };
+    const std::pair<const char*, const std::string*> fields[] = {
+        {"sessionName", &session.sessionName},
+        {"sessionInfo", &session.sessionInfo},
+        {"originUsername", &session.originUsername},
+        {"originAddress", &session.originAddress},
+        {"originAddressType", &session.originAddressType},
+        {"originNetworkType", &session.originNetworkType},
+        {"connectionAddress", &session.connectionAddress},
+        {"connectionType", &session.connectionType},
+        {"connectionNetwork", &session.connectionNetwork},
+        {"mediaType", &session.mediaType},
+        {"transport", &session.transport},
+        {"encoding", &session.encoding},
+        {"sourceAddress", &session.sourceAddress},
+        {"ptpMasterMAC", &session.ptpMasterMAC},
+        {"mediaClockType", &session.mediaClockType},
+        {"direction", &session.direction},
+    };
+    for (const auto& [name, text] : fields) {
+        if (breaks(*text)) return name;
+    }
+    for (const auto& [key, value] : session.customAttributes) {
+        if (breaks(key) || breaks(value)) return "customAttributes";
+    }
+    return nullptr;
+}
+
 bool SDPSession::isValid() const {
     return getValidationErrors().empty();
 }
@@ -77,6 +109,10 @@ std::vector<std::string> SDPSession::getValidationErrors() const {
 
     if (sessionName.empty()) {
         errors.push_back("Session name (s=) is required");
+    }
+
+    if (const char* field = fieldWithLineBreak(*this)) {
+        errors.push_back(std::string("Field ") + field + " must not contain CR, LF or NUL");
     }
 
     if (connectionAddress.empty()) {
