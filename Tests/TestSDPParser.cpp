@@ -783,6 +783,40 @@ void testTtlRoundTrip() {
     std::cout << "PASSED\n";
 }
 
+// #118: generate() writes fields as they are, so a line break in one from
+// streams.json would add lines (a second c=, say) to the SDP sent over SAP
+void testLineBreakInFieldInvalid() {
+    std::cout << "Test: CR, LF and NUL in a field make a session invalid... ";
+
+    const SDPSession good = SDPParser::createDefaultTxSession("Stream", "10.0.0.5", "239.69.1.1", 5004, 2, 48000);
+    assert(good.isValid());
+    assert(fieldWithLineBreak(good) == nullptr);
+
+    for (const std::string& bad : {std::string("a\r\nc=IN IP4 10.9.9.9/32"), std::string("a\nb"),
+                                  std::string("a\rb"), std::string("a\0b", 3)}) {
+        SDPSession named = good;
+        named.sessionName = bad;
+        assert(!named.isValid());
+        assert(std::string(fieldWithLineBreak(named)) == "sessionName");
+
+        SDPSession info = good;
+        info.sessionInfo = bad;
+        assert(!info.isValid());
+        assert(std::string(fieldWithLineBreak(info)) == "sessionInfo");
+
+        SDPSession address = good;
+        address.connectionAddress = bad;
+        assert(!address.isValid());
+
+        SDPSession custom = good;
+        custom.customAttributes["x-note"] = bad;
+        assert(!custom.isValid());
+        assert(std::string(fieldWithLineBreak(custom)) == "customAttributes");
+    }
+
+    std::cout << "PASSED\n";
+}
+
 void runAllTests() {
     std::cout << "\n=== AES67 SDP Parser Test Suite ===\n\n";
 
@@ -806,6 +840,7 @@ void runAllTests() {
     testRepeatedSpaces();
     testConnectionAddressToken();
     testTtlRoundTrip();
+    testLineBreakInFieldInvalid();
     testInvalidSDP();
     testFileOperations();
 

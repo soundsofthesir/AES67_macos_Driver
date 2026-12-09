@@ -612,6 +612,15 @@ size_t StreamManager::getStreamCount() const {
 //
 
 bool StreamManager::canAddStream(const SDPSession& sdp, std::string* errorOut) const {
+    // A line break in a field would add lines to the SDP announced over SAP
+    // (#118), such as a c= line sending receivers elsewhere
+    if (const char* field = fieldWithLineBreak(sdp)) {
+        if (errorOut) {
+            *errorOut = std::string("Field ") + field + " must not contain CR, LF or NUL";
+        }
+        return false;
+    }
+
     // Only what the RTP path implements (#117): AM824 is not, and the RTP
     // header takes 7-bit payload types, of which 96-127 are dynamic
     if (sdp.encoding != "L16" && sdp.encoding != "L24") {
@@ -928,6 +937,9 @@ void StreamManager::announceTx(const StreamID& id, const ManagedStream& managed)
         if (!mac.empty()) {
             sdp.customAttributes["ts-refclk"] = "localmac=" + mac;
         }
+        // Without PTP the RTP timestamps start at a random value, so no
+        // media clock offset can be announced (#118)
+        sdp.mediaClockType.clear();
     }
 
     announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
