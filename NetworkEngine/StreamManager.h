@@ -177,6 +177,10 @@ public:
     /// When active, starts all dormant receivers/transmitters; when inactive, stops them.
     void setIOActive(bool active);
 
+    /// The one IO gate: true between the first client's StartIO and the last
+    /// client's StopIO (or a failed StartIO's rollback).
+    bool isIOActive() const { return ioActive_.load(); }
+
     // Set current device sample rate (validates against streams)
     bool setDeviceSampleRate(double sampleRate);
 

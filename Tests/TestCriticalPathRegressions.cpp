@@ -311,9 +311,8 @@ struct IOFixture {
     TxRouting txRouting;
     std::atomic<uint64_t> inputUnderruns{0};
     std::atomic<uint64_t> outputOverruns{0};
-    std::atomic<bool> ioRunning{true};
     RTSafeStreamInterface rt{harness.routing, harness.clock, harness.linkOffsetFrames, txRouting,
-                             inputUnderruns, outputOverruns, ioRunning};
+                             inputUnderruns, outputOverruns};
     AES67IOHandler handler{rt, kNumChannels, sizeof(float)};
 };
 
