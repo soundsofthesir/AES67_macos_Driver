@@ -17,6 +17,8 @@ struct PendingStreamInfo {
     let numChannels: UInt16
     let sampleRate: UInt32
     let encoding: String
+    let direction: StreamDirection
+    let packetTimeMs: Double
 }
 
 // MARK: - PTP Diagnostics
@@ -159,6 +161,7 @@ class DriverManager: ObservableObject {
         case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
         case channelLimitExceeded
         case invalidChannelCount(String)
+        case packetTooLarge(String)
     }
 
     /// Adds a stream, checking for sample rate compatibility
@@ -166,11 +169,18 @@ class DriverManager: ObservableObject {
     @discardableResult
     func addStream(name: String, multicastIP: String, port: UInt16,
                    numChannels: UInt16, sampleRate: UInt32, encoding: String,
+                   direction: StreamDirection, packetTimeMs: Double = 1.0,
                    ttl: UInt8 = 32, ptpDomain: Int = 0, description: String? = nil,
                    bypassSampleRateCheck: Bool = false) -> AddStreamResult {
 
         if let problem = streamChannelCountProblem(numChannels) {
             return .invalidChannelCount(problem)
+        }
+
+        // The driver refuses a stream whose packets don't fit in one network packet (#100)
+        if let problem = packetSizeProblem(channels: numChannels, sampleRate: sampleRate, encoding: encoding,
+                                           packetTimeMs: packetTimeMs, direction: direction) {
+            return .packetTooLarge(problem)
         }
 
         // Check sample rate compatibility unless bypassed
@@ -182,7 +192,9 @@ class DriverManager: ObservableObject {
                 port: port,
                 numChannels: numChannels,
                 sampleRate: sampleRate,
-                encoding: encoding
+                encoding: encoding,
+                direction: direction,
+                packetTimeMs: packetTimeMs
             )
             showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
@@ -238,6 +250,8 @@ class DriverManager: ObservableObject {
             numChannels: pending.numChannels,
             sampleRate: pending.sampleRate,
             encoding: pending.encoding,
+            direction: pending.direction,
+            packetTimeMs: pending.packetTimeMs,
             bypassSampleRateCheck: true
         )
 
@@ -337,6 +351,7 @@ class DriverManager: ObservableObject {
             var encoding = "L24"
             var ttl: UInt8 = 32
             var ptpDomain: Int = 0
+            var packetTimeMs = 1.0
 
             for line in lines {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -368,6 +383,8 @@ class DriverManager: ObservableObject {
                         if let r = format.sampleRate { sampleRate = r }
                         if let c = format.channels { numChannels = c }
                     }
+                } else if trimmed.hasPrefix("a=ptime:") {
+                    if let ms = parsePacketTime(trimmed) { packetTimeMs = ms }
                 } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
                     if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
                         if let d = Int(trimmed[match]) { ptpDomain = d }
@@ -382,9 +399,10 @@ class DriverManager: ObservableObject {
 
             let result = addStream(name: name, multicastIP: multicastIP, port: port,
                                    numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
+                                   direction: .receive, packetTimeMs: packetTimeMs,
                                    ttl: ttl, ptpDomain: ptpDomain)
             switch result {
-            case .invalidChannelCount(let problem):
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem):
                 showAlert(title: "SDP Not Imported", message: problem)
             case .channelLimitExceeded:
                 showAlert(title: "SDP Not Imported",

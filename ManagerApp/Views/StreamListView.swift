@@ -53,6 +53,7 @@ struct ParsedSDPInfo {
     var ttl: UInt8 = 32
     var sourceIP: String?
     var ptpDomain: Int = 0
+    var packetTimeMs: Double = 1.0
 }
 
 struct StreamListView: View {
@@ -190,6 +191,8 @@ struct StreamListView: View {
                 numChannels: pending.numChannels,
                 sampleRate: pending.sampleRate,
                 encoding: pending.encoding,
+                direction: .receive,
+                packetTimeMs: pending.packetTimeMs,
                 bypassSampleRateCheck: true
             )
 
@@ -247,6 +250,15 @@ struct StreamListView: View {
 
             // Add stream via DriverManager on main thread
             await MainActor.run {
+                // Refused by the driver whatever the rate (#100): don't offer a rate change first
+                if let problem = packetSizeProblem(channels: parsed.numChannels, sampleRate: parsed.sampleRate,
+                                                   encoding: parsed.encoding, packetTimeMs: parsed.packetTimeMs,
+                                                   direction: .receive) {
+                    errorMessage = "Cannot add stream: \(problem)"
+                    showingErrorAlert = true
+                    return
+                }
+
                 // Check for sample rate mismatch before adding
                 if parsed.sampleRate != UInt32(driverManager.currentDeviceSampleRate) {
                     // Store pending import and show mismatch alert
@@ -263,6 +275,8 @@ struct StreamListView: View {
                     numChannels: parsed.numChannels,
                     sampleRate: parsed.sampleRate,
                     encoding: parsed.encoding,
+                    direction: .receive,
+                    packetTimeMs: parsed.packetTimeMs,
                     bypassSampleRateCheck: true
                 )
 
@@ -278,7 +292,7 @@ struct StreamListView: View {
                 case .channelLimitExceeded:
                     errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
                     showingErrorAlert = true
-                case .invalidChannelCount(let problem):
+                case .invalidChannelCount(let problem), .packetTooLarge(let problem):
                     errorMessage = "Cannot add stream: \(problem)"
                     showingErrorAlert = true
                 }
@@ -431,6 +445,13 @@ struct StreamListView: View {
                                 parsed.numChannels = channels
                             }
                         }
+                    }
+                }
+
+                // ptime - packet time in milliseconds
+                else if attrData.hasPrefix("ptime:") {
+                    if let ms = parsePacketTime(attrData) {
+                        parsed.packetTimeMs = ms
                     }
                 }
 

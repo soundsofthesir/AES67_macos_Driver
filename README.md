@@ -53,6 +53,7 @@ Next up is more hardware testing (Dante, RAVENNA, longer runs, more channels), t
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
 - Dante's default AES67 multicast range is 239.69.x.x. The driver logs a warning for multicast send streams outside it, including ones loaded from `streams.json`.
 - If you set a stream's interface as an IP address, it breaks when the address changes. Use the interface name (e.g. `en0`). A send stream on a named interface announces its current address as the source, so receivers that filter on source keep playing it after the address changes. A send stream with no interface announces no source filter.
+- A stream's packets must fit in one network packet, and the driver refuses a stream whose packets don't ([#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100)). A send stream (L24, 1 ms packets) carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. For more, use several send streams; streams of 8 channels work with every AES67 receiver. A receive stream's packets may carry at most 1500 bytes of audio.
 - Some apps can't open a 128-channel device. ffmpeg's AVFoundation input fails on it, because its resampler stops at 64 channels.
 
 ## Installing

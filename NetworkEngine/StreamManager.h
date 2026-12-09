@@ -226,6 +226,7 @@ public:
         Direction direction{Direction::Receive};
         uint16_t deviceChannelStart{0};
         uint16_t deviceChannelCount{0};
+        std::string reason;  ///< why validation refused it (as addStream() would); empty otherwise
     };
 
     /// The saved streams that aren't running. removeStream() takes their IDs.
@@ -312,10 +313,11 @@ private:
     struct KeptStream {
         SavedStreamEntry entry;
         bool channelsReserved{false};
+        std::string reason;  // why it was refused, when validation refused it
     };
 
     // Configuration helpers (all: caller holds streamsMutex_)
-    bool loadSavedStream(const PersistedStreamConfig& config);
+    bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void releaseKeptChannels(KeptStream& kept);

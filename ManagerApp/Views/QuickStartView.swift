@@ -547,7 +547,8 @@ struct AddStreamStep: View {
             port: portNum,
             numChannels: UInt16(numChannels),
             sampleRate: 48000,
-            encoding: "L24"
+            encoding: "L24",
+            direction: .send
         )
 
         onNext()
@@ -560,7 +561,8 @@ struct AddStreamStep: View {
             port: stream.port,
             numChannels: stream.channels,
             sampleRate: stream.sampleRate,
-            encoding: "L24"
+            encoding: "L24",
+            direction: .receive
         )
     }
 }

@@ -641,6 +641,15 @@ bool StreamManager::canAddStream(const SDPSession& sdp, std::string* errorOut) c
         return false;
     }
 
+    // A packet bigger than one network packet is fragmented or not sent at
+    // all, and the receiver drops it (#100)
+    if (const std::string problem = packetSizeProblem(sdp); !problem.empty()) {
+        if (errorOut) {
+            *errorOut = problem;
+        }
+        return false;
+    }
+
     if (!validateChannelAvailability(sdp.numChannels, directionOf(sdp), errorOut)) {
         return false;
     }
@@ -1134,8 +1143,9 @@ bool StreamManager::loadSavedStreams() {
             continue;
         }
 
-        if (!loadSavedStream(config)) {
-            keptEntries_.push_back({std::move(entry)});
+        std::string reason;
+        if (!loadSavedStream(config, &reason)) {
+            keptEntries_.push_back({std::move(entry), false, std::move(reason)});
             failedCount++;
             continue;
         }
@@ -1177,6 +1187,7 @@ std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded()
         SavedStreamInfo info;
         info.id = savedStreamID(entry);
         info.channelsReserved = kept.channelsReserved;
+        info.reason = kept.reason;
         info.direction = keptDirection(entry);
         if (const auto mapping = keptMapping(entry)) {
             info.deviceChannelStart = mapping->deviceChannelStart;
@@ -1245,7 +1256,7 @@ void StreamManager::reserveKeptChannels() {
     }
 }
 
-bool StreamManager::loadSavedStream(const PersistedStreamConfig& config) {
+bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut) {
     // NOTE: Caller must hold streamsMutex_ lock
 
     // Validate config
@@ -1259,6 +1270,9 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config) {
     if (!canAddStream(config.sdp, &error)) {
         AES67_LOGF("StreamManager: Cannot add stream '%s': %s",
                   config.sdp.sessionName.c_str(), error.c_str());
+        if (reasonOut) {
+            *reasonOut = error;
+        }
         return false;
     }
 

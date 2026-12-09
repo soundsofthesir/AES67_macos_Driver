@@ -88,6 +88,37 @@ do {
     failures += 1
 }
 
+// #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
+let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),
+                                      (176400, 2), (192000, 2), (352800, 1), (384000, 1)]
+for (rate, most) in sendLimits {
+    expectTrue(packetSizeProblem(channels: most, sampleRate: rate, encoding: "L24", direction: .send) == nil,
+               "\(most) send channels at \(rate) Hz accepted")
+    let problem = packetSizeProblem(channels: most + 1, sampleRate: rate, encoding: "L24", direction: .send)
+    expectTrue(problem?.contains("The most is \(most).") == true, "\(most + 1) send channels at \(rate) Hz refused")
+}
+expectEqual(packetSizeProblem(channels: 16, sampleRate: 48000, encoding: "L24", direction: .send) ?? "",
+            "16 channels don't fit in one packet at 48 kHz. The most is 10. Use two or more send streams. " +
+                "Streams of 8 channels work with every AES67 receiver.",
+            "send packet error text")
+expectTrue(packetSizeProblem(channels: 11, sampleRate: 44100, encoding: "L24", direction: .send)?
+    .contains("at 44.1 kHz") == true, "44.1 kHz written as such")
+
+// #100: receive streams up to the 1500 bytes the driver receives, L16 and L24
+let receiveCases: [(String, Double, UInt16)] = [("L24", 0.25, 41), ("L16", 0.125, 125), ("L24", 1, 10), ("L16", 1, 15)]
+for (encoding, ptime, most) in receiveCases {
+    expectTrue(packetSizeProblem(channels: most, sampleRate: 48000, encoding: encoding, packetTimeMs: ptime,
+                                 direction: .receive) == nil,
+               "\(most) receive channels of \(encoding) in \(ptime) ms accepted")
+    let problem = packetSizeProblem(channels: most + 1, sampleRate: 48000, encoding: encoding, packetTimeMs: ptime,
+                                    direction: .receive)
+    expectTrue(problem?.contains("at most 1500") == true && problem?.contains("The most is \(most).") == true,
+               "\(most + 1) receive channels of \(encoding) in \(ptime) ms refused")
+}
+expectTrue(parsePacketTime("a=ptime:0.250") == 0.25, "ptime 0.250 parsed")
+expectTrue(parsePacketTime("ptime:4") == 4, "ptime 4 parsed")
+expectTrue(parsePacketTime("a=ptime:x") == nil, "bad ptime ignored")
+
 if failures > 0 {
     exit(1)
 }

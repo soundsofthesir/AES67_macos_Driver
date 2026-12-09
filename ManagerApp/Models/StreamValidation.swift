@@ -14,6 +14,68 @@ func streamChannelCountProblem(_ count: UInt16) -> String? {
     return nil
 }
 
+/// The most audio bytes a send stream puts in one packet, as the driver
+/// allows (kMaxSendPayloadBytes in Driver/SDPParser.h, #100).
+let maxSendPayloadBytes = 1440
+
+/// The most audio bytes the driver receives in one packet
+/// (kMaxReceivePayloadBytes in Driver/SDPParser.h).
+let maxReceivePayloadBytes = 1500
+
+enum StreamDirection {
+    case send
+    case receive
+}
+
+/// Frames in one packet: sample rate x packet time, rounded, as the driver
+/// counts them (framesPerPacket in Driver/SDPParser.h).
+func framesPerPacket(sampleRate: UInt32, packetTimeMs: Double) -> Int {
+    let frames = Double(sampleRate) * packetTimeMs / 1000.0
+    return frames >= 1.0 ? Int(frames + 0.5) : 1
+}
+
+/// 48000 is "48", 44100 is "44.1"
+func kilohertzText(_ sampleRate: UInt32) -> String {
+    let rest = sampleRate % 1000
+    guard rest != 0 else { return "\(sampleRate / 1000)" }
+    var decimals = String(String(1000 + rest).dropFirst())
+    while decimals.hasSuffix("0") { decimals.removeLast() }
+    return "\(sampleRate / 1000).\(decimals)"
+}
+
+/// Why packets of a stream don't fit in one network packet, or nil when they
+/// do. The same rule and message as the driver's packetSizeProblem().
+func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
+                       packetTimeMs: Double = 1.0, direction: StreamDirection) -> String? {
+    let limit = direction == .send ? maxSendPayloadBytes : maxReceivePayloadBytes
+    let bytesPerChannel = framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTimeMs) *
+        (encoding == "L16" ? 2 : 3)
+    let bytes = bytesPerChannel * Int(channels)
+    guard bytes > limit else { return nil }
+    let most = limit / bytesPerChannel
+    var text = channels == 1 ? "1 channel doesn't" : "\(channels) channels don't"
+    text += " fit in one packet at \(kilohertzText(sampleRate)) kHz. "
+    if direction == .receive {
+        text += "Its packets carry \(bytes) bytes of audio and the driver receives at most \(limit). "
+    }
+    if most == 0 {
+        return text + "Not even 1 channel fits at this packet time."
+    }
+    text += "The most is \(most)."
+    if direction == .send {
+        text += " Use two or more send streams. Streams of 8 channels work with every AES67 receiver."
+    }
+    return text
+}
+
+/// The packet time in an SDP `a=ptime:` line, in milliseconds, or nil.
+func parsePacketTime(_ line: String) -> Double? {
+    guard let range = line.range(of: "ptime:") else { return nil }
+    let value = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+    guard let ms = Double(value), ms.isFinite, ms > 0 else { return nil }
+    return ms
+}
+
 /// Why a channel mapping cannot be used, or nil when it can.
 func mappingProblem(_ mapping: ChannelMappingInfo) -> String? {
     if mapping.streamChannelCount == 0 || mapping.deviceChannelCount == 0 {

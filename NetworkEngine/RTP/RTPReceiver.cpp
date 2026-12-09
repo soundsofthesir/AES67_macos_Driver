@@ -480,8 +480,8 @@ bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {
         return false;
     }
 
-    // Check payload size is reasonable
-    if (packet.payloadSize == 0 || packet.payloadSize > 1500) {
+    // Payloads up to what canAddStream() allowed for this stream (#100)
+    if (packet.payloadSize == 0 || packet.payloadSize > kMaxReceivePayloadBytes) {
         return false;
     }
 

@@ -100,6 +100,54 @@ const char* fieldWithLineBreak(const SDPSession& session) {
     return nullptr;
 }
 
+namespace {
+
+size_t bytesPerSample(const SDPSession& session) {
+    return session.encoding == "L16" ? 2 : 3;
+}
+
+// 48000 is "48", 44100 is "44.1"
+std::string kilohertz(uint32_t sampleRate) {
+    std::string text = std::to_string(sampleRate / 1000);
+    uint32_t rest = sampleRate % 1000;
+    if (rest == 0) return text;
+    std::string decimals = std::to_string(1000 + rest).substr(1);
+    while (!decimals.empty() && decimals.back() == '0') decimals.pop_back();
+    return text + "." + decimals;
+}
+
+}  // namespace
+
+size_t payloadBytesPerPacket(const SDPSession& session) {
+    return static_cast<size_t>(framesPerPacket(session)) * session.numChannels * bytesPerSample(session);
+}
+
+std::string packetSizeProblem(const SDPSession& session) {
+    const bool send = session.direction == "sendonly" || session.direction == "sendrecv";
+    const size_t limit = send ? kMaxSendPayloadBytes : kMaxReceivePayloadBytes;
+    const size_t bytes = payloadBytesPerPacket(session);
+    if (bytes <= limit) {
+        return {};
+    }
+    const size_t bytesPerChannel = static_cast<size_t>(framesPerPacket(session)) * bytesPerSample(session);
+    const size_t most = limit / bytesPerChannel;
+    std::string text = session.numChannels == 1 ? std::string("1 channel doesn't")
+                                                 : std::to_string(session.numChannels) + " channels don't";
+    text += " fit in one packet at " + kilohertz(session.sampleRate) + " kHz. ";
+    if (!send) {
+        text += "Its packets carry " + std::to_string(bytes) + " bytes of audio and the driver receives at most " +
+                std::to_string(limit) + ". ";
+    }
+    if (most == 0) {
+        return text + "Not even 1 channel fits at this packet time.";
+    }
+    text += "The most is " + std::to_string(most) + ".";
+    if (send) {
+        text += " Use two or more send streams. Streams of 8 channels work with every AES67 receiver.";
+    }
+    return text;
+}
+
 bool SDPSession::isValid() const {
     return getValidationErrors().empty();
 }
