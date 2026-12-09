@@ -45,7 +45,7 @@ int checksFailed = 0;
         }                                                                      \
     } while (0)
 
-constexpr uint16_t kTestPort = kTestSapPort;
+const uint16_t kTestPort = testSapPort();
 
 const std::string kSdp =
     "v=0\n"

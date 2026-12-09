@@ -263,7 +263,7 @@ void testKernelReceiveTimeIsHostTime() {
     std::cout << "Kernel receive times are in host ticks" << std::endl;
     Socket socket;
     Socket::Options options;
-    options.port = static_cast<uint16_t>(kEventPort + 5);  // this binary's range, unused by the masters
+    options.port = static_cast<uint16_t>(testEventPort() + 5);  // this binary's range, unused by the masters
     options.bindAddress = "127.0.0.1";
     CHECK(socket.open(options), "opens a loopback socket");
     const uint8_t byte = 1;
