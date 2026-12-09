@@ -95,6 +95,9 @@ Result run(const Scenario& s, uint32_t seed) {
             eventDone = true;
         }
         sim.runUntil(t);
+        // The receiver ticks the servo; only an outage needs it here, and
+        // ticking only then leaves every other scenario as it was
+        if (s.network.outageSeconds > 0) sim.servo.tick(sim.nowNs());
         const Run m = sim.measure();
         ++samples;
         if (m.state == Servo::State::Locked) {
@@ -307,6 +310,16 @@ std::vector<Scenario> scenarios() {
             target.maxFinalRatePpm = 1.0;
             s.gap = KnownGap{"#236", target};
         }
+        all.push_back(s);
+    }
+
+    // #242: the master goes quiet for 5 s. The servo holds over, then the
+    // first Sync back returns it to Locked on the same timeline
+    {
+        Scenario s;
+        s.name = "the master goes quiet for 5 s";
+        s.network.outageStartSeconds = kEventSeconds;
+        s.network.outageSeconds = 5.0;
         all.push_back(s);
     }
 

@@ -59,6 +59,9 @@ struct Network {
     Congestion congestion;
     double asymmetryNs{0.0};   // extra delay on the master-to-host path only
     double lossFraction{0.0};  // Syncs and Delay_Reqs that never arrive
+    // A spell in which nothing arrives either way (the master goes quiet)
+    double outageStartSeconds{0.0};
+    double outageSeconds{0.0};  // 0: no outage
 };
 
 struct Run {
@@ -88,7 +91,7 @@ public:
             if (next > end) break;
             if (next == nextSync) {
                 // t1 when the master sends, t2 when it arrives
-                if (!lost()) {
+                if (!out(nextSync) && !lost()) {
                     const uint64_t t1 = master_.at(nextSync);
                     const uint64_t t2 = nextSync + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs +
                                                                          queueing(nextSync, true) + noise());
@@ -97,7 +100,7 @@ public:
                 nextSyncNs_ += syncInterval;
             } else {
                 // t3 when we send, t4 when the master receives
-                if (!lost()) {
+                if (!out(nextDelay) && !lost()) {
                     const uint64_t t3 = nextDelay;
                     const uint64_t t4 =
                         master_.at(t3 + static_cast<uint64_t>(network_.delayNs + queueing(t3, false) + noise()));
@@ -134,6 +137,11 @@ private:
     double noise() {
         std::uniform_real_distribution<double> either(-network_.timestampNoiseNs, network_.timestampNoiseNs);
         return either(rng_);
+    }
+
+    bool out(uint64_t atNs) const {
+        const double t = static_cast<double>(atNs) / 1e9 - network_.outageStartSeconds;
+        return network_.outageSeconds > 0 && t >= 0 && t < network_.outageSeconds;
     }
 
     // Draws from the generator only when loss is on, so runs without it

@@ -535,6 +535,56 @@ void testHoldoverEnds() {
     CHECK(sim.measure().state == Servo::State::Locked, "and locks again when Syncs return");
 }
 
+// #242: holdover keeps a locked line, so the first Sync accepted after it
+// is judged by the hold test, not the acquisition test. Here every recent
+// Sync is 150 us late: within the hold threshold (200 us), outside the
+// acquisition threshold (100 us), so the acquisition test would drop the
+// held line to Acquiring and the device clock would stop following it
+void testHoldoverReturnsToLockedOnFirstSync() {
+    std::cout << "The first Sync after holdover is judged as a held lock" << std::endl;
+    Servo servo;
+    constexpr uint64_t kInterval = 250000000;  // 4 Sync/s, no queueing, no noise
+    uint64_t host = 0;
+    auto sync = [&servo, &host](uint64_t lateNs) {
+        host += kInterval;
+        servo.onSync(host + lateNs, kTaiEpochNs + host, 0.0);
+    };
+    for (int i = 0; i < 400; ++i) sync(0);
+    CHECK(servo.state() == Servo::State::Locked, "100 s of clean Syncs: locked");
+    const uint32_t generation = servo.generation();
+    const size_t late = Servo::Config{}.lockHistory - 1;
+    for (size_t i = 0; i < late; ++i) sync(150000);
+    CHECK(servo.state() == Servo::State::Locked, late << " Syncs 150 us late: still locked");
+
+    servo.holdover(host + kInterval);
+    CHECK(servo.state() == Servo::State::Holdover, "the master goes: holdover");
+    host += 5 * 1000000000ULL;  // 5 s without Syncs
+    sync(150000);
+    CHECK(servo.state() == Servo::State::Locked && servo.generation() == generation,
+          "the first Sync back, 150 us late: locked on the same timeline (state " << int(servo.state())
+                                                                                  << ")");
+}
+
+// #242: holdover() is a transition from Locked only. Called again while in
+// holdover it changes nothing, so the holdover limit runs from the first call
+void testHoldoverOnlyFromLocked() {
+    std::cout << "Holdover is entered once, from Locked, and its limit runs from then" << std::endl;
+    Simulation sim(Master{}, Network{}, 4.0, 12);
+    sim.runUntil(120);
+    const uint32_t generation = sim.measure().generation;
+    sim.servo.holdover(sim.nowNs());
+    sim.skipTo(150);
+    sim.servo.holdover(sim.nowNs());  // the Announce timeout repeats
+    sim.servo.tick(sim.nowNs());
+    CHECK(sim.measure().state == Servo::State::Holdover, "30 s: still in holdover");
+    sim.skipTo(181);
+    sim.servo.tick(sim.nowNs());
+    CHECK(sim.measure().state == Servo::State::Acquiring && sim.measure().generation == generation + 1,
+          "61 s after the first call: acquiring on a new timeline (state " << int(sim.measure().state) << ")");
+    sim.servo.holdover(sim.nowNs());
+    CHECK(sim.measure().state == Servo::State::Acquiring, "acquiring: holdover() changes nothing");
+}
+
 // Over many networks, not one lucky run: once settled, the servo stays
 // locked almost all the time, and whenever it says it is locked, its phase
 // is close. A deliberately harsh network: 80% of packets queued up to 0.5 ms.
@@ -620,6 +670,8 @@ int main() {
     testImplausibleRateNeverLocks();
     testSyncTimeout();
     testHoldoverEnds();
+    testHoldoverReturnsToLockedOnFirstSync();
+    testHoldoverOnlyFromLocked();
     testStaysLockedAndAccurate();
 
     std::cout << "\nPTP servo: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

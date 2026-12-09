@@ -48,8 +48,16 @@ namespace Ptp {
 ///
 /// Holdover keeps a locked line when the master goes (its Announces time
 /// out) or its Syncs stop; an unlocked line is never held over. Holdover
-/// ends when Syncs return, or after holdoverLimitSeconds, when the line is
-/// dropped and a new timeline begins. Deterministic and not thread-safe.
+/// ends on the first accepted Sync, judged as a held lock (back to Locked
+/// unless the line no longer predicts), on a confirmed step, or after
+/// holdoverLimitSeconds, when the line is dropped and a new timeline begins.
+///
+/// state_ has one writer, transitionTo(). Within a state, these phases
+/// change what the next Sync does: no line yet (before the first Sync of a
+/// timeline), a step pending (Syncs off the line await confirmation), a
+/// step down suspected (Syncs below the line await a Delay_Req), and
+/// recovery from congestion (Syncs above the line are not yet read as a
+/// step up). Deterministic and not thread-safe.
 class Servo {
 public:
     struct Config {
@@ -172,6 +180,14 @@ private:
         uint64_t cutoffHostNs;  // the last Sync on the line: Delay_Reqs sent before are the baseline
         std::optional<double> baselineMinNs;
     };
+
+    // The only writer of state_. False, with nothing changed, for a
+    // transition that is not allowed (Holdover other than from Locked, so
+    // also Holdover again)
+    bool transitionTo(State next);
+    bool stepPending() const { return !stepCandidates_.empty(); }
+    bool downStepSuspected() const { return downStep_.has_value(); }
+    bool recoveringFromCongestion() const { return congestionRecoveryCooldown_ > 0; }
 
     void startTimeline();
     void addSample(const Sample& sample);
