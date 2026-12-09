@@ -625,3 +625,25 @@ message(STATUS "  - BenchmarkIOHandler")
 message(STATUS "")
 message(STATUS "Run tests with: ctest or make test")
 message(STATUS "Run benchmarks manually: ./BenchmarkIOHandler")
+
+# ManagerApp helpers that build without SwiftUI (#270)
+if(APPLE)
+    find_program(SWIFTC_EXECUTABLE swiftc REQUIRED)
+    set(MANAGER_APP_DIR ${CMAKE_SOURCE_DIR}/ManagerApp)
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
+        COMMAND ${SWIFTC_EXECUTABLE} -warnings-as-errors
+            -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
+            -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
+            ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+            ${MANAGER_APP_DIR}/Tests/main.swift
+        DEPENDS ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+            ${MANAGER_APP_DIR}/Tests/main.swift
+        COMMENT "Building ManagerApp helper tests"
+        VERBATIM
+    )
+    add_custom_target(TestManagerAppHelpersBuild ALL
+        DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
+    add_test(NAME ManagerAppHelpers
+        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
+endif()
