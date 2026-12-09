@@ -57,7 +57,7 @@ Next up is more hardware testing (Dante, RAVENNA, longer runs, more channels), t
 
 ## Installing
 
-Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, and runs on Apple Silicon only. The v0.1.0-alpha.1 package needs macOS 27.2 or later. A build from current source targets macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream).
+Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream).
 
 ## Building
 
