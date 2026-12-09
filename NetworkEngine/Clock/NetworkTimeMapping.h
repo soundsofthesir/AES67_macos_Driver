@@ -13,6 +13,10 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#ifdef AES67_NETWORK_TIME_MAPPING_TEST_HOOK
+#include <functional>
+#include <utility>
+#endif
 
 namespace AES67 {
 
@@ -46,6 +50,13 @@ public:
     /// arrival anchor are unrelated numbers, so they do not meet in practice.
     /// @return The mapping moved.
     bool reanchorIf(int64_t expected, int64_t offset) noexcept {
+#ifdef AES67_NETWORK_TIME_MAPPING_TEST_HOOK
+        if (beforeReanchorIf) {
+            const auto hook = std::move(beforeReanchorIf);
+            beforeReanchorIf = nullptr;
+            hook(*this);
+        }
+#endif
         if (fixed_.load(std::memory_order_acquire)) {
             return false;
         }
@@ -105,6 +116,13 @@ public:
         offset_.store(kUnset, std::memory_order_release);
         timeline_.store(clockGeneration, std::memory_order_release);
     }
+
+#ifdef AES67_NETWORK_TIME_MAPPING_TEST_HOOK
+    /// Tests only: runs once, at the start of the next reanchorIf(), as
+    /// another thread's fix() or re-anchor would between a placement reading
+    /// the offset and writing its re-anchor. Not compiled into the driver.
+    std::function<void(NetworkTimeMapping&)> beforeReanchorIf;
+#endif
 
 private:
     // fix() or reset() is part-way through. Never a real generation

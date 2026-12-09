@@ -290,6 +290,7 @@ target_include_directories(TestRxTimestamp PRIVATE
 )
 
 target_compile_features(TestRxTimestamp PRIVATE cxx_std_17)
+target_compile_definitions(TestRxTimestamp PRIVATE AES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 
 # Test: Step 2 phase 3 clock recovery from a received stream
 add_executable(TestClockRecovery
