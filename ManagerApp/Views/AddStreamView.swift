@@ -160,7 +160,7 @@ struct AddStreamView: View {
                         HStack {
                             Text("Channels")
                             Spacer()
-                            Stepper("\(numChannels)", value: $numChannels, in: 1...128)
+                            Stepper("\(numChannels)", value: $numChannels, in: 1...deviceChannelLimit)
                                 .frame(width: 120)
                         }
 
@@ -237,7 +237,7 @@ struct AddStreamView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
 
-                        if driverManager.totalChannelsUsed + numChannels > 128 {
+                        if driverManager.totalChannelsUsed + numChannels > deviceChannelLimit {
                             Label("Not enough channels available", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
                                 .font(.caption)
@@ -330,7 +330,7 @@ struct AddStreamView: View {
         !port.isEmpty &&
         multicastIPError == nil &&
         portError == nil &&
-        driverManager.totalChannelsUsed + numChannels <= 128
+        driverManager.totalChannelsUsed + numChannels <= deviceChannelLimit
     }
 
     private var validationFailureReason: String? {
@@ -339,7 +339,7 @@ struct AddStreamView: View {
         if port.isEmpty { return "Port is required" }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
-        if driverManager.totalChannelsUsed + numChannels > 128 { return "Channel limit exceeded" }
+        if driverManager.totalChannelsUsed + numChannels > deviceChannelLimit { return "Channel limit exceeded" }
         return nil
     }
 

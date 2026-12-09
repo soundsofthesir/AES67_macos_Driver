@@ -129,7 +129,7 @@ struct AudioSettings: View {
                 HStack {
                     Text("Max channels")
                     Spacer()
-                    Text("128")
+                    Text("\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
 

@@ -102,14 +102,14 @@ struct StreamListView: View {
                 HStack {
                     Text("Total Channels")
                     Spacer()
-                    Text("\(driverManager.totalChannelsUsed)/128")
+                    Text("\(driverManager.totalChannelsUsed)/\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
 
                 HStack {
                     Text("Available")
                     Spacer()
-                    Text("\(128 - driverManager.totalChannelsUsed)")
+                    Text("\(deviceChannelLimit - driverManager.totalChannelsUsed)")
                         .foregroundColor(.secondary)
                 }
             }
@@ -276,7 +276,7 @@ struct StreamListView: View {
                     pendingSDPImport = parsed
                     showingSampleRateMismatchAlert = true
                 case .channelLimitExceeded:
-                    errorMessage = "Cannot add stream: would exceed 128 channel limit"
+                    errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
                     showingErrorAlert = true
                 case .invalidChannelCount(let problem):
                     errorMessage = "Cannot add stream: \(problem)"

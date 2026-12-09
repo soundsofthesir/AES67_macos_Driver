@@ -156,14 +156,18 @@ jobs:
         run: python3 .github/scripts/test-summary.py --title "macOS (${{ matrix.name }})" build/test-results.xml
 
       # Two copies of one test binary at once, as when two checkouts run the
-      # suite side by side: each must keep to its own ports (#254)
+      # suite side by side: each must keep to its own ports (#254). Runs even
+      # when an earlier test step failed, so its result is still reported
       - name: Two copies at once
-        if: matrix.name == 'release'
+        if: always() && matrix.name == 'release'
         env:
           AES67_TEST_RELAXED_TIMING: "1"
-        run: >
-          sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME
-          .github/scripts/run-two-copies.sh build TestCriticalPathRegressions
+        run: |
+          status=0
+          for test in TestCriticalPathRegressions TestPtpTimeReceiver TestPtpClockSource TestSAPAnnouncer; do
+            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$test" || status=1
+          done
+          exit "$status"
 
       # The report and the log a failing test wrote, kept even when the step
       # that starts ctest is the one that failed

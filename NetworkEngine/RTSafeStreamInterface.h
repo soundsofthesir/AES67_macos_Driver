@@ -14,7 +14,6 @@
 //   - The receive routing table and media clock (input is read by timestamp)
 //   - The transmit routing table (output is written by timestamp)
 //   - Atomic counters for underrun/overrun statistics
-//   - Atomic status flags
 //
 // RULES:
 //   1. This struct must NEVER hold a reference or pointer to StreamManager.

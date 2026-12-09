@@ -3,6 +3,7 @@
 
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/StreamConfig.h"
+#include "TestPorts.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,8 +38,8 @@ int checksFailed = 0;
     } while (0)
 
 std::string testDir() {
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string dir = std::string(tmp ? tmp : "/tmp/") + "aes67_streamconfig_test";
+    // Per lane, so a second copy running at once doesn't delete this one's files
+    const std::string dir = TestSupport::laneTempPath("aes67_streamconfig_", "test");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;

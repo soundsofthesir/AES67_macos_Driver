@@ -1509,10 +1509,6 @@ void testTimelineRestartNeverReusesPositions() {
 }
 
 // ---------------------------------------------------------------------------
-// With no configuration the device creates its RX test stream only: a TX test
-// stream would now transmit (and be announced) continuously on every install.
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 // #118: a line break in a TX stream's name would add lines (a second c=, say)
 // to the SDP announced over SAP. The stream is refused instead.
 // ---------------------------------------------------------------------------
@@ -1522,16 +1518,20 @@ void testTxNameWithLineBreakIsRefused() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-    CHECK(manager.createTxStream("Evil\r\nc=IN IP4 239.69.99.99/32", "239.69.99.20", 25052, 2, makeMapping(2, 0),
+    CHECK(manager.createTxStream("Evil\r\nc=IN IP4 239.69.99.99/32", "239.69.99.20", testPort(25052), 2, makeMapping(2, 0),
                                  kHostOnly)
               .isNull(),
           "a TX stream named with CR LF should be refused");
-    CHECK(manager.createTxStream(std::string("Nul\0name", 8), "239.69.99.20", 25052, 2, makeMapping(2, 0), kHostOnly)
+    CHECK(manager.createTxStream(std::string("Nul\0name", 8), "239.69.99.20", testPort(25052), 2, makeMapping(2, 0), kHostOnly)
               .isNull(),
           "a TX stream named with NUL should be refused");
     CHECK(manager.getStreamCount() == 0, "no stream was added");
 }
 
+// ---------------------------------------------------------------------------
+// With no configuration the device creates its RX test stream only: a TX test
+// stream would now transmit (and be announced) continuously on every install.
+// ---------------------------------------------------------------------------
 void testNoDefaultTxStream() {
     std::cout << "No built-in TX stream without a configuration" << std::endl;
     useNoConfig("defaults");
@@ -2295,6 +2295,25 @@ void testChannelMapIsIgnored() {
           "10-11, from the channelMap, are free");
     CHECK(manager.saveAllStreams(), "streams should save");
     CHECK(readText(path).find("channelMap") == std::string::npos, "the saved file has no channelMap");
+}
+
+// #118: a stream in streams.json whose name holds a line break is not loaded,
+// so it is never announced
+void testSavedNameWithLineBreakIsRefused() {
+    std::cout << "A saved stream whose name holds a line break is not loaded" << std::endl;
+    const std::string path = useEmptyConfig("savedlinebreak");
+    SDPSession good = makeRxSDP("239.69.99.46", testPort(25076), 2);
+    good.sessionName = "Good One";
+    SDPSession evil = makeRxSDP("239.69.99.47", testPort(25077), 2);
+    evil.sessionName = "Evil\r\nc=IN IP4 239.69.99.99/32";
+    writeStreamsFile(path, {savedEntry(good, makeMapping(2, 0), true), savedEntry(evil, makeMapping(2, 2), true)});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.loadSavedStreams(), "the good stream should load");
+    CHECK(manager.getStreamCount() == 1, "the stream named with CR LF should not load (got "
+                                             << manager.getStreamCount() << " streams)");
 }
 
 void testDuplicateEntryIsSavedOnce() {
@@ -3152,6 +3171,7 @@ int main() {
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
     testStreamThatFailsToLoadIsKeptEnabled();
+    testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();
     testStreamsNotLoadedCanBeListedAndRemoved();
     testSavedStreamsHoldTheirChannels();

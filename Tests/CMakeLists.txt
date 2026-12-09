@@ -580,10 +580,10 @@ endif()
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
-#   TestTxMediaClock             239.69.98.x                 24000-24999
-#   TestHalExceptions            239.69.97.x                 23000-23999
-#   TestClockRecovery            239.69.96.x                 22000-22999
-#   TestIntegrationAudioPath     239.69.69.x                 15000-15999
+#   TestTxMediaClock             239.69.98.x                 24000-24299
+#   TestHalExceptions            239.69.97.x                 23000-23299
+#   TestClockRecovery            239.69.96.x                 22000-22299
+#   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
@@ -592,8 +592,9 @@ endif()
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
 # UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
 # strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
-# 27000-30999), RTP 300 for the other rows (each uses under 300 ports, so
-# its lanes stay inside its row), PTP 30, SAP 20. Lane 0 is the table above.
+# 27000-30999), RTP 300 for the other rows (lanes 1 and 2 of 24000-24299,
+# say, are 24300-24899, below the next row), PTP 30, SAP 20. Lane 0 is the
+# table above.
 # The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
 # goes through its binary's testPort() helper (or the PTP and SAP helpers),
 # which stops the test if the port is outside its row, and
