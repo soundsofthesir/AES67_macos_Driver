@@ -26,6 +26,7 @@ echo "Building AES67 Manager..."
 SOURCES=(
   Models/StreamInfo.swift
   Models/ChannelRange.swift
+  Models/StreamValidation.swift
   Models/DriverManager.swift
   Models/MenuBarManager.swift
   Views/ContentView.swift

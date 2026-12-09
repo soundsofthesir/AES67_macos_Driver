@@ -32,6 +32,7 @@ let package = Package(
                 "Views/ChannelMapDiagnosticView.swift",
                 "Models/StreamInfo.swift",
                 "Models/ChannelRange.swift",
+                "Models/StreamValidation.swift",
                 "Models/DriverManager.swift",
                 "Models/MenuBarManager.swift"
             ]

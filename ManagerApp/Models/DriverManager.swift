@@ -158,6 +158,7 @@ class DriverManager: ObservableObject {
         case success
         case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
         case channelLimitExceeded
+        case invalidChannelCount(String)
     }
 
     /// Adds a stream, checking for sample rate compatibility
@@ -167,6 +168,10 @@ class DriverManager: ObservableObject {
                    numChannels: UInt16, sampleRate: UInt32, encoding: String,
                    ttl: UInt8 = 32, ptpDomain: Int = 0, description: String? = nil,
                    bypassSampleRateCheck: Bool = false) -> AddStreamResult {
+
+        if let problem = streamChannelCountProblem(numChannels) {
+            return .invalidChannelCount(problem)
+        }
 
         // Check sample rate compatibility unless bypassed
         if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
@@ -270,6 +275,11 @@ class DriverManager: ObservableObject {
             deviceChannelCount: deviceChannelCount
         )
 
+        if let problem = mappingProblem(mapping) {
+            showAlert(title: "Mapping Not Applied", message: problem)
+            return
+        }
+
         streams[index].mapping = mapping
         saveConfiguration()
     }
@@ -353,12 +363,10 @@ class DriverManager: ObservableObject {
                         port = parsedPort
                     }
                 } else if trimmed.contains("rtpmap") {
-                    if let match = trimmed.range(of: #"(L\d+|AM824)/(\d+)(?:/(\d+))?"#, options: .regularExpression) {
-                        let rtpInfo = String(trimmed[match])
-                        let parts = rtpInfo.components(separatedBy: "/")
-                        if parts.count >= 1 { encoding = parts[0] }
-                        if parts.count >= 2, let r = UInt32(parts[1]) { sampleRate = r }
-                        if parts.count >= 3, let c = UInt16(parts[2]) { numChannels = c }
+                    if let format = parseRtpmapFormat(trimmed) {
+                        encoding = format.encoding
+                        if let r = format.sampleRate { sampleRate = r }
+                        if let c = format.channels { numChannels = c }
                     }
                 } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
                     if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
@@ -372,9 +380,18 @@ class DriverManager: ObservableObject {
                 return
             }
 
-            addStream(name: name, multicastIP: multicastIP, port: port,
-                     numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                     ttl: ttl, ptpDomain: ptpDomain)
+            let result = addStream(name: name, multicastIP: multicastIP, port: port,
+                                   numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
+                                   ttl: ttl, ptpDomain: ptpDomain)
+            switch result {
+            case .invalidChannelCount(let problem):
+                showAlert(title: "SDP Not Imported", message: problem)
+            case .channelLimitExceeded:
+                showAlert(title: "SDP Not Imported",
+                          message: "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit")
+            case .success, .sampleRateMismatch:
+                break
+            }
 
         } catch {
             print("Failed to import SDP: \(error)")
@@ -405,10 +422,15 @@ class DriverManager: ObservableObject {
 
         do {
             let data = try Data(contentsOf: configURL)
-            let config = try JSONDecoder().decode(DriverConfiguration.self, from: data)
+            let decoded = try JSONDecoder().decode(DriverConfiguration.self, from: data)
+            let config = validateConfiguration(decoded)
+            if !config.problems.isEmpty {
+                showAlert(title: "Configuration Entries Skipped",
+                          message: config.problems.joined(separator: "\n"))
+            }
 
             // Convert config to streams
-            streams = config.streams.compactMap { streamConfig in
+            streams = config.streams.map { streamConfig in
                 let id = UUID(uuidString: streamConfig.id) ?? UUID()
                 let mapping = config.mappings.first { $0.streamID == id }
 

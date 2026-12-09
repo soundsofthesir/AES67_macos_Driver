@@ -278,6 +278,9 @@ struct StreamListView: View {
                 case .channelLimitExceeded:
                     errorMessage = "Cannot add stream: would exceed 128 channel limit"
                     showingErrorAlert = true
+                case .invalidChannelCount(let problem):
+                    errorMessage = "Cannot add stream: \(problem)"
+                    showingErrorAlert = true
                 }
             }
 
@@ -406,24 +409,13 @@ struct StreamListView: View {
                 if attrData.hasPrefix("rtpmap:") {
                     // Try to extract encoding/sampleRate/channels pattern
                     // Matches patterns like: L24/48000/2, L16/44100/8, etc.
-                    if let match = attrData.range(of: #"(L\d+|AM824)/(\d+)(?:/(\d+))?"#, options: .regularExpression) {
-                        let rtpInfo = String(attrData[match])
-                        let rtpParts = rtpInfo.components(separatedBy: "/")
-
-                        if rtpParts.count >= 1 {
-                            parsed.encoding = rtpParts[0]
+                    if let format = parseRtpmapFormat(attrData) {
+                        parsed.encoding = format.encoding
+                        if let rate = format.sampleRate {
+                            parsed.sampleRate = rate
                         }
-
-                        if rtpParts.count >= 2 {
-                            if let rate = UInt32(rtpParts[1]) {
-                                parsed.sampleRate = rate
-                            }
-                        }
-
-                        if rtpParts.count >= 3 {
-                            if let channels = UInt16(rtpParts[2]) {
-                                parsed.numChannels = channels
-                            }
+                        if let channels = format.channels {
+                            parsed.numChannels = channels
                         }
                     }
                 }
@@ -475,6 +467,10 @@ struct StreamListView: View {
         // Validate multicast address format (basic check)
         if !isValidMulticastAddress(parsed.multicastIP) {
             throw SDPParseError.invalidMulticastAddress(parsed.multicastIP)
+        }
+
+        if streamChannelCountProblem(parsed.numChannels) != nil {
+            throw SDPParseError.invalidChannelCount("\(parsed.numChannels)")
         }
 
         // Validate sample rate is reasonable
