@@ -11,6 +11,8 @@
 //   - final phase and rate error
 // A change to the servo that helps one scenario must not break another, so
 // every servo change runs all of them.
+// A scenario in which the master goes quiet also records the servo's states
+// through the outage: Locked, Holdover, then Locked again, and nothing else.
 //
 // Every scenario has limits the servo must meet. A scenario with a known gap
 // also names its issue and a target: its limits are what the servo does
@@ -77,7 +79,29 @@ struct Result {
     double wrongWhileLockedSeconds{0.0};
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
+    // With an outage: the states the servo went through from the outage
+    // until it was Locked again after Holdover, each change once
+    std::vector<Servo::State> outagePath;
 };
+
+// #279: a locked servo holds over while the master is quiet, and the first
+// Sync back returns it to Locked without passing through Acquiring
+const std::vector<Servo::State> kHeldOverPath{Servo::State::Locked, Servo::State::Holdover, Servo::State::Locked};
+
+const char* stateName(Servo::State state) {
+    switch (state) {
+    case Servo::State::Acquiring: return "Acquiring";
+    case Servo::State::Locked: return "Locked";
+    case Servo::State::Holdover: return "Holdover";
+    }
+    return "?";
+}
+
+std::string pathText(const std::vector<Servo::State>& path) {
+    std::string text;
+    for (const Servo::State state : path) text += (text.empty() ? "" : ", ") + std::string(stateName(state));
+    return text.empty() ? "nothing" : text;
+}
 
 Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
@@ -89,6 +113,8 @@ Result run(const Scenario& s, uint32_t seed) {
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
+    const bool outage = s.network.outageSeconds > 0;
+    bool outagePathDone = false;
     for (double t = kWarmupSeconds + kSampleSeconds; t <= kEndSeconds; t += kSampleSeconds) {
         if (s.event && !eventDone && t >= kEventSeconds) {
             s.event(sim.master());
@@ -97,8 +123,13 @@ Result run(const Scenario& s, uint32_t seed) {
         sim.runUntil(t);
         // The receiver ticks the servo; only an outage needs it here, and
         // ticking only then leaves every other scenario as it was
-        if (s.network.outageSeconds > 0) sim.servo.tick(sim.nowNs());
+        if (outage) sim.servo.tick(sim.nowNs());
         const Run m = sim.measure();
+        if (outage && !outagePathDone && t >= s.network.outageStartSeconds) {
+            if (r.outagePath.empty() || r.outagePath.back() != m.state) r.outagePath.push_back(m.state);
+            const auto held = std::find(r.outagePath.begin(), r.outagePath.end(), Servo::State::Holdover);
+            outagePathDone = held != r.outagePath.end() && r.outagePath.back() == Servo::State::Locked;
+        }
         ++samples;
         if (m.state == Servo::State::Locked) {
             ++locked;
@@ -118,6 +149,9 @@ Result run(const Scenario& s, uint32_t seed) {
 std::vector<std::string> failures(const Result& r, const Limits& l) {
     std::vector<std::string> f;
     char buf[160];
+    if (!r.outagePath.empty() && r.outagePath != kHeldOverPath) {
+        f.emplace_back("through the outage went " + pathText(r.outagePath) + ", expected " + pathText(kHeldOverPath));
+    }
     if (r.restarts < l.minRestarts || r.restarts > l.maxRestarts) {
         std::snprintf(buf, sizeof buf, "%u restarts, expected %u to %u", r.restarts, l.minRestarts, l.maxRestarts);
         f.emplace_back(buf);
@@ -313,13 +347,21 @@ std::vector<Scenario> scenarios() {
         all.push_back(s);
     }
 
-    // #242: the master goes quiet for 5 s. The servo holds over, then the
-    // first Sync back returns it to Locked on the same timeline
+    // #242, #279: the master goes quiet for 5 s. The servo holds over, then
+    // the first Sync back returns it to Locked on the same timeline, never
+    // Acquiring. In the second, every Sync from 3 s before the outage to 2 s
+    // after it is 120-180 us late: within the hold threshold (200 us), but
+    // none within the acquisition threshold (100 us), so a held line judged
+    // as if acquiring would fall to Acquiring on the first Sync back
     {
         Scenario s;
         s.name = "the master goes quiet for 5 s";
         s.network.outageStartSeconds = kEventSeconds;
         s.network.outageSeconds = 5.0;
+        all.push_back(s);
+        s.name = "the master goes quiet for 5 s, Syncs around it 120-180 us late";
+        s.network.congestion = congested(0.12, 0.18, 10, true, kEventSeconds - 3.0).congestion;
+        s.network.congestion.everySeconds = 1e9;
         all.push_back(s);
     }
 

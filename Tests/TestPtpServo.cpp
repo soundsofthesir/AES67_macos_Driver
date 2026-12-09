@@ -565,6 +565,51 @@ void testHoldoverReturnsToLockedOnFirstSync() {
                                                                                   << ")");
 }
 
+// #279: the hold test can also fail on the first Sync after holdover. Here
+// the held line is only just good enough to stay locked (as few good recent
+// Syncs as the hold test allows), and the master's rate changed while it was
+// quiet, so the first Sync back lands 300 us above the line: outside the hold
+// threshold (200 us), short of a step (500 us). The line no longer predicts,
+// so the servo drops to Acquiring on the same timeline. The same Sync on the
+// line returns it to Locked, so the drop is down to the line alone
+void testHoldoverFallsToAcquiringWhenLineNoLongerPredicts() {
+    std::cout << "A held line that no longer predicts drops to Acquiring" << std::endl;
+    const Servo::Config config;
+    Servo servo(config);
+    constexpr uint64_t kInterval = 250000000;  // 4 Sync/s, no queueing, no noise
+    uint64_t host = 0;
+    // A Sync that arrives lateNs after the line predicts, or masterAheadNs
+    // earlier in the master's time than the line predicts
+    auto sync = [&host](Servo& s, uint64_t lateNs, uint64_t masterAheadNs) {
+        s.onSync(host + lateNs, kTaiEpochNs + host + masterAheadNs, 0.0);
+    };
+    for (int i = 0; i < 400; ++i) {
+        host += kInterval;
+        sync(servo, 0, 0);
+    }
+    CHECK(servo.state() == Servo::State::Locked, "100 s of clean Syncs: locked");
+    const uint32_t generation = servo.generation();
+    const auto good = static_cast<size_t>(std::ceil(config.holdGoodFraction * static_cast<double>(config.holdHistory)));
+    for (size_t i = 0; i < config.holdHistory - good; ++i) {
+        host += kInterval;
+        sync(servo, 300000, 0);
+    }
+    CHECK(servo.state() == Servo::State::Locked,
+          config.holdHistory - good << " Syncs 300 us late, " << good << " good ones left: still locked");
+
+    servo.holdover(host + kInterval);
+    CHECK(servo.state() == Servo::State::Holdover, "the master goes: holdover");
+    host += 5 * 1000000000ULL;  // 5 s without Syncs
+    Servo onLine = servo;
+    sync(onLine, 0, 0);
+    CHECK(onLine.state() == Servo::State::Locked && onLine.generation() == generation,
+          "the first Sync back on the line: locked (state " << int(onLine.state()) << ")");
+    sync(servo, 0, 300000);
+    CHECK(servo.state() == Servo::State::Acquiring && servo.generation() == generation,
+          "the first Sync back 300 us above the line: acquiring on the same timeline (state "
+              << int(servo.state()) << ", generation " << servo.generation() << ")");
+}
+
 // #242: holdover() is a transition from Locked only. Called again while in
 // holdover it changes nothing, so the holdover limit runs from the first call
 void testHoldoverOnlyFromLocked() {
@@ -671,6 +716,7 @@ int main() {
     testSyncTimeout();
     testHoldoverEnds();
     testHoldoverReturnsToLockedOnFirstSync();
+    testHoldoverFallsToAcquiringWhenLineNoLongerPredicts();
     testHoldoverOnlyFromLocked();
     testStaysLockedAndAccurate();
 
