@@ -2008,14 +2008,16 @@ void testSendStreamsMustFitOnePacket() {
               most + 1 << " channels at " << rate << " Hz should be refused (" << error << ")");
     }
 
+    CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(44100, 11)).find("at 44.1 kHz") != std::string::npos,
+          "44.1 kHz is written as such (" << manager.getAddStreamError(txSdpAt(44100, 11)) << ")");
+
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(48000, 16)) ==
               "16 channels don't fit in one packet at 48 kHz. The most is 10. Use two or more send streams. "
               "Streams of 8 channels work with every AES67 receiver.",
           "the error names the channels, the rate and the limit (" << manager.getAddStreamError(txSdpAt(48000, 16))
                                                                    << ")");
-    CHECK(manager.getAddStreamError(txSdpAt(44100, 11)).find("at 44.1 kHz") != std::string::npos,
-          "44.1 kHz is written as such");
     CHECK(manager.createTxStream("Wide TX", "239.69.99.160", testPort(25320), 11, makeMapping(11, 0), kHostOnly)
               .isNull(),
           "createTxStream should refuse 11 channels at 48 kHz");
