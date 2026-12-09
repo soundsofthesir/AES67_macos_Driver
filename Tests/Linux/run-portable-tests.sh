@@ -68,8 +68,10 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Checks.cpp Tools/aes67ctl/PacketProbe.cpp
+EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement.cpp \
                         NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+EXTRA_DEFS=()
 run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
