@@ -594,9 +594,11 @@ endif()
 # strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
 # 27000-30999), RTP 300 for the other rows (each uses under 300 ports, so
 # its lanes stay inside its row), PTP 30, SAP 20. Lane 0 is the table above.
-# A new test port goes through its binary's testPort() helper (or the PTP and
-# SAP helpers), and stays inside lane 0's span the strides allow
-# (TestCriticalPathRegressions checks the spans).
+# The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
+# goes through its binary's testPort() helper (or the PTP and SAP helpers),
+# which stops the test if the port is outside its row, and
+# TestCriticalPathRegressions checks that no two rows' lanes overlap. Temp
+# files go through laneTempPath() so two copies don't share them.
 #
 # Tests that open sockets or join multicast groups. The
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4

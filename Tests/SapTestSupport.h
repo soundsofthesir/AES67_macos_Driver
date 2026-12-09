@@ -31,7 +31,7 @@ namespace TestSupport {
 #ifndef AES67_SAP_TEST_PORT
 #define AES67_SAP_TEST_PORT 19875
 #endif
-inline uint16_t testSapPort() { return laneShiftedPort(AES67_SAP_TEST_PORT, kSapLaneStride); }
+inline uint16_t testSapPort() { return rowPort(kSapRow, AES67_SAP_TEST_PORT); }
 
 struct Received {
     std::vector<uint8_t> bytes;

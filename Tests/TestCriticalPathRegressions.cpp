@@ -75,7 +75,7 @@ int checksFailed = 0;
 // This binary's RTP ports are 25000-26999 (the table in Tests/CMakeLists.txt).
 // A second copy running at the same time takes another lane, 2000 ports up
 // per lane, so the copies don't hear each other's streams (TestPorts.h, #254).
-uint16_t testPort(int lane0Port) { return laneShiftedPort(lane0Port, kCriticalPathRtpLaneStride); }
+uint16_t testPort(int lane0Port) { return rowPort(kCriticalPathRtpRow, lane0Port); }
 
 #define CHECK(condition, message)                                              \
     do {                                                                       \
@@ -103,8 +103,7 @@ SAPAnnouncer::Config testSap() {
 }
 
 std::string useEmptyConfig(const std::string& name) {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_" + name + ".json";
+    const std::string path = laneTempPath("aes67_regression_", name + ".json");
     std::ofstream(path) << "{\n  \"version\": \"1.0\",\n  \"streams\": [\n  ]\n}\n";
     setenv("AES67_CONFIG_PATH", path.c_str(), 1);
     return path;
@@ -114,8 +113,7 @@ std::string useEmptyConfig(const std::string& name) {
 // then starts with its built-in RX test stream on 239.1.1.1:5004. Only for
 // tests that never start IO: the receiver opens its socket in start().
 std::string useNoConfig(const std::string& name) {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_" + name + ".json";
+    const std::string path = laneTempPath("aes67_regression_", name + ".json");
     std::remove(path.c_str());
     setenv("AES67_CONFIG_PATH", path.c_str(), 1);
     return path;
@@ -551,8 +549,7 @@ void testDeviceClockFollowsReceivedStream() {
 // has the device clock and a received stream no longer steers it.
 // ---------------------------------------------------------------------------
 void usePtpSettings(const std::string& json) {
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_ptp_settings.json";
+    const std::string path = laneTempPath("aes67_regression_", "ptp_settings.json");
     std::ofstream(path) << json;
     setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
     // The device's time receiver uses this binary's test ports, not 319 and 320
@@ -1690,8 +1687,7 @@ std::vector<SavedStreamEntry> savedEntries(const std::string& path) {
 
 void testConfigPathEnvironmentIsAuthoritative() {
     std::cout << "AES67_CONFIG_PATH is used even when it doesn't exist and a user config does" << std::endl;
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string home = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_home";
+    const std::string home = laneTempPath("aes67_regression_", "home");
     std::filesystem::remove_all(home);
     std::filesystem::create_directories(home + "/Library/Application Support/AES67Driver");
     const std::string userPath = home + "/Library/Application Support/AES67Driver/streams.json";
@@ -3065,25 +3061,9 @@ void testPtpLockChangeDuringTeardown() {
 void testCopiesClaimDifferentPortLanes() {
     std::cout << "Test port lanes don't overlap, and a second process can't take this one's" << std::endl;
 
-    // Each row: its lowest and highest port in lane 0, its stride, and the
-    // first port the top lane must stay below (the next row, or the lane locks)
-    struct Row {
-        const char* what;
-        int first;
-        int last;
-        int stride;
-        int limit;
-    };
-    const Row rows[] = {
-        {"TestIntegrationAudioPath RTP", 15004, 15024, kRtpLaneStride, 16000},
-        {"SAP", 19875, 19885, kSapLaneStride, 20000},
-        {"TestClockRecovery RTP", 22060, 22062, kRtpLaneStride, 23000},
-        {"TestHalExceptions RTP", 23008, 23092, kRtpLaneStride, 24000},
-        {"TestTxMediaClock RTP", 24070, 24192, kRtpLaneStride, 25000},
-        {"TestCriticalPathRegressions RTP", 25000, 26999, kCriticalPathRtpLaneStride, 31319},
-        {"PTP", 31319, 31348, kPtpLaneStride, kLaneLockPort},
-    };
-    for (const Row& row : rows) {
+    // Within a row, each lane ends before the next starts, and the top lane
+    // ends below the row's limit
+    for (const PortRow& row : kPortRows) {
         for (int lane = 0; lane < kTestPortLanes; ++lane) {
             const int first = laneShiftedPort(row.first, row.stride, lane);
             const int last = laneShiftedPort(row.last, row.stride, lane);
@@ -3094,6 +3074,20 @@ void testCopiesClaimDifferentPortLanes() {
                                                  << ", past lane " << lane + 1 << " at " << nextFirst);
             } else {
                 CHECK(last < row.limit, row.what << " top lane ends at " << last << ", past " << row.limit);
+            }
+        }
+    }
+    // No lane of one row meets any lane of another
+    for (const PortRow& a : kPortRows) {
+        for (const PortRow& b : kPortRows) {
+            if (&a == &b) continue;
+            for (int laneA = 0; laneA < kTestPortLanes; ++laneA) {
+                for (int laneB = 0; laneB < kTestPortLanes; ++laneB) {
+                    const int aFirst = a.first + a.stride * laneA, aLast = a.last + a.stride * laneA;
+                    const int bFirst = b.first + b.stride * laneB, bLast = b.last + b.stride * laneB;
+                    CHECK(aLast < bFirst || bLast < aFirst, a.what << " lane " << laneA << " meets " << b.what
+                                                                   << " lane " << laneB);
+                }
             }
         }
     }

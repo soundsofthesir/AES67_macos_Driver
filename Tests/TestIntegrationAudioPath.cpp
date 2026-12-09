@@ -39,7 +39,7 @@ using namespace AES67::RTP;
 // This binary's RTP ports are 15000-15999 (the table in Tests/CMakeLists.txt). A
 // second copy running at the same time takes another lane (TestPorts.h, #254).
 static uint16_t testPort(int lane0Port) {
-    return AES67::TestSupport::laneShiftedPort(lane0Port, AES67::TestSupport::kRtpLaneStride);
+    return AES67::TestSupport::rowPort(AES67::TestSupport::kIntegrationAudioPathRtpRow, lane0Port);
 }
 
 // Test result counter

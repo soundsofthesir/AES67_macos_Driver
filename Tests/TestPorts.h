@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 
 namespace AES67 {
@@ -109,6 +110,15 @@ inline int testPortLane() {
     return lane;
 }
 
+/// A temp file or directory for this process: $TMPDIR (or /tmp/), then
+/// "<prefix>lane<k>_<name>". Two copies running at once hold different lanes,
+/// so neither reads, overwrites or deletes the other's file, whose streams
+/// carry the other lane's ports.
+inline std::string laneTempPath(const std::string& prefix, const std::string& name) {
+    const char* tmp = std::getenv("TMPDIR");
+    return std::string(tmp ? tmp : "/tmp/") + prefix + "lane" + std::to_string(testPortLane()) + "_" + name;
+}
+
 /// A port from the table moved to a lane.
 inline uint16_t laneShiftedPort(int lane0Port, int laneStride, int lane) {
     return static_cast<uint16_t>(lane0Port + laneStride * lane);
@@ -117,6 +127,40 @@ inline uint16_t laneShiftedPort(int lane0Port, int laneStride, int lane) {
 /// A port from the table moved to this process's lane.
 inline uint16_t laneShiftedPort(int lane0Port, int laneStride) {
     return laneShiftedPort(lane0Port, laneStride, testPortLane());
+}
+
+// A row of the table: the ports a binary (or the PTP and SAP tests) may use
+// in lane 0, how far a lane moves them, and the first port its top lane must
+// stay below. TestCriticalPathRegressions checks that no two rows' lanes
+// overlap, and rowPort() refuses a port outside its row.
+struct PortRow {
+    const char* what;
+    int first;
+    int last;
+    int stride;
+    int limit;
+};
+inline constexpr PortRow kIntegrationAudioPathRtpRow{"TestIntegrationAudioPath RTP", 15000, 15299, kRtpLaneStride, 16000};
+inline constexpr PortRow kSapRow{"SAP", 19875, 19894, kSapLaneStride, 20000};
+inline constexpr PortRow kClockRecoveryRtpRow{"TestClockRecovery RTP", 22000, 22299, kRtpLaneStride, 23000};
+inline constexpr PortRow kHalExceptionsRtpRow{"TestHalExceptions RTP", 23000, 23299, kRtpLaneStride, 24000};
+inline constexpr PortRow kTxMediaClockRtpRow{"TestTxMediaClock RTP", 24000, 24299, kRtpLaneStride, 25000};
+inline constexpr PortRow kCriticalPathRtpRow{"TestCriticalPathRegressions RTP", 25000, 26999, kCriticalPathRtpLaneStride,
+                                             31319};
+inline constexpr PortRow kPtpRow{"PTP", 31319, 31348, kPtpLaneStride, kLaneLockPort};
+inline constexpr PortRow kPortRows[] = {kIntegrationAudioPathRtpRow, kSapRow,           kClockRecoveryRtpRow,
+                                        kHalExceptionsRtpRow,        kTxMediaClockRtpRow, kCriticalPathRtpRow,
+                                        kPtpRow};
+
+/// A lane-0 port from a row, moved to this process's lane. A port outside
+/// the row would land in another row's lanes, so the test stops there.
+inline uint16_t rowPort(const PortRow& row, int lane0Port) {
+    if (lane0Port < row.first || lane0Port > row.last) {
+        std::fprintf(stderr, "test port %d is outside the %s row, %d-%d (Tests/TestPorts.h)\n", lane0Port, row.what,
+                     row.first, row.last);
+        std::exit(EXIT_FAILURE);
+    }
+    return laneShiftedPort(lane0Port, row.stride);
 }
 
 } // namespace TestSupport

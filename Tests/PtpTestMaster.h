@@ -57,10 +57,8 @@ using namespace AES67::Ptp;
 #ifndef AES67_PTP_TEST_EVENT_PORT
 #define AES67_PTP_TEST_EVENT_PORT 31319
 #endif
-inline uint16_t testEventPort() {
-    return TestSupport::laneShiftedPort(AES67_PTP_TEST_EVENT_PORT, TestSupport::kPtpLaneStride);
-}
-inline uint16_t testGeneralPort() { return static_cast<uint16_t>(testEventPort() + 1); }
+inline uint16_t testEventPort() { return TestSupport::rowPort(TestSupport::kPtpRow, AES67_PTP_TEST_EVENT_PORT); }
+inline uint16_t testGeneralPort() { return TestSupport::rowPort(TestSupport::kPtpRow, AES67_PTP_TEST_EVENT_PORT + 1); }
 inline constexpr const char* kGroup = "224.0.1.129";
 
 inline uint64_t hostNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }

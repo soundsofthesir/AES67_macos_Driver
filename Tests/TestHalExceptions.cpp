@@ -45,7 +45,7 @@ using namespace AES67::TestSupport;
 // This binary's RTP ports are 23000-23999 (the table in Tests/CMakeLists.txt). A
 // second copy running at the same time takes another lane (TestPorts.h, #254).
 static uint16_t testPort(int lane0Port) {
-    return AES67::TestSupport::laneShiftedPort(lane0Port, AES67::TestSupport::kRtpLaneStride);
+    return AES67::TestSupport::rowPort(AES67::TestSupport::kHalExceptionsRtpRow, lane0Port);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,8 +146,7 @@ void useOneStreamConfig(const std::string& name) {
     mapping.deviceChannelStart = 0;
     mapping.deviceChannelCount = 8;
 
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_halexceptions_" + name + ".json";
+    const std::string path = laneTempPath("aes67_halexceptions_", name + ".json");
     std::ofstream(path) << "{\"version\": \"1.0\", \"streams\": ["
                         << StreamConfigManager::configToJSON(StreamConfigManager::createConfig(sdp, mapping)).dump()
                         << "]}";
