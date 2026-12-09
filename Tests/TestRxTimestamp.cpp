@@ -594,6 +594,10 @@ void testPlacementReanchorUsesTheOffsetItPlacedBy() {
 // re-anchor the shared mapping. `change` runs on the mapping just before that
 // re-anchor, as another thread's fix() or re-anchor would after the placement
 // read the offset, so the placement's compare-exchange fails (#275).
+// `change` moves the mapping kWinnerShift frames past where this stream would
+// have put it, so a later overwrite by this stream would show.
+constexpr int64_t kWinnerShift = kFrames;
+
 void checkReanchorLosesTheRace(int64_t drift, RtpPlacement::Verdict expected,
                                void (*change)(NetworkTimeMapping&, int64_t anchored, int64_t drift)) {
     NetworkTimeMapping mapping;
@@ -624,14 +628,14 @@ void checkReanchorLosesTheRace(int64_t drift, RtpPlacement::Verdict expected,
     CHECK(stream.lateDrops() == lateBefore + (late ? 1 : 0), "late drops " << stream.lateDrops() - lateBefore);
     CHECK(stream.earlyDrops() == earlyBefore + (late ? 0 : 1), "early drops " << stream.earlyDrops() - earlyBefore);
     CHECK(stream.reanchors() == 0, "no re-anchor is counted");
-    CHECK(winner == anchored + drift, "the winner's offset stands (" << winner - anchored << ")");
+    CHECK(winner == anchored + drift + kWinnerShift, "the winner's offset stands (" << winner - anchored << ")");
 
     p += kFrames;
     const int64_t arrival = p + kFrames + k + 50 + drift;
     const auto next = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival);
     CHECK(next.verdict == RtpPlacement::Verdict::Accepted && !next.reanchored, "the next packet is accepted");
     CHECK(next.position == p + winner, "placed by the winner's offset (" << next.position - (p + winner) << " off)");
-    CHECK(marginOf(next, arrival) == kLinkOffset, "a link offset ahead of the read point");
+    CHECK(marginOf(next, arrival) == kLinkOffset + kWinnerShift, "the winner's shift ahead of a link offset");
     CHECK(mapping.offset() == winner && stream.reanchors() == 0, "and the mapping is not moved again");
 }
 
@@ -640,7 +644,7 @@ void testPlacementReanchorLosesToAnotherStream() {
     // Another stream saw the same drift and re-anchored first
     checkReanchorLosesTheRace(3 * kLinkOffset, RtpPlacement::Verdict::Late,
                               [](NetworkTimeMapping& m, int64_t anchored, int64_t drift) {
-                                  CHECK(m.reanchorIf(anchored, anchored + drift), "the other stream re-anchors");
+                                  CHECK(m.reanchorIf(anchored, anchored + drift + kWinnerShift), "the other stream re-anchors");
                               });
 }
 
@@ -649,7 +653,7 @@ void testPlacementReanchorLosesToFix() {
     // PTP fixes the mapping where this stream's packets now belong
     checkReanchorLosesTheRace(-3 * kLinkOffset, RtpPlacement::Verdict::Early,
                               [](NetworkTimeMapping& m, int64_t anchored, int64_t drift) {
-                                  m.fix(anchored + drift, NetworkTimeMapping::kAnyTimeline);
+                                  m.fix(anchored + drift + kWinnerShift, NetworkTimeMapping::kAnyTimeline);
                               });
 }
 

@@ -189,7 +189,7 @@ class DriverManager: ObservableObject {
         }
 
         // Check channel limit
-        if totalChannelsUsed + Int(numChannels) > 128 {
+        if totalChannelsUsed + Int(numChannels) > deviceChannelLimit {
             return .channelLimitExceeded
         }
 
@@ -451,6 +451,12 @@ class DriverManager: ObservableObject {
             }
 
             updateTotalChannels()
+
+            // Write the cleaned list back so the skipped-entries warning
+            // shows once, not on every launch.
+            if !config.problems.isEmpty {
+                saveConfiguration()
+            }
         } catch {
             print("Failed to load configuration: \(error)")
         }
