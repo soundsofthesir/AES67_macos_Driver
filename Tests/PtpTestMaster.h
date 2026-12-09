@@ -57,8 +57,9 @@ using namespace AES67::Ptp;
 #ifndef AES67_PTP_TEST_EVENT_PORT
 #define AES67_PTP_TEST_EVENT_PORT 31319
 #endif
-inline constexpr int kPtpLaneStride = 30;
-inline uint16_t testEventPort() { return TestSupport::laneShiftedPort(AES67_PTP_TEST_EVENT_PORT, kPtpLaneStride); }
+inline uint16_t testEventPort() {
+    return TestSupport::laneShiftedPort(AES67_PTP_TEST_EVENT_PORT, TestSupport::kPtpLaneStride);
+}
 inline uint16_t testGeneralPort() { return static_cast<uint16_t>(testEventPort() + 1); }
 inline constexpr const char* kGroup = "224.0.1.129";
 

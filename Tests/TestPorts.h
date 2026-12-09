@@ -13,7 +13,7 @@
 // SO_REUSEPORT and keeping the socket open: a second process can't bind the
 // same port, and the kernel frees it when the process exits, however it
 // exits. Lane 0 is the table's own ports. When every lane is taken, the
-// process waits for one.
+// process waits for one, and gives up after kLaneWaitLimit.
 //
 
 #pragma once
@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -35,6 +36,15 @@ namespace TestSupport {
 
 inline constexpr int kTestPortLanes = 3;
 inline constexpr uint16_t kLaneLockPort = 32760;  // 32760-32762, below every system-assigned port
+inline constexpr std::chrono::minutes kLaneWaitLimit{5};
+
+// How far one lane moves a binary's ports. Each stride is at least the span
+// of ports the lane-0 row uses, so lanes never overlap, and the top lane
+// stays clear of the next row (Tests/CMakeLists.txt).
+inline constexpr int kRtpLaneStride = 300;                // 15000, 22000, 23000 and 24000 rows: under 300 ports each
+inline constexpr int kCriticalPathRtpLaneStride = 2000;  // 25000-26999, lanes 1 and 2 in 27000-30999
+inline constexpr int kPtpLaneStride = 30;                 // the three PTP pairs at 31319-31348
+inline constexpr int kSapLaneStride = 20;                 // the two SAP ports at 19875 and 19885
 
 namespace detail {
 
@@ -70,10 +80,19 @@ inline LaneClaim tryClaimLane() {
 }
 
 inline int claimLane() {
+    const auto giveUp = std::chrono::steady_clock::now() + kLaneWaitLimit;
     bool reported = false;
     for (;;) {
         const LaneClaim claim = tryClaimLane();
         if (claim.lane >= 0) return claim.lane;  // its socket stays open until the process exits
+        if (std::chrono::steady_clock::now() >= giveUp) {
+            std::fprintf(stderr,
+                         "test port lane: all %d lanes (UDP 127.0.0.1:%d-%d) stayed in use for %d minutes. "
+                         "Other copies of the test binaries are running; stop them and run again.\n",
+                         kTestPortLanes, kLaneLockPort, kLaneLockPort + kTestPortLanes - 1,
+                         static_cast<int>(kLaneWaitLimit.count()));
+            std::exit(EXIT_FAILURE);
+        }
         if (!reported) {
             std::fprintf(stderr, "test port lane: all %d lanes are in use, waiting for one\n", kTestPortLanes);
             reported = true;
@@ -90,9 +109,14 @@ inline int testPortLane() {
     return lane;
 }
 
+/// A port from the table moved to a lane.
+inline uint16_t laneShiftedPort(int lane0Port, int laneStride, int lane) {
+    return static_cast<uint16_t>(lane0Port + laneStride * lane);
+}
+
 /// A port from the table moved to this process's lane.
 inline uint16_t laneShiftedPort(int lane0Port, int laneStride) {
-    return static_cast<uint16_t>(lane0Port + laneStride * testPortLane());
+    return laneShiftedPort(lane0Port, laneStride, testPortLane());
 }
 
 } // namespace TestSupport

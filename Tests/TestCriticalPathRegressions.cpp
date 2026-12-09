@@ -75,8 +75,7 @@ int checksFailed = 0;
 // This binary's RTP ports are 25000-26999 (the table in Tests/CMakeLists.txt).
 // A second copy running at the same time takes another lane, 2000 ports up
 // per lane, so the copies don't hear each other's streams (TestPorts.h, #254).
-constexpr int kRtpLaneStride = 2000;
-uint16_t testPort(int lane0Port) { return laneShiftedPort(lane0Port, kRtpLaneStride); }
+uint16_t testPort(int lane0Port) { return laneShiftedPort(lane0Port, kCriticalPathRtpLaneStride); }
 
 #define CHECK(condition, message)                                              \
     do {                                                                       \
@@ -3058,17 +3057,64 @@ void testPtpLockChangeDuringTeardown() {
 }
 
 // ---------------------------------------------------------------------------
-// Two copies of this binary at once must not share ports (#254). This
-// process holds its lane, so a second claimant gets another lane or none.
+// Two copies of a test binary at once must not share ports (#254). Each lane
+// moves a binary's ports by a stride; the lanes of one row must not overlap,
+// nor reach the next row. This process holds its lane, so a second claimant
+// gets another lane or none.
 // ---------------------------------------------------------------------------
 void testCopiesClaimDifferentPortLanes() {
-    std::cout << "A second process can't take this process's port lane" << std::endl;
+    std::cout << "Test port lanes don't overlap, and a second process can't take this one's" << std::endl;
+
+    // Each row: its lowest and highest port in lane 0, its stride, and the
+    // first port the top lane must stay below (the next row, or the lane locks)
+    struct Row {
+        const char* what;
+        int first;
+        int last;
+        int stride;
+        int limit;
+    };
+    const Row rows[] = {
+        {"TestIntegrationAudioPath RTP", 15004, 15024, kRtpLaneStride, 16000},
+        {"SAP", 19875, 19885, kSapLaneStride, 20000},
+        {"TestClockRecovery RTP", 22060, 22062, kRtpLaneStride, 23000},
+        {"TestHalExceptions RTP", 23008, 23092, kRtpLaneStride, 24000},
+        {"TestTxMediaClock RTP", 24070, 24192, kRtpLaneStride, 25000},
+        {"TestCriticalPathRegressions RTP", 25000, 26999, kCriticalPathRtpLaneStride, 31319},
+        {"PTP", 31319, 31348, kPtpLaneStride, kLaneLockPort},
+    };
+    for (const Row& row : rows) {
+        for (int lane = 0; lane < kTestPortLanes; ++lane) {
+            const int first = laneShiftedPort(row.first, row.stride, lane);
+            const int last = laneShiftedPort(row.last, row.stride, lane);
+            CHECK(first == row.first + row.stride * lane, row.what << " lane " << lane << " starts at " << first);
+            if (lane + 1 < kTestPortLanes) {
+                const int nextFirst = laneShiftedPort(row.first, row.stride, lane + 1);
+                CHECK(last < nextFirst, row.what << " lane " << lane << " ends at " << last
+                                                 << ", past lane " << lane + 1 << " at " << nextFirst);
+            } else {
+                CHECK(last < row.limit, row.what << " top lane ends at " << last << ", past " << row.limit);
+            }
+        }
+    }
+    CHECK(laneShiftedPort(25000, kCriticalPathRtpLaneStride, 0) == 25000 &&
+              laneShiftedPort(25000, kCriticalPathRtpLaneStride, 1) == 27000 &&
+              laneShiftedPort(25000, kCriticalPathRtpLaneStride, 2) == 29000,
+          "TestCriticalPathRegressions RTP lanes start at 25000, 27000 and 29000");
+    CHECK(laneShiftedPort(31339, kPtpLaneStride, 0) == 31339 && laneShiftedPort(31339, kPtpLaneStride, 1) == 31369 &&
+              laneShiftedPort(31339, kPtpLaneStride, 2) == 31399,
+          "this binary's PTP lanes start at 31339, 31369 and 31399");
+    CHECK(laneShiftedPort(19875, kSapLaneStride, 0) == 19875 && laneShiftedPort(19875, kSapLaneStride, 1) == 19895 &&
+              laneShiftedPort(19875, kSapLaneStride, 2) == 19915,
+          "this binary's SAP lanes are 19875, 19895 and 19915");
+
+    // This process uses its own lane's ports
     const int lane = testPortLane();
     CHECK(lane >= 0 && lane < kTestPortLanes, "the lane is one of " << kTestPortLanes << " (" << lane << ")");
-    CHECK(testPort(25000) == 25000 + kRtpLaneStride * lane, "RTP ports move by the lane (" << testPort(25000) << ")");
-    CHECK(testSapPort() == AES67_SAP_TEST_PORT + kSapLaneStride * lane, "the SAP port moves by the lane");
-    CHECK(PtpTest::testEventPort() == AES67_PTP_TEST_EVENT_PORT + PtpTest::kPtpLaneStride * lane,
-          "the PTP ports move by the lane");
+    CHECK(testPort(25000) == laneShiftedPort(25000, kCriticalPathRtpLaneStride, lane), "RTP ports are on this lane");
+    CHECK(testSapPort() == laneShiftedPort(AES67_SAP_TEST_PORT, kSapLaneStride, lane), "the SAP port is on this lane");
+    CHECK(PtpTest::testEventPort() == laneShiftedPort(AES67_PTP_TEST_EVENT_PORT, kPtpLaneStride, lane),
+          "the PTP ports are on this lane");
 
     const TestSupport::detail::LaneClaim other = TestSupport::detail::tryClaimLane();
     CHECK(other.fd >= 0 || other.lane == -1, "a second claim gets a free lane or none (lane " << other.lane << ")");

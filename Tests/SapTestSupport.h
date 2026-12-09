@@ -31,7 +31,6 @@ namespace TestSupport {
 #ifndef AES67_SAP_TEST_PORT
 #define AES67_SAP_TEST_PORT 19875
 #endif
-inline constexpr int kSapLaneStride = 20;
 inline uint16_t testSapPort() { return laneShiftedPort(AES67_SAP_TEST_PORT, kSapLaneStride); }
 
 struct Received {

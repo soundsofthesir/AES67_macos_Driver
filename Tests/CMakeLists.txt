@@ -591,10 +591,12 @@ endif()
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
 # UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
-# strides: RTP 2000 (TestCriticalPathRegressions only, so lanes 1 and 2 are
-# 27000-30999), PTP 30, SAP 20. Lane 0 is the table above. A binary with
-# fixed RTP ports outside TestCriticalPathRegressions still collides with a
-# second copy of itself.
+# strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
+# 27000-30999), RTP 300 for the other rows (each uses under 300 ports, so
+# its lanes stay inside its row), PTP 30, SAP 20. Lane 0 is the table above.
+# A new test port goes through its binary's testPort() helper (or the PTP and
+# SAP helpers), and stays inside lane 0's span the strides allow
+# (TestCriticalPathRegressions checks the spans).
 #
 # Tests that open sockets or join multicast groups. The
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
