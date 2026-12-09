@@ -44,7 +44,7 @@ void Servo::startTimeline() {
     slope_ = 1.0;
     intercept_ = 0.0;
     pathDelayNs_ = 0.0;
-    state_ = State::Acquiring;
+    transitionTo(State::Acquiring);
 }
 
 void Servo::reset() {
@@ -52,11 +52,16 @@ void Servo::reset() {
     ++generation_;
 }
 
+bool Servo::transitionTo(State next) {
+    // Only a locked line is held over: an unlocked one was never checked
+    if (next == State::Holdover && state_ != State::Locked) return false;
+    state_ = next;
+    if (next == State::Locked) lockedOnce_ = true;
+    return true;
+}
+
 void Servo::holdover(uint64_t hostNowNs) {
-    if (state_ == State::Locked) {
-        state_ = State::Holdover;
-        holdoverSinceNs_ = hostNowNs;
-    }
+    if (transitionTo(State::Holdover)) holdoverSinceNs_ = hostNowNs;
 }
 
 void Servo::tick(uint64_t hostNowNs) {
@@ -96,7 +101,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         const bool isCongested = congested();
         if (isCongested && !downStepConfirmed) {
             congestionRecoveryCooldown_ = config_.stepBiasSamples;
-        } else if (congestionRecoveryCooldown_ > 0) {
+        } else if (recoveringFromCongestion()) {
             if (error <= config_.positiveStepThresholdNs) --congestionRecoveryCooldown_;
             else congestionRecoveryCooldown_ = config_.stepBiasSamples;
         }
@@ -106,14 +111,13 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         // Delay_Req confirms the master's time moved down. Both need a
         // settled line: a young one is too rough to tell a step from its
         // own slope
-        const bool stepUp = error > config_.positiveStepThresholdNs && !isCongested &&
-                            congestionRecoveryCooldown_ == 0;
+        const bool stepUp = error > config_.positiveStepThresholdNs && !isCongested && !recoveringFromCongestion();
         const bool stepDown = error < -config_.downStepThresholdNs && downStepConfirmed;
         // Far off the line. Above it is a step. Below it, a settled line
         // waits for the Delay_Req comparison. With no Delay_Reqs to compare
         // (the master never answered them, or has stopped), the Syncs alone
         // have to do, once enough in a row are below the line
-        const bool syncsAlone = downStep_ && (!downStep_->baselineMinNs || !delayReqsAnswered(sample.host));
+        const bool syncsAlone = downStepSuspected() && (!downStep_->baselineMinNs || !delayReqsAnswered(sample.host));
         const bool farAbove = error > config_.stepThresholdNs;
         const bool farBelow = error < -config_.stepThresholdNs && (!settled() || downStepConfirmed || syncsAlone);
         const bool candidate = farAbove || farBelow || (settled() && (stepUp || stepDown));
@@ -126,7 +130,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
             // themselves, and close agreement is all that tells a step from it
             const bool unconfirmedBelow = error < 0 && !downStepConfirmed;
             const double tolerance = config_.stepAgreementNs + (unconfirmedBelow ? 0.0 : observedQueueingNs());
-            const bool agrees = stepCandidates_.empty() ||
+            const bool agrees = !stepPending() ||
                 std::fabs(nanosBetween(sample.master, stepCandidates_.back().master) -
                           nanosBetween(sample.host, stepCandidates_.back().host)) < tolerance;
             if (!agrees) stepCandidates_.clear();
@@ -139,8 +143,9 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
                 for (const auto& s : confirmed) addSample(s);
             } else if (state_ != State::Holdover) {
                 // A rejected Sync says nothing good about the line: holdover
-                // ends on an accepted Sync, a confirmed step or the holdover
-                // time limit, not here
+                // ends on an accepted Sync (judged by the hold test, so a
+                // held line that still predicts returns to Locked), a
+                // confirmed step or the holdover time limit, not here
                 judgeLock();
             }
             return;
@@ -256,7 +261,7 @@ void Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correc
     updatePathDelay();
     // This exchange may be the one that shows a suspected step down is real:
     // stop reporting Locked on the old time now, not at the next Sync
-    if (state_ == State::Locked && downStepEvidence()) state_ = State::Acquiring;
+    if (state_ == State::Locked && downStepEvidence()) transitionTo(State::Acquiring);
 }
 
 bool Servo::settled() const {
@@ -316,7 +321,7 @@ void Servo::trackDownStep() {
         downStep_.reset();
         return;
     }
-    if (downStep_) return;
+    if (downStepSuspected()) return;
     // The step, if there was one, came after the last Sync on the line.
     // Delay_Reqs sent before that Sync are the baseline, measured against the
     // line fitted before the first Sync below it; later ones are the evidence
@@ -376,8 +381,12 @@ void Servo::judgeLock() {
     bool predicts = false;
     if (enough) {
         // Enough recent Syncs land on the line: unqueued ones on a real
-        // network do; scrambled timestamps only touch it now and then
-        const bool holding = state_ == State::Locked;
+        // network do; scrambled timestamps only touch it now and then.
+        // A line in holdover was locked and has not moved since (holdover
+        // accepts no Syncs before this one), so it is judged as still held
+        // (#242): the device clock follows it through holdover, and the
+        // first Sync after a pause is often a delayed one
+        const bool holding = state_ == State::Locked || state_ == State::Holdover;
         const double threshold = holding ? 2.0 * config_.lockThresholdNs : config_.lockThresholdNs;
         const size_t history = std::min(predictionErrors_.size(), holding ? config_.holdHistory : config_.lockHistory);
         const auto recent = predictionErrors_.end() - static_cast<std::ptrdiff_t>(history);
@@ -391,8 +400,7 @@ void Servo::judgeLock() {
     // Syncs below the line alone may be receive queueing. Lock drops only
     // once a Delay_Req confirms the master's time moved down
     const bool steppedDown = downStepEvidence();
-    state_ = (enough && predicts && consistent && plausible && !steppedDown) ? State::Locked : State::Acquiring;
-    if (state_ == State::Locked) lockedOnce_ = true;
+    transitionTo((enough && predicts && consistent && plausible && !steppedDown) ? State::Locked : State::Acquiring);
 }
 
 std::optional<Servo::Estimate> Servo::estimate() const {
