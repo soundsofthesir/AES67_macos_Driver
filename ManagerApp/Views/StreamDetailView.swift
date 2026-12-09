@@ -219,8 +219,9 @@ struct ChannelMapVisualization: View {
                 ForEach(0..<8) { block in
                     let blockStart = block * 16
                     let blockEnd = blockStart + 16
-                    let isUsed = blockStart < (mapping.deviceChannelStart + mapping.deviceChannelCount) &&
-                                 blockEnd > mapping.deviceChannelStart
+                    let mappingEnd = channelRangeEnd(start: mapping.deviceChannelStart,
+                                                     count: mapping.deviceChannelCount)
+                    let isUsed = blockStart < mappingEnd && blockEnd > Int(mapping.deviceChannelStart)
 
                     RoundedRectangle(cornerRadius: 2)
                         .fill(isUsed ? Color.blue : Color.gray.opacity(0.2))

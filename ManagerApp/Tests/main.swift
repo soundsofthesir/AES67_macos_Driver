@@ -18,6 +18,76 @@ expectEqual(channelRangeText(start: 0, count: 1), "0 - 0", "single channel")
 expectEqual(channelRangeText(start: 8, count: 8), "8 - 15", "eight channels")
 expectEqual(channelRangeText(start: UInt16.max, count: 2), "65535 - 65536", "no overflow")
 
+func expectTrue(_ condition: Bool, _ name: String) {
+    if !condition {
+        print("FAIL \(name)")
+        failures += 1
+    }
+}
+
+// start + count above 65535 must not trap (#277)
+expectTrue(channelRangeEnd(start: UInt16.max, count: UInt16.max) == 131_070, "range end past UInt16")
+expectEqual(channelRangeText(start: UInt16.max, count: UInt16.max), "65535 - 131069", "range text past UInt16")
+
+// SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
+let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")
+expectTrue(zeroFormat?.encoding == "L24", "rtpmap /0 encoding")
+expectTrue(zeroFormat?.sampleRate == 48000, "rtpmap /0 sample rate")
+expectTrue(zeroFormat?.channels == 0, "rtpmap /0 channels")
+expectTrue(streamChannelCountProblem(0) != nil, "0 channels rejected")
+let eightFormat = parseRtpmapFormat("a=rtpmap:96 L16/44100/8")
+expectTrue(eightFormat?.channels == 8 && eightFormat?.sampleRate == 44100, "rtpmap /8")
+expectTrue(parseRtpmapFormat("a=rtpmap:97 L24/48000")?.channels == nil, "rtpmap without channels")
+expectTrue(parseRtpmapFormat("a=rtpmap:111 opus/48000/2") == nil, "rtpmap non-PCM")
+expectTrue(streamChannelCountProblem(1) == nil, "1 channel accepted")
+expectTrue(streamChannelCountProblem(128) == nil, "128 channels accepted")
+expectTrue(streamChannelCountProblem(129) != nil, "129 channels rejected")
+
+// Mappings: 0 channels and ranges past the device or UInt16 are rejected
+func mapping(stream: UInt16, start: UInt16, count: UInt16) -> ChannelMappingInfo {
+    ChannelMappingInfo(streamID: UUID(), streamName: "m", streamChannelCount: stream,
+                       deviceChannelStart: start, deviceChannelCount: count)
+}
+expectTrue(mappingProblem(mapping(stream: 8, start: 0, count: 8)) == nil, "valid mapping")
+expectTrue(mappingProblem(mapping(stream: 8, start: 120, count: 8)) == nil, "mapping ending at 127")
+expectTrue(mappingProblem(mapping(stream: 8, start: 121, count: 8)) != nil, "mapping past 127")
+expectTrue(mappingProblem(mapping(stream: 0, start: 0, count: 8)) != nil, "0 stream channels")
+expectTrue(mappingProblem(mapping(stream: 8, start: 0, count: 0)) != nil, "0 device channels")
+expectTrue(mappingProblem(mapping(stream: 8, start: UInt16.max, count: 8)) != nil, "mapping past UInt16")
+
+// A saved config with a 0-channel stream and mapping loads without them (#277)
+let goodID = "11111111-1111-1111-1111-111111111111"
+let zeroID = "22222222-2222-2222-2222-222222222222"
+let savedConfig = """
+{
+  "version": "1.0.7",
+  "streams": [
+    {"id": "\(goodID)", "name": "Good", "multicastIP": "239.1.1.1", "port": 5004,
+     "encoding": "L24", "sampleRate": 48000, "numChannels": 8, "payloadType": 97, "ptpDomain": 0},
+    {"id": "\(zeroID)", "name": "Empty", "multicastIP": "239.1.1.2", "port": 5004,
+     "encoding": "L24", "sampleRate": 48000, "numChannels": 0, "payloadType": 97, "ptpDomain": 0}
+  ],
+  "mappings": [
+    {"streamID": "\(goodID)", "streamName": "Good", "streamChannelCount": 8,
+     "deviceChannelStart": 0, "deviceChannelCount": 8},
+    {"streamID": "\(zeroID)", "streamName": "Empty", "streamChannelCount": 0,
+     "deviceChannelStart": 8, "deviceChannelCount": 0},
+    {"streamID": "\(goodID)", "streamName": "Overflow", "streamChannelCount": 8,
+     "deviceChannelStart": 65535, "deviceChannelCount": 8}
+  ]
+}
+"""
+do {
+    let decoded = try JSONDecoder().decode(DriverConfiguration.self, from: Data(savedConfig.utf8))
+    let validated = validateConfiguration(decoded)
+    expectTrue(validated.streams.map(\.name) == ["Good"], "0-channel stream skipped")
+    expectTrue(validated.mappings.map(\.streamName) == ["Good"], "bad mappings skipped")
+    expectTrue(validated.problems.count == 3, "one problem per skipped entry")
+} catch {
+    print("FAIL saved config decode: \(error)")
+    failures += 1
+}
+
 if failures > 0 {
     exit(1)
 }
