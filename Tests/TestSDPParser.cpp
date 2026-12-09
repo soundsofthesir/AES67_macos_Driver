@@ -792,7 +792,7 @@ void testLineBreakInFieldInvalid() {
     assert(good.isValid());
     assert(fieldWithLineBreak(good) == nullptr);
 
-    for (const std::string bad : {std::string("a\r\nc=IN IP4 10.9.9.9/32"), std::string("a\nb"),
+    for (const std::string& bad : {std::string("a\r\nc=IN IP4 10.9.9.9/32"), std::string("a\nb"),
                                   std::string("a\rb"), std::string("a\0b", 3)}) {
         SDPSession named = good;
         named.sessionName = bad;
