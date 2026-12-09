@@ -27,6 +27,7 @@
 #include "../NetworkEngine/PTP/PtpSocket.h"
 #include "../NetworkEngine/PTP/PtpTimeReceiver.h"
 #include "../NetworkEngine/Clock/HostTime.h"
+#include "TestPorts.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <atomic>
@@ -51,11 +52,13 @@ using namespace AES67::Ptp;
 // pair (AES67_PTP_TEST_EVENT_PORT, set in Tests/CMakeLists.txt): ctest -j runs
 // binaries side by side, and on a shared pair each master counts and answers
 // the other binary's Delay_Req, and its Syncs reach the other's receiver (#79).
+// Two copies of one binary take different lanes (TestPorts.h, #254); a lane
+// moves the pair by 30, past the three binaries' pairs at 31319-31348.
 #ifndef AES67_PTP_TEST_EVENT_PORT
 #define AES67_PTP_TEST_EVENT_PORT 31319
 #endif
-inline constexpr uint16_t kEventPort = AES67_PTP_TEST_EVENT_PORT;
-inline constexpr uint16_t kGeneralPort = kEventPort + 1;
+inline uint16_t testEventPort() { return TestSupport::rowPort(TestSupport::kPtpRow, AES67_PTP_TEST_EVENT_PORT); }
+inline uint16_t testGeneralPort() { return TestSupport::rowPort(TestSupport::kPtpRow, AES67_PTP_TEST_EVENT_PORT + 1); }
 inline constexpr const char* kGroup = "224.0.1.129";
 
 inline uint64_t hostNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
@@ -74,8 +77,8 @@ public:
         int8_t logSyncInterval{-4};       // 16 per second
         int8_t logAnnounceInterval{-2};   // 4 per second
         int8_t logDelayReqInterval{-3};   // tells the receiver: 8 Delay_Req per second
-        uint16_t eventPort{kEventPort};
-        uint16_t generalPort{kGeneralPort};
+        uint16_t eventPort{testEventPort()};
+        uint16_t generalPort{testGeneralPort()};
     };
 
     explicit ScriptedMaster(Settings settings) : s_(settings) {
@@ -333,8 +336,8 @@ private:
 inline TimeReceiver::Config receiverConfig(bool unicast = false) {
     TimeReceiver::Config c;
     c.networkInterface = "lo0";
-    c.eventPort = kEventPort;
-    c.generalPort = kGeneralPort;
+    c.eventPort = testEventPort();
+    c.generalPort = testGeneralPort();
     c.unicastDelayRequests = unicast;
     c.ttl = 0;
     c.identity = ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0xDD, 0xEE, 0xFF}};

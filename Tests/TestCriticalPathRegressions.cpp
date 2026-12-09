@@ -20,6 +20,7 @@
 #include "TestWait.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "SapTestSupport.h"
+#include "TestPorts.h"
 #include "PtpTestMaster.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
@@ -71,6 +72,11 @@ namespace {
 int checksPassed = 0;
 int checksFailed = 0;
 
+// This binary's RTP ports are 25000-26999 (the table in Tests/CMakeLists.txt).
+// A second copy running at the same time takes another lane, 2000 ports up
+// per lane, so the copies don't hear each other's streams (TestPorts.h, #254).
+uint16_t testPort(int lane0Port) { return rowPort(kCriticalPathRtpRow, lane0Port); }
+
 #define CHECK(condition, message)                                              \
     do {                                                                       \
         if (condition) {                                                       \
@@ -91,14 +97,13 @@ const StreamManager::TxOptions kHostOnly{"", 0};
 // real port 9875 would reach SAP listeners on this Mac (Dante Controller)
 SAPAnnouncer::Config testSap() {
     SAPAnnouncer::Config config;
-    config.port = kTestSapPort;
+    config.port = testSapPort();
     config.interval = std::chrono::milliseconds(500);
     return config;
 }
 
 std::string useEmptyConfig(const std::string& name) {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_" + name + ".json";
+    const std::string path = laneTempPath("aes67_regression_", name + ".json");
     std::ofstream(path) << "{\n  \"version\": \"1.0\",\n  \"streams\": [\n  ]\n}\n";
     setenv("AES67_CONFIG_PATH", path.c_str(), 1);
     return path;
@@ -108,8 +113,7 @@ std::string useEmptyConfig(const std::string& name) {
 // then starts with its built-in RX test stream on 239.1.1.1:5004. Only for
 // tests that never start IO: the receiver opens its socket in start().
 std::string useNoConfig(const std::string& name) {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_" + name + ".json";
+    const std::string path = laneTempPath("aes67_regression_", name + ".json");
     std::remove(path.c_str());
     setenv("AES67_CONFIG_PATH", path.c_str(), 1);
     return path;
@@ -183,7 +187,7 @@ void writeStreamsFile(const std::string& path, const std::vector<std::string>& e
 // built-in test stream, moved off 239.1.1.1:5004 so that an installed driver
 // and this test don't hear each other's packets (#132).
 constexpr const char* kDeviceRxGroup = "239.69.99.1";
-constexpr uint16_t kDeviceRxPort = 25008;
+const uint16_t kDeviceRxPort = testPort(25008);
 std::string useDeviceRxConfig(const std::string& name) {
     const std::string path = useEmptyConfig(name);
     writeStreamsFile(path, {savedEntry(makeRxSDP(kDeviceRxGroup, kDeviceRxPort, 8), makeMapping(8, 0), true)});
@@ -545,12 +549,11 @@ void testDeviceClockFollowsReceivedStream() {
 // has the device clock and a received stream no longer steers it.
 // ---------------------------------------------------------------------------
 void usePtpSettings(const std::string& json) {
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string path = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_ptp_settings.json";
+    const std::string path = laneTempPath("aes67_regression_", "ptp_settings.json");
     std::ofstream(path) << json;
     setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
     // The device's time receiver uses this binary's test ports, not 319 and 320
-    setenv("AES67_PTP_EVENT_PORT", std::to_string(PtpTest::kEventPort).c_str(), 1);
+    setenv("AES67_PTP_EVENT_PORT", std::to_string(PtpTest::testEventPort()).c_str(), 1);
 }
 
 void noPtpSettings() { setenv("AES67_PTP_CONFIG_PATH", "/nonexistent/aes67-ptp.json", 1); }
@@ -661,9 +664,9 @@ void testPtpTakesTheDeviceClock() {
     CHECK(grandmaster && grandmaster->identity == master.identity().clock.toString() && grandmaster->domain == 0,
           "TX streams are told the grandmaster to announce");
     RTP::RTPSocket capture;
-    CHECK(capture.openReceiver("239.69.99.49", 25088), "capture socket should open");
+    CHECK(capture.openReceiver("239.69.99.49", testPort(25088)), "capture socket should open");
     const StreamID tx =
-        device->GetStreamManager()->createTxStream("PTP TX", "239.69.99.49", 25088, 2, makeMapping(2, 0), kHostOnly);
+        device->GetStreamManager()->createTxStream("PTP TX", "239.69.99.49", testPort(25088), 2, makeMapping(2, 0), kHostOnly);
     CHECK(!tx.isNull(), "a TX stream");
     std::vector<int64_t> lag;  // master's time at arrival minus the packet's end, samples
     std::vector<uint8_t> buffer(2048);
@@ -768,7 +771,7 @@ void testTxStreamSurvivesReload() {
     useEmptyConfig("txreload");
 
     constexpr const char* kGroup = "239.69.99.2";
-    constexpr uint16_t kPort = 25010;
+    const uint16_t kPort = testPort(25010);
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
@@ -812,7 +815,7 @@ void testTxOptionsAreSaved() {
     TxRouting txRouting;
     {
         StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-        const StreamID id = manager.createTxStream("Options TX", "239.69.99.6", 25026, 2, makeMapping(2, 0),
+        const StreamID id = manager.createTxStream("Options TX", "239.69.99.6", testPort(25026), 2, makeMapping(2, 0),
                                                    StreamManager::TxOptions{"127.0.0.1", 0});
         CHECK(!id.isNull(), "TX stream should be created");
     }
@@ -835,7 +838,7 @@ void testInterfaceSettingSurvivesReloadAndSave() {
     const TxContext txContext{harness.clock, txRouting};
     {
         StreamManager manager(harness.context(), txContext, testSap());
-        CHECK(!manager.createTxStream("Iface TX", "239.69.99.16", 25044, 2, makeMapping(2, 0),
+        CHECK(!manager.createTxStream("Iface TX", "239.69.99.16", testPort(25044), 2, makeMapping(2, 0),
                                       StreamManager::TxOptions{"lo0", 0}).isNull(),
               "a TX stream on lo0 should be created");
     }
@@ -843,7 +846,7 @@ void testInterfaceSettingSurvivesReloadAndSave() {
         StreamManager reloaded(harness.context(), txContext, testSap());
         CHECK(reloaded.loadSavedStreams(), "the TX stream should reload");
         // Adding a stream saves every stream's configuration again
-        CHECK(!reloaded.addStream(makeRxSDP("239.69.99.17", 25046, 2), makeMapping(2, 0)).isNull(),
+        CHECK(!reloaded.addStream(makeRxSDP("239.69.99.17", testPort(25046), 2), makeMapping(2, 0)).isNull(),
               "an RX stream should be added");
     }
     std::ifstream file(path);
@@ -875,12 +878,12 @@ void testStreamsRestartWhenTheirInterfaceChanges() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
-    CHECK(!manager.createTxStream("Net TX", "239.69.99.18", 25048, 2, makeMapping(2, 0),
+    CHECK(!manager.createTxStream("Net TX", "239.69.99.18", testPort(25048), 2, makeMapping(2, 0),
                                   StreamManager::TxOptions{"lo0", 0}).isNull(),
           "a TX stream on lo0 should be created");
-    CHECK(!manager.createTxStream("Other TX", "239.69.99.19", 25050, 2, makeMapping(2, 2), kHostOnly).isNull(),
+    CHECK(!manager.createTxStream("Other TX", "239.69.99.19", testPort(25050), 2, makeMapping(2, 2), kHostOnly).isNull(),
           "a TX stream on the default interface should be created");
-    const StreamID rx = manager.addStream(makeRxSDP("239.69.99.18", 25048, 2), makeMapping(2, 0), "lo0");
+    const StreamID rx = manager.addStream(makeRxSDP("239.69.99.18", testPort(25048), 2), makeMapping(2, 0), "lo0");
     CHECK(!rx.isNull(), "an RX stream on lo0 should be added");
     manager.setIOActive(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -933,7 +936,7 @@ void testInterfaceRestartLetsOthersIn() {
     constexpr int kStreams = 16;
     for (int i = 0; i < kStreams; ++i) {
         const std::string group = "239.69.99." + std::to_string(120 + i);
-        CHECK(!manager.addStream(makeRxSDP(group.c_str(), static_cast<uint16_t>(25150 + 2 * i), 2),
+        CHECK(!manager.addStream(makeRxSDP(group.c_str(), static_cast<uint16_t>(testPort(25150) + 2 * i), 2),
                                  makeMapping(2, static_cast<uint16_t>(2 * i)), "lo0").isNull(),
               "RX stream " << i << " should be added");
     }
@@ -998,7 +1001,7 @@ void testFractionalPtimeSurvivesReload() {
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
-    SDPSession sdp = makeRxSDP("239.69.99.20", 25052, 2);
+    SDPSession sdp = makeRxSDP("239.69.99.20", testPort(25052), 2);
     sdp.ptime = 0.125;
     sdp.framecount = 6;
     StreamID id;
@@ -1059,7 +1062,7 @@ void testTxStreamIsAnnounced() {
         std::cout << "  skipped: no network interface" << std::endl;
         return;
     }
-    SapCapture capture("239.255.255.255", kTestSapPort, address);
+    SapCapture capture("239.255.255.255", testSapPort(), address);
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
@@ -1067,9 +1070,9 @@ void testTxStreamIsAnnounced() {
     size_t announcementsOfBAfterRemoval = 0;
     {
         StreamManager manager(harness.context(), txContext, testSap());
-        CHECK(!manager.createTxStream("SAP TX A", "239.69.99.7", 25028, 2, makeMapping(2, 0), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("SAP TX A", "239.69.99.7", testPort(25028), 2, makeMapping(2, 0), kHostOnly).isNull(),
               "TX stream A should be created");
-        const StreamID idB = manager.createTxStream("SAP TX B", "239.69.99.8", 25030, 2, makeMapping(2, 2), kHostOnly);
+        const StreamID idB = manager.createTxStream("SAP TX B", "239.69.99.8", testPort(25030), 2, makeMapping(2, 2), kHostOnly);
         CHECK(!idB.isNull(), "TX stream B should be created");
         CHECK(waitForAnnouncement(capture, "SAP TX A") && waitForAnnouncement(capture, "SAP TX B"),
               "both streams are announced once created");
@@ -1096,7 +1099,7 @@ void testTxStreamIsAnnounced() {
     CHECK(!a.empty() && !b.empty(), "both streams should be announced");
     if (!a.empty() && !b.empty()) {
         const SDPSession& sdp = a.front();
-        CHECK(sdp.connectionAddress == "239.69.99.7" && sdp.port == 25028, "the announcement carries the stream's group and port");
+        CHECK(sdp.connectionAddress == "239.69.99.7" && sdp.port == testPort(25028), "the announcement carries the stream's group and port");
         CHECK(sdp.direction == "recvonly", "receivers are told to receive (a=recvonly)");
         CHECK(sdp.originNetworkType == "IN" && sdp.originAddressType == "IP4" && sdp.originAddress == address,
               "o= names this Mac's address (got " << sdp.originAddress << ")");
@@ -1170,11 +1173,11 @@ void testTxAnnouncesTheLiveSourceAddress() {
         return config;
     };
     std::ofstream(path) << StreamConfigManager::toJSON({
-        savedStream("SAP Source Named", "239.69.99.10", 25034, 0, interfaceName),
-        savedStream("SAP Source Default", "239.69.99.11", 25036, 2, ""),
+        savedStream("SAP Source Named", "239.69.99.10", testPort(25034), 0, interfaceName),
+        savedStream("SAP Source Default", "239.69.99.11", testPort(25036), 2, ""),
     });
 
-    SapCapture capture("239.255.255.255", kTestSapPort, address);
+    SapCapture capture("239.255.255.255", testSapPort(), address);
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
@@ -1223,12 +1226,12 @@ void testTxAnnouncesThePtpGrandmaster() {
         std::cout << "  skipped: no network interface" << std::endl;
         return;
     }
-    SapCapture capture("239.255.255.255", kTestSapPort, address);
+    SapCapture capture("239.255.255.255", testSapPort(), address);
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
     StreamManager manager(harness.context(), txContext, testSap());
-    CHECK(!manager.createTxStream("SAP PTP", "239.69.99.9", 25032, 2, makeMapping(2, 0), kHostOnly).isNull(),
+    CHECK(!manager.createTxStream("SAP PTP", "239.69.99.9", testPort(25032), 2, makeMapping(2, 0), kHostOnly).isNull(),
           "TX stream should be created");
     CHECK(waitForAnnouncement(capture, "SAP PTP"), "the stream is announced once created");
     const size_t beforePtp = capture.packets().size();
@@ -1302,16 +1305,16 @@ void testInputAndOutputChannelsAreSeparate() {
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
     using Direction = StreamManager::Direction;
 
-    const StreamID rx = manager.addStream(makeRxSDP("239.69.99.10", 25032, 2), makeMapping(2, 0));
+    const StreamID rx = manager.addStream(makeRxSDP("239.69.99.10", testPort(25032), 2), makeMapping(2, 0));
     CHECK(!rx.isNull(), "RX on input channels 0-1 should be added");
-    const StreamID tx = manager.createTxStream("IO TX", "239.69.99.11", 25034, 2, makeMapping(2, 0), kHostOnly);
+    const StreamID tx = manager.createTxStream("IO TX", "239.69.99.11", testPort(25034), 2, makeMapping(2, 0), kHostOnly);
     CHECK(!tx.isNull(), "TX from output channels 0-1 should not clash with RX on input channels 0-1");
     CHECK(manager.getAvailableChannelCount(Direction::Receive) == 126, "2 input channels in use");
     CHECK(manager.getAvailableChannelCount(Direction::Transmit) == 126, "2 output channels in use");
 
-    CHECK(manager.createTxStream("IO TX 2", "239.69.99.12", 25036, 2, makeMapping(2, 1), kHostOnly).isNull(),
+    CHECK(manager.createTxStream("IO TX 2", "239.69.99.12", testPort(25036), 2, makeMapping(2, 1), kHostOnly).isNull(),
           "a second TX overlapping output channels 0-1 should be refused");
-    CHECK(manager.addStream(makeRxSDP("239.69.99.13", 25038, 2), makeMapping(2, 1)).isNull(),
+    CHECK(manager.addStream(makeRxSDP("239.69.99.13", testPort(25038), 2), makeMapping(2, 1)).isNull(),
           "a second RX overlapping input channels 0-1 should be refused");
 
     CHECK(manager.getAllMappings(Direction::Receive).size() == 1 && manager.getAllMappings(Direction::Transmit).size() == 1,
@@ -1343,7 +1346,7 @@ void testEveryDeviceChannelCanCarryAStream() {
     const uint32_t kChannels = RxRouting::kDeviceChannels;
     for (uint16_t channel = 0; channel < kChannels; ++channel) {
         const std::string group = "239.69.110." + std::to_string(channel + 1);
-        SDPSession sdp = makeRxSDP(group.c_str(), static_cast<uint16_t>(26000 + 2 * channel), 1);
+        SDPSession sdp = makeRxSDP(group.c_str(), static_cast<uint16_t>(testPort(26000) + 2 * channel), 1);
         sdp.sessionName = "Mono RX " + std::to_string(channel);
         if (!manager.addStream(sdp, makeMapping(1, channel)).isNull()) ++added;
     }
@@ -1382,7 +1385,7 @@ void testStreamThatCannotStartIsNotReportedActive() {
     std::vector<std::pair<std::string, bool>> reported;
     manager.setStreamStatusCallback([&](const StreamInfo& info) { reported.emplace_back(info.name, info.isActive); });
 
-    SDPSession sdp = makeRxSDP("239.69.110.200", 26900, 2);
+    SDPSession sdp = makeRxSDP("239.69.110.200", testPort(26900), 2);
     sdp.sessionName = "Blocked";
     const StreamID id = manager.addStream(sdp, makeMapping(2, 0));
     CHECK(!id.isNull(), "the stream is added while IO is stopped");
@@ -1425,7 +1428,7 @@ void testFailedReceiverStartsWhenItsInterfaceChanges() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
-    const StreamID id = manager.addStream(makeRxSDP("239.69.110.201", 26902, 2), makeMapping(2, 0), "lo0");
+    const StreamID id = manager.addStream(makeRxSDP("239.69.110.201", testPort(26902), 2), makeMapping(2, 0), "lo0");
     CHECK(!id.isNull(), "the stream is added while IO is stopped");
 
     std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
@@ -1460,7 +1463,7 @@ void testSenderSdpDirectionDoesNotMakeATransmitter() {
     const TxContext txContext{harness.clock, txRouting};
     using Direction = StreamManager::Direction;
 
-    SDPSession senderSdp = makeRxSDP("239.69.99.14", 25040, 2);
+    SDPSession senderSdp = makeRxSDP("239.69.99.14", testPort(25040), 2);
     senderSdp.direction = "sendonly";  // as the sender sees it
     {
         StreamManager manager(harness.context(), txContext, testSap());
@@ -1474,7 +1477,7 @@ void testSenderSdpDirectionDoesNotMakeATransmitter() {
     CHECK(reloaded.getAvailableChannelCount(Direction::Receive) == 126 &&
               reloaded.getAvailableChannelCount(Direction::Transmit) == 128,
           "after a reload it should still be a receive stream");
-    MulticastListener listener("239.69.99.14", 25040);
+    MulticastListener listener("239.69.99.14", testPort(25040));
     CHECK(listener.countPackets(std::chrono::milliseconds(100)) == 0, "nothing should be transmitted to its group");
 }
 
@@ -1573,11 +1576,11 @@ std::string readText(const std::string& path) {
 void testUnloadedStreamsStayInTheConfig() {
     std::cout << "#64: disabled and unreadable streams stay in streams.json across saves" << std::endl;
     const std::string path = useEmptyConfig("keptentries");
-    SDPSession enabledSdp = makeRxSDP("239.69.99.40", 25070, 2);
+    SDPSession enabledSdp = makeRxSDP("239.69.99.40", testPort(25070), 2);
     enabledSdp.sessionName = "Enabled One";
-    SDPSession disabledSdp = makeRxSDP("239.69.99.41", 25071, 2);
+    SDPSession disabledSdp = makeRxSDP("239.69.99.41", testPort(25071), 2);
     disabledSdp.sessionName = "Disabled One";
-    std::string unreadable = savedEntry(makeRxSDP("239.69.99.42", 25072, 2), makeMapping(2, 4), true);
+    std::string unreadable = savedEntry(makeRxSDP("239.69.99.42", testPort(25072), 2), makeMapping(2, 4), true);
     const size_t domain = unreadable.find("\"ptpDomain\": 0");
     unreadable.replace(domain, std::strlen("\"ptpDomain\": 0"), "\"ptpDomain\": 99999999999");
     writeStreamsFile(path, {savedEntry(enabledSdp, makeMapping(2, 0), true),
@@ -1590,7 +1593,7 @@ void testUnloadedStreamsStayInTheConfig() {
     CHECK(manager.loadSavedStreams(), "the enabled stream should load");
     CHECK(manager.getStreamCount() == 1, "only the enabled stream should run (got " << manager.getStreamCount() << ")");
 
-    SDPSession added = makeRxSDP("239.69.99.43", 25073, 2);
+    SDPSession added = makeRxSDP("239.69.99.43", testPort(25073), 2);
     added.sessionName = "Added Later";
     const StreamID addedID = manager.addStream(added, makeMapping(2, 6));
     CHECK(!addedID.isNull(), "a stream should be added (and saved)");
@@ -1617,9 +1620,9 @@ void testUnloadedStreamsStayInTheConfig() {
 void testConfigWithNoLoadableStreamIsKept() {
     std::cout << "#63: a config whose streams don't load is not replaced by the test stream" << std::endl;
     const std::string path = useEmptyConfig("allunloadable");
-    SDPSession a = makeRxSDP("239.69.99.44", 25074, 2);
+    SDPSession a = makeRxSDP("239.69.99.44", testPort(25074), 2);
     a.sessionName = "User Stream A";
-    SDPSession b = makeRxSDP("239.69.99.45", 25075, 2);
+    SDPSession b = makeRxSDP("239.69.99.45", testPort(25075), 2);
     b.sessionName = "User Stream B";
     writeStreamsFile(path, {savedEntry(a, makeMapping(2, 0), false), savedEntry(b, makeMapping(2, 2), false)});
     const std::string before = readText(path);
@@ -1684,12 +1687,11 @@ std::vector<SavedStreamEntry> savedEntries(const std::string& path) {
 
 void testConfigPathEnvironmentIsAuthoritative() {
     std::cout << "AES67_CONFIG_PATH is used even when it doesn't exist and a user config does" << std::endl;
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string home = std::string(tmp ? tmp : "/tmp/") + "aes67_regression_home";
+    const std::string home = laneTempPath("aes67_regression_", "home");
     std::filesystem::remove_all(home);
     std::filesystem::create_directories(home + "/Library/Application Support/AES67Driver");
     const std::string userPath = home + "/Library/Application Support/AES67Driver/streams.json";
-    SDPSession user = makeRxSDP("239.69.99.50", 25080, 2);
+    SDPSession user = makeRxSDP("239.69.99.50", testPort(25080), 2);
     user.sessionName = "User Config Stream";
     writeStreamsFile(userPath, {savedEntry(user, makeMapping(2, 0), true)});
     const std::string userBefore = readText(userPath);
@@ -1748,7 +1750,7 @@ void testOldFileSurvivesLoadAndSave() {
         "originAddress": "192.168.1.20",
         "connectionAddress": "239.69.99.60",
         "ttl": 0,
-        "port": 25090,
+        "port": )" << testPort(25090) << R"(,
         "payloadType": 98,
         "encoding": "L16",
         "sampleRate": 48000,
@@ -1802,9 +1804,9 @@ void testOldFileSurvivesLoadAndSave() {
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");
-    SDPSession first = makeRxSDP("239.69.99.61", 25091, 2);
+    SDPSession first = makeRxSDP("239.69.99.61", testPort(25091), 2);
     first.sessionName = "First";
-    SDPSession clash = makeRxSDP("239.69.99.62", 25092, 2);
+    SDPSession clash = makeRxSDP("239.69.99.62", testPort(25092), 2);
     clash.sessionName = "Clashing";
     // Both want device channels 0-1: the second can't be mapped
     const std::string clashing = replaced(savedEntry(clash, makeMapping(2, 0), true), "\"enabled\": true",
@@ -1838,11 +1840,11 @@ void testStreamThatFailsToLoadIsKeptEnabled() {
 void testStreamsNotLoadedCanBeListedAndRemoved() {
     std::cout << "#76: streams not loaded are listed, removable, and replaced when re-added" << std::endl;
     const std::string path = useEmptyConfig("notloaded");
-    SDPSession running = makeRxSDP("239.69.99.70", 25100, 2);
+    SDPSession running = makeRxSDP("239.69.99.70", testPort(25100), 2);
     running.sessionName = "Running";
-    SDPSession disabled = makeRxSDP("239.69.99.71", 25101, 2);
+    SDPSession disabled = makeRxSDP("239.69.99.71", testPort(25101), 2);
     disabled.sessionName = "Disabled";
-    SDPSession failed = makeRxSDP("239.69.99.72", 25102, 2);
+    SDPSession failed = makeRxSDP("239.69.99.72", testPort(25102), 2);
     failed.sessionName = "Failed";
     const ChannelMapping disabledMapping = makeMapping(2, 10);
     const ChannelMapping failedMapping = makeMapping(2, 0);  // clashes with Running
@@ -1904,18 +1906,18 @@ void testDuplicateGroupIsRejected() {
     const TxContext txContext{harness.clock, txRouting};
     {
         StreamManager manager(harness.context(), txContext, testSap());
-        CHECK(!manager.addStream(makeRxSDP("239.69.99.80", 25110, 2), makeMapping(2, 0)).isNull(),
+        CHECK(!manager.addStream(makeRxSDP("239.69.99.80", testPort(25110), 2), makeMapping(2, 0)).isNull(),
               "the first RX stream should be added");
-        CHECK(manager.addStream(makeRxSDP("239.69.99.80", 25110, 2), makeMapping(2, 2)).isNull(),
+        CHECK(manager.addStream(makeRxSDP("239.69.99.80", testPort(25110), 2), makeMapping(2, 2)).isNull(),
               "a second RX stream on the same group:port should be refused");
-        CHECK(!manager.addStream(makeRxSDP("239.69.99.80", 25112, 2), makeMapping(2, 4)).isNull(),
+        CHECK(!manager.addStream(makeRxSDP("239.69.99.80", testPort(25112), 2), makeMapping(2, 4)).isNull(),
               "an RX stream on the same group but another port should be added");
 
-        CHECK(!manager.createTxStream("TX A", "239.69.99.81", 25114, 2, makeMapping(2, 0), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("TX A", "239.69.99.81", testPort(25114), 2, makeMapping(2, 0), kHostOnly).isNull(),
               "the first TX stream should be created");
-        CHECK(manager.createTxStream("TX B", "239.69.99.81", 25114, 2, makeMapping(2, 2), kHostOnly).isNull(),
+        CHECK(manager.createTxStream("TX B", "239.69.99.81", testPort(25114), 2, makeMapping(2, 2), kHostOnly).isNull(),
               "a second TX stream to the same group:port should be refused");
-        CHECK(!manager.createTxStream("TX C", "239.69.99.80", 25110, 2, makeMapping(2, 4), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("TX C", "239.69.99.80", testPort(25110), 2, makeMapping(2, 4), kHostOnly).isNull(),
               "a TX stream to an RX stream's group:port should be allowed");
         CHECK(manager.getStreamCount() == 4, "four streams should run (got " << manager.getStreamCount() << ")");
         manager.removeAllStreams();
@@ -1923,18 +1925,18 @@ void testDuplicateGroupIsRejected() {
 
     // A disabled saved stream holds its group:port against new streams, but
     // not against an enabled one later in the file
-    SDPSession disabled = makeRxSDP("239.69.99.82", 25116, 2);
+    SDPSession disabled = makeRxSDP("239.69.99.82", testPort(25116), 2);
     disabled.sessionName = "Disabled";
-    SDPSession enabled = makeRxSDP("239.69.99.82", 25116, 2);
+    SDPSession enabled = makeRxSDP("239.69.99.82", testPort(25116), 2);
     enabled.sessionName = "Enabled";
-    SDPSession parked = makeRxSDP("239.69.99.83", 25118, 2);
+    SDPSession parked = makeRxSDP("239.69.99.83", testPort(25118), 2);
     parked.sessionName = "Parked";
     writeStreamsFile(path, {savedEntry(disabled, makeMapping(2, 0), false), savedEntry(enabled, makeMapping(2, 2), true),
                             savedEntry(parked, makeMapping(2, 4), false)});
     StreamManager reloaded(harness.context(), txContext, testSap());
     CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 1,
           "the enabled stream should load despite a disabled one on its group:port");
-    CHECK(reloaded.addStream(makeRxSDP("239.69.99.83", 25118, 2), makeMapping(2, 8)).isNull(),
+    CHECK(reloaded.addStream(makeRxSDP("239.69.99.83", testPort(25118), 2), makeMapping(2, 8)).isNull(),
           "an RX stream on a disabled saved stream's group:port should be refused");
     reloaded.removeAllStreams();
 }
@@ -1947,19 +1949,19 @@ void testStreamAddressesAreParsed() {
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
     for (const char* good : {"239.69.1.1", "224.0.1.129", "232.1.2.3", "192.168.1.20", "10.0.0.9", "127.0.0.1"}) {
         std::string error;
-        CHECK(manager.canAddStream(makeRxSDP(good, 25130, 2), &error), good << " should be accepted (" << error << ")");
+        CHECK(manager.canAddStream(makeRxSDP(good, testPort(25130), 2), &error), good << " should be accepted (" << error << ")");
     }
     for (const char* bad : {"239.1.1.300", "239.1", "239.1.1.1.1", "239.1.1.1 ", "0x7f.0.0.1", "abc", "0.0.0.0",
                             "255.255.255.255", "240.0.0.1", "::1"}) {
         std::string error;
-        CHECK(!manager.canAddStream(makeRxSDP(bad, 25130, 2), &error), "'" << bad << "' should be refused");
+        CHECK(!manager.canAddStream(makeRxSDP(bad, testPort(25130), 2), &error), "'" << bad << "' should be refused");
         CHECK(error.find("Invalid IP address") != std::string::npos, "with an error naming the address (" << error << ")");
     }
 
     // A unicast stream needs no group join: a TX stream to this host reaches a unicast receiver
     RTP::RTPSocket capture;
-    CHECK(capture.openReceiver("127.0.0.1", 25132), "a unicast receive socket should open");
-    const StreamID tx = manager.createTxStream("Unicast TX", "127.0.0.1", 25132, 2, makeMapping(2, 0), kHostOnly);
+    CHECK(capture.openReceiver("127.0.0.1", testPort(25132)), "a unicast receive socket should open");
+    const StreamID tx = manager.createTxStream("Unicast TX", "127.0.0.1", testPort(25132), 2, makeMapping(2, 0), kHostOnly);
     CHECK(!tx.isNull(), "a unicast TX stream should be created");
     std::vector<uint8_t> buffer(2048);
     size_t received = 0;
@@ -1983,21 +1985,21 @@ void testEncodingAndPayloadTypeRefused() {
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
 
     std::string error;
-    SDPSession am824 = makeRxSDP("239.69.99.95", 25150, 2);
+    SDPSession am824 = makeRxSDP("239.69.99.95", testPort(25150), 2);
     am824.encoding = "AM824";
     CHECK(!manager.canAddStream(am824, &error) && error.find("Unsupported encoding") != std::string::npos,
           "an AM824 RX stream should be refused (" << error << ")");
 
     for (uint8_t pt : {uint8_t{95}, uint8_t{128}, uint8_t{224}}) {
         error.clear();
-        SDPSession bad = makeRxSDP("239.69.99.96", 25152, 2);
+        SDPSession bad = makeRxSDP("239.69.99.96", testPort(25152), 2);
         bad.payloadType = pt;
         CHECK(!manager.canAddStream(bad, &error) && error.find("Payload type must be 96-127") != std::string::npos,
               "payload type " << int(pt) << " should be refused (" << error << ")");
     }
 
     error.clear();
-    SDPSession good = makeRxSDP("239.69.99.97", 25154, 2);
+    SDPSession good = makeRxSDP("239.69.99.97", testPort(25154), 2);
     good.payloadType = 127;
     CHECK(manager.canAddStream(good, &error), "payload type 127 should be accepted (" << error << ")");
     manager.removeAllStreams();
@@ -2009,21 +2011,21 @@ void testUnicastRxNeedsItsOwnPort() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-    CHECK(!manager.addStream(makeRxSDP("239.69.99.90", 25140, 2), makeMapping(2, 0)).isNull(),
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.90", testPort(25140), 2), makeMapping(2, 0)).isNull(),
           "a multicast RX stream should be added");
     std::string error;
-    CHECK(!manager.canAddStream(makeRxSDP("127.0.0.1", 25140, 2), &error) &&
+    CHECK(!manager.canAddStream(makeRxSDP("127.0.0.1", testPort(25140), 2), &error) &&
               error.find("unicast RX stream needs a port") != std::string::npos,
           "a unicast RX stream on a multicast RX stream's port should be refused (" << error << ")");
-    CHECK(!manager.addStream(makeRxSDP("127.0.0.1", 25142, 2), makeMapping(2, 2)).isNull(),
+    CHECK(!manager.addStream(makeRxSDP("127.0.0.1", testPort(25142), 2), makeMapping(2, 2)).isNull(),
           "a unicast RX stream on its own port should be added");
-    CHECK(manager.addStream(makeRxSDP("239.69.99.91", 25142, 2), makeMapping(2, 4)).isNull(),
+    CHECK(manager.addStream(makeRxSDP("239.69.99.91", testPort(25142), 2), makeMapping(2, 4)).isNull(),
           "a multicast RX stream on a unicast RX stream's port should be refused");
-    CHECK(manager.addStream(makeRxSDP("10.0.0.9", 25142, 2), makeMapping(2, 4)).isNull(),
+    CHECK(manager.addStream(makeRxSDP("10.0.0.9", testPort(25142), 2), makeMapping(2, 4)).isNull(),
           "a second unicast RX stream on that port should be refused");
-    CHECK(!manager.addStream(makeRxSDP("239.69.99.91", 25144, 2), makeMapping(2, 4)).isNull(),
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.91", testPort(25144), 2), makeMapping(2, 4)).isNull(),
           "multicast RX streams on other ports are unaffected");
-    CHECK(!manager.createTxStream("Port TX", "127.0.0.1", 25142, 2, makeMapping(2, 0), kHostOnly).isNull(),
+    CHECK(!manager.createTxStream("Port TX", "127.0.0.1", testPort(25142), 2, makeMapping(2, 0), kHostOnly).isNull(),
           "a TX stream to the unicast RX port is allowed");
     manager.removeAllStreams();
 }
@@ -2032,7 +2034,7 @@ void testUnicastTxUsesItsTtlAndInterface() {
     std::cout << "#106: unicast TX sets IP_TTL and IP_BOUND_IF, and is not announced" << std::endl;
     const unsigned loopback = if_nametoindex("lo0");
     RTP::RTPSocket sender;
-    CHECK(sender.openTransmitter("127.0.0.1", 25150, loopback, 5), "a unicast transmitter should open on lo0");
+    CHECK(sender.openTransmitter("127.0.0.1", testPort(25150), loopback, 5), "a unicast transmitter should open on lo0");
     int ttl = -1;
     unsigned boundTo = 0;
     socklen_t length = sizeof(ttl);
@@ -2049,14 +2051,14 @@ void testUnicastTxUsesItsTtlAndInterface() {
         std::cout << "  SAP check skipped: no network interface" << std::endl;
         return;
     }
-    SapCapture capture("239.255.255.255", kTestSapPort, address);
+    SapCapture capture("239.255.255.255", testSapPort(), address);
     RxHarness harness;
     TxRouting txRouting;
     {
         StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-        CHECK(!manager.createTxStream("SAP unicast", "127.0.0.1", 25152, 2, makeMapping(2, 0), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("SAP unicast", "127.0.0.1", testPort(25152), 2, makeMapping(2, 0), kHostOnly).isNull(),
               "a unicast TX stream should be created");
-        CHECK(!manager.createTxStream("SAP multicast", "239.69.99.92", 25154, 2, makeMapping(2, 2), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("SAP multicast", "239.69.99.92", testPort(25154), 2, makeMapping(2, 2), kHostOnly).isNull(),
               "a multicast TX stream should be created");
         // Both streams were created by now: one for the unicast stream would
         // have been sent before this one
@@ -2083,17 +2085,17 @@ void testSavedStreamsHoldTheirChannels() {
     const ChannelMapping failed = makeMapping(2, 6);
     const ChannelMapping failedAgain = makeMapping(2, 10);
     const ChannelMapping disabledTx = makeMapping(2, 0);
-    SDPSession failedSdp = rx("Failed", "239.69.99.84", 25114);
+    SDPSession failedSdp = rx("Failed", "239.69.99.84", testPort(25114));
     failedSdp.sampleRate = 44100;  // the device runs at 48 kHz, so it fails to load
-    SDPSession failedAgainSdp = rx("FailedAgain", "239.69.99.85", 25115);
+    SDPSession failedAgainSdp = rx("FailedAgain", "239.69.99.85", testPort(25115));
     failedAgainSdp.sampleRate = 44100;
-    SDPSession txSdp = rx("DisabledTx", "239.69.99.86", 25116);
+    SDPSession txSdp = rx("DisabledTx", "239.69.99.86", testPort(25116));
     txSdp.direction = "sendonly";
     std::string unreadable = savedEntry(rx("Unreadable", "239.69.99.83", 25113), unreadableMapping, true);
     unreadable = replaced(unreadable, "\"port\": 25113", "\"port\": \"25113\"");
-    writeStreamsFile(path, {savedEntry(rx("OldClash", "239.69.99.80", 25110), oldClash, false),
-                            savedEntry(rx("Running", "239.69.99.81", 25111), running, true),
-                            savedEntry(rx("Disabled", "239.69.99.82", 25112), disabled, false), unreadable,
+    writeStreamsFile(path, {savedEntry(rx("OldClash", "239.69.99.80", testPort(25110)), oldClash, false),
+                            savedEntry(rx("Running", "239.69.99.81", testPort(25111)), running, true),
+                            savedEntry(rx("Disabled", "239.69.99.82", testPort(25112)), disabled, false), unreadable,
                             savedEntry(failedSdp, failed, true), savedEntry(failedAgainSdp, failedAgain, true),
                             savedEntry(txSdp, disabledTx, false)});
 
@@ -2128,11 +2130,11 @@ void testSavedStreamsHoldTheirChannels() {
           "mapping queries list running streams only");
 
     // New streams go around held channels
-    const StreamID added = manager.addStream(rx("New", "239.69.99.87", 25117));
+    const StreamID added = manager.addStream(rx("New", "239.69.99.87", testPort(25117)));
     const auto addedMapping = manager.getMapping(added);
     CHECK(addedMapping && addedMapping->deviceChannelStart == 8,
           "a new stream takes the first free block, 8 (got " << (addedMapping ? addedMapping->deviceChannelStart : -1) << ")");
-    CHECK(manager.addStream(rx("OnDisabled", "239.69.99.88", 25118), makeMapping(2, 2)).isNull(),
+    CHECK(manager.addStream(rx("OnDisabled", "239.69.99.88", testPort(25118)), makeMapping(2, 2)).isNull(),
           "a new stream can't take a disabled stream's channels");
 
     // The stream that failed to load, added again, gets its own channels back
@@ -2143,12 +2145,12 @@ void testSavedStreamsHoldTheirChannels() {
     // A re-add that fails leaves the saved copy holding its channels
     CHECK(manager.addStream(failedAgainSdp, makeMapping(2, 10)).isNull(), "a re-add at the wrong rate fails");
     CHECK(saved("FailedAgain") && saved("FailedAgain")->channelsReserved, "and the saved copy holds its channels again");
-    CHECK(manager.addStream(rx("OnFailedAgain", "239.69.99.89", 25119), makeMapping(2, 10)).isNull(),
+    CHECK(manager.addStream(rx("OnFailedAgain", "239.69.99.89", testPort(25119)), makeMapping(2, 10)).isNull(),
           "so another stream still can't take them");
 
     // Removing a saved stream frees its channels
     CHECK(manager.removeStream(disabled.streamID), "a disabled stream can be removed");
-    CHECK(!manager.addStream(rx("OnFreed", "239.69.99.88", 25118), makeMapping(2, 2)).isNull(),
+    CHECK(!manager.addStream(rx("OnFreed", "239.69.99.88", testPort(25118)), makeMapping(2, 2)).isNull(),
           "and its channels can then be used");
 
     // Channels a running stream frees go to a saved stream listing them
@@ -2157,9 +2159,9 @@ void testSavedStreamsHoldTheirChannels() {
 
     manager.removeAllStreams();
     CHECK(saved("Unreadable") && saved("Unreadable")->channelsReserved, "removing every running stream keeps saved ones");
-    CHECK(!manager.addStream(rx("OnFree", "239.69.99.91", 25121), makeMapping(2, 20)).isNull(),
+    CHECK(!manager.addStream(rx("OnFree", "239.69.99.91", testPort(25121)), makeMapping(2, 20)).isNull(),
           "free channels can be used after removing every stream");
-    CHECK(manager.addStream(rx("OnUnreadable", "239.69.99.90", 25120), makeMapping(2, 4)).isNull(),
+    CHECK(manager.addStream(rx("OnUnreadable", "239.69.99.90", testPort(25120)), makeMapping(2, 4)).isNull(),
           "which still hold their channels");
 }
 
@@ -2195,8 +2197,8 @@ void testMappingCoversTheWholeStream() {
     manager.setIOActive(true);
     using Direction = StreamManager::Direction;
 
-    const StreamID a = manager.addStream(namedRx("A", "239.69.99.100", 25130, 8), makeMapping(8, 0));
-    const StreamID b = manager.addStream(namedRx("B", "239.69.99.101", 25131, 8));
+    const StreamID a = manager.addStream(namedRx("A", "239.69.99.100", testPort(25130), 8), makeMapping(8, 0));
+    const StreamID b = manager.addStream(namedRx("B", "239.69.99.101", testPort(25131), 8));
     CHECK(!a.isNull() && !b.isNull(), "A and B should be added");
 
     // #69: a mapping that asks for 1 channel still reserves all 8 the stream publishes
@@ -2206,7 +2208,7 @@ void testMappingCoversTheWholeStream() {
               moved->streamChannelCount == 8,
           "B holds 120-127 (got " << (moved ? moved->deviceChannelStart : -1) << " x "
                                   << (moved ? moved->deviceChannelCount : -1) << ")");
-    CHECK(manager.addStream(namedRx("C", "239.69.99.102", 25132, 4), makeMapping(4, 124)).isNull(),
+    CHECK(manager.addStream(namedRx("C", "239.69.99.102", testPort(25132), 4), makeMapping(4, 124)).isNull(),
           "a stream on 124-127 is refused: B uses them");
     CHECK(manager.getAvailableChannelCount(Direction::Receive) == 112,
           "16 inputs in use (free " << manager.getAvailableChannelCount(Direction::Receive) << ")");
@@ -2216,7 +2218,7 @@ void testMappingCoversTheWholeStream() {
     CHECK(!manager.updateMapping(b, makeMapping(1, 121)), "B can't move to 121");
     const auto kept = manager.getMapping(b);
     CHECK(kept && kept->deviceChannelStart == 120 && kept->deviceChannelCount == 8, "B's mapping stays 120-127");
-    CHECK(manager.addStream(namedRx("D", "239.69.99.103", 25133, 1), makeMapping(1, 120)).isNull(),
+    CHECK(manager.addStream(namedRx("D", "239.69.99.103", testPort(25133), 1), makeMapping(1, 120)).isNull(),
           "120 is still B's");
     CHECK(liveRoutes(harness) == (Routes{{0, 8}, {120, 8}}), "B still routes 120-127");
     CHECK(manager.saveAllStreams(), "streams should save");
@@ -2230,7 +2232,7 @@ void testMappingCoversTheWholeStream() {
     CHECK(savedAt120, "B is saved at 120-127");
 
     // The same for a transmitter, whose mapping the transmitter itself used to refuse
-    const StreamID tx = manager.createTxStream("Mapping TX", "239.69.99.104", 25134, 2, makeMapping(2, 0), kHostOnly);
+    const StreamID tx = manager.createTxStream("Mapping TX", "239.69.99.104", testPort(25134), 2, makeMapping(2, 0), kHostOnly);
     CHECK(!tx.isNull(), "TX should be created");
     CHECK(!manager.updateMapping(tx, makeMapping(1, 127)), "2 output channels at 127 don't fit");
     const auto txKept = manager.getMapping(tx);
@@ -2247,8 +2249,8 @@ void testSavedMappingCoversTheWholeStream() {
         mapping.streamChannelCount = 1;
         return savedEntry(sdp, mapping, true);
     };
-    writeStreamsFile(path, {narrowEntry(namedRx("Fits", "239.69.99.105", 25135, 8), 0),
-                            narrowEntry(namedRx("PastTheEnd", "239.69.99.106", 25136, 8), 121)});
+    writeStreamsFile(path, {narrowEntry(namedRx("Fits", "239.69.99.105", testPort(25135), 8), 0),
+                            narrowEntry(namedRx("PastTheEnd", "239.69.99.106", testPort(25136), 8), 121)});
 
     RxHarness harness;
     TxRouting txRouting;
@@ -2259,7 +2261,7 @@ void testSavedMappingCoversTheWholeStream() {
     const auto mappings = manager.getAllMappings(StreamManager::Direction::Receive);
     CHECK(mappings.size() == 1 && mappings[0].deviceChannelStart == 0 && mappings[0].deviceChannelCount == 8,
           "Fits holds 0-7");
-    CHECK(manager.addStream(namedRx("OnFits", "239.69.99.107", 25137, 2), makeMapping(2, 4)).isNull(),
+    CHECK(manager.addStream(namedRx("OnFits", "239.69.99.107", testPort(25137), 2), makeMapping(2, 4)).isNull(),
           "a stream on 4-5 is refused: Fits uses them");
     CHECK(liveRoutes(harness) == (Routes{{0, 8}}), "only Fits routes");
 
@@ -2270,14 +2272,14 @@ void testSavedMappingCoversTheWholeStream() {
         }
     }
     CHECK(pastTheEndHoldsNothing, "PastTheEnd, 8 channels at 121, isn't loaded and holds no channels");
-    CHECK(!manager.addStream(namedRx("OnPastTheEnd", "239.69.99.108", 25138, 1), makeMapping(1, 121)).isNull(),
+    CHECK(!manager.addStream(namedRx("OnPastTheEnd", "239.69.99.108", testPort(25138), 1), makeMapping(1, 121)).isNull(),
           "so 121 is free");
 }
 
 void testChannelMapIsIgnored() {
     std::cout << "#68: an old channelMap is ignored and dropped on save" << std::endl;
     const std::string path = useEmptyConfig("channelmap");
-    const std::string entry = savedEntry(namedRx("Mapped", "239.69.99.109", 25139, 2), makeMapping(2, 0), true);
+    const std::string entry = savedEntry(namedRx("Mapped", "239.69.99.109", testPort(25139), 2), makeMapping(2, 0), true);
     const std::string withMap =
         replaced(entry, "\"deviceChannelCount\": 2", "\"deviceChannelCount\": 2, \"channelMap\": [10, 11]");
     CHECK(withMap != entry, "the test should have added a channelMap");
@@ -2287,9 +2289,9 @@ void testChannelMapIsIgnored() {
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
     CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "the stream should load");
-    CHECK(manager.addStream(namedRx("On0", "239.69.99.110", 25140, 2), makeMapping(2, 0)).isNull(),
+    CHECK(manager.addStream(namedRx("On0", "239.69.99.110", testPort(25140), 2), makeMapping(2, 0)).isNull(),
           "0-1, where the stream routes, are taken");
-    CHECK(!manager.addStream(namedRx("On10", "239.69.99.111", 25141, 2), makeMapping(2, 10)).isNull(),
+    CHECK(!manager.addStream(namedRx("On10", "239.69.99.111", testPort(25141), 2), makeMapping(2, 10)).isNull(),
           "10-11, from the channelMap, are free");
     CHECK(manager.saveAllStreams(), "streams should save");
     CHECK(readText(path).find("channelMap") == std::string::npos, "the saved file has no channelMap");
@@ -2298,7 +2300,7 @@ void testChannelMapIsIgnored() {
 void testDuplicateEntryIsSavedOnce() {
     std::cout << "A stream listed twice runs once and is saved once" << std::endl;
     const std::string path = useEmptyConfig("duplicate");
-    const std::string entry = savedEntry(makeRxSDP("239.69.99.63", 25093, 2), makeMapping(2, 0), true);
+    const std::string entry = savedEntry(makeRxSDP("239.69.99.63", testPort(25093), 2), makeMapping(2, 0), true);
     writeStreamsFile(path, {entry, entry});
     RxHarness harness;
     TxRouting txRouting;
@@ -2343,9 +2345,9 @@ void testPacketsMustMatchTheStream() {
         {"8 channels x 46 frames at 44.1 kHz", 44100, 8, 46, 0, false, 0},
     };
     constexpr int kPackets = 50;
-    uint16_t port = 25200;
+    uint16_t port = testPort(25200);
     for (const auto& c : cases) {
-        const std::string group = "239.69.99." + std::to_string(port - 25200 + 160);
+        const std::string group = "239.69.99." + std::to_string(port - testPort(25200) + 160);
         RxHarness harness;
         SDPSession sdp = makeRxSDP(group.c_str(), port, 8);
         sdp.sampleRate = c.sampleRate;
@@ -2390,8 +2392,8 @@ void testRejectedPacketDoesNotDropTheNext() {
         bool headerOnly;  // else: wrong payload type, half a packet of payload
     };
     const BadPacket cases[] = {
-        {"header-only packet", "239.69.99.200", 25300, true},
-        {"wrong payload type, 24 frames", "239.69.99.201", 25302, false},
+        {"header-only packet", "239.69.99.200", testPort(25300), true},
+        {"wrong payload type, 24 frames", "239.69.99.201", testPort(25302), false},
     };
 
     for (const auto& c : cases) {
@@ -2460,10 +2462,10 @@ void testTimestampStepResyncsAfterOnePacket() {
         uint64_t resyncs;
     };
     const Case cases[] = {
-        {"after 10 packets", "239.69.99.202", 25304, 10, 0, 0, 1},
-        {"after 4 packets", "239.69.99.203", 25306, 4, 0, 1, 0},
+        {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1},
+        {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0},
         // A transmitter catching up skips twice within a few packets
-        {"twice, 3 packets apart", "239.69.99.204", 25308, 10, 3, 0, 2},
+        {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2},
     };
     for (const auto& c : cases) {
         RxHarness harness;
@@ -2513,7 +2515,7 @@ void testReceiverFollowsSenderRestart() {
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer = restartPacer();
     uint16_t sent = 0;
-    const auto samples = receiveAndListen("239.69.99.3", 25012, [&pacer, &sent](LoopbackSender& sender) {
+    const auto samples = receiveAndListen("239.69.99.3", testPort(25012), [&pacer, &sent](LoopbackSender& sender) {
         sendRun(sender, pacer, 1000, 0, 40, 0.25f, 0x12345678);
         pacer.clearCounts();
         // Sender restarts with a new SSRC and unrelated sequence and timestamp bases
@@ -2539,7 +2541,7 @@ void testLostPacketKeepsTimeline() {
     constexpr uint16_t kPackets = 30;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
-    const auto region = heardRegion(receiveAndListen("239.69.99.4", 25014, [&pacer](LoopbackSender& sender) {
+    const auto region = heardRegion(receiveAndListen("239.69.99.4", testPort(25014), [&pacer](LoopbackSender& sender) {
         sendRun(sender, pacer, 2000, 0, kPackets, 0.25f, 0x12345678, [](uint16_t i) { return i == 15; });
     }, &stats));
 
@@ -2552,7 +2554,7 @@ void testLatePacketIsIgnored() {
     constexpr uint16_t kPackets = 60;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
-    const auto region = heardRegion(receiveAndListen("239.69.99.5", 25016, [&pacer](LoopbackSender& sender) {
+    const auto region = heardRegion(receiveAndListen("239.69.99.5", testPort(25016), [&pacer](LoopbackSender& sender) {
         for (uint16_t i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(3000 + i), 400 * kFramesPerPacket + i * kFramesPerPacket, 2, 0.25f);
             if (i == 30) {
@@ -2584,7 +2586,7 @@ void testInterleavedSecondSourceIsIgnored() {
     constexpr uint16_t kPackets = 100;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
-    const auto region = heardRegion(receiveAndListen("239.69.99.6", 25018, [&](LoopbackSender& sender) {
+    const auto region = heardRegion(receiveAndListen("239.69.99.6", testPort(25018), [&](LoopbackSender& sender) {
         for (uint16_t i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(5000 + i), i * kFramesPerPacket, 2, 0.25f, 0xAAAA0001);
             sender.sendL24(static_cast<uint16_t>(20000 + i), 777 + i * kFramesPerPacket, 2, 0.9f, 0xBBBB0002);
@@ -2635,8 +2637,8 @@ void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartS
 
 void testRestartBehindPlayoutIsFollowed() {
     std::cout << "RX follows a restart that lands behind playout" << std::endl;
-    runRestartBehindPlayout("239.69.99.7", 25020, 0x12345678, "same SSRC");
-    runRestartBehindPlayout("239.69.99.8", 25022, 0x0BADF00D, "new SSRC");
+    runRestartBehindPlayout("239.69.99.7", testPort(25020), 0x12345678, "same SSRC");
+    runRestartBehindPlayout("239.69.99.8", testPort(25022), 0x0BADF00D, "new SSRC");
 }
 
 void testOutageKeepsTimeline() {
@@ -2645,7 +2647,7 @@ void testOutageKeepsTimeline() {
     constexpr uint16_t kOutagePackets = 40;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
-    const auto region = heardRegion(receiveAndListen("239.69.99.9", 25024, [&pacer](LoopbackSender& sender) {
+    const auto region = heardRegion(receiveAndListen("239.69.99.9", testPort(25024), [&pacer](LoopbackSender& sender) {
         // Packets 30..69 are lost in a 40 ms outage
         sendRun(sender, pacer, 7000, 0, 100, 0.25f, 0x12345678,
                 [](uint16_t i) { return i >= 30 && i < 30 + kOutagePackets; });
@@ -2771,7 +2773,7 @@ void testMissedPlayoutIsCounted() {
     // Receive thread stopped for the whole 30 ms run, 8 ms link offset: about
     // the first 22 packets are written behind the read point
     const MissedPlayoutRun stalled =
-        runMissedPlayout("239.69.99.210", 25310, kPackets, std::chrono::milliseconds(30), true);
+        runMissedPlayout("239.69.99.210", testPort(25310), kPackets, std::chrono::milliseconds(30), true);
     std::cout << "  30 ms stall: " << missedPlayoutSummary(stalled, kPackets) << std::endl;
     CHECK(stalled.received == kPackets, "every packet should be received after the stall (got " << stalled.received << ")");
     CHECK(stalled.stats.missedPlayout > 0 && stalled.accounted() >= kPackets / 2,
@@ -2783,7 +2785,7 @@ void testMissedPlayoutIsCounted() {
     // No stall: nothing heard may be counted, so a run heard in full counts 0.
     // The machine may still hold the receive thread back, which is what the
     // counter is for; those packets are not heard.
-    const MissedPlayoutRun quiet = runMissedPlayout("239.69.99.211", 25312, kPackets, std::chrono::milliseconds(0), true);
+    const MissedPlayoutRun quiet = runMissedPlayout("239.69.99.211", testPort(25312), kPackets, std::chrono::milliseconds(0), true);
     std::cout << "  no stall: " << missedPlayoutSummary(quiet, kPackets) << std::endl;
     CHECK(quiet.received == kPackets, "every packet should be received (got " << quiet.received << ")");
     CHECK(quiet.accounted() + quiet.wholePackets <= kPackets,
@@ -2793,7 +2795,7 @@ void testMissedPlayoutIsCounted() {
 
     // Nothing reading: playout has passed nothing, however long the stall
     const MissedPlayoutRun unread =
-        runMissedPlayout("239.69.99.212", 25314, kPackets, std::chrono::milliseconds(30), false);
+        runMissedPlayout("239.69.99.212", testPort(25314), kPackets, std::chrono::milliseconds(30), false);
     std::cout << "  30 ms stall, nothing reading: " << missedPlayoutSummary(unread, kPackets) << std::endl;
     CHECK(unread.received == kPackets && unread.stats.missedPlayout == 0,
           "packets written before the first read should never be counted (" << missedPlayoutSummary(unread, kPackets)
@@ -2822,10 +2824,10 @@ void testLargeIoBufferReadsTheWholeCycle() {
     uint64_t received = 0;
     for (int attempt = 0; attempt < 3; ++attempt) {
         RxHarness harness;
-        RTPReceiver receiver(makeRxSDP("239.69.99.203", 25306, 2), makeMapping(2, 0), harness.context());
+        RTPReceiver receiver(makeRxSDP("239.69.99.203", testPort(25306), 2), makeMapping(2, 0), harness.context());
         CHECK(receiver.start(), "receiver should start");
 
-        LoopbackSender sender("239.69.99.203", 25306);
+        LoopbackSender sender("239.69.99.203", testPort(25306));
         AudioThreadPriority::configureForRealTime();
         auto next = std::chrono::steady_clock::now();
         std::chrono::steady_clock::time_point lastSent;
@@ -2961,11 +2963,11 @@ void testRealTimePriorityReportsSuccess() {
     TxRouting txRouting;
     {
         StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-        SDPSession fast = makeRxSDP("239.69.99.140", 25170, 2);
+        SDPSession fast = makeRxSDP("239.69.99.140", testPort(25170), 2);
         fast.ptime = 0.125;
         fast.framecount = 6;
         CHECK(!manager.addStream(fast, makeMapping(2, 0)).isNull(), "a 125 us RX stream should be added");
-        CHECK(!manager.createTxStream("RT TX", "239.69.99.141", 25172, 2, makeMapping(2, 0), kHostOnly).isNull(),
+        CHECK(!manager.createTxStream("RT TX", "239.69.99.141", testPort(25172), 2, makeMapping(2, 0), kHostOnly).isNull(),
               "a TX stream should be created");
         manager.setIOActive(true);
 
@@ -3050,9 +3052,74 @@ void testPtpLockChangeDuringTeardown() {
     noPtpSettings();
 }
 
+// ---------------------------------------------------------------------------
+// Two copies of a test binary at once must not share ports (#254). Each lane
+// moves a binary's ports by a stride; the lanes of one row must not overlap,
+// nor reach the next row. This process holds its lane, so a second claimant
+// gets another lane or none.
+// ---------------------------------------------------------------------------
+void testCopiesClaimDifferentPortLanes() {
+    std::cout << "Test port lanes don't overlap, and a second process can't take this one's" << std::endl;
+
+    // Within a row, each lane ends before the next starts, and the top lane
+    // ends below the row's limit
+    for (const PortRow& row : kPortRows) {
+        for (int lane = 0; lane < kTestPortLanes; ++lane) {
+            const int first = laneShiftedPort(row.first, row.stride, lane);
+            const int last = laneShiftedPort(row.last, row.stride, lane);
+            CHECK(first == row.first + row.stride * lane, row.what << " lane " << lane << " starts at " << first);
+            if (lane + 1 < kTestPortLanes) {
+                const int nextFirst = laneShiftedPort(row.first, row.stride, lane + 1);
+                CHECK(last < nextFirst, row.what << " lane " << lane << " ends at " << last
+                                                 << ", past lane " << lane + 1 << " at " << nextFirst);
+            } else {
+                CHECK(last < row.limit, row.what << " top lane ends at " << last << ", past " << row.limit);
+            }
+        }
+    }
+    // No lane of one row meets any lane of another
+    for (const PortRow& a : kPortRows) {
+        for (const PortRow& b : kPortRows) {
+            if (&a == &b) continue;
+            for (int laneA = 0; laneA < kTestPortLanes; ++laneA) {
+                for (int laneB = 0; laneB < kTestPortLanes; ++laneB) {
+                    const int aFirst = a.first + a.stride * laneA, aLast = a.last + a.stride * laneA;
+                    const int bFirst = b.first + b.stride * laneB, bLast = b.last + b.stride * laneB;
+                    CHECK(aLast < bFirst || bLast < aFirst, a.what << " lane " << laneA << " meets " << b.what
+                                                                   << " lane " << laneB);
+                }
+            }
+        }
+    }
+    CHECK(laneShiftedPort(25000, kCriticalPathRtpLaneStride, 0) == 25000 &&
+              laneShiftedPort(25000, kCriticalPathRtpLaneStride, 1) == 27000 &&
+              laneShiftedPort(25000, kCriticalPathRtpLaneStride, 2) == 29000,
+          "TestCriticalPathRegressions RTP lanes start at 25000, 27000 and 29000");
+    CHECK(laneShiftedPort(31339, kPtpLaneStride, 0) == 31339 && laneShiftedPort(31339, kPtpLaneStride, 1) == 31369 &&
+              laneShiftedPort(31339, kPtpLaneStride, 2) == 31399,
+          "this binary's PTP lanes start at 31339, 31369 and 31399");
+    CHECK(laneShiftedPort(19875, kSapLaneStride, 0) == 19875 && laneShiftedPort(19875, kSapLaneStride, 1) == 19895 &&
+              laneShiftedPort(19875, kSapLaneStride, 2) == 19915,
+          "this binary's SAP lanes are 19875, 19895 and 19915");
+
+    // This process uses its own lane's ports
+    const int lane = testPortLane();
+    CHECK(lane >= 0 && lane < kTestPortLanes, "the lane is one of " << kTestPortLanes << " (" << lane << ")");
+    CHECK(testPort(25000) == laneShiftedPort(25000, kCriticalPathRtpLaneStride, lane), "RTP ports are on this lane");
+    CHECK(testSapPort() == laneShiftedPort(AES67_SAP_TEST_PORT, kSapLaneStride, lane), "the SAP port is on this lane");
+    CHECK(PtpTest::testEventPort() == laneShiftedPort(AES67_PTP_TEST_EVENT_PORT, kPtpLaneStride, lane),
+          "the PTP ports are on this lane");
+
+    const TestSupport::detail::LaneClaim other = TestSupport::detail::tryClaimLane();
+    CHECK(other.fd >= 0 || other.lane == -1, "a second claim gets a free lane or none (lane " << other.lane << ")");
+    CHECK(other.lane != lane, "a second claim never gets this process's lane " << lane);
+    if (other.fd >= 0) close(other.fd);
+}
+
 int main() {
     // No test may pick up a real ptp.json: PTP only where a test asks for it
     noPtpSettings();
+    testCopiesClaimDifferentPortLanes();
     testMixedOutputReachesTxBuffers();
     testInputReadsByDeviceTime();
     testDeviceSampleRate();

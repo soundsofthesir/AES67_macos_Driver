@@ -588,6 +588,18 @@ endif()
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
+# Two copies of one binary can run at once, from two ctest runs in two
+# checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
+# UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
+# strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
+# 27000-30999), RTP 300 for the other rows (each uses under 300 ports, so
+# its lanes stay inside its row), PTP 30, SAP 20. Lane 0 is the table above.
+# The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
+# goes through its binary's testPort() helper (or the PTP and SAP helpers),
+# which stops the test if the port is outside its row, and
+# TestCriticalPathRegressions checks that no two rows' lanes overlap. Temp
+# files go through laneTempPath() so two copies don't share them.
+#
 # Tests that open sockets or join multicast groups. The
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
 # keeps the rest of the suite off the machine while one runs: their pacing and

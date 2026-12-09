@@ -9,6 +9,7 @@
 //
 
 #include "RxTestSupport.h"
+#include "TestPorts.h"
 #include "TestWait.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
@@ -34,6 +35,12 @@
 
 using namespace AES67;
 using namespace AES67::RTP;
+
+// This binary's RTP ports are 15000-15999 (the table in Tests/CMakeLists.txt). A
+// second copy running at the same time takes another lane (TestPorts.h, #254).
+static uint16_t testPort(int lane0Port) {
+    return AES67::TestSupport::rowPort(AES67::TestSupport::kIntegrationAudioPathRtpRow, lane0Port);
+}
 
 // Test result counter
 static int testsPassed = 0;
@@ -233,7 +240,7 @@ bool testRTPReceiveToRingBuffer() {
 
     // Configure a 2-channel L16 RX stream, mapped to device channels 0-1
     const uint16_t rxChannels = 2;
-    const uint16_t rxPort = 15004; // Use high port to avoid conflicts
+    const uint16_t rxPort = testPort(15004);
     const char* rxAddr = "239.69.69.1";
 
     SDPSession rxSDP = createTestSDP("RX Test", rxAddr, rxPort, rxChannels, "L16");
@@ -310,9 +317,9 @@ bool testRingBufferToRTPTransmit() {
     resetClock(clock);
     TxRouting routing;
 
-    // Configure a 2-channel L16 TX stream on 239.69.69.2:15006, device channels 8-9
+    // Configure a 2-channel L16 TX stream on 239.69.69.2 (port 15006 in lane 0), device channels 8-9
     const uint16_t txChannels = 2;
-    const uint16_t txPort = 15006;
+    const uint16_t txPort = testPort(15006);
     const char* txAddr = "239.69.69.2";
 
     SDPSession txSDP = createTestSDP("TX Test", txAddr, txPort, txChannels, "L16");
@@ -367,7 +374,7 @@ bool testFullLoopback() {
     TxRouting txRouting;
 
     const char* loopAddr = "239.69.69.3";
-    const uint16_t loopPort = 15008;
+    const uint16_t loopPort = testPort(15008);
     const uint16_t channels = 2;
 
     SDPSession txSDP = createTestSDP("Loopback TX", loopAddr, loopPort, channels, "L24");
@@ -446,7 +453,7 @@ bool testUnderrunBehavior() {
 
     // A receiver whose sender stops: playout goes silent at exactly the point
     // the audio ends, rather than stalling or repeating
-    SDPSession sdp = createTestSDP("Underrun RX", "239.69.69.4", 15010, 2, "L16");
+    SDPSession sdp = createTestSDP("Underrun RX", "239.69.69.4", testPort(15010), 2, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Underrun RX", 2, 0);
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
@@ -458,7 +465,7 @@ bool testUnderrunBehavior() {
     L16Codec::encode(audio.data(), audio.size(), payload.data());
     TestSupport::SendPacer pacer;
     for (int i = 0; i < 3; ++i) {
-        sendRawRTPPacket("239.69.69.4", 15010, i, i * 48, 0xAABBCCDD, PT_AES67_L16, payload.data(), payload.size());
+        sendRawRTPPacket("239.69.69.4", testPort(15010), i, i * 48, 0xAABBCCDD, PT_AES67_L16, payload.data(), payload.size());
         pacer.wait();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -488,9 +495,9 @@ bool testMultiStreamChannelIsolation() {
 
     // Stream A on device channels 0-1, stream B on 4-5, sharing one device context
     const uint16_t channels = 2;
-    SDPSession sdpA = createTestSDP("Stream A", "239.69.69.5", 15012, channels, "L16");
+    SDPSession sdpA = createTestSDP("Stream A", "239.69.69.5", testPort(15012), channels, "L16");
     ChannelMapping mappingA = createTestMapping(StreamID::generate(), "Stream A", channels, 0);
-    SDPSession sdpB = createTestSDP("Stream B", "239.69.69.6", 15014, channels, "L16");
+    SDPSession sdpB = createTestSDP("Stream B", "239.69.69.6", testPort(15014), channels, "L16");
     ChannelMapping mappingB = createTestMapping(StreamID::generate(), "Stream B", channels, 4);
 
     TestSupport::RxHarness harness;
@@ -511,8 +518,8 @@ bool testMultiStreamChannelIsolation() {
     // One wait paces both streams, so a late send may cost a packet on each
     TestSupport::SendPacer pacer;
     for (int i = 0; i < numPackets; ++i) {
-        sendRawRTPPacket("239.69.69.5", 15012, i, i * 48, 0x11111111, PT_AES67_L16, payloadA.data(), payloadA.size());
-        sendRawRTPPacket("239.69.69.6", 15014, i, i * 48, 0x22222222, PT_AES67_L16, payloadB.data(), payloadB.size());
+        sendRawRTPPacket("239.69.69.5", testPort(15012), i, i * 48, 0x11111111, PT_AES67_L16, payloadA.data(), payloadA.size());
+        sendRawRTPPacket("239.69.69.6", testPort(15014), i, i * 48, 0x22222222, PT_AES67_L16, payloadB.data(), payloadB.size());
         pacer.wait();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -605,7 +612,7 @@ bool testChannelMappingThroughReceiver() {
 
     // A 4-channel stream mapped to device channels 16-19
     const uint16_t rxChannels = 4;
-    SDPSession sdp = createTestSDP("Mapped RX", "239.69.69.7", 15016, rxChannels, "L16");
+    SDPSession sdp = createTestSDP("Mapped RX", "239.69.69.7", testPort(15016), rxChannels, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Mapped RX", rxChannels, 16);
 
     TestSupport::RxHarness harness;
@@ -625,7 +632,7 @@ bool testChannelMappingThroughReceiver() {
 
     TestSupport::SendPacer pacer;
     for (int i = 0; i < 15; ++i) {
-        sendRawRTPPacket("239.69.69.7", 15016, i, i * 48, 0x33333333, PT_AES67_L16, payload.data(), payload.size());
+        sendRawRTPPacket("239.69.69.7", testPort(15016), i, i * 48, 0x33333333, PT_AES67_L16, payload.data(), payload.size());
         pacer.wait();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -660,7 +667,7 @@ bool testChannelMappingThroughReceiver() {
 bool testReceiverStatistics() {
     std::cout << "Test: Receiver Statistics Accuracy... ";
 
-    SDPSession sdp = createTestSDP("Stats RX", "239.69.69.8", 15018, 2, "L16");
+    SDPSession sdp = createTestSDP("Stats RX", "239.69.69.8", testPort(15018), 2, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Stats RX", 2, 0);
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
@@ -674,7 +681,7 @@ bool testReceiverStatistics() {
     TestSupport::SendPacer pacer;
     for (int i = 0; i < 16; ++i) {
         if (i < 10 || i == 15) {
-            sendRawRTPPacket("239.69.69.8", 15018, i, i * 48, 0x44444444, PT_AES67_L16, payload.data(), payload.size());
+            sendRawRTPPacket("239.69.69.8", testPort(15018), i, i * 48, 0x44444444, PT_AES67_L16, payload.data(), payload.size());
         }
         pacer.wait();
     }
@@ -705,7 +712,7 @@ bool testReceiverStatistics() {
 bool testReceiverLossWithReordering() {
     std::cout << "Test: Receiver loss count with reordered, duplicate and late packets... ";
 
-    SDPSession sdp = createTestSDP("Reorder RX", "239.69.69.10", 15022, 2, "L16");
+    SDPSession sdp = createTestSDP("Reorder RX", "239.69.69.10", testPort(15022), 2, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Reorder RX", 2, 0);
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
@@ -722,7 +729,7 @@ bool testReceiverLossWithReordering() {
     TestSupport::SendPacer pacer;
     for (const int n : order) {
         const auto seq = static_cast<uint16_t>(65530 + n);
-        sendRawRTPPacket("239.69.69.10", 15022, seq, static_cast<uint32_t>(n) * 48, 0x55555555, PT_AES67_L16,
+        sendRawRTPPacket("239.69.69.10", testPort(15022), seq, static_cast<uint32_t>(n) * 48, 0x55555555, PT_AES67_L16,
                          payload.data(), payload.size());
         pacer.wait();
     }
@@ -747,7 +754,7 @@ bool testReceiverLossWithReordering() {
 bool testReceiverLossAfterSenderRestart() {
     std::cout << "Test: Receiver loss count after sender sequence restarts... ";
 
-    SDPSession sdp = createTestSDP("Restart RX", "239.69.69.11", 15024, 2, "L16");
+    SDPSession sdp = createTestSDP("Restart RX", "239.69.69.11", testPort(15024), 2, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Restart RX", 2, 0);
     TestSupport::RxHarness harness;
     RTPReceiver receiver(sdp, mapping, harness.context());
@@ -769,7 +776,7 @@ bool testReceiverLossAfterSenderRestart() {
     TestSupport::SendPacer pacer;
     uint32_t timestamp = 0;
     for (const uint16_t seq : sequences) {
-        sendRawRTPPacket("239.69.69.11", 15024, seq, timestamp, 0x66666666, PT_AES67_L16, payload.data(),
+        sendRawRTPPacket("239.69.69.11", testPort(15024), seq, timestamp, 0x66666666, PT_AES67_L16, payload.data(),
                          payload.size());
         timestamp += 48;
         pacer.wait();
@@ -801,7 +808,7 @@ bool testTransmitterContinuousFlow() {
     resetClock(clock);
     TxRouting routing;
 
-    SDPSession sdp = createTestSDP("Continuous TX", "239.69.69.9", 15020, 2, "L16");
+    SDPSession sdp = createTestSDP("Continuous TX", "239.69.69.9", testPort(15020), 2, "L16");
     StreamID id = StreamID::generate();
     ChannelMapping mapping = createTestMapping(id, "Continuous TX", 2, 0);
 

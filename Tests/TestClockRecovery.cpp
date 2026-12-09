@@ -13,6 +13,7 @@
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RxTestSupport.h"
+#include "TestPorts.h"
 #include "TestWait.h"
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,12 @@
 
 using namespace AES67;
 using namespace AES67::TestSupport;
+
+// This binary's RTP ports are 22000-22999 (the table in Tests/CMakeLists.txt). A
+// second copy running at the same time takes another lane (TestPorts.h, #254).
+static uint16_t testPort(int lane0Port) {
+    return AES67::TestSupport::rowPort(AES67::TestSupport::kClockRecoveryRtpRow, lane0Port);
+}
 
 namespace {
 
@@ -453,12 +460,12 @@ void testLoopbackDriftingSender() {
     std::cout << "Loopback: a 1500 ppm fast sender through a real receiver" << std::endl;
     constexpr double kPpm = 1500.0;
 
-    const LoopbackRun control = receiveDriftingSender("239.69.96.30", 22060, kPpm, 8.0, false);
+    const LoopbackRun control = receiveDriftingSender("239.69.96.30", testPort(22060), kPpm, 8.0, false);
     std::cout << "  control: " << control.stats.reanchors << " re-anchors; recovered: ";
     CHECK(control.stats.reanchors >= 1,
           "control: without recovery the drift should force a re-anchor (got " << control.stats.reanchors << ")");
 
-    const LoopbackRun recovered = receiveDriftingSender("239.69.96.31", 22062, kPpm, 8.0, true);
+    const LoopbackRun recovered = receiveDriftingSender("239.69.96.31", testPort(22062), kPpm, 8.0, true);
     std::cout << recovered.stats.reanchors << " re-anchors, " << recovered.gaps << " silent samples, mean rate "
               << (recovered.meanRatio - 1.0) * 1e6 << " ppm, " << recovered.stats.lateDrops << " late, "
               << recovered.stats.earlyDrops << " early, " << recovered.lateSends << " sent late (worst "
