@@ -186,7 +186,7 @@ struct ChannelMapDiagnosticView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text("\(mapping.deviceChannelStart) - \(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                    Text(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
 
@@ -196,7 +196,7 @@ struct ChannelMapDiagnosticView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text("0 - \(mapping.streamChannelCount - 1)")
+                    Text(channelRangeText(start: 0, count: mapping.streamChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
                 }

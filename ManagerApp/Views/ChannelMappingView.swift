@@ -442,7 +442,7 @@ struct ChannelMappingView: View {
                     Text("Current Mapping:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text("Device Ch \(mapping.deviceChannelStart)-\(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                    Text("Device Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                         .font(.system(.body, design: .monospaced))
                 }
                 .padding(8)
@@ -721,7 +721,7 @@ struct StreamMappingRow: View {
                     .lineLimit(1)
 
                 if let mapping = stream.mapping {
-                    Text("Ch \(mapping.deviceChannelStart)-\(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                    Text("Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {

@@ -586,7 +586,7 @@ struct StreamRowView: View {
             .foregroundColor(.secondary)
 
             if let mapping = stream.mapping {
-                Text("Channels \(mapping.deviceChannelStart)-\(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                Text("Channels \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
