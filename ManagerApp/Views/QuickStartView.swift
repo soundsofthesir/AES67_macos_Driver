@@ -190,13 +190,16 @@ struct NetworkCheckStep: View {
     let onNext: () -> Void
     let onBack: () -> Void
 
-    @State private var isChecking = true
-    @State private var networkInterfaceOK = false
-    @State private var multicastOK = false
-    @State private var driverOK = false
-    @State private var firewallOK = false
+    @State private var interfaceStatus = CheckStatus.checking
+    @State private var multicastStatus = CheckStatus.checking
+    @State private var driverStatus = CheckStatus.checking
+    @State private var firewallStatus = CheckStatus.checking
     @State private var selectedInterface = "en0"
     @State private var availableInterfaces: [String] = []
+
+    private var isChecking: Bool {
+        [interfaceStatus, multicastStatus, driverStatus, firewallStatus].contains(.checking)
+    }
 
     var body: some View {
         VStack(spacing: 20) {
@@ -219,32 +222,32 @@ struct NetworkCheckStep: View {
             VStack(spacing: 0) {
                 StatusCheckRow(
                     title: "Network Interface",
-                    subtitle: networkInterfaceOK ? "Found active interface" : "Checking...",
-                    status: isChecking ? .checking : (networkInterfaceOK ? .ok : .warning)
+                    subtitle: interfaceStatus.subtitle(ok: "Found active interface", failed: "No active interface"),
+                    status: interfaceStatus
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
                     title: "Multicast Support",
-                    subtitle: multicastOK ? "Multicast routing available" : "Checking multicast...",
-                    status: isChecking ? .checking : (multicastOK ? .ok : .warning)
+                    subtitle: multicastStatus.subtitle(ok: "Multicast routing available", failed: "No multicast routing"),
+                    status: multicastStatus
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
                     title: "Audio Driver",
-                    subtitle: driverOK ? "AES67 driver installed" : "Driver not found",
-                    status: isChecking ? .checking : (driverOK ? .ok : .error)
+                    subtitle: driverStatus.subtitle(ok: "AES67 driver installed", failed: "Driver not found"),
+                    status: driverStatus
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
                     title: "Firewall",
-                    subtitle: firewallOK ? "Ports accessible" : "Check firewall settings",
-                    status: isChecking ? .checking : (firewallOK ? .ok : .warning)
+                    subtitle: firewallStatus.subtitle(ok: "Ports accessible", failed: "Check firewall settings"),
+                    status: firewallStatus
                 )
             }
             .background(Color(nsColor: .textBackgroundColor))
@@ -268,7 +271,7 @@ struct NetworkCheckStep: View {
             }
 
             // Warning or help text
-            if !isChecking && !driverOK {
+            if driverStatus == .error {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
@@ -310,27 +313,32 @@ struct NetworkCheckStep: View {
     }
 
     private func checkNetwork() {
-        isChecking = true
+        interfaceStatus = .checking
+        multicastStatus = .checking
+        driverStatus = .checking
+        firewallStatus = .checking
 
-        // Simulate network checks with slight delays for better UX
+        // Rows resolve together once every check has run, after short delays
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             // Check for network interfaces
             availableInterfaces = getNetworkInterfaces()
-            networkInterfaceOK = !availableInterfaces.isEmpty
+            let interface: CheckStatus = availableInterfaces.isEmpty ? .warning : .ok
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 // Check multicast support (simplified check)
-                multicastOK = checkMulticastSupport()
+                let multicast: CheckStatus = checkMulticastSupport() ? .ok : .warning
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     // Check driver installation
                     let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-                    driverOK = FileManager.default.fileExists(atPath: driverPath)
+                    let driver: CheckStatus = FileManager.default.fileExists(atPath: driverPath) ? .ok : .error
 
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         // Assume firewall is OK for now (would need more complex check)
-                        firewallOK = true
-                        isChecking = false
+                        interfaceStatus = interface
+                        multicastStatus = multicast
+                        driverStatus = driver
+                        firewallStatus = .ok
                     }
                 }
             }
@@ -371,6 +379,14 @@ struct NetworkCheckStep: View {
 
 enum CheckStatus {
     case checking, ok, warning, error
+
+    func subtitle(ok okText: String, failed failedText: String) -> String {
+        switch self {
+        case .checking: return "Checking..."
+        case .ok: return okText
+        case .warning, .error: return failedText
+        }
+    }
 }
 
 struct StatusCheckRow: View {
