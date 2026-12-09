@@ -101,6 +101,16 @@ private:
     std::optional<BestMaster> bestMaster_;
     std::optional<Servo> servo_;
     uint32_t generationBase_{0};  // timelines of earlier runs, so numbers keep rising across restarts
+    // Master state, from master_ and servoMaster_:
+    // - no master: master_ empty (none selected yet, or the master was lost).
+    //   The servo is in holdover; servoMaster_ still names the lost master,
+    //   so the servo carries on if that master returns.
+    // - waiting: master_ set, servoMaster_ empty (first master, or a different
+    //   one, which resets the servo). No Delay_Req goes out until its first Sync.
+    // - following: master_ == servoMaster_. With master_ set, servoMaster_ is
+    //   never a different port.
+    // delaySentNs_ is set only while a Delay_Req awaits its Delay_Resp; a
+    // master change clears it.
     std::optional<PortIdentity> master_;       // the selected master
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
     std::map<PortIdentity, uint32_t> addresses_;  // each master's IPv4 address

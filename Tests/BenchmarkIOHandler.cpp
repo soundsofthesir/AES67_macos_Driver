@@ -35,9 +35,8 @@ public:
     IOHandlerBenchmark()
         : inputUnderruns_(0)
         , outputUnderruns_(0)
-        , ioRunning_(false)
         , rtInterface_(rxRouting_, mediaClock_, linkOffsetFrames_, txRouting_,
-                       inputUnderruns_, outputUnderruns_, ioRunning_)
+                       inputUnderruns_, outputUnderruns_)
     {
         // Worst case for input: 16 streams of 8 channels routed onto all 128
         // device channels, each holding audio at the positions being read
@@ -200,7 +199,6 @@ private:
     std::vector<std::unique_ptr<TimestampedAudioBuffer>> txStreams_;
     std::atomic<uint64_t> inputUnderruns_;
     std::atomic<uint64_t> outputUnderruns_;
-    std::atomic<bool> ioRunning_;
     RTSafeStreamInterface rtInterface_;
     std::unique_ptr<AES67IOHandler> ioHandler_;
 };

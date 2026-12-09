@@ -234,7 +234,7 @@ void testStartIOAllocationFailures() {
 
         if (status != kAudioHardwareNoError) {
             ++refused;
-            if (device->GetRTInterface()->isIORunning() || publishedRoutes(*device) != 0) {
+            if (device->GetStreamManager()->isIOActive() || publishedRoutes(*device) != 0) {
                 ++notRolledBack;
             }
         } else {
@@ -244,7 +244,7 @@ void testStartIOAllocationFailures() {
         // A clean start now has to bring the stream up
         const OSStatus again = device->StartIOImpl(kClient, 0);
         if (again != kAudioHardwareNoError || publishedRoutes(*device) != 1 ||
-            !device->GetRTInterface()->isIORunning()) {
+            !device->GetStreamManager()->isIOActive()) {
             ++noRestart;
         }
         device->StopIOImpl(kClient, 0);
@@ -256,7 +256,7 @@ void testStartIOAllocationFailures() {
     CHECK(notRolledBack == 0, "a failed StartIO must leave IO stopped and no receiver running (" << notRolledBack
                               << " did not)");
     CHECK(noRestart == 0, "the next StartIO should start the stream (" << noRestart << " of " << n - 1 << " did not)");
-    CHECK(publishedRoutes(*device) == 0 && !device->GetRTInterface()->isIORunning(), "IO should end stopped");
+    CHECK(publishedRoutes(*device) == 0 && !device->GetStreamManager()->isIOActive(), "IO should end stopped");
 }
 
 // libASPL's control handler is the one hook into the base StartIO/StopIO.
@@ -300,7 +300,7 @@ void testBaseStartIOThrow() {
     CHECK(!escaped, "the exception should not leave StartIOImpl");
     CHECK(status != kAudioHardwareNoError, "StartIOImpl should report an error");
     CHECK(publishedRoutes(*device) == 0, "the receiver started before the throw should be stopped");
-    CHECK(!device->GetRTInterface()->isIORunning(), "IO should not be marked running");
+    CHECK(!device->GetStreamManager()->isIOActive(), "IO should not be marked running");
 
     control->throwOnStart = false;
     CHECK(device->StartIOImpl(kClient, 0) == kAudioHardwareNoError && publishedRoutes(*device) == 1,
@@ -329,7 +329,7 @@ void testBaseStopIOThrow() {
     CHECK(!escaped, "the exception should not leave StopIOImpl");
     CHECK(status != kAudioHardwareNoError, "StopIOImpl should report an error");
     CHECK(control->stops == 1, "the base StopIO should have run");
-    CHECK(publishedRoutes(*device) == 0 && !device->GetRTInterface()->isIORunning(),
+    CHECK(publishedRoutes(*device) == 0 && !device->GetStreamManager()->isIOActive(),
           "the network side should be stopped");
 }
 

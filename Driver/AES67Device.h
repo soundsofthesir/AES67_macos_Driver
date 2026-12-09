@@ -190,9 +190,6 @@ private:
     // Current configuration
     std::atomic<Float64> currentSampleRate_{static_cast<Float64>(kDefaultSampleRate)};
 
-    // State
-    std::atomic<bool> ioRunning_{false};
-
     // Media clock. Writers (timeline restarts, recovered rate) are serialised by clockWriteMutex_;
     // readers, including GetZeroTimeStampImpl on the IO thread, never lock.
     MediaClock mediaClock_;

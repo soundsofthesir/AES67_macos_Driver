@@ -87,8 +87,13 @@ private:
 
     bool haveSource_{false};
     uint32_t ssrc_{0};
-    int64_t privateAdjust_{0};   // non-zero once this stream left the shared mapping
+    // Which mapping this stream is placed by. followsShared_ is the state:
+    // true until the stream anchors privately or re-anchors on its own, and
+    // again after reset(). privateAdjust_ is added to the shared offset only
+    // while followsShared_ is false; it is zero while the stream follows the
+    // shared mapping, but a private anchor can also land on zero.
     bool followsShared_{true};
+    int64_t privateAdjust_{0};
 
     int candidateCount_{0};
     uint32_t candidateSsrc_{0};

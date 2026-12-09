@@ -86,8 +86,7 @@ void AES67Device::Initialize() {
         linkOffsetFrames_,
         txRouting_,
         inputUnderruns_,
-        outputUnderruns_,
-        ioRunning_
+        outputUnderruns_
     );
     AES67_LOG("AES67Device: RTSafeStreamInterface created successfully");
 
@@ -173,7 +172,6 @@ AES67Device::~AES67Device() {
 
     // Stream activity (kAudioStreamPropertyIsActive) belongs to the HAL, so it
     // is not touched here: setting it would notify the HAL during teardown.
-    ioRunning_.store(false);
 }
 
 void AES67Device::InitializeStreams() {
@@ -509,7 +507,6 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
             // Stream activity is left to the HAL, which activates the streams its
             // clients use. Setting it here would send a property-change
             // notification affecting IO, which AudioServerPlugIn.h forbids.
-            ioRunning_.store(true);
 
             // New timeline for this IO session (new seed for the HAL)
             RestartTimeline(currentSampleRate_.load(), false);
@@ -525,7 +522,6 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
     if (status != kAudioHardwareNoError && startCount == 0) {
         // The HAL does not call StopIO after a failed StartIO: stop the network
         // side here, or the next StartIO finds it active and starts nothing
-        ioRunning_.store(false);
         RunHalCallback("StartIO rollback", [this]() -> OSStatus {
             if (streamManager_) {
                 streamManager_->setIOActive(false);
@@ -548,7 +544,6 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
             }
             return kAudioHardwareNoError;
         });
-        ioRunning_.store(false);
     }
 
     return RunHalCallback("StopIO", [&] { return aspl::Device::StopIOImpl(clientID, startCount); });

@@ -80,6 +80,13 @@ private:
     mutable std::mutex mutex_;
     ClockServo::Config config_;  // sampleRate follows the last reset()
     ClockServo servo_;
+    // Reference state, from these two fields and the arrival time:
+    // - no reference: reference_ is null (start, reset, or the reference stopped);
+    //   the next stream to report becomes it.
+    // - following: reports from reference_ steer the servo; others are ignored.
+    // - up for takeover: nothing from reference_ for more than
+    //   kTakeoverSilenceSeconds since lastReferenceArrival_; the next other
+    //   stream to report takes over at the current rate.
     const void* reference_{nullptr};
     uint64_t lastReferenceArrival_{0};
     std::atomic<bool> stable_{true};

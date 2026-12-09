@@ -67,8 +67,7 @@ struct RTSafeStreamInterface {
         const std::atomic<int64_t>& linkOffsetFrames,
         TxRouting& txRouting,
         std::atomic<uint64_t>& inputUnderruns,
-        std::atomic<uint64_t>& outputUnderruns,
-        std::atomic<bool>& ioRunning
+        std::atomic<uint64_t>& outputUnderruns
     ) noexcept
         : rxRouting_(rxRouting)
         , mediaClock_(mediaClock)
@@ -76,7 +75,6 @@ struct RTSafeStreamInterface {
         , txRouting_(txRouting)
         , inputUnderruns_(inputUnderruns)
         , outputUnderruns_(outputUnderruns)
-        , ioRunning_(ioRunning)
     {}
 
     // Non-copyable, non-movable (references cannot be reseated)
@@ -123,15 +121,6 @@ struct RTSafeStreamInterface {
         return outputUnderruns_.load(std::memory_order_relaxed);
     }
 
-    // -----------------------------------------------------------------------
-    // IO State (RT-SAFE, lock-free atomic)
-    // -----------------------------------------------------------------------
-
-    // Check whether Core Audio IO is currently active.
-    bool isIORunning() const noexcept {
-        return ioRunning_.load(std::memory_order_relaxed);
-    }
-
 private:
     // Non-owning references to device-owned data.
     // All are lock-free / wait-free and safe for RT access.
@@ -141,7 +130,6 @@ private:
     TxRouting& txRouting_;
     std::atomic<uint64_t>& inputUnderruns_;
     std::atomic<uint64_t>& outputUnderruns_;
-    std::atomic<bool>& ioRunning_;
 };
 
 } // namespace AES67
