@@ -911,6 +911,12 @@ void testTimestampStepsAreMarkedAndFollowed() {
     rx.networkTime.fix(k + 5, NetworkTimeMapping::kAnyTimeline);  // PTP picks a new offset: they move by 5 samples
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     tx.stop();
+    // Stopping the receiver leaves what is still in its socket unread, and
+    // under load its thread runs behind: let it read every packet sent, so
+    // it judges every step the capture sees
+    const uint64_t packetsSent = tx.getTransmitStatistics().packetsSent;
+    const bool readAll = waitForDatagrams(receiver, packetsSent);
+    const auto readBeforeStop = receiver.getStatistics();
     receiver.stop();
     writer.stop();
     const auto packets = capture.stop();
@@ -963,10 +969,24 @@ void testTimestampStepsAreMarkedAndFollowed() {
     CHECK(unmarkedSteps == 0, "every step carries the marker (" << unmarkedSteps << " did not)");
     CHECK(markedWithoutStep == 0, "and nothing else does (" << markedWithoutStep << ")");
     CHECK(sent >= steps, "the transmitter counts its steps (" << sent << ")");
-    CHECK(malformed == predictedDropped && placement.timestampStepDrops == predictedDropped,
-          "the receiver rejects only the steps the rule drops (" << detail.str() << ")");
-    CHECK(predictedFollowed >= 2 && resyncs == predictedFollowed,
-          "and follows every other one (" << detail.str() << ")");
+    CHECK(readAll || received.packetsLost > 0,
+          "the receiver reads every packet sent before it stops ("
+              << readBeforeStop.packetsReceived + readBeforeStop.malformedPackets << " of " << packetsSent << ")");
+    CHECK(malformed == placement.timestampStepDrops, "and rejects none as unusable (" << detail.str() << ")");
+    if (readAll && received.packetsLost == 0) {
+        CHECK(placement.timestampStepDrops == predictedDropped,
+              "it drops only the steps the rule drops (" << detail.str() << ")");
+        CHECK(predictedFollowed >= 2 && resyncs == predictedFollowed,
+              "and follows every other one (" << detail.str() << ")");
+    } else if (received.packetsLost > 0) {
+        // A packet the receiver lost leaves the step after it unjudged, and
+        // the correct steps it would have counted uncounted: the rule's
+        // verdicts no longer apply one by one
+        std::cout << "  the receiver lost " << received.packetsLost
+                  << " packets, so its verdicts are checked only for totals" << std::endl;
+        CHECK(resyncs + placement.timestampStepDrops <= steps,
+              "it judges no more steps than were sent (" << detail.str() << ")");
+    }
 }
 
 // A stream's TTL comes from its SDP: tests use 0 so nothing leaves the host
