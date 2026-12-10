@@ -374,48 +374,42 @@ bool Servo::updatePathDelay(bool newExchange) {
     // Queueing only adds delay, so genuine unqueued exchanges come in
     // company; a real fall in the path delay shows in the next exchange too
     const bool fix = lockedOnce_;
-    double lowest = 0.0;
-    double next = 0.0;
-    size_t positive = 0;
-    bool newestIsLowest = false;
+    std::vector<double> twice;
+    twice.reserve(delays_.size());
     double newest = 0.0;
     for (auto& d : delays_) {
-        const double twice = d.twiceDelay ? *d.twiceDelay
-                                          : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
-        if (fix && !d.twiceDelay) d.twiceDelay = twice;
-        newest = twice;
-        newestIsLowest = false;
-        if (twice <= 0.0) continue;
-        if (positive == 0 || twice < lowest) {
-            next = lowest;
-            lowest = twice;
-            newestIsLowest = true;
-        } else if (positive == 1 || twice < next) {
-            next = twice;
-        }
-        ++positive;
+        newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+        if (fix && !d.twiceDelay) d.twiceDelay = newest;
+        if (newest > 0.0) twice.push_back(newest);
     }
-    if (positive == 0) return false;
+    if (twice.empty()) return false;
+    std::sort(twice.begin(), twice.end());
     const auto far = [this](double below, double above) {
         return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
     };
-    const double currentTwice = 2.0 * pathDelayNs_;
-    const bool isolated = positive >= std::max<size_t>(config_.delayIsolationHistory, 2) && far(lowest, next) &&
-                          far(lowest, currentTwice);
-    const double measured = (isolated ? next : lowest) / 2.0;
+    // Skip each lowest exchange that is alone: far below the next and below
+    // the current path delay
+    size_t used = 0;
+    if (twice.size() >= config_.delayIsolationHistory) {
+        while (used + 1 < twice.size() && far(twice[used], twice[used + 1]) &&
+               far(twice[used], 2.0 * pathDelayNs_)) {
+            ++used;
+        }
+    }
+    const double measured = twice[used] / 2.0;
 
     if (pathDelayFloorNs_) {
         // A new timeline of the same master: no lower than the last one's
         // until this one has locked with a history of its own
         pathDelayNs_ = std::max(*pathDelayFloorNs_, measured);
-        if (lockedOnce_ && positive >= config_.delayIsolationHistory) pathDelayFloorNs_.reset();
+        if (lockedOnce_ && twice.size() >= config_.delayIsolationHistory) pathDelayFloorNs_.reset();
     } else if (!lockedOnce_ || measured >= pathDelayNs_) {
         pathDelayNs_ = measured;  // acquiring, or a rise: at once
     } else if (newExchange) {
         const double maxFall = config_.delayMaxFallFraction * pathDelayNs_ + config_.delayMaxFallNs;
         pathDelayNs_ = std::max(measured, pathDelayNs_ - maxFall);
     }
-    return newest > 0.0 && !(isolated && newestIsLowest);
+    return newest > 0.0 && newest >= twice[used];
 }
 
 void Servo::judgeLock() {
