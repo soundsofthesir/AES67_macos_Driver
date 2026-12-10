@@ -9,6 +9,7 @@
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -56,6 +57,21 @@ void warnIfOutsideDanteRange(const SDPSession& sdp) {
                    "AES67 prefix will list '%s' but not subscribe to it",
                    sdp.connectionAddress.c_str(), sdp.sessionName.c_str());
     }
+}
+
+/// A PTP clock identity as 16 uppercase hex digits: a 6-byte MAC becomes
+/// its EUI-64 (FF-FE in the middle). Other lengths are kept as they are.
+std::string normalisedClockIdentity(const std::string& text) {
+    std::string hex;
+    for (const char c : text) {
+        if (c != '-' && c != ':') {
+            hex += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+    }
+    if (hex.size() == 12) {
+        hex.insert(6, "FFFE");
+    }
+    return hex;
 }
 
 /// A string member of a member of an entry's raw JSON ("" if absent or not a string).
@@ -294,6 +310,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     // Store stream
     streams_[id] = std::move(managed);
     networkMonitor_->watch(streams_[id].networkInterface);
+    checkRefClock(streams_[id]);
 
     // Notify callback
     notifyStreamAdded(streams_[id].info);
@@ -1048,7 +1065,37 @@ void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
         if (managed.transmitter && managed.transmitter->isRunning()) {
             announceTx(id, managed);  // with a new version
         }
+        checkRefClock(managed);
     }
+}
+
+bool StreamManager::refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours) {
+    if (sdp.ptpMasterMAC.empty() || sdp.ptpDomain < 0) {
+        return false;  // no PTP refclk (none, localmac=, traceable)
+    }
+    return normalisedClockIdentity(sdp.ptpMasterMAC) != normalisedClockIdentity(ours.identity) ||
+           sdp.ptpDomain != static_cast<int>(ours.domain);
+}
+
+// An RX stream timed to another grandmaster or domain is placed wrongly, so
+// say so. It is never refused: SDPs are often stale or wrong about the clock.
+void StreamManager::checkRefClock(ManagedStream& managed) {
+    if (managed.isTransmit || !ptpGrandmaster_) {
+        return;  // not following PTP yet
+    }
+    if (!refClockDiffers(managed.sdp, *ptpGrandmaster_)) {
+        managed.refClockWarnedFor.reset();
+        return;
+    }
+    if (managed.refClockWarnedFor == ptpGrandmaster_) {
+        return;  // warned already for this grandmaster
+    }
+    managed.refClockWarnedFor = ptpGrandmaster_;
+    refClockWarnings_.fetch_add(1);
+    AES67_LOGF("StreamManager: warning: RX stream '%s' is timed to PTP grandmaster %s, domain %d, but the device "
+               "follows grandmaster %s, domain %u; its audio may play at the wrong latency or not at all",
+               managed.sdp.sessionName.c_str(), managed.sdp.ptpMasterMAC.c_str(), managed.sdp.ptpDomain,
+               ptpGrandmaster_->identity.c_str(), static_cast<unsigned>(ptpGrandmaster_->domain));
 }
 
 std::optional<StreamManager::PtpGrandmaster> StreamManager::ptpGrandmaster() const {
@@ -1431,6 +1478,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     if (streams_[id].transmitter) {
         announceTx(id, streams_[id]);
     }
+    checkRefClock(streams_[id]);
 
     // Notify callback
     notifyStreamAdded(streams_[id].info);
