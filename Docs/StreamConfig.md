@@ -100,7 +100,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 
 The Mac's stereo output plays on device outputs 1 and 2 (`deviceChannelStart` 0, 2 channels). A 1-channel send stream on output 1 carries only the left channel.
 
-To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them. It refuses a stream whose addresses would go past .255, and then writes nothing.
+To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them. It refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another send stream or a receive stream on the same port.
 
 When the driver saves the file, it keeps disabled streams and entries it can't read. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
 

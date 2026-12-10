@@ -404,6 +404,16 @@ int setup(const Args& args) {
         !readNumber(args, "--ptp-domain", 0, 127, ptpDomain)) {
         return kUsage;
     }
+    // A send over 8 channels also goes to the groups after --send: doctor checks them all
+    if (!sendGroup.empty()) {
+        std::string error;
+        const auto parts = Setup::sendParts(send, &error);
+        if (!parts) {
+            std::cerr << sendGroup << ": " << error << std::endl;
+            return kFailed;
+        }
+        for (size_t i = 1; i < parts->size(); ++i) groups.push_back((*parts)[i].group);
+    }
     if (needsRoot()) return kFailed;
 
     // Fix the directory's owner first, so doctor doesn't warn about what setup fixes
@@ -418,7 +428,8 @@ int setup(const Args& args) {
 
     auto entries = loadStreams();
     if (!entries) return kFailed;
-    if ((!sendGroup.empty() && !addSendTo(*entries, send)) || (!receiveGroup.empty() && !addTo(*entries, receive))) {
+    // Receive first, so a send part on a later group can't take the receive group
+    if ((!receiveGroup.empty() && !addTo(*entries, receive)) || (!sendGroup.empty() && !addSendTo(*entries, send))) {
         return kFailed;
     }
     // ptp.json first: if streams.json then fails, nothing that changes what
@@ -477,7 +488,9 @@ int add(const Args& args) {
         }
         request.firstDeviceChannel = *free;
     }
-    if (!addTo(*entries, request) || !saveStreams(*entries)) return kFailed;
+    // A send replaces every part of the stream it was split into by setup
+    const bool added = direction == Setup::Direction::Send ? addSendTo(*entries, request) : addTo(*entries, request);
+    if (!added || !saveStreams(*entries)) return kFailed;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 

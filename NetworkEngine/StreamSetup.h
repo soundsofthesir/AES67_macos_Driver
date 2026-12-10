@@ -19,7 +19,10 @@ namespace Setup {
 
 enum class Direction { Send, Receive };
 
-/// AES67 (and ST 2110-30) streams carry at most 8 channels (#171).
+/// The most channels in one stream this tool writes, send or receive:
+/// AES67 (and ST 2110-30) streams carry at most 8 (#171). The driver holds
+/// send streams to the same limit (kMaxSendStreamChannels) but accepts wider
+/// receive streams, which can be written by hand.
 constexpr uint16_t kMaxStreamChannels = kMaxSendStreamChannels;
 constexpr uint16_t kDefaultPort = 5004;
 
@@ -59,8 +62,11 @@ std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request
 
 /// `existing` with the send stream `request` added as its sendParts(). The
 /// entries of an earlier add of the same name on the same base address and
-/// port are replaced, every part of it. nullopt with `error` set, and nothing
-/// added, if a part can't be built or added.
+/// port are replaced, every part of it; another entry on the first part's
+/// address and port is replaced too, as addStream() does. Parts after the
+/// first take session IDs on from the first's. nullopt with `error` set, and
+/// nothing added, if a part can't be built or added, or a later part's
+/// address and port hold any other entry, send or receive.
 std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<SavedStreamEntry>& existing,
                                                            const StreamRequest& request,
                                                            const std::string& interfaceAddress,

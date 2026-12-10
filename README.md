@@ -52,7 +52,7 @@ The work is in phases that match the issue labels: multichannel transmit (phase 
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
 - Dante's default AES67 multicast range is 239.69.x.x. The driver logs a warning for multicast send streams outside it, including ones loaded from `streams.json`.
 - If you set a stream's interface as an IP address, it breaks when the address changes. Use the interface name (e.g. `en0`). A send stream on a named interface announces its current address as the source, so receivers that filter on source keep playing it after the address changes. A send stream with no interface announces no source filter.
-- The driver refuses a stream whose packets are too big ([#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100)). A send stream's packets must fit in one network packet, so a send stream (L24, 1 ms packets) carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. For more, use several send streams. The driver receives at most 1500 bytes of audio a packet, and refuses a receive stream whose packets are bigger.
+- The driver refuses a send stream over 8 channels, the AES67 limit ([#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171)), and a stream whose packets are too big ([#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100)). A send stream's packets must fit in one network packet, so a send stream (L24, 1 ms packets) carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. For more, use several send streams. The driver receives at most 1500 bytes of audio a packet, and refuses a receive stream whose packets are bigger.
 - Some apps can't open a 128-channel device. ffmpeg's AVFoundation input fails on it, because its resampler stops at 64 channels.
 
 ## Installing
@@ -116,13 +116,13 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 Options:
 
 - `--receive <group>` adds a receive stream, which appears on device inputs 1 and 2.
-- `--send-channels` and `--receive-channels` set the channel counts, from 1 to 8.
+- `--send-channels` sets the send channel count, from 1 to 128. `--receive-channels` sets the receive channel count, from 1 to 8.
 - `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need.
 - `--no-ptp` leaves PTP off.
 
 Running `setup` again with the same group replaces that stream; other streams stay.
 
-An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
+An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another send stream or a receive stream on the same port. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
 ### Sending and receiving at once
 

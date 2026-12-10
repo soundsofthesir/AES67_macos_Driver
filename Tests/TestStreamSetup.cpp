@@ -284,8 +284,13 @@ void testWideSendIsSplitIntoParts() {
     CHECK(parts.size() == 2 && isPart(parts[0], "Desk 1-8", "239.69.1.2", 8, 0) &&
               isPart(parts[1], "Desk 9-12", "239.69.1.3", 4, 8),
           "12 channels are Desk 1-8 and Desk 9-12");
-    CHECK(two.size() == 2 && parts.size() == 2 && two[0].sdp.sessionID != two[1].sdp.sessionID,
-          "each part has its own session ID");
+    CHECK(two.size() == 2 && (two[1].sdp.sessionID == two[0].sdp.sessionID + 1u || two[1].sdp.sessionID == 1u),
+          "the second part's session ID follows the first's");
+
+    const auto nine = sends(addSendStream({}, deskRequest(9), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(nine.size() == 2 && isPart(nine[0], "Desk 1-8", "239.69.1.2", 8, 0) &&
+              isPart(nine[1], "Desk 9", "239.69.1.3", 1, 8),
+          "9 channels are Desk 1-8 and Desk 9");
 
     const auto eight = addSendStream({}, deskRequest(8), kAddress, &error);
     const auto one = sends(eight.value_or(std::vector<SavedStreamEntry>{}));
@@ -333,6 +338,11 @@ void testReAddingASplitStreamReplacesItsParts() {
               isPart(now[2], "Desk 9-12", "239.69.1.3", 4, 8),
           "12 channels again leave Desk 1-8 and Desk 9-12, and the third part is gone");
 
+    entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), deskRequest(9), kAddress, &error);
+    now = sends(entries.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(entries && entries->size() == 4 && now.size() == 3 && isPart(now[2], "Desk 9", "239.69.1.3", 1, 8),
+          "9 channels again replace Desk 9-12 with Desk 9");
+
     entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), deskRequest(2), kAddress, &error);
     now = sends(entries.value_or(std::vector<SavedStreamEntry>{}));
     CHECK(entries && entries->size() == 3 && now.size() == 2 && isPart(now[1], "Desk", "239.69.1.2", 2, 0),
@@ -341,6 +351,48 @@ void testReAddingASplitStreamReplacesItsParts() {
     CHECK(entries && entries->size() == 3 && directionOf((*entries)[0]) == Direction::Send &&
               directionOf((*entries)[1]) == Direction::Receive,
           "the receive stream on .3 is kept");
+}
+
+void testSplitNeverTakesAnotherStreamsAddress() {
+    std::cout << "#171: a later part never replaces another stream on its address and port" << std::endl;
+    const auto refused = [](const std::vector<SavedStreamEntry>& existing, const std::string& expected) {
+        std::string error;
+        const auto added = addSendStream(existing, deskRequest(16), kAddress, &error);
+        CHECK(!added && error.find(expected) != std::string::npos,
+              "refused: " << expected << " (got '" << error << "')");
+    };
+    StreamRequest monitor = sendRequest("239.69.1.3");
+    monitor.name = "Monitor";
+    monitor.port = 5006;
+    monitor.firstDeviceChannel = 100;
+    const auto withMonitor = addStream({}, build(monitor), nullptr).value_or(std::vector<SavedStreamEntry>{});
+    refused(withMonitor, "239.69.1.3:5006 has the send stream Monitor");
+
+    StreamRequest listen = receiveRequest("239.69.1.3");
+    listen.port = 5006;
+    refused(addStream({}, build(listen), nullptr).value_or(std::vector<SavedStreamEntry>{}),
+            "239.69.1.3:5006 has the receive stream 239.69.1.3");
+
+    StreamRequest sameName = monitor;
+    sameName.name = "Desk";
+    const auto withDesk = addStream({}, build(sameName), nullptr).value_or(std::vector<SavedStreamEntry>{});
+    refused(withDesk, "has the send stream Desk");
+    std::string error;
+    const auto narrow = sends(addSendStream(withDesk, deskRequest(2), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(narrow.size() == 2 && narrow[0].sdp.connectionAddress == "239.69.1.3",
+          "an unsplit stream of the same name on the next address isn't a part: adding 2 channels keeps it");
+
+    monitor.port = 5004;
+    const auto otherPort = addStream({}, build(monitor), nullptr).value_or(std::vector<SavedStreamEntry>{});
+    CHECK(addSendStream(otherPort, deskRequest(16), kAddress, &error).has_value(),
+          "a stream on the same address but another port is left alone: " << error);
+
+    StreamRequest old = deskRequest(2);
+    old.name = "Old";
+    const auto onFirst = addStream({}, build(old), nullptr).value_or(std::vector<SavedStreamEntry>{});
+    const auto replaced = sends(addSendStream(onFirst, deskRequest(16), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(replaced.size() == 2 && replaced[0].sdp.sessionName == "Desk 1-8",
+          "a stream on the group that was given is replaced, as for an unsplit stream");
 }
 
 int main() {
@@ -358,6 +410,7 @@ int main() {
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();
     testReAddingASplitStreamReplacesItsParts();
+    testSplitNeverTakesAnotherStreamsAddress();
     std::cout << "Stream setup: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

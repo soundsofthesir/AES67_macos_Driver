@@ -73,22 +73,24 @@ std::string addressText(uint32_t host) {
     return text;
 }
 
-/// Whether `entry` is a part (or the unsplit stream) that sendParts() writes
-/// for `request`: a send stream named `name` or `name` and a channel range,
-/// on the same port, within the most parts from the base address on.
+/// Whether `entry` is a part sendParts() wrote for a stream named `name` on
+/// `request`'s base address and port, of any width: part k is on the base
+/// address + k and named `name` and a range starting at 8k + 1. The unsplit
+/// stream (just `name`) counts on the base address only.
 bool isPartOf(const SavedStreamEntry& entry, const StreamRequest& request, const std::string& name) {
     if (!entry.config || directionOf(entry) != Direction::Send || entry.config->sdp.port != request.port) return false;
     const auto base = hostAddress(request.group);
     const auto address = hostAddress(entry.config->sdp.connectionAddress);
     constexpr uint32_t kMostParts = StreamChannelMapper::kMaxDeviceChannels / kMaxStreamChannels;
     if (!base || !address || *address < *base || *address - *base >= kMostParts) return false;
+    const uint32_t index = *address - *base;
     const std::string& sessionName = entry.config->sdp.sessionName;
-    if (sessionName == name) return true;
-    if (sessionName.size() <= name.size() + 1 || sessionName.compare(0, name.size() + 1, name + " ") != 0) {
-        return false;
-    }
-    const std::string range = sessionName.substr(name.size() + 1);
-    return range.find_first_not_of("0123456789-") == std::string::npos;
+    if (index == 0 && sessionName == name) return true;
+    const std::string first = name + " " + std::to_string(index * kMaxStreamChannels + 1);
+    if (sessionName == first) return true;  // a one-channel last part
+    if (sessionName.compare(0, first.size() + 1, first + "-") != 0) return false;
+    const std::string last = sessionName.substr(first.size() + 1);
+    return !last.empty() && last.size() <= 3 && last.find_first_not_of("0123456789") == std::string::npos;
 }
 
 std::string rawGroup(const SavedStreamEntry& entry) {
@@ -97,6 +99,34 @@ std::string rawGroup(const SavedStreamEntry& entry) {
     const JsonValue* address = sdp ? sdp->find("connectionAddress") : nullptr;
     const std::string* text = address ? address->asString() : nullptr;
     return text ? *text : "";
+}
+
+std::optional<uint64_t> rawPort(const SavedStreamEntry& entry) {
+    if (entry.config) return entry.config->sdp.port;
+    const JsonValue* sdp = entry.raw.find("sdp");
+    const JsonValue* port = sdp ? sdp->find("port") : nullptr;
+    return port ? port->asUInt64() : std::nullopt;
+}
+
+/// Why `part`'s address and port can't be used, or empty: an entry there
+/// (send, receive or unreadable) that addSendStream() would otherwise replace
+/// or send onto
+std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRequest& part) {
+    for (const auto& entry : entries) {
+        if (rawGroup(entry) != part.group || rawPort(entry) != std::optional<uint64_t>(part.port)) continue;
+        const std::string where = part.group + ":" + std::to_string(part.port);
+        if (!entry.config) return where + " has an entry that can't be read";
+        const char* kind = directionOf(entry) == Direction::Send ? "send" : "receive";
+        return where + " has the " + kind + " stream " + entry.config->sdp.sessionName +
+               ". Use another group for the send stream, or remove that one first";
+    }
+    return {};
+}
+
+/// Part `index`'s session ID: on from the first part's, never 0
+uint32_t partSessionID(uint32_t first, uint32_t index) {
+    const uint32_t id = first + index;
+    return id < first ? id + 1 : id;
 }
 
 }  // namespace
@@ -230,9 +260,23 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     for (const auto& entry : existing) {
         if (!isPartOf(entry, request, name)) result->push_back(entry);
     }
-    for (const auto& part : *parts) {
-        const auto stream = buildStream(part, interfaceAddress, error);
+    // Parts after the first go on addresses nobody typed: they never replace
+    // another stream there, or send onto a group this Mac receives
+    for (size_t i = 1; i < parts->size(); ++i) {
+        if (const std::string clash = clashAt(*result, (*parts)[i]); !clash.empty()) {
+            fail(error, clash);
+            return std::nullopt;
+        }
+    }
+    uint32_t firstSessionID = 0;
+    for (size_t i = 0; i < parts->size(); ++i) {
+        auto stream = buildStream((*parts)[i], interfaceAddress, error);
         if (!stream) return std::nullopt;
+        if (i == 0) {
+            firstSessionID = stream->sdp.sessionID;
+        } else {
+            stream->sdp.sessionID = partSessionID(firstSessionID, static_cast<uint32_t>(i));
+        }
         result = addStream(*result, *stream, error);
         if (!result) return std::nullopt;
     }
