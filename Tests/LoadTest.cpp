@@ -28,6 +28,8 @@
 #include <sys/resource.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -65,6 +67,26 @@ struct Options {
     int ttl{0};  // host-only unless asked
 };
 
+// A whole number from low to high, with nothing after it
+bool parseInteger(const char* text, long low, long high, long& out) {
+    errno = 0;
+    char* end = nullptr;
+    const long value = std::strtol(text, &end, 10);
+    if (end == text || *end != '\0' || errno != 0 || value < low || value > high) return false;
+    out = value;
+    return true;
+}
+
+// A finite number: not empty, NaN or infinity
+bool parseNumber(const char* text, double& out) {
+    errno = 0;
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (end == text || *end != '\0' || errno != 0 || !std::isfinite(value)) return false;
+    out = value;
+    return true;
+}
+
 bool parseOptions(int argc, char** argv, Options& options) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -73,41 +95,35 @@ bool parseOptions(int argc, char** argv, Options& options) {
             return false;
         }
         const char* value = argv[++i];
-        char* end = nullptr;
+        long whole = 0;
+        bool ok = true;
         if (arg == "--streams") {
-            options.streams = static_cast<int>(std::strtol(value, &end, 10));
+            ok = parseInteger(value, 1, kMaxStreams, whole);
+            options.streams = static_cast<int>(whole);
         } else if (arg == "--seconds") {
-            options.seconds = std::strtod(value, &end);
+            ok = parseNumber(value, options.seconds) && options.seconds > 0.0;
         } else if (arg == "--buffer") {
-            options.bufferFrames = static_cast<uint32_t>(std::strtoul(value, &end, 10));
+            ok = parseInteger(value, 16, 4096, whole);
+            options.bufferFrames = static_cast<uint32_t>(whole);
         } else if (arg == "--warmup") {
-            options.warmupSeconds = std::strtod(value, &end);
+            ok = parseNumber(value, options.warmupSeconds) && options.warmupSeconds >= 0.0;
         } else if (arg == "--json") {
             options.jsonPath = value;
         } else if (arg == "--interface") {
             options.interfaceName = value;
         } else if (arg == "--ttl") {
-            options.ttl = static_cast<int>(std::strtol(value, &end, 10));
+            ok = parseInteger(value, 0, 255, whole);
+            options.ttl = static_cast<int>(whole);
         } else {
             std::cerr << "unknown option " << arg << "\n";
             return false;
         }
-        if (end != nullptr && *end != '\0') {
-            std::cerr << "bad value for " << arg << ": " << value << "\n";
+        if (!ok) {
+            std::cerr << "bad value for " << arg << ": '" << value
+                      << "' (--streams 1 to " << kMaxStreams
+                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255)\n";
             return false;
         }
-    }
-    if (options.streams < 1 || options.streams > kMaxStreams) {
-        std::cerr << "--streams must be 1 to " << kMaxStreams << "\n";
-        return false;
-    }
-    if (options.bufferFrames < 16 || options.bufferFrames > 4096) {
-        std::cerr << "--buffer must be 16 to 4096 frames\n";
-        return false;
-    }
-    if (!(options.seconds > 0.0) || options.warmupSeconds < 0.0 || options.ttl < 0 || options.ttl > 255) {
-        std::cerr << "--seconds must be above 0, --warmup at least 0, --ttl 0 to 255\n";
-        return false;
     }
     return true;
 }
@@ -206,9 +222,6 @@ public:
 private:
     void run() {
         machThread_ = pthread_mach_thread_np(pthread_self());
-        const auto period = std::chrono::nanoseconds(static_cast<int64_t>(frames_ * 1e9 / kSampleRate));
-        timeConstraint_ = AudioThreadPriority::configureForRealTime(period);
-
         const size_t samples = static_cast<size_t>(frames_) * kDeviceChannels;
         std::vector<float> input(samples, 0.0f);
         std::vector<float> output(samples);
@@ -219,6 +232,9 @@ private:
             }
         }
         const auto bytes = static_cast<UInt32>(samples * sizeof(float));
+        // Real-time only once the buffers exist, as on Core Audio's IO thread
+        const auto period = std::chrono::nanoseconds(static_cast<int64_t>(frames_ * 1e9 / kSampleRate));
+        timeConstraint_ = AudioThreadPriority::configureForRealTime(period);
         const int64_t frames = frames_;
 
         MediaClock::Snapshot clock = clock_.snapshot();
@@ -308,6 +324,10 @@ struct RxCounts {
     uint64_t late{0};
     uint64_t missedPlayout{0};
     uint64_t malformed{0};
+    uint64_t earlyDrops{0};
+    uint64_t foreignDrops{0};
+    uint64_t reanchors{0};
+    uint64_t timestampResyncs{0};
     uint64_t fewestReceived{0};  // by any one receive stream
 };
 
@@ -333,25 +353,37 @@ std::vector<RxCounts> rxCountsEach(const std::vector<std::unique_ptr<RTPReceiver
         counts.malformed = stats.malformedPackets;
         counts.late = placement.lateDrops;
         counts.missedPlayout = placement.missedPlayout;
+        counts.earlyDrops = placement.earlyDrops;
+        counts.foreignDrops = placement.foreignDrops;
+        counts.reanchors = placement.reanchors;
+        counts.timestampResyncs = placement.timestampResyncs;
         each.push_back(counts);
     }
     return each;
 }
 
 // Totals of what changed between two readings, and the fewest any one
-// stream received
+// stream received. The lost count goes down when a late packet fills a gap,
+// so it is summed signed and the total kept at zero or above.
 RxCounts rxDelta(const std::vector<RxCounts>& before, const std::vector<RxCounts>& after) {
+    const auto grew = [](uint64_t from, uint64_t to) { return to > from ? to - from : 0; };
     RxCounts total;
     total.fewestReceived = UINT64_MAX;
+    int64_t lost = 0;
     for (size_t i = 0; i < after.size(); ++i) {
-        const uint64_t received = after[i].received - before[i].received;
+        const uint64_t received = grew(before[i].received, after[i].received);
         total.received += received;
-        total.lost += after[i].lost - before[i].lost;
-        total.late += after[i].late - before[i].late;
-        total.missedPlayout += after[i].missedPlayout - before[i].missedPlayout;
-        total.malformed += after[i].malformed - before[i].malformed;
+        lost += static_cast<int64_t>(after[i].lost) - static_cast<int64_t>(before[i].lost);
+        total.late += grew(before[i].late, after[i].late);
+        total.missedPlayout += grew(before[i].missedPlayout, after[i].missedPlayout);
+        total.malformed += grew(before[i].malformed, after[i].malformed);
+        total.earlyDrops += grew(before[i].earlyDrops, after[i].earlyDrops);
+        total.foreignDrops += grew(before[i].foreignDrops, after[i].foreignDrops);
+        total.reanchors += grew(before[i].reanchors, after[i].reanchors);
+        total.timestampResyncs += grew(before[i].timestampResyncs, after[i].timestampResyncs);
         total.fewestReceived = std::min(total.fewestReceived, received);
     }
+    total.lost = static_cast<uint64_t>(std::max<int64_t>(lost, 0));
     return total;
 }
 
@@ -397,6 +429,10 @@ std::string toJson(const Result& r) {
         << "  \"rxLate\": " << r.rx.late << ",\n"
         << "  \"rxMissedPlayout\": " << r.rx.missedPlayout << ",\n"
         << "  \"rxMalformed\": " << r.rx.malformed << ",\n"
+        << "  \"rxEarlyDrops\": " << r.rx.earlyDrops << ",\n"
+        << "  \"rxForeignDrops\": " << r.rx.foreignDrops << ",\n"
+        << "  \"rxReanchors\": " << r.rx.reanchors << ",\n"
+        << "  \"rxTimestampResyncs\": " << r.rx.timestampResyncs << ",\n"
         << "  \"ioCycles\": " << r.ioCycles << ",\n"
         << "  \"ioLateCycles\": " << r.ioLateCycles << ",\n"
         << "  \"ioUnderruns\": " << r.ioUnderruns << ",\n"
@@ -425,6 +461,8 @@ void printResult(const Result& r) {
               << ")\n"
               << "  Lost, late, malformed " << r.rx.lost << ", " << r.rx.late << ", " << r.rx.malformed
               << " (missed playout " << r.rx.missedPlayout << ")\n"
+              << "  Early, foreign      " << r.rx.earlyDrops << ", " << r.rx.foreignDrops << "\n"
+              << "  Re-anchors, resyncs " << r.rx.reanchors << ", " << r.rx.timestampResyncs << "\n"
               << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
               << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
               << "  Kernel UDP drops    " << r.kernelDrops << "\n"

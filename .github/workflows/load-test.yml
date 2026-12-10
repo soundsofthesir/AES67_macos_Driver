@@ -22,6 +22,11 @@ on:
   pull_request:
     paths:
       - Tests/LoadTest.cpp
+      - Tests/TestPorts.h
+      - Tests/RxTestSupport.h
+      - NetworkEngine/RTP/RTPTransmitter.*
+      - Driver/AES67IOHandler.*
+      - Driver/AudioThreadPriority.*
       - .github/workflows/load-test.yml
       - .github/scripts/load-test-summary.py
 
@@ -89,7 +94,9 @@ jobs:
 
       - name: IO handler benchmark
         if: ${{ !cancelled() }}
-        run: build/Tests/BenchmarkIOHandler | tee results/benchmark-io-handler.txt
+        run: |
+          set -o pipefail
+          build/Tests/BenchmarkIOHandler | tee results/benchmark-io-handler.txt
 
       - name: Summary
         if: ${{ !cancelled() }}

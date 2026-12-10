@@ -33,9 +33,11 @@ All counts cover the measured time only.
 | Field | Meaning |
 |---|---|
 | CPU | The process's user plus system time over wall time, as a percentage of one core |
-| Sent, TX skipped, TX restarts | Packets the transmitters sent, skipped after falling more than 4 packets behind, and media clock timeline restarts they followed |
-| Received, lost, late, malformed | From the receivers: packets placed, sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read past them) |
+| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind or passed over when the media clock restarted; and media clock timeline restarts they followed |
+| Received, lost, late, malformed | From the receivers: packets read with a valid header (late ones included), sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read past them) |
+| Early, foreign | Packets dropped for arriving too far ahead of playout, and packets from another sender (SSRC) on the stream's group |
+| Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it accepted from a stream that had been stepping correctly |
 | IO underruns | IO cycles in which at least one receive stream had no audio for part of the buffer |
 | Kernel drops | The change in `netstat -s -p udp` "dropped due to full socket buffers", for the whole machine |
 | Time-constraint threads | Stream threads the kernel gave the time-constraint policy, out of 2N |
-| TX wake late p99 / max | How far past each packet's due time its transmit thread was when it went to send, over all packets |
+| TX wake late p99 / max | How far past each packet's due time its transmit thread was when it woke for it, over every wake, including those that then skipped packets |
