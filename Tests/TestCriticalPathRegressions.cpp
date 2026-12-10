@@ -1570,6 +1570,77 @@ void testTxThatCannotMoveIsWithdrawn() {
 }
 
 // ---------------------------------------------------------------------------
+// An RX stream's ts-refclk:ptp is compared with the grandmaster the device
+// follows (#49). A 6-byte MAC is the same grandmaster as its EUI-64, case is
+// ignored, and streams without a PTP refclk are skipped.
+// ---------------------------------------------------------------------------
+SDPSession withRefclk(SDPSession sdp, const char* grandmaster, int domain) {
+    sdp.ptpMasterMAC = grandmaster;
+    sdp.ptpDomain = domain;
+    return sdp;
+}
+
+void testRefClockComparison() {
+    std::cout << "An RX stream's PTP refclk is compared with the followed grandmaster" << std::endl;
+    const StreamManager::PtpGrandmaster ours{"00-1D-C1-FF-FE-12-34-56", 0};
+    const SDPSession base = makeRxSDP("239.69.99.230", testPort(25400), 2);
+    CHECK(!StreamManager::refClockDiffers(withRefclk(base, "00-1D-C1-FF-FE-12-34-56", 0), ours), "same EUI-64");
+    CHECK(!StreamManager::refClockDiffers(withRefclk(base, "00-1D-C1-12-34-56", 0), ours), "same grandmaster as a MAC");
+    CHECK(!StreamManager::refClockDiffers(withRefclk(base, "00-1d-c1-ff-fe-12-34-56", 0), ours), "lower case");
+    CHECK(!StreamManager::refClockDiffers(withRefclk(base, "00-1d-c1-12-34-56", 0), ours), "lower-case MAC");
+    CHECK(StreamManager::refClockDiffers(withRefclk(base, "00-1D-C1-FF-FE-12-34-57", 0), ours), "another grandmaster");
+    CHECK(StreamManager::refClockDiffers(withRefclk(base, "00-1D-C1-12-34-57", 0), ours), "another grandmaster's MAC");
+    CHECK(StreamManager::refClockDiffers(withRefclk(base, "00-1D-C1-FF-FE-12-34-56", 1), ours), "another domain");
+    CHECK(!StreamManager::refClockDiffers(withRefclk(base, "", -1), ours), "localmac= (no PTP refclk) is skipped");
+    CHECK(!StreamManager::refClockDiffers(base, ours), "no refclk is skipped");
+}
+
+void testRxRefClockMismatchIsWarnedOnce() {
+    std::cout << "An RX stream timed to another grandmaster is warned of once, and again after a change" << std::endl;
+    useEmptyConfig("refclk");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+
+    // Not following PTP yet: nothing to compare with
+    const SDPSession other = withRefclk(makeRxSDP("239.69.99.231", testPort(25402), 2), "AC-DE-48-00-11-22", 0);
+    CHECK(!manager.addStream(other, makeMapping(2, 0)).isNull(), "the stream is added");
+    CHECK(manager.getRefClockWarningCount() == 0, "no warning before a grandmaster is followed");
+
+    manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
+    CHECK(manager.getRefClockWarningCount() == 1, "warned once the grandmaster is followed ("
+                                                       << manager.getRefClockWarningCount() << ")");
+
+    // A stream started against another grandmaster; one on ours, one with
+    // the same grandmaster as a MAC, and one with no refclk are not warned of
+    const SDPSession second = withRefclk(makeRxSDP("239.69.99.232", testPort(25404), 2), "AC-DE-48-FF-FE-00-11-23", 3);
+    CHECK(!manager.addStream(second, makeMapping(2, 2)).isNull(), "a second stream is added");
+    const SDPSession same = withRefclk(makeRxSDP("239.69.99.233", testPort(25406), 2), "00-1d-c1-12-34-56", 0);
+    CHECK(!manager.addStream(same, makeMapping(2, 4)).isNull(), "a stream on our grandmaster is added");
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.234", testPort(25408), 2), makeMapping(2, 6)).isNull(),
+          "a stream with no refclk is added");
+    CHECK(manager.getRefClockWarningCount() == 2, "only the stream on another grandmaster is warned of ("
+                                                       << manager.getRefClockWarningCount() << ")");
+
+    // The same grandmaster again (lock regained): no repeat
+    manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
+    CHECK(manager.getRefClockWarningCount() == 2, "no repeat for the same grandmaster");
+
+    // Another grandmaster: each stream not on it is warned of once more,
+    // including the one that matched before
+    manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-AB-CD-EF", 0});
+    CHECK(manager.getRefClockWarningCount() == 5, "warned again after the grandmaster changed ("
+                                                       << manager.getRefClockWarningCount() << ")");
+
+    // The first stream's grandmaster is followed: it is no longer warned of,
+    // and the others are warned of once each
+    manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"AC-DE-48-FF-FE-00-11-22", 0});
+    CHECK(manager.getRefClockWarningCount() == 7, "the matching stream is not warned of ("
+                                                       << manager.getRefClockWarningCount() << ")");
+    CHECK(manager.getStreamCount() == 4, "no stream is refused or stopped");
+}
+
+// ---------------------------------------------------------------------------
 // Input and output channels are separate: a Core Audio device has 128 of
 // each, in different buffers, so RX on inputs 1-2 and TX from outputs 1-2 is
 // the ordinary setup, not an overlap.
@@ -3593,6 +3664,8 @@ int main() {
     testTxNameWithLineBreakIsRefused();
     testTxAnnouncesTheLiveSourceAddress();
     testTxAnnouncesThePtpGrandmaster();
+    testRefClockComparison();
+    testRxRefClockMismatchIsWarnedOnce();
     testTxWithoutAddressIsWithdrawn();
     testStoppedTxIsNotAnnouncedOnGrandmasterChange();
     testTxNewAddressGetsANewVersion();

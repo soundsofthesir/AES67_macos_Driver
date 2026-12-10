@@ -57,8 +57,18 @@ public:
     /// The device clock follows this grandmaster (and TX timestamps are its
     /// time): TX streams announce it (ts-refclk:ptp) instead of this Mac's own
     /// clock. A change re-announces them with a new session version.
+    /// A change also checks every RX stream's ts-refclk against it.
     void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
+
+    /// True when an SDP names a PTP grandmaster or domain (ts-refclk:ptp=)
+    /// other than `ours`. A 6-byte MAC matches the EUI-64 made from it, and
+    /// case is ignored. False for no PTP refclk (none, or localmac=).
+    static bool refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours);
+
+    /// RX streams warned of as timed to another grandmaster or domain than
+    /// the one followed: once per stream for each grandmaster followed.
+    uint64_t getRefClockWarningCount() const { return refClockWarnings_.load(); }
 
     /// @param rxContext Device state receivers place audio against (clock, routing, link offset).
     /// @param txContext Device state transmitters send from (clock, routing the IO thread writes).
@@ -291,6 +301,7 @@ private:
         std::string networkInterface;  // as configured (saved with the stream)
         uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
         std::string announcedSdp;      // the SDP last announced, without its version
+        std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
     };
 
     // Validation helpers
@@ -318,6 +329,7 @@ private:
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
+    void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP, or withdraw it when it isn't
@@ -375,6 +387,7 @@ private:
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};
     std::atomic<uint64_t> networkRestarts_{0};
+    std::atomic<uint64_t> refClockWarnings_{0};
 
     // Last member: destroyed first, so no change is handled mid-destruction
     std::unique_ptr<NetworkMonitor> networkMonitor_;
