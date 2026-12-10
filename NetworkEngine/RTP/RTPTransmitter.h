@@ -9,6 +9,7 @@
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "TxContext.h"
+#include "TxTimeline.h"
 #include <optional>
 #include "../../Driver/AudioThreadPriority.h"
 #include <thread>
@@ -31,7 +32,9 @@ namespace AES67 {
 /// mapping is fixed at PTP's offset K), PTP time plus the SDP's mediaclk
 /// offset, M - K + mediaclk, as AES67 receivers expect. Otherwise M plus an
 /// offset, adjusted at each timeline restart (new clock generation) and on
-/// leaving PTP so the timestamps continue without a jump.
+/// leaving PTP so the timestamps continue without a jump. Stopping and
+/// starting the transmitter keeps the offset: the first packet after the
+/// outage is stamped as far on as the media clock moved.
 class RTPTransmitter {
 public:
     struct TransmitStatistics {
@@ -108,6 +111,9 @@ private:
     TxContext context_;
     std::string networkInterface_;
     const uint32_t framesPerPacket_;
+    // Next packet's media position and RTP offset; kept across stop and
+    // start so a restart does not erase the outage (#146)
+    TxTimeline timeline_;
 
     // Output samples by media position, written by the IO thread
     std::unique_ptr<TimestampedAudioBuffer> buffer_;

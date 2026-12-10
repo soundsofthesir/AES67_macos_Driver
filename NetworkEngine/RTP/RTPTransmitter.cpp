@@ -31,11 +31,6 @@ size_t nextPowerOfTwo(size_t value) {
     return power;
 }
 
-int64_t floorDiv(int64_t value, int64_t divisor) {
-    const int64_t quotient = value / divisor;
-    return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? quotient - 1 : quotient;
-}
-
 // Core Audio writes output ahead of its media time by up to its IO buffer and
 // safety offset; the buffer must also hold the packet being sent
 constexpr size_t kMinBufferFrames = 16384;
@@ -53,6 +48,7 @@ RTPTransmitter::RTPTransmitter(
     , context_(context)
     , networkInterface_(networkInterface)
     , framesPerPacket_(framesPerPacketFor(sdp))
+    , timeline_(framesPerPacket_, parseMediaClockOffset(sdp.mediaClockType), kMaxLatePackets)
 {
     std::random_device rd;
     ssrc_ = rd();
@@ -192,13 +188,11 @@ void RTPTransmitter::stop() {
 void RTPTransmitter::transmitLoop() {
     const auto frames = static_cast<int64_t>(framesPerPacket_);
     const auto pollTicks = static_cast<uint64_t>(HostTimebase::current().ticksPerSecond() * 0.001);
-
-    uint32_t generation = 0;
-    bool haveTimeline = false;
-    int64_t position = 0;     // media position of the next packet's first frame
-    uint32_t rtpOffset = 0;   // RTP timestamp = position + rtpOffset (mod 2^32); with PTP, the PTP line
-    const uint32_t mediaClockOffset = parseMediaClockOffset(sdp_.mediaClockType);
+    const auto ptpOffset = [this](uint32_t generation) { return ptpOffsetFor(generation); };
     CriticalWait wait;
+
+    // A thread started again carries on the timeline the last one left (#146)
+    timeline_.threadStarted();
 
     while (running_) {
         const MediaClock::Snapshot clock = context_.clock.snapshot();
@@ -207,37 +201,15 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
-        if (!haveTimeline || clock.generation != generation) {
-            // Start at the packet now in progress; keep the RTP timeline
-            // continuous across the media clock's restarts
-            position = floorDiv(clock.sampleAt(hostTimeNow()), frames) * frames;
-            if (const auto ptp = haveTimeline ? ptpOffsetFor(clock.generation) : std::nullopt) {
-                // Still on PTP time (the device carried PTP's offset over):
-                // carry on from the packet that was next, so the timestamps
-                // do not step (#103). The new timeline's grid is out of
-                // phase with the old one, so that packet starts up to a
-                // packet either side of `position`. A thread that noticed
-                // the restart late is further past it: the packet is sent
-                // late, as it would have been without the restart. Further
-                // off than a late thread explains, only the packet grid is
-                // kept where it was in network time, and the late check
-                // below skips
-                const auto ahead = static_cast<int32_t>(static_cast<uint32_t>(position - *ptp) + mediaClockOffset -
-                                                        nextTimestamp_);
-                const bool nextPacketIsNear = ahead > -frames && ahead <= (kMaxLatePackets + 1) * frames;
-                position -= nextPacketIsNear ? ahead : ahead - floorDiv(ahead, frames) * frames;
-                if (!nextPacketIsNear && ahead > 0) {
-                    // Whole packets passed over: skipped, like any other the thread was too late for
-                    packetsSkipped_.fetch_add(static_cast<uint64_t>(floorDiv(ahead, frames)), std::memory_order_relaxed);
-                }
-            }
-            rtpOffset = nextTimestamp_ - static_cast<uint32_t>(position);
-            if (haveTimeline) {
-                timelineRestarts_.fetch_add(1, std::memory_order_relaxed);
-            }
-            generation = clock.generation;
-            haveTimeline = true;
+        const TxTimeline::Followed followed =
+            timeline_.follow(clock.generation, clock.sampleAt(hostTimeNow()), nextTimestamp_, ptpOffset);
+        if (followed.packetsPassedOver > 0) {
+            packetsSkipped_.fetch_add(followed.packetsPassedOver, std::memory_order_relaxed);
         }
+        if (followed.timelineRestart) {
+            timelineRestarts_.fetch_add(1, std::memory_order_relaxed);
+        }
+        const int64_t position = timeline_.position();
 
         // Due when the media clock reaches the packet's end. Wait in short
         // steps so stop() and clock changes are noticed promptly.
@@ -253,24 +225,15 @@ void RTPTransmitter::transmitLoop() {
         // `position`, not from the timeline's own grid: after a restart that
         // kept PTP time the packets are off that grid, and a skip must still
         // move the timestamps by whole packets
-        const int64_t packetsBehind = floorDiv(clock.sampleAt(now) - position, frames);
+        const int64_t packetsBehind = TxTimeline::floorDiv(clock.sampleAt(now) - position, frames);
         if (packetsBehind > kMaxLatePackets) {
             packetsSkipped_.fetch_add(static_cast<uint64_t>(packetsBehind), std::memory_order_relaxed);
-            position += packetsBehind * frames;
+            timeline_.advance(packetsBehind);
             continue;
         }
 
-        // With PTP: PTP time plus the SDP's mediaclk offset. Without: carry on
-        // along the line the last PTP packet was on, so leaving PTP does not
-        // jump. The line, not the last timestamp: packets skipped just before
-        // PTP let go must still move the timestamps
-        const auto ptpOffset = ptpOffsetFor(clock.generation);
-        if (ptpOffset) {
-            rtpOffset = mediaClockOffset - static_cast<uint32_t>(*ptpOffset);
-        }
-        const uint32_t timestamp = static_cast<uint32_t>(position) + rtpOffset;
-        sendPosition(position, timestamp);
-        position += frames;
+        sendPosition(position, timeline_.timestampFor(ptpOffsetFor(clock.generation)));
+        timeline_.advance(1);
     }
 }
 

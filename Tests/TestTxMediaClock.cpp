@@ -11,6 +11,7 @@
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/TxContext.h"
+#include "../NetworkEngine/RTP/TxTimeline.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "RxTestSupport.h"
@@ -24,6 +25,7 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -958,6 +960,133 @@ void testARestartedTransmitterDoesNotMarkItsFirstPacket() {
           "no packet of the second run is marked (" << second.timestampSteps - first.timestampSteps << " were)");
 }
 
+// The RTP timeline on a simulated clock: a transmitter stopped and started
+// again carries on along the same line, so the first packet after the outage
+// is stamped T + F + N, where T is the last packet's timestamp, F frames per
+// packet and N the frames the outage lasted (#146)
+void testTimelineKeepsTheOutageAcrossAThreadRestart() {
+    std::cout << "TX timeline: a thread restart keeps the outage in the RTP timestamps" << std::endl;
+    const auto noPtp = [](uint32_t) { return std::optional<int64_t>{}; };
+    TxTimeline timeline(kFramesPerPacket, 0, RTPTransmitter::kMaxLatePackets);
+    uint32_t nextTimestamp = 0x7fffff00u;  // wraps during the test
+    uint32_t last = 0;
+    timeline.threadStarted();
+    CHECK(!timeline.follow(1, 100000, nextTimestamp, noPtp).timelineRestart, "the first start is not a restart");
+    for (int i = 0; i < 10; ++i) {
+        timeline.follow(1, 100000 + i * kFramesPerPacket, nextTimestamp, noPtp);
+        last = timeline.timestampFor(std::nullopt);
+        nextTimestamp = last + kFramesPerPacket;
+        timeline.advance(1);
+    }
+    const int64_t nextPosition = timeline.position();
+
+    // Stopped for 300 ms; started again part-way through a packet
+    const int64_t outage = 300 * kFramesPerPacket;
+    timeline.threadStarted();
+    const auto followed = timeline.follow(1, nextPosition + outage + 17, nextTimestamp, noPtp);
+    CHECK(!followed.timelineRestart && followed.packetsPassedOver == 0,
+          "a thread restart on the same clock is not a timeline restart");
+    CHECK(timeline.position() == nextPosition + outage, "it carries on from the packet now in progress");
+    const uint32_t first = timeline.timestampFor(std::nullopt);
+    CHECK(first == last + static_cast<uint32_t>(kFramesPerPacket + outage),
+          "the first packet after the restart is stamped T + F + N (got " << first - last << " on from T)");
+
+    // A restart shorter than a packet sends the packet that was next
+    timeline.advance(1);
+    nextTimestamp = first + kFramesPerPacket;
+    const int64_t next = timeline.position();
+    timeline.threadStarted();
+    timeline.follow(1, next + 5, nextTimestamp, noPtp);
+    CHECK(timeline.timestampFor(std::nullopt) == nextTimestamp, "a sub-packet outage loses no packet");
+
+    // On PTP time the timestamps follow PTP whatever the restart did
+    const int64_t ptp = 123456;
+    timeline.threadStarted();
+    timeline.follow(1, next + outage, nextTimestamp, noPtp);
+    CHECK(timeline.timestampFor(ptp) == static_cast<uint32_t>(timeline.position() - ptp),
+          "on PTP the timestamp is PTP time plus the mediaclk offset");
+}
+
+// A new clock generation is a new timeline: its positions say nothing about
+// the old one's, so the offset is derived again and the timestamps carry on
+// from the last packet, as #103 needs, whether or not the thread restarted
+void testTimelineDerivesANewOffsetOnANewClockGeneration() {
+    std::cout << "TX timeline: a new clock generation derives a new offset" << std::endl;
+    const auto noPtp = [](uint32_t) { return std::optional<int64_t>{}; };
+    TxTimeline timeline(kFramesPerPacket, 0, RTPTransmitter::kMaxLatePackets);
+    timeline.threadStarted();
+    timeline.follow(1, 5000, 1000, noPtp);
+    const uint32_t before = timeline.timestampFor(std::nullopt);
+    timeline.advance(1);
+    const uint32_t next = before + kFramesPerPacket;
+
+    const auto running = timeline.follow(2, 1 << 22, next, noPtp);
+    CHECK(running.timelineRestart, "a running thread follows a new generation");
+    CHECK(timeline.position() == ((1 << 22) / kFramesPerPacket) * kFramesPerPacket,
+          "it starts at the new timeline's packet in progress");
+    CHECK(timeline.timestampFor(std::nullopt) == next, "the timestamps carry on from the last packet");
+
+    timeline.advance(1);
+    const uint32_t afterRunning = next + kFramesPerPacket;
+    timeline.threadStarted();
+    const auto restarted = timeline.follow(3, 1 << 23, afterRunning, noPtp);
+    CHECK(restarted.timelineRestart, "a thread started again on a new generation follows it too");
+    CHECK(timeline.timestampFor(std::nullopt) == afterRunning, "and carries on from the last packet");
+}
+
+// The transmitter end to end: stopped and started again (as an interface
+// change or a new channel mapping does), its sequence numbers carry on and
+// its timestamps keep the same offset from the media positions they carry,
+// so they jump by the outage (#146)
+void testStopAndStartKeepsTheOutageInTheRtpTimeline() {
+    std::cout << "A transmitter stopped and started again keeps the outage in its RTP timestamps" << std::endl;
+    TxHarness h;
+    PositionWriter writer(h.clock, h.routing);
+    PacketCapture capture("239.69.98.152", testPort(24194));
+    RTPTransmitter tx(txSdp("239.69.98.152", testPort(24194)), txMapping(0), h.context());
+    CHECK(tx.start(), "transmitter should start");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    tx.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(tx.start(), "transmitter should start again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    tx.stop();
+    writer.stop();
+    const auto packets = settled(capture.stop());
+    const uint64_t skipped = skippedPackets(tx);
+
+    bool sequential = true;
+    size_t outageJumps = 0;
+    uint64_t otherJumps = 0;
+    for (size_t i = 1; i < packets.size(); ++i) {
+        sequential = sequential && static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) == 1;
+        const uint32_t step = packets[i].timestamp - packets[i - 1].timestamp;
+        if (step == static_cast<uint32_t>(kFramesPerPacket)) continue;
+        // The stop lasted at least 300 ms
+        if (step >= 250 * kFramesPerPacket && step < 100000 * kFramesPerPacket && step % kFramesPerPacket == 0) {
+            ++outageJumps;
+        } else {
+            otherJumps += step / kFramesPerPacket;
+        }
+    }
+    CHECK(sequential, "sequence numbers carry on from the last one sent");
+    CHECK(outageJumps == 1, "the timestamps jump once, by the outage (got " << outageJumps << ")");
+    CHECK(otherJumps <= skipped, "any other jump is a counted skip");
+
+    bool sameOffset = true;
+    size_t audiblePackets = 0;
+    int64_t offset = 0;
+    for (const auto& p : packets) {
+        if (!audible(p)) continue;
+        const int64_t here = static_cast<int64_t>(p.timestamp) - p.channel0.front();
+        if (audiblePackets++ == 0) offset = here;
+        sameOffset = sameOffset && static_cast<uint32_t>(here - offset) == 0;
+    }
+    CHECK(audiblePackets > 100, "packets on both sides of the restart carry media positions (" << audiblePackets << ")");
+    CHECK(sameOffset, "the RTP timestamp stays the same offset from the media position across the restart");
+    CHECK(tx.getTransmitStatistics().timelineRestarts == 0, "a stop and start on one clock is not a timeline restart");
+}
+
 void testMulticastTtlFollowsTheSdp() {
     std::cout << "TX multicast TTL follows the stream's SDP" << std::endl;
     TxHarness h;
@@ -1102,6 +1231,9 @@ int main() {
     testPtpTimelineRestartStaysOnPtpTime();
     testTimestampStepsAreMarkedAndFollowed();
     testARestartedTransmitterDoesNotMarkItsFirstPacket();
+    testTimelineKeepsTheOutageAcrossAThreadRestart();
+    testTimelineDerivesANewOffsetOnANewClockGeneration();
+    testStopAndStartKeepsTheOutageInTheRtpTimeline();
     testPacketsCarryTheirMediaPositions();
     testSilenceFlowsWithoutTheIOThread();
     testFollowsTheMediaClockRate();
