@@ -24,7 +24,8 @@ namespace Ptp {
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
 /// Servo turns them into a line. Delay_Req goes to the PTP group, or to the
-/// master's own address in hybrid mode.
+/// master's own address in hybrid mode. A Delay_Resp counts only from the
+/// address the master announces from (#149).
 ///
 /// Receive times are kernel timestamps. Send times (t3) are taken just
 /// before the send: macOS has no transmit timestamps, and an early t3 only
@@ -76,6 +77,17 @@ public:
     Status status() const;
     PortIdentity identity() const { return self_; }
 
+    /// How a Delay_Resp relates to the Delay_Req we have outstanding.
+    enum class DelayRespCheck {
+        Answers,       // from the master we follow, for our port and sequence number
+        NotOurs,       // another master's, another receiver's, or a stale one
+        WrongAddress,  // ours by its fields, but not from the address the master announces from
+    };
+    /// @param masterAddress The address the master's Announces come from (network byte order).
+    static DelayRespCheck checkDelayResp(const Message& message, uint32_t sourceAddress, const PortIdentity& master,
+                                         std::optional<uint32_t> masterAddress, const PortIdentity& self,
+                                         uint16_t sequenceId);
+
     /// The DSCP on the event and general sockets' packets, as the kernel
     /// reports it; -1 while not started.
     int eventDscp() const { return event_.isOpen() ? dscpOf(event_.fd()) : -1; }
@@ -88,7 +100,8 @@ private:
     void onAnnounce(const Message& message, uint32_t sourceAddress);
     void onSync(const Message& message, uint64_t hostReceiveNs);
     void onFollowUp(const Message& message);
-    void onDelayResp(const Message& message);
+    void onDelayResp(const Message& message, uint32_t sourceAddress);
+    void ignoreDelayResp(const char* reason);
     void masterChanged();
     void sendDelayRequestIfDue(uint64_t nowNs);
     void scheduleDelayRequest(uint64_t fromNs);
@@ -124,6 +137,8 @@ private:
     SyncPairer pairer_;
     uint16_t delaySequence_{0};
     std::optional<uint64_t> delaySentNs_;  // t3 of the outstanding Delay_Req
+    uint64_t ignoredDelayResps_{0};        // since the last log line about them
+    uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
     int8_t logDelayInterval_{0};
     uint64_t nextDelayNs_{0};
     std::mt19937_64 random_;

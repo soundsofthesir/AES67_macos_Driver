@@ -23,7 +23,9 @@ namespace Ptp {
 /// quarters of the way across the window (a long baseline, so timestamp
 /// noise barely tilts it; the hull edge over the mean time when the hull is
 /// too sparse), and the line at that slope rests on the hull. The path delay
-/// comes from the least-queued Delay_Req over a long history (it is stable).
+/// comes from the least-queued Delay_Req over a long history (it is stable),
+/// as long as that exchange is believable: a delay above zero, and not alone
+/// far below every other exchange (a forged Delay_Resp, #149).
 /// Until the first lock each is measured against the newest line; from then
 /// on, against the line when it arrived, so a later change of slope cannot
 /// rewrite it.
@@ -69,6 +71,12 @@ public:
         double maxChordSagNs{25000};
         size_t delaySamples{64};         // Delay_Req exchanges kept for the path delay: it is
                                          // stable, and a long history all but ensures an unqueued one
+        // The least-queued exchange is used only with another within this of it
+        // (a fraction of the other's delay, plus timestamp noise). Queueing
+        // spreads exchanges upward, so unqueued ones come in company; one far
+        // below all the rest is a forged or broken Delay_Resp (#149)
+        double delayIsolationFraction{0.1};
+        double delayIsolationNs{10000};
         size_t lockHistory{16};          // predictions judged to acquire lock
         double lockThresholdNs{100000};  // a good prediction is within 100 us
         double lockGoodFraction{0.25};   // of recent predictions that must be good
@@ -135,7 +143,9 @@ public:
 
     /// A Delay_Req: sent at host time t3, received at master time t4.
     /// @param correctionNs The Delay_Resp correction field (subtracted from t4).
-    void onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
+    /// @return false if the exchange does not count toward the path delay (yet):
+    /// a delay of zero or less, or alone far below every other exchange.
+    bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     /// The master has gone: keep a locked line until it (or another) returns.
     void holdover(uint64_t hostNowNs);
@@ -193,7 +203,7 @@ private:
     void addSample(const Sample& sample);
     void refit();
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
-    void updatePathDelay();
+    bool updatePathDelay();  // false if the newest exchange is not used
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up

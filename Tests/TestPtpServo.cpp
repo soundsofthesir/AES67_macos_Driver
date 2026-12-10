@@ -690,6 +690,53 @@ void testStaysLockedThroughBursts() {
     CHECK(worstLocked < 50000, "phase within 50 us whenever locked (" << worstLocked << " ns)");
 }
 
+// #149: a forged Delay_Resp can claim any t4. One that puts the path delay
+// at zero or less, or alone far below every other exchange, is not used; a
+// genuine one is, and a real fall in the path delay is followed once a second
+// exchange shows it
+void testForgedDelayRespCannotPinThePathDelay() {
+    std::cout << "A forged Delay_Resp cannot pin the path delay; a real change is followed" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(120);
+    // Within 5 us of it from here on: the oldest exchange leaves the history
+    // as each new one comes, which can move the least-queued a little
+    const double steady = sim.servo.pathDelayNs();
+    CHECK(sim.servo.state() == Servo::State::Locked && std::fabs(steady - 300000) < 5000,
+          "locked with the path delay near 300 us (" << steady << ")");
+    Master& master = sim.master();
+    uint64_t t3 = sim.nowNs();
+    auto next = [&t3] { t3 += 100000000; };
+
+    // t4 at the master's time for t3 less the path delay: no delay at all
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3) - 300000, 0.0), "a zero delay is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "a zero delay leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+    next();
+    CHECK(!sim.servo.onDelay(t3, t3, 0.0), "t4 equal to t3 is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "t4 equal to t3 leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3) - 300000 + 2000, 0.0), "a 1 us delay among 300 us ones is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "a 1 us delay leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+
+    next();
+    CHECK(sim.servo.onDelay(t3, master.at(t3 + 300000), 0.0), "a genuine reply is used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
+          "a genuine reply keeps the path delay near 300 us (" << sim.servo.pathDelayNs() << ")");
+
+    // The path gets shorter: 100 us each way from now on
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "the first exchange at the new delay waits for a second");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
+          "one exchange does not move the path delay (" << sim.servo.pathDelayNs() << ")");
+    next();
+    CHECK(sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "a second exchange at the new delay is used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 100000) < 5000,
+          "a fall to 100 us is followed by the second exchange (" << sim.servo.pathDelayNs() << ")");
+}
+
 } // namespace
 
 int main() {
@@ -719,6 +766,7 @@ int main() {
     testHoldoverFallsToAcquiringWhenLineNoLongerPredicts();
     testHoldoverOnlyFromLocked();
     testStaysLockedAndAccurate();
+    testForgedDelayRespCannotPinThePathDelay();
 
     std::cout << "\nPTP servo: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

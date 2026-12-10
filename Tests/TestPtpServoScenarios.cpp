@@ -366,6 +366,17 @@ std::vector<Scenario> scenarios() {
     }
 
     {
+        // #149: a host copying the master's identity answers one Delay_Req
+        // in 100 first, claiming a 1 us path delay. The path delay comes from
+        // the last 64 exchanges, so each forged one is alone among them.
+        // Nothing changed, so the phase must stay as on a quiet network
+        Scenario s;
+        s.name = "every 100th Delay_Resp forged with a 1 us path delay";
+        s.network.forgedDelayRespEvery = 100;
+        all.push_back(s);
+    }
+
+    {
         Scenario s;
         s.name = "a different grandmaster takes over";
         s.event = [](Master& m) {

@@ -62,6 +62,8 @@ struct Network {
     // A spell in which nothing arrives either way (the master goes quiet)
     double outageStartSeconds{0.0};
     double outageSeconds{0.0};  // 0: no outage
+    // Every nth Delay_Resp is forged to claim a 1 us path delay (#149); 0: none
+    unsigned forgedDelayRespEvery{0};
 };
 
 struct Run {
@@ -102,8 +104,12 @@ public:
                 // t3 when we send, t4 when the master receives
                 if (!out(nextDelay) && !lost()) {
                     const uint64_t t3 = nextDelay;
-                    const uint64_t t4 =
+                    uint64_t t4 =
                         master_.at(t3 + static_cast<uint64_t>(network_.delayNs + queueing(t3, false) + noise()));
+                    // Drawn as above either way, so forging changes no other packet
+                    if (network_.forgedDelayRespEvery > 0 && ++delayResps_ % network_.forgedDelayRespEvery == 0) {
+                        t4 = master_.at(t3) - static_cast<uint64_t>(network_.delayNs) + 2000;
+                    }
                     servo.onDelay(t3, t4, 0.0);
                 }
                 nextDelayNs_ += static_cast<uint64_t>(1e9 / delayReqHz);
@@ -178,6 +184,7 @@ private:
     double syncHz_;
     std::mt19937 rng_;
     uint64_t nowNs_{0};
+    uint64_t delayResps_{0};
     uint64_t nextSyncNs_{1000000};
     uint64_t nextDelayNs_{500000000};
 };

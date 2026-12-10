@@ -255,13 +255,14 @@ void Servo::refit() {
     for (const auto& p : hull) intercept_ = std::max(intercept_, p.y - slope_ * p.x);
 }
 
-void Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
+bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
     delays_.push_back(DelayPair{hostSendNs, masterReceiveNs - static_cast<uint64_t>(std::llround(correctionNs)), {}});
     if (delays_.size() > config_.delaySamples) delays_.pop_front();
-    updatePathDelay();
+    const bool used = updatePathDelay();
     // This exchange may be the one that shows a suspected step down is real:
     // stop reporting Locked on the old time now, not at the next Sync
     if (state_ == State::Locked && downStepEvidence()) transitionTo(State::Acquiring);
+    return used;
 }
 
 bool Servo::settled() const {
@@ -352,24 +353,43 @@ bool Servo::downStepEvidence() const {
     });
 }
 
-void Servo::updatePathDelay() {
+bool Servo::updatePathDelay() {
     if (!haveLine_ || delays_.empty()) {
-        return;
+        return true;
     }
-    // t4 = E(t3) + 2 x delay + queueing: the least-queued exchange gives the delay
+    // t4 = E(t3) + 2 x delay + queueing: the least-queued exchange gives the
+    // delay. A forged Delay_Resp can claim any t4 (#149), so a delay of zero
+    // or less is never used, and the lowest is used only with another
+    // exchange near it. Queueing only adds delay, so genuine unqueued
+    // exchanges come in company; a real fall in the path delay shows in the
+    // next exchange too, and from then on the two vouch for each other
     const bool fix = lockedOnce_;
-    double best = 0.0;
-    bool first = true;
+    double lowest = 0.0;
+    double next = 0.0;
+    size_t positive = 0;
+    bool newestIsLowest = false;
+    double newest = 0.0;
     for (auto& d : delays_) {
         const double twice = d.twiceDelay ? *d.twiceDelay
                                           : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
         if (fix && !d.twiceDelay) d.twiceDelay = twice;
-        if (first || twice < best) {
-            best = twice;
-            first = false;
+        newest = twice;
+        newestIsLowest = false;
+        if (twice <= 0.0) continue;
+        if (positive == 0 || twice < lowest) {
+            next = lowest;
+            lowest = twice;
+            newestIsLowest = true;
+        } else if (positive == 1 || twice < next) {
+            next = twice;
         }
+        ++positive;
     }
-    pathDelayNs_ = std::max(0.0, best / 2.0);
+    if (positive == 0) return false;
+    const bool isolated =
+        positive >= 2 && next - lowest > config_.delayIsolationFraction * next + config_.delayIsolationNs;
+    pathDelayNs_ = (isolated ? next : lowest) / 2.0;
+    return newest > 0.0 && !(isolated && newestIsLowest);
 }
 
 void Servo::judgeLock() {
