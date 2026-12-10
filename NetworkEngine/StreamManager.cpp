@@ -641,16 +641,16 @@ bool StreamManager::canAddStream(const SDPSession& sdp, std::string* errorOut) c
         return false;
     }
 
+    if (!validateChannelAvailability(sdp.numChannels, directionOf(sdp), errorOut)) {
+        return false;
+    }
+
     // A packet bigger than one network packet is fragmented or not sent at
     // all, and the receiver drops it (#100)
     if (const std::string problem = packetSizeProblem(sdp); !problem.empty()) {
         if (errorOut) {
             *errorOut = problem;
         }
-        return false;
-    }
-
-    if (!validateChannelAvailability(sdp.numChannels, directionOf(sdp), errorOut)) {
         return false;
     }
 

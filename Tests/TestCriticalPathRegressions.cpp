@@ -2022,6 +2022,9 @@ void testSendStreamsMustFitOnePacket() {
           "a 96 kHz refusal doesn't suggest 8-channel streams (" << manager.getAddStreamError(txSdpAt(96000, 6))
                                                                 << ")");
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(48000, 129)).find("Invalid channel count") != std::string::npos,
+          "over 128 channels is a channel count error first (" << manager.getAddStreamError(txSdpAt(48000, 129))
+                                                              << ")");
     CHECK(manager.createTxStream("Wide TX", "239.69.99.160", testPort(25320), 11, makeMapping(11, 0), kHostOnly)
               .isNull(),
           "createTxStream should refuse 11 channels at 48 kHz");
@@ -2077,8 +2080,9 @@ void testReceiveStreamsMustFitThePayloadLimit() {
     CHECK(manager.canAddStream(odd, &oddError), "16 channels of L16 at 44.1 kHz should be accepted (" << oddError << ")");
     odd.numChannels = 17;
     oddError.clear();
-    CHECK(!manager.canAddStream(odd, &oddError) && oddError.find("1530 bytes") != std::string::npos &&
-              oddError.find("The most is 16.") != std::string::npos,
+    CHECK(!manager.canAddStream(odd, &oddError) &&
+              oddError == "17 channels don't fit in one packet at 44.1 kHz. Its packets carry 1530 bytes of audio "
+                          "and the driver receives at most 1500. The most is 16.",
           "17 channels of L16 at 44.1 kHz should be refused on the 45-frame packet (" << oddError << ")");
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
 

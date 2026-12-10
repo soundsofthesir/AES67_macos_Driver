@@ -61,11 +61,14 @@ func kilohertzText(_ sampleRate: UInt32) -> String {
 func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
                        packetTimeMs: Double = 1.0, direction: StreamDirection) -> String? {
     let limit = direction == .send ? maxSendPayloadBytes : maxReceivePayloadBytes
+    // An unusable packet time counts as the AES67 default of 1 ms, so no
+    // frame count below can overflow
+    let packetTime = isUsablePacketTime(packetTimeMs, sampleRate: sampleRate) ? packetTimeMs : 1.0
     // The transmitter always sends framesPerPacket frames; a receiver must
     // take the largest packet a sender may send
     let frames = direction == .send
-        ? framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTimeMs)
-        : packetFrameRange(sampleRate: sampleRate, packetTimeMs: packetTimeMs).most
+        ? framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTime)
+        : packetFrameRange(sampleRate: sampleRate, packetTimeMs: packetTime).most
     let bytesPerChannel = frames * (encoding == "L16" ? 2 : 3)
     let bytes = bytesPerChannel * Int(channels)
     guard bytes > limit else { return nil }
@@ -88,11 +91,23 @@ func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
     return text
 }
 
-/// The packet time in an SDP `a=ptime:` line, in milliseconds, or nil.
-func parsePacketTime(_ line: String) -> Double? {
+/// The most frames a packet may carry (kMaxFramesPerPacket in Driver/SDPParser.h).
+let maxFramesPerPacket = 512
+
+/// Whether `packetTimeMs` gives 1 to maxFramesPerPacket frames at
+/// `sampleRate`, the driver's rule for a usable packet time. Anything else
+/// (0, negative, 1e300) would overflow the frame counts.
+func isUsablePacketTime(_ packetTimeMs: Double, sampleRate: UInt32) -> Bool {
+    let frames = Double(sampleRate) * packetTimeMs / 1000.0
+    return frames.isFinite && frames >= 1.0 && frames < Double(maxFramesPerPacket) + 0.5
+}
+
+/// The packet time in an SDP `a=ptime:` line, in milliseconds, or nil when
+/// the line has none or it isn't usable at `sampleRate`.
+func parsePacketTime(_ line: String, sampleRate: UInt32) -> Double? {
     guard let range = line.range(of: "ptime:") else { return nil }
     let value = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
-    guard let ms = Double(value), ms.isFinite, ms > 0 else { return nil }
+    guard let ms = Double(value), isUsablePacketTime(ms, sampleRate: sampleRate) else { return nil }
     return ms
 }
 

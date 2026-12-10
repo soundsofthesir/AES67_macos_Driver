@@ -123,9 +123,26 @@ expectTrue(packetSizeProblem(channels: 16, sampleRate: 44100, encoding: "L16", d
            "16 receive channels of L16 at 44.1 kHz accepted")
 expectTrue(packetSizeProblem(channels: 6, sampleRate: 96000, encoding: "L24", direction: .send)?
     .contains("8 channels") == false, "a 96 kHz send refusal doesn't suggest 8 channels")
-expectTrue(parsePacketTime("a=ptime:0.250") == 0.25, "ptime 0.250 parsed")
-expectTrue(parsePacketTime("ptime:4") == 4, "ptime 4 parsed")
-expectTrue(parsePacketTime("a=ptime:x") == nil, "bad ptime ignored")
+expectTrue(parsePacketTime("a=ptime:0.250", sampleRate: 48000) == 0.25, "ptime 0.250 parsed")
+expectTrue(parsePacketTime("ptime:4", sampleRate: 48000) == 4, "ptime 4 parsed")
+expectTrue(parsePacketTime("a=ptime:x", sampleRate: 48000) == nil, "bad ptime ignored")
+// Values that would overflow the frame counts are ignored, and never trap
+expectTrue(parsePacketTime("a=ptime:1e300", sampleRate: 48000) == nil, "ptime 1e300 ignored")
+expectTrue(parsePacketTime("a=ptime:0", sampleRate: 48000) == nil, "ptime 0 ignored")
+expectTrue(parsePacketTime("a=ptime:-1", sampleRate: 48000) == nil, "negative ptime ignored")
+expectTrue(parsePacketTime("a=ptime:20", sampleRate: 48000) == nil, "ptime over 512 frames ignored")
+expectTrue(parsePacketTime("a=ptime:10", sampleRate: 48000) == 10, "ptime of 480 frames parsed")
+for ms in [1e300, 0, -1, Double.infinity] {
+    expectTrue(packetSizeProblem(channels: 2, sampleRate: 48000, encoding: "L24", packetTimeMs: ms,
+                                 direction: .receive) == nil,
+               "ptime \(ms) counts as 1 ms in the packet check")
+}
+
+// The receive message, word for word as the driver writes it
+expectEqual(packetSizeProblem(channels: 17, sampleRate: 44100, encoding: "L16", direction: .receive) ?? "",
+            "17 channels don't fit in one packet at 44.1 kHz. Its packets carry 1530 bytes of audio and the " +
+                "driver receives at most 1500. The most is 16.",
+            "receive packet error text")
 
 if failures > 0 {
     exit(1)

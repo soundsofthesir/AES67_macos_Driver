@@ -315,6 +315,7 @@ struct StreamListView: View {
         }
 
         var parsed = ParsedSDPInfo()
+        var packetTimeLine: String?
 
         // Use fallback name if provided
         if let fallbackName = fallbackName, !fallbackName.isEmpty {
@@ -450,9 +451,7 @@ struct StreamListView: View {
 
                 // ptime - packet time in milliseconds
                 else if attrData.hasPrefix("ptime:") {
-                    if let ms = parsePacketTime(attrData) {
-                        parsed.packetTimeMs = ms
-                    }
+                    packetTimeLine = attrData  // read once the rtpmap has given the rate
                 }
 
                 // ptp-domain attribute for AES67
@@ -499,6 +498,10 @@ struct StreamListView: View {
         if !validSampleRates.contains(parsed.sampleRate) {
             // Allow it but log a warning - some devices use non-standard rates
             print("Warning: Unusual sample rate \(parsed.sampleRate) Hz")
+        }
+
+        if let line = packetTimeLine, let ms = parsePacketTime(line, sampleRate: parsed.sampleRate) {
+            parsed.packetTimeMs = ms
         }
 
         return parsed

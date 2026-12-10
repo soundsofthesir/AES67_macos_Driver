@@ -39,7 +39,7 @@ The work for this step, in order:
 
 | Issue | Why |
 |---|---|
-| [#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100), [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171) | Send streams have no packet size limit, so nothing can receive one over about 10 channels. Most devices also refuse more than 8 channels per stream. Larger sends will be split into several 8-channel streams. |
+| [#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100), [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171) | The driver now refuses a send stream whose packets don't fit in one network packet (#100): at most 10 channels at 44.1 and 48 kHz, fewer at higher rates. Most devices also refuse more than 8 channels per stream. Larger sends will be split into several 8-channel streams. |
 | [#118](https://github.com/soundsofthesir/AES67_macos_Driver/issues/118) | The stream description the Mac sends can contain stray line breaks and drops TTL 0. Without PTP it still claims a PTP-locked clock, so receivers may refuse or mis-clock the stream. |
 | [#136](https://github.com/soundsofthesir/AES67_macos_Driver/issues/136) | Sending loses 1 bit on every sample. |
 | [#148](https://github.com/soundsofthesir/AES67_macos_Driver/issues/148) | Stopped send streams stay listed on receivers. |

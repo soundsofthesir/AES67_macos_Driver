@@ -351,7 +351,7 @@ class DriverManager: ObservableObject {
             var encoding = "L24"
             var ttl: UInt8 = 32
             var ptpDomain: Int = 0
-            var packetTimeMs = 1.0
+            var packetTimeLine: String?
 
             for line in lines {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -384,13 +384,15 @@ class DriverManager: ObservableObject {
                         if let c = format.channels { numChannels = c }
                     }
                 } else if trimmed.hasPrefix("a=ptime:") {
-                    if let ms = parsePacketTime(trimmed) { packetTimeMs = ms }
+                    packetTimeLine = trimmed  // read once the rtpmap has given the rate
                 } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
                     if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
                         if let d = Int(trimmed[match]) { ptpDomain = d }
                     }
                 }
             }
+
+            let packetTimeMs = packetTimeLine.flatMap { parsePacketTime($0, sampleRate: sampleRate) } ?? 1.0
 
             guard !multicastIP.isEmpty else {
                 print("Failed to import SDP: no multicast address found")
