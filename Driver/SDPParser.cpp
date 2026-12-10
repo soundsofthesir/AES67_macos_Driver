@@ -118,18 +118,27 @@ std::string kilohertz(uint32_t sampleRate) {
 
 }  // namespace
 
-size_t payloadBytesPerPacket(const SDPSession& session) {
-    return static_cast<size_t>(framesPerPacket(session)) * session.numChannels * bytesPerSample(session);
+std::pair<size_t, size_t> packetFrameRange(const SDPSession& session) {
+    const double exact = static_cast<double>(session.sampleRate) * session.ptime / 1000.0;
+    const double nearest = std::round(exact);
+    if (exact < 1.0 || std::fabs(exact - nearest) < 0.05) {
+        const size_t frames = framesPerPacket(session);
+        return {frames, frames};
+    }
+    return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
 }
 
 std::string packetSizeProblem(const SDPSession& session) {
     const bool send = session.direction == "sendonly" || session.direction == "sendrecv";
     const size_t limit = send ? kMaxSendPayloadBytes : kMaxReceivePayloadBytes;
-    const size_t bytes = payloadBytesPerPacket(session);
+    // The transmitter always sends framesPerPacket() frames; a receiver must
+    // take the largest packet a sender may send
+    const size_t frames = send ? framesPerPacket(session) : packetFrameRange(session).second;
+    const size_t bytesPerChannel = frames * bytesPerSample(session);
+    const size_t bytes = bytesPerChannel * session.numChannels;
     if (bytes <= limit) {
         return {};
     }
-    const size_t bytesPerChannel = static_cast<size_t>(framesPerPacket(session)) * bytesPerSample(session);
     const size_t most = limit / bytesPerChannel;
     std::string text = session.numChannels == 1 ? std::string("1 channel doesn't")
                                                  : std::to_string(session.numChannels) + " channels don't";
@@ -143,7 +152,10 @@ std::string packetSizeProblem(const SDPSession& session) {
     }
     text += "The most is " + std::to_string(most) + ".";
     if (send) {
-        text += " Use two or more send streams. Streams of 8 channels work with every AES67 receiver.";
+        text += " Use two or more send streams.";
+        if (most >= 8) {
+            text += " Streams of 8 channels work with every AES67 receiver.";
+        }
     }
     return text;
 }

@@ -12,6 +12,7 @@
 #include <vector>
 #include <optional>
 #include <map>
+#include <utility>
 
 namespace AES67 {
 
@@ -104,13 +105,17 @@ constexpr size_t kMaxSendPayloadBytes = 1440;
 /// ones, so a receive stream whose packets are bigger is refused when added.
 constexpr size_t kMaxReceivePayloadBytes = 1500;
 
-/// Audio bytes in one packet of `session`: frames x channels x 2 for L16,
-/// 3 for L24.
-size_t payloadBytesPerPacket(const SDPSession& session);
+/// The fewest and most frames a received packet of `session` may hold: one
+/// packet time's worth. Where that isn't whole (1 ms at 44.1 kHz is 44.1)
+/// senders alternate the two counts either side; 333 us at 48 kHz (15.98)
+/// is always 16.
+std::pair<size_t, size_t> packetFrameRange(const SDPSession& session);
 
 /// Why packets of `session` don't fit in one network packet, or empty if
-/// they do. A send stream (direction sendonly or sendrecv) is held to
-/// kMaxSendPayloadBytes, a receive stream to kMaxReceivePayloadBytes.
+/// they do. A send stream (direction sendonly or sendrecv) sends
+/// framesPerPacket() frames and is held to kMaxSendPayloadBytes. A receive
+/// stream's largest packet (packetFrameRange()) is held to
+/// kMaxReceivePayloadBytes.
 std::string packetSizeProblem(const SDPSession& session);
 
 //

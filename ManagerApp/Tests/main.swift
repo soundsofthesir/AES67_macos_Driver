@@ -115,6 +115,14 @@ for (encoding, ptime, most) in receiveCases {
     expectTrue(problem?.contains("at most 1500") == true && problem?.contains("The most is \(most).") == true,
                "\(most + 1) receive channels of \(encoding) in \(ptime) ms refused")
 }
+// 1 ms at 44.1 kHz is 44 or 45 frames: the 45-frame packets must fit
+let oddProblem = packetSizeProblem(channels: 17, sampleRate: 44100, encoding: "L16", direction: .receive)
+expectTrue(oddProblem?.contains("1530 bytes") == true && oddProblem?.contains("The most is 16.") == true,
+           "17 receive channels of L16 at 44.1 kHz refused on the 45-frame packet")
+expectTrue(packetSizeProblem(channels: 16, sampleRate: 44100, encoding: "L16", direction: .receive) == nil,
+           "16 receive channels of L16 at 44.1 kHz accepted")
+expectTrue(packetSizeProblem(channels: 6, sampleRate: 96000, encoding: "L24", direction: .send)?
+    .contains("8 channels") == false, "a 96 kHz send refusal doesn't suggest 8 channels")
 expectTrue(parsePacketTime("a=ptime:0.250") == 0.25, "ptime 0.250 parsed")
 expectTrue(parsePacketTime("ptime:4") == 4, "ptime 4 parsed")
 expectTrue(parsePacketTime("a=ptime:x") == nil, "bad ptime ignored")

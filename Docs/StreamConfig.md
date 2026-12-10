@@ -88,7 +88,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the main interface. An IP address also works, but stops working when the address changes. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
-| `sdp.numChannels` | 1 to 8 channels, as `aes67ctl` writes them. The driver also loads wider streams whose packets fit in one network packet. A send stream carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. A receive stream's packets may carry at most 1500 bytes of audio. |
+| `sdp.numChannels` | 1 to 8 channels, as `aes67ctl` writes them. The driver also loads wider streams whose packets aren't too big. A send stream's packets must fit in one network packet, so it carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver receives at most 1500 bytes of audio a packet, and doesn't load a receive stream whose packets are bigger. |
 | `sdp.encoding` | `L24` or `L16`. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |

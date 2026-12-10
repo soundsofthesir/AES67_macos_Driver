@@ -284,6 +284,13 @@ struct NetworkCheckStep: View {
 
             Spacer()
 
+            if addMethod == .manual, let addError {
+                Text(addError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 40)
+            }
+
             // Navigation
             HStack {
                 Button("Back") {
@@ -444,6 +451,7 @@ struct AddStreamStep: View {
     @State private var multicastIP = "239.69.0.1"
     @State private var port = "5004"
     @State private var numChannels = 8
+    @State private var addError: String?
     @State private var isDiscovering = false
     @State private var discoveredStreams: [DiscoveredStream] = []
     @State private var selectedDiscoveredStream: DiscoveredStream?
@@ -541,7 +549,7 @@ struct AddStreamStep: View {
     private func addManualStream() {
         guard let portNum = UInt16(port) else { return }
 
-        driverManager.addStream(
+        let result = driverManager.addStream(
             name: streamName,
             multicastIP: multicastIP,
             port: portNum,
@@ -551,7 +559,15 @@ struct AddStreamStep: View {
             direction: .send
         )
 
-        onNext()
+        switch result {
+        case .success, .sampleRateMismatch:
+            addError = nil
+            onNext()
+        case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+            addError = problem
+        case .channelLimitExceeded:
+            addError = "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit"
+        }
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {

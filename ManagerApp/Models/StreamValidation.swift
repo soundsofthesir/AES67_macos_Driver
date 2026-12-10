@@ -34,6 +34,19 @@ func framesPerPacket(sampleRate: UInt32, packetTimeMs: Double) -> Int {
     return frames >= 1.0 ? Int(frames + 0.5) : 1
 }
 
+/// The fewest and most frames a received packet may hold, as the driver's
+/// receiver counts them (packetFrameRange in Driver/SDPParser.h). Where one
+/// packet time isn't a whole number of frames, senders alternate the two
+/// counts either side.
+func packetFrameRange(sampleRate: UInt32, packetTimeMs: Double) -> (fewest: Int, most: Int) {
+    let exact = Double(sampleRate) * packetTimeMs / 1000.0
+    if exact < 1.0 || abs(exact - exact.rounded()) < 0.05 {
+        let frames = framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTimeMs)
+        return (frames, frames)
+    }
+    return (Int(exact.rounded(.down)), Int(exact.rounded(.up)))
+}
+
 /// 48000 is "48", 44100 is "44.1"
 func kilohertzText(_ sampleRate: UInt32) -> String {
     let rest = sampleRate % 1000
@@ -48,8 +61,12 @@ func kilohertzText(_ sampleRate: UInt32) -> String {
 func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
                        packetTimeMs: Double = 1.0, direction: StreamDirection) -> String? {
     let limit = direction == .send ? maxSendPayloadBytes : maxReceivePayloadBytes
-    let bytesPerChannel = framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTimeMs) *
-        (encoding == "L16" ? 2 : 3)
+    // The transmitter always sends framesPerPacket frames; a receiver must
+    // take the largest packet a sender may send
+    let frames = direction == .send
+        ? framesPerPacket(sampleRate: sampleRate, packetTimeMs: packetTimeMs)
+        : packetFrameRange(sampleRate: sampleRate, packetTimeMs: packetTimeMs).most
+    let bytesPerChannel = frames * (encoding == "L16" ? 2 : 3)
     let bytes = bytesPerChannel * Int(channels)
     guard bytes > limit else { return nil }
     let most = limit / bytesPerChannel
@@ -63,7 +80,10 @@ func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
     }
     text += "The most is \(most)."
     if direction == .send {
-        text += " Use two or more send streams. Streams of 8 channels work with every AES67 receiver."
+        text += " Use two or more send streams."
+        if most >= 8 {
+            text += " Streams of 8 channels work with every AES67 receiver."
+        }
     }
     return text
 }

@@ -1975,8 +1975,6 @@ void testStreamAddressesAreParsed() {
     capture.close();
 }
 
-// Only the encodings the RTP path implements, and dynamic payload types, are
-// accepted when a stream is added (#117)
 // A send stream at `rate` with `channels` channels, as createTxStream() builds it
 SDPSession txSdpAt(uint32_t rate, uint16_t channels) {
     SDPSession sdp = makeRxSDP("239.69.99.160", testPort(25320), channels);
@@ -2018,6 +2016,12 @@ void testSendStreamsMustFitOnePacket() {
               "Streams of 8 channels work with every AES67 receiver.",
           "the error names the channels, the rate and the limit (" << manager.getAddStreamError(txSdpAt(48000, 16))
                                                                    << ")");
+    CHECK(manager.setDeviceSampleRate(96000), "the device should take 96 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(96000, 6)) ==
+              "6 channels don't fit in one packet at 96 kHz. The most is 5. Use two or more send streams.",
+          "a 96 kHz refusal doesn't suggest 8-channel streams (" << manager.getAddStreamError(txSdpAt(96000, 6))
+                                                                << ")");
+    CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
     CHECK(manager.createTxStream("Wide TX", "239.69.99.160", testPort(25320), 11, makeMapping(11, 0), kHostOnly)
               .isNull(),
           "createTxStream should refuse 11 channels at 48 kHz");
@@ -2062,6 +2066,22 @@ void testReceiveStreamsMustFitThePayloadLimit() {
                          << error << ")");
     }
 
+    // 1 ms at 44.1 kHz is 44 or 45 frames: the 45-frame packets must fit too
+    CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
+    SDPSession odd = makeRxSDP("239.69.99.161", testPort(25322), 16);
+    odd.encoding = "L16";
+    odd.payloadType = 97;
+    odd.sampleRate = 44100;
+    odd.framecount = framesPerPacket(odd);
+    std::string oddError;
+    CHECK(manager.canAddStream(odd, &oddError), "16 channels of L16 at 44.1 kHz should be accepted (" << oddError << ")");
+    odd.numChannels = 17;
+    oddError.clear();
+    CHECK(!manager.canAddStream(odd, &oddError) && oddError.find("1530 bytes") != std::string::npos &&
+              oddError.find("The most is 16.") != std::string::npos,
+          "17 channels of L16 at 44.1 kHz should be refused on the 45-frame packet (" << oddError << ")");
+    CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
+
     SDPSession wide = makeRxSDP("239.69.99.161", testPort(25322), 11);
     CHECK(manager.addStream(wide, makeMapping(11, 0)).isNull(), "addStream should refuse 11 channels of L24 at 1 ms");
     CHECK(manager.getStreamCount() == 0, "nothing was added");
@@ -2088,6 +2108,8 @@ void testSavedWideSendStreamIsNotLoaded() {
               << (notLoaded.empty() ? std::string("none") : notLoaded[0].reason) << ")");
 }
 
+// Only the encodings the RTP path implements, and dynamic payload types, are
+// accepted when a stream is added (#117)
 void testEncodingAndPayloadTypeRefused() {
     std::cout << "#117: AM824 and payload types outside 96-127 are refused when adding a stream" << std::endl;
     useEmptyConfig("encodingpt");
