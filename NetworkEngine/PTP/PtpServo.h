@@ -47,8 +47,9 @@ namespace Ptp {
 /// line can only be a jump up. Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
-/// below the line confirm a jump down on their own, and a long spell of
-/// steady queueing over stepThresholdNs can then pass for one. A line
+/// below the line confirm a jump down on their own, once they have stayed
+/// there for syncOnlyStepDownSeconds; steady queueing over stepThresholdNs
+/// that lasts longer can then pass for one. A line
 /// further from the host clock's rate than any real clock could be never
 /// locks.
 ///
@@ -124,6 +125,10 @@ public:
         // not answering them, and the Syncs alone decide a step down
         size_t delayReceiptTimeout{4};
         double minDelayReceiptTimeoutSeconds{4.0};
+        // Without that comparison, Syncs must stay below the line this long
+        // before they can confirm a step down: longer than a receive queueing
+        // episode, which ends with them back on the line
+        double syncOnlyStepDownSeconds{4.0};
         // Recent Syncs with a median this far below the line mean receive
         // queueing; after it, Syncs above the line may be the line catching up
         size_t stepBiasSamples{8};
