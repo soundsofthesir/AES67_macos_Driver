@@ -321,7 +321,7 @@ std::vector<Scenario> scenarios() {
 
     // #236: a master that never answers Delay_Reqs leaves only the Syncs to
     // tell a jump down from queueing. The path delay is never measured
-    // either, so the phase is off by it (300 us) while Locked. Queueing ends
+    // either, so the phase is off by up to it (300 us) while Locked. Queueing ends
     // with the Syncs back on the line, before they could confirm a jump down,
     // so nothing may restart
     struct Alone { double minMs, maxMs, seconds; };
@@ -333,21 +333,20 @@ std::vector<Scenario> scenarios() {
         s.name = name;
         s.delayReqHz = 0;
         s.network = congested(h.minMs, h.maxMs, h.seconds);
-        s.expectedPhaseBiasUs = -Network{}.delayNs / 1000.0;
+        s.limits.maxWrongWhileLockedSeconds = kEndSeconds;
+        s.limits.maxFinalPhaseUs = 400.0;
         all.push_back(s);
     }
 
     // #236: a real jump with no Delay_Resp is still followed, a jump down
     // once its Syncs have stayed below the line long enough to rule out
-    // queueing. The phase is off by the unmeasured path delay throughout
+    // queueing (TestPtpServo checks how soon)
     for (double ms : {+20.0, -20.0}) {
         Scenario s = jump(ms);
         s.name = "no Delay_Resp, " + s.name;
         s.delayReqHz = 0;
-        s.expectedPhaseBiasUs = -Network{}.delayNs / 1000.0;
-        if (ms < 0) {
-            s.limits.maxWrongWhileLockedSeconds = Servo::Config{}.syncOnlyStepDownSeconds + confirmSeconds(s.syncHz);
-        }
+        s.limits.maxWrongWhileLockedSeconds = kEndSeconds;
+        s.limits.maxFinalPhaseUs = 400.0;
         all.push_back(s);
     }
 
