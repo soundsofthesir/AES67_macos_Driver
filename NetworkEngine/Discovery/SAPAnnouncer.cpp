@@ -121,6 +121,7 @@ void SAPAnnouncer::run() {
         // tries again (#113).
         const bool passed = runGuarded("SAPAnnouncer", [this] {
             const auto now = std::chrono::steady_clock::now();
+            // Every path that stops a transmitter must withdraw its session (#148)
             for (auto& entry : sessions_) {
                 if (entry.second.nextDue <= now) {
                     send(entry.second, false);

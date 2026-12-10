@@ -1326,10 +1326,9 @@ void testTxWithoutAddressIsWithdrawn() {
     const auto since = packetsFrom(capture, before);
     const auto deletion = std::find_if(since.begin(), since.end(), isDeletion);
     CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
-    if (deletion != since.end()) {
-        CHECK(announcedSessions(std::vector<Received>(deletion, since.end()), "SAP No Address").empty(),
-              "and it is no longer announced with its old address");
-    }
+    CHECK(deletion != since.end() &&
+              announcedSessions(std::vector<Received>(deletion, since.end()), "SAP No Address").empty(),
+          "and it is no longer announced with its old address");
 }
 
 void testStoppedTxIsNotAnnouncedOnGrandmasterChange() {
@@ -1351,10 +1350,7 @@ void testStoppedTxIsNotAnnouncedOnGrandmasterChange() {
     CHECK(waitForAnnouncement(capture, "SAP Stopped"), "the stream is announced once created");
 
     // As a transmitter that failed to restart
-    RTPTransmitter* transmitter = manager.transmitterForTesting(id);
-    CHECK(transmitter != nullptr, "the stream has a transmitter");
-    if (!transmitter) return;
-    transmitter->stop();
+    CHECK(manager.stopTransmitterForTesting(id), "the stream's transmitter stops");
     const size_t before = capture.packets().size();
     manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-57", 0});
     std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // over two re-announce intervals
@@ -1381,6 +1377,16 @@ void testTxNewAddressGetsANewVersion() {
           "TX stream should be created");
     CHECK(waitForAnnouncement(capture, "SAP New Address"), "the stream is announced once created");
     const auto first = announcedSessions(capture.packets(), "SAP New Address");
+
+    // Re-announced unchanged: the same version
+    const size_t beforeUnchanged = capture.packets().size();
+    manager.interfaceChangedForTesting("");
+    CHECK(waitForAnnouncement(capture, "SAP New Address", beforeUnchanged), "re-announced after the restart");
+    for (const auto& sdp : announcedSessions(packetsFrom(capture, beforeUnchanged), "SAP New Address")) {
+        CHECK(!first.empty() && sdp.sessionVersion == first.back().sessionVersion,
+              "an unchanged description keeps its version (was " << (first.empty() ? 0 : first.back().sessionVersion)
+                                                                 << ", now " << sdp.sessionVersion << ")");
+    }
 
     // The interface changes and now has another address
     manager.setAnnounceAddressForTesting([](const std::string&) { return std::string("127.0.0.1"); });
@@ -1412,9 +1418,12 @@ void testTxVersionIsHigherAfterARestart() {
     RxHarness harness;
     TxRouting txRouting;
     const TxContext txContext{harness.clock, txRouting};
+    // NTP seconds in 2026
+    constexpr uint64_t kBefore = 3974000000ull;
     uint64_t highestBefore = 0;
     {
         StreamManager manager(harness.context(), txContext, testSap());
+        manager.setNtpSecondsForTesting([] { return kBefore; });
         CHECK(!manager.createTxStream("SAP Version", "239.69.99.216", testPort(25336), 2, makeMapping(2, 0), kHostOnly)
                    .isNull(),
               "TX stream should be created");
@@ -1429,16 +1438,46 @@ void testTxVersionIsHigherAfterARestart() {
             highestBefore = std::max(highestBefore, sdp.sessionVersion);
         }
     }
-    // A driver restart takes far longer than the millisecond a version counts
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const size_t before = capture.packets().size();
     StreamManager reloaded(harness.context(), txContext, testSap());
+    reloaded.setNtpSecondsForTesting([] { return kBefore + 5; });  // a driver restart takes seconds
     CHECK(reloaded.loadSavedStreams(), "the saved TX stream should load");
     CHECK(waitForAnnouncement(capture, "SAP Version", before), "the reloaded stream is announced");
     const auto after = announcedSessions(packetsFrom(capture, before), "SAP Version");
     CHECK(!after.empty() && after.front().sessionVersion > highestBefore,
           "its version is above " << highestBefore << " (got " << (after.empty() ? 0 : after.front().sessionVersion)
                                   << ")");
+}
+
+void testTxThatCannotMoveIsWithdrawn() {
+    std::cout << "A TX stream that cannot restart after a channel change is withdrawn" << std::endl;
+    useEmptyConfig("sapmove");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty()) {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamManager manager(harness.context(), txContext, testSap());
+    const StreamID id =
+        manager.createTxStream("SAP Move", "239.69.99.217", testPort(25338), 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull(), "TX stream should be created");
+    CHECK(waitForAnnouncement(capture, "SAP Move"), "the stream is announced once created");
+
+    // As on an interface that has gone: the move stops the transmitter and
+    // neither the new channels nor the old ones start it again
+    CHECK(manager.failTransmitterStartsForTesting(id), "the stream has a transmitter");
+    const size_t before = capture.packets().size();
+    CHECK(!manager.updateMapping(id, makeMapping(2, 4)), "the move fails");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // over two re-announce intervals
+    const auto since = packetsFrom(capture, before);
+    const auto deletion = std::find_if(since.begin(), since.end(), isDeletion);
+    CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
+    CHECK(deletion != since.end() && announcedSessions(std::vector<Received>(deletion, since.end()), "SAP Move").empty(),
+          "and it is no longer announced");
 }
 
 // ---------------------------------------------------------------------------
@@ -3454,6 +3493,7 @@ int main() {
     testStoppedTxIsNotAnnouncedOnGrandmasterChange();
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
+    testTxThatCannotMoveIsWithdrawn();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultTxStream();
     testUnloadedStreamsStayInTheConfig();

@@ -76,6 +76,11 @@ bool RTPTransmitter::start() {
                    sdp_.sessionName.c_str());
         return false; // Already running
     }
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    if (failStartsForTesting) {
+        return false;
+    }
+#endif
 
     // Validate SDP configuration
     if (sdp_.connectionAddress.empty() || sdp_.port == 0) {

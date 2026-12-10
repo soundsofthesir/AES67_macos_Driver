@@ -539,11 +539,17 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
         }
+        if (managed.transmitter) {
+            announceTx(id, managed);  // withdrawn if it did not restart
+        }
         return false;
     }
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
+    if (managed.transmitter) {
+        announceTx(id, managed);  // withdrawn if it did not restart
+    }
     reserveKeptChannels();
     notifyStreamStatusChanged(managed.info);
 
@@ -906,14 +912,15 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
 }
 
 namespace {
-// RFC 4566 recommends an NTP timestamp for the o= session version. In
-// milliseconds since the NTP epoch (1900) a new version is above any announced
-// before a restart, with nothing saved.
-uint64_t ntpMilliseconds() {
-    constexpr uint64_t kNtpEpochToUnixMs = 2208988800ull * 1000;
-    const auto unixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+// RFC 8866 recommends an NTP timestamp for the o= session version. In seconds
+// since the NTP epoch (1900) it keeps a version announced after a restart
+// above any from before, and stays in the 32-bit range of our session IDs
+// until 2036.
+uint64_t ntpSeconds() {
+    constexpr uint64_t kNtpEpochToUnix = 2208988800ull;
+    const auto unixSeconds = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    return kNtpEpochToUnixMs + static_cast<uint64_t>(std::max<int64_t>(unixMs, 0));
+    return kNtpEpochToUnix + static_cast<uint64_t>(std::max<int64_t>(unixSeconds, 0));
 }
 } // namespace
 
@@ -977,11 +984,17 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
         sdp.mediaClockType.clear();
     }
 
-    // RFC 4566: a changed description gets a new version
+    // RFC 8866: a changed description gets a new version
     sdp.sessionVersion = 0;
     const std::string unversioned = SDPParser::generate(sdp);
     if (unversioned != managed.announcedSdp) {
-        managed.sdp.sessionVersion = std::max(managed.sdp.sessionVersion + 1, ntpMilliseconds());
+        uint64_t versionFloor = ntpSeconds();
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+        if (ntpSecondsForTesting_) {
+            versionFloor = ntpSecondsForTesting_();
+        }
+#endif
+        managed.sdp.sessionVersion = std::max(managed.sdp.sessionVersion + 1, versionFloor);
         managed.announcedSdp = unversioned;
     }
     sdp.sessionVersion = managed.sdp.sessionVersion;
@@ -995,10 +1008,29 @@ void StreamManager::setAnnounceAddressForTesting(std::function<std::string(const
     announceAddressForTesting_ = std::move(resolve);
 }
 
-RTPTransmitter* StreamManager::transmitterForTesting(const StreamID& id) {
+void StreamManager::setNtpSecondsForTesting(std::function<uint64_t()> now) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    ntpSecondsForTesting_ = std::move(now);
+}
+
+bool StreamManager::stopTransmitterForTesting(const StreamID& id) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     auto it = streams_.find(id);
-    return it == streams_.end() ? nullptr : it->second.transmitter.get();
+    if (it == streams_.end() || !it->second.transmitter) {
+        return false;
+    }
+    it->second.transmitter->stop();
+    return true;
+}
+
+bool StreamManager::failTransmitterStartsForTesting(const StreamID& id) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    auto it = streams_.find(id);
+    if (it == streams_.end() || !it->second.transmitter) {
+        return false;
+    }
+    it->second.transmitter->failStartsForTesting = true;
+    return true;
 }
 #endif
 
