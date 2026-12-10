@@ -31,6 +31,8 @@
 #include <utility>
 #include <vector>
 
+#include "../TestToolChecks.h"
+
 namespace {
 
 constexpr double kNominalRate = 48000.0;
@@ -71,6 +73,7 @@ struct State {
     // --compare
     std::atomic<uint64_t> compareFrames{0};
     std::atomic<uint64_t> compareMismatches{0};
+    std::atomic<uint32_t> compareOutOfRange{0};  // input channels, when --compare names one past them
     // --dump
     std::vector<std::pair<double, uint64_t>> checksums;
 };
@@ -101,6 +104,9 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inp
 
     const auto* samples = static_cast<const Float32*>(input->mBuffers[0].mData);
     const UInt32 channels = input->mBuffers[0].mNumberChannels;
+    if (channels == 0) {
+        return noErr;
+    }
     const UInt32 frames = input->mBuffers[0].mDataByteSize / (sizeof(Float32) * channels);
     if (options.levelCheck) {
         uint64_t matches = 0;
@@ -126,7 +132,9 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inp
             state->lastSawtooth = sample;
         }
     }
-    if (options.compareA >= 0) {
+    if (options.compareA >= 0 && !AES67::TestTools::channelsInRange(options.compareA, options.compareB, channels)) {
+        state->compareOutOfRange.store(channels, std::memory_order_relaxed);
+    } else if (options.compareA >= 0) {
         uint64_t mismatches = 0;
         for (UInt32 i = 0; i < frames; ++i) {
             if (samples[i * channels + options.compareA] != samples[i * channels + options.compareB]) ++mismatches;
@@ -210,7 +218,18 @@ int main(int argc, char* argv[]) {
         else if (arg == "--no-ramp") options.rampCheck = false;
         else if (arg == "--expect-level" && i + 1 < argc) { options.levelCheck = true; options.expectedLevel = static_cast<float>(std::atof(argv[++i])); }
         else if (arg == "--sawtooth" && i + 2 < argc) { options.sawtoothPeriod = std::atof(argv[++i]); options.sawtoothAmplitude = std::atof(argv[++i]); }
-        else if (arg == "--compare" && i + 2 < argc) { options.compareA = std::atoi(argv[++i]); options.compareB = std::atoi(argv[++i]); }
+        else if (arg == "--compare" && i + 2 < argc) {
+            uint32_t a = 0;
+            uint32_t b = 0;
+            if (!AES67::TestTools::parseUnsigned(argv[i + 1], 0, INT32_MAX, a) ||
+                !AES67::TestTools::parseUnsigned(argv[i + 2], 0, INT32_MAX, b)) {
+                std::printf("FAIL: --compare needs two channel numbers from 0\n");
+                return 1;
+            }
+            options.compareA = static_cast<int>(a);
+            options.compareB = static_cast<int>(b);
+            i += 2;
+        }
         else if (arg == "--dump" && i + 1 < argc) options.dumpPath = argv[++i];
     }
 
@@ -314,7 +333,11 @@ int main(int argc, char* argv[]) {
                     static_cast<unsigned long long>(state.sawtoothBreaks.load()));
         audioOk = audioOk && state.sawtoothSamples.load() > 0 && state.sawtoothBreaks.load() == 0;
     }
-    if (options.compareA >= 0) {
+    if (const uint32_t channels = state.compareOutOfRange.load(); channels > 0) {
+        std::printf("channels %d and %d: out of range, the input has %u channels\n", options.compareA,
+                    options.compareB, channels);
+        audioOk = false;
+    } else if (options.compareA >= 0) {
         std::printf("channels %d and %d: %llu of %llu frames differ\n", options.compareA, options.compareB,
                     static_cast<unsigned long long>(state.compareMismatches.load()),
                     static_cast<unsigned long long>(state.compareFrames.load()));

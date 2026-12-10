@@ -17,6 +17,7 @@
 //   --no-sap          Disable SAP announcements
 //
 
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@
 
 // Use the project's RTP header for consistency
 #include "../NetworkEngine/RTP/SimpleRTP.h"
+#include "TestToolChecks.h"
 
 // ── Globals ──────────────────────────────────────────────────────────
 static std::atomic<bool> g_running{true};
@@ -47,7 +49,10 @@ static void signalHandler(int) {
 
 static std::string buildSDP(const std::string& multicastIP, uint16_t port,
                             uint16_t channels, uint32_t sampleRate,
-                            const std::string& encoding, uint8_t payloadType) {
+                            const std::string& encoding, uint8_t payloadType,
+                            uint32_t packetTimeUs) {
+    char ptime[16];
+    snprintf(ptime, sizeof(ptime), "%g", packetTimeUs / 1000.0);
     std::string sdp;
     sdp += "v=0\r\n";
     sdp += "o=- 1 1 IN IP4 127.0.0.1\r\n";
@@ -58,7 +63,7 @@ static std::string buildSDP(const std::string& multicastIP, uint16_t port,
            std::to_string(payloadType) + "\r\n";
     sdp += "a=rtpmap:" + std::to_string(payloadType) + " " + encoding + "/" +
            std::to_string(sampleRate) + "/" + std::to_string(channels) + "\r\n";
-    sdp += "a=ptime:1\r\n";
+    sdp += std::string("a=ptime:") + ptime + "\r\n";
     sdp += "a=recvonly\r\n";
     return sdp;
 }
@@ -90,10 +95,11 @@ static std::vector<uint8_t> buildSAPPacket(const std::string& sdp) {
 
 static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
                             uint16_t channels, uint32_t sampleRate,
-                            const std::string& encoding, uint8_t payloadType) {
+                            const std::string& encoding, uint8_t payloadType,
+                            uint32_t packetTimeUs) {
     // Build SAP packet once (SDP is static)
     std::string sdp = buildSDP(multicastIP, port, channels, sampleRate,
-                               encoding, payloadType);
+                               encoding, payloadType, packetTimeUs);
     std::vector<uint8_t> sapPacket = buildSAPPacket(sdp);
 
     // Create UDP socket for SAP
@@ -133,6 +139,43 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
 
 // ── Main ─────────────────────────────────────────────────────────────
 
+static bool invalidValue(const std::string& option, const char* value, const char* allowed) {
+    fprintf(stderr, "Error: %s %s is invalid; it must be %s\n", option.c_str(), value, allowed);
+    return false;
+}
+
+static bool parseOption(const std::string& arg, const char* value, std::string& multicastIP,
+                        uint16_t& port, uint16_t& channels, uint32_t& sampleRate,
+                        std::string& encoding, double& freq, int& duration) {
+    using namespace AES67::TestTools;
+    uint32_t number = 0;
+    if (arg == "--ip") {
+        multicastIP = value;
+    } else if (arg == "--port") {
+        if (!parseUnsigned(value, 1, 65535, number)) return invalidValue(arg, value, "1-65535");
+        port = static_cast<uint16_t>(number);
+    } else if (arg == "--channels") {
+        if (!parseUnsigned(value, 1, 128, number)) return invalidValue(arg, value, "1-128");
+        channels = static_cast<uint16_t>(number);
+    } else if (arg == "--rate") {
+        if (!parseUnsigned(value, kMinSampleRate, kMaxSampleRate, sampleRate)) {
+            return invalidValue(arg, value, "8000-192000");
+        }
+    } else if (arg == "--encoding") {
+        encoding = value;
+        if (encoding != "L16" && encoding != "L24") return invalidValue(arg, value, "L16 or L24");
+    } else if (arg == "--freq") {
+        if (!parseNumber(value, 0.0, kMaxSampleRate / 2.0, freq)) return invalidValue(arg, value, "0-96000");
+    } else if (arg == "--duration") {
+        if (!parseUnsigned(value, 0, INT32_MAX, number)) return invalidValue(arg, value, "0 or more seconds");
+        duration = static_cast<int>(number);
+    } else {
+        fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char* argv[]) {
     // Defaults
     std::string multicastIP = "239.1.1.1";
@@ -147,14 +190,7 @@ int main(int argc, char* argv[]) {
     // Parse arguments
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--ip" && i + 1 < argc)        multicastIP = argv[++i];
-        else if (arg == "--port" && i + 1 < argc)  port = static_cast<uint16_t>(atoi(argv[++i]));
-        else if (arg == "--channels" && i + 1 < argc) channels = static_cast<uint16_t>(atoi(argv[++i]));
-        else if (arg == "--rate" && i + 1 < argc)  sampleRate = static_cast<uint32_t>(atoi(argv[++i]));
-        else if (arg == "--encoding" && i + 1 < argc) encoding = argv[++i];
-        else if (arg == "--freq" && i + 1 < argc)  freq = atof(argv[++i]);
-        else if (arg == "--duration" && i + 1 < argc) duration = atoi(argv[++i]);
-        else if (arg == "--no-sap")                 enableSAP = false;
+        if (arg == "--no-sap") enableSAP = false;
         else if (arg == "--help" || arg == "-h") {
             fprintf(stderr,
                 "AES67 Test Sender - generates a sine wave RTP multicast stream\n\n"
@@ -170,26 +206,35 @@ int main(int argc, char* argv[]) {
                 "  --no-sap          Disable SAP announcements\n",
                 argv[0]);
             return 0;
-        } else {
-            fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
+        } else if (i + 1 >= argc) {
+            fprintf(stderr, "Error: %s needs a value (use --help)\n", arg.c_str());
+            return 1;
+        } else if (!parseOption(arg, argv[++i], multicastIP, port, channels, sampleRate,
+                                encoding, freq, duration)) {
             return 1;
         }
     }
 
     // Validate
-    if (channels == 0 || channels > 128) {
-        fprintf(stderr, "Error: channels must be 1-128\n");
-        return 1;
-    }
-    if (encoding != "L16" && encoding != "L24") {
-        fprintf(stderr, "Error: encoding must be L16 or L24\n");
+    if (freq > sampleRate / 2.0) {
+        fprintf(stderr, "Error: --freq must be at most half the sample rate (%u Hz)\n", sampleRate / 2);
         return 1;
     }
 
     uint8_t payloadType = (encoding == "L16") ? AES67::RTP::PT_AES67_L16
                                                : AES67::RTP::PT_AES67_L24;
     size_t bytesPerSample = (encoding == "L16") ? 2 : 3;
-    uint32_t samplesPerPacket = sampleRate / 1000;  // 1ms packets
+
+    // The longest packet time whose packets the driver accepts (#134)
+    const uint32_t packetTimeUs = AES67::TestTools::choosePacketTimeUs(sampleRate, channels, bytesPerSample);
+    if (packetTimeUs == 0) {
+        fprintf(stderr, "Error: %u channels of %s at %u Hz don't fit in one packet "
+                "(the driver accepts at most %zu bytes of audio)\n",
+                channels, encoding.c_str(), sampleRate, AES67::TestTools::kMaxPayloadBytes);
+        return 1;
+    }
+    const uint32_t maxFramesPerPacket = AES67::TestTools::maxFramesInPacket(sampleRate, packetTimeUs);
+    const uint64_t packetsPerSecond = 1000000 / packetTimeUs;
 
     fprintf(stderr, "AES67 Test Sender\n");
     fprintf(stderr, "  Multicast: %s:%u\n", multicastIP.c_str(), port);
@@ -197,8 +242,8 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "  Sine:      %.0f Hz\n", freq);
     fprintf(stderr, "  Duration:  %s\n", duration > 0 ? (std::to_string(duration) + "s").c_str() : "infinite");
     fprintf(stderr, "  SAP:       %s\n", enableSAP ? "enabled" : "disabled");
-    fprintf(stderr, "  Packet:    %u samples/pkt, %zu bytes/pkt\n",
-            samplesPerPacket, samplesPerPacket * channels * bytesPerSample);
+    fprintf(stderr, "  Packet:    %u us, up to %u frames, %zu bytes\n",
+            packetTimeUs, maxFramesPerPacket, maxFramesPerPacket * channels * bytesPerSample);
     fprintf(stderr, "\nPress Ctrl+C to stop.\n\n");
 
     // Install signal handler
@@ -209,7 +254,7 @@ int main(int argc, char* argv[]) {
     std::thread sapThread;
     if (enableSAP) {
         sapThread = std::thread(sapAnnounceLoop, multicastIP, port,
-                                channels, sampleRate, encoding, payloadType);
+                                channels, sampleRate, encoding, payloadType, packetTimeUs);
     }
 
     // Open RTP transmit socket
@@ -223,9 +268,9 @@ int main(int argc, char* argv[]) {
     }
 
     // Prepare audio and payload buffers
-    const size_t totalSamples = samplesPerPacket * channels;
-    std::vector<float> audioBuffer(totalSamples);
-    std::vector<uint8_t> payloadBuffer(totalSamples * bytesPerSample);
+    const size_t maxSamples = static_cast<size_t>(maxFramesPerPacket) * channels;
+    std::vector<float> audioBuffer(maxSamples);
+    std::vector<uint8_t> payloadBuffer(maxSamples * bytesPerSample);
 
     // RTP state
     uint16_t sequenceNumber = 0;
@@ -237,7 +282,7 @@ int main(int argc, char* argv[]) {
     const double phaseIncrement = 2.0 * M_PI * freq / sampleRate;
 
     // Paced transmit loop (sleep_until pattern)
-    auto packetInterval = std::chrono::microseconds(1000); // 1ms
+    auto packetInterval = std::chrono::microseconds(packetTimeUs);
     auto nextTransmitTime = std::chrono::steady_clock::now();
     auto startTime = std::chrono::steady_clock::now();
 
@@ -256,7 +301,9 @@ int main(int argc, char* argv[]) {
         nextTransmitTime += packetInterval;
 
         // Generate sine wave (same tone on all channels)
-        for (uint32_t frame = 0; frame < samplesPerPacket; ++frame) {
+        const uint32_t frames = AES67::TestTools::framesInPacket(sampleRate, packetTimeUs, packetCount);
+        const size_t totalSamples = static_cast<size_t>(frames) * channels;
+        for (uint32_t frame = 0; frame < frames; ++frame) {
             float sample = static_cast<float>(sin(phase));
             phase += phaseIncrement;
 
@@ -295,22 +342,22 @@ int main(int argc, char* argv[]) {
 
         ssize_t sent = rtpSocket.send(packet);
         if (sent < 0) {
-            fprintf(stderr, "RTP send failed at packet %llu\n", packetCount);
+            fprintf(stderr, "RTP send failed at packet %" PRIu64 "\n", packetCount);
         }
 
-        timestamp += samplesPerPacket;
+        timestamp += frames;
         ++packetCount;
 
-        // Print progress every 1000 packets (every ~1 second)
-        if (packetCount % 1000 == 0) {
+        // Print progress about once a second
+        if (packetCount % packetsPerSecond == 0) {
             auto elapsed = std::chrono::steady_clock::now() - startTime;
-            auto secs = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-            fprintf(stderr, "\r  Sent %llu packets (%llds elapsed)", packetCount, secs);
+            const int64_t secs = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+            fprintf(stderr, "\r  Sent %" PRIu64 " packets (%" PRId64 "s elapsed)", packetCount, secs);
             fflush(stderr);
         }
     }
 
-    fprintf(stderr, "\n\nStopping... sent %llu packets total.\n", packetCount);
+    fprintf(stderr, "\n\nStopping... sent %" PRIu64 " packets total.\n", packetCount);
 
     // Cleanup
     g_running = false;

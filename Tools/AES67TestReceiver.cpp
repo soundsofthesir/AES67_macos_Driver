@@ -14,6 +14,7 @@
 //   --duration <sec>  Duration in seconds (default: 10, 0 = infinite)
 //
 
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,7 @@
 
 // Use the project's RTP header for consistency
 #include "../NetworkEngine/RTP/SimpleRTP.h"
+#include "TestToolChecks.h"
 
 // -- Globals --
 static std::atomic<bool> g_running{true};
@@ -54,8 +56,15 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--ip" && i + 1 < argc)           multicastIP = argv[++i];
-        else if (arg == "--port" && i + 1 < argc)     port = static_cast<uint16_t>(atoi(argv[++i]));
-        else if (arg == "--channels" && i + 1 < argc)  channels = static_cast<uint16_t>(atoi(argv[++i]));
+        else if ((arg == "--port" || arg == "--channels") && i + 1 < argc) {
+            const bool isPort = arg == "--port";
+            uint32_t value = 0;
+            if (!AES67::TestTools::parseUnsigned(argv[++i], 1, isPort ? 65535 : 128, value)) {
+                fprintf(stderr, "Error: %s must be %s\n", arg.c_str(), isPort ? "1-65535" : "1-128");
+                return 1;
+            }
+            (isPort ? port : channels) = static_cast<uint16_t>(value);
+        }
         else if (arg == "--encoding" && i + 1 < argc)  encoding = argv[++i];
         else if (arg == "--duration" && i + 1 < argc)  duration = atoi(argv[++i]);
         else if (arg == "--help" || arg == "-h") {
@@ -108,15 +117,12 @@ int main(int argc, char* argv[]) {
 
     fprintf(stderr, "Listening for RTP packets on %s:%u...\n\n", multicastIP.c_str(), port);
 
-    // Receive buffer (max RTP packet: 12-byte header + payload)
-    // AES67 max: 128ch * 3 bytes/sample * 48 samples/packet = 18432 bytes + 12 header
-    constexpr size_t kMaxPacketSize = 20000;
+    // Receive buffer: the largest UDP datagram, so no packet is cut short
+    constexpr size_t kMaxPacketSize = 65536;
     std::vector<uint8_t> recvBuffer(kMaxPacketSize);
 
-    // Decode buffer for audio analysis
-    // Max samples per packet: 128ch * 48 frames = 6144 samples
-    constexpr size_t kMaxSamplesPerPacket = 128 * 48;
-    std::vector<float> decodeBuffer(kMaxSamplesPerPacket);
+    // Decode buffer for audio analysis, grown to fit each packet
+    std::vector<float> decodeBuffer;
 
     // Statistics
     uint64_t packetCount = 0;
@@ -128,6 +134,8 @@ int main(int argc, char* argv[]) {
     double peakLevel = 0.0;
     uint64_t nonZeroSamples = 0;
     uint64_t totalSamples = 0;
+    uint64_t oversizedPackets = 0;   // bigger than the driver accepts
+    uint64_t mismatchedPackets = 0;  // empty, or not whole frames of --channels
 
     auto startTime = std::chrono::steady_clock::now();
     auto lastReportTime = startTime;
@@ -179,8 +187,16 @@ int main(int argc, char* argv[]) {
         firstPacket = false;
 
         // Decode and analyze audio levels
-        size_t numSamples = packet.payloadSize / bytesPerSample;
-        if (numSamples > 0 && numSamples <= kMaxSamplesPerPacket) {
+        const AES67::TestTools::PayloadCheck check =
+            AES67::TestTools::checkPayload(packet.payloadSize, channels, bytesPerSample);
+        if (check == AES67::TestTools::PayloadCheck::TooLarge) {
+            ++oversizedPackets;
+        } else if (check != AES67::TestTools::PayloadCheck::Ok) {
+            ++mismatchedPackets;
+        }
+        const size_t numSamples = packet.payloadSize / bytesPerSample;
+        if (numSamples > 0) {
+            if (decodeBuffer.size() < numSamples) decodeBuffer.resize(numSamples);
             if (encoding == "L16") {
                 AES67::RTP::L16Codec::decode(packet.payload, packet.payloadSize,
                                               decodeBuffer.data());
@@ -203,9 +219,9 @@ int main(int argc, char* argv[]) {
         if (sinceReport.count() >= 1000) {
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - startTime).count();
             double pctNonZero = totalSamples > 0 ? (100.0 * nonZeroSamples / totalSamples) : 0.0;
-            fprintf(stderr, "\r  [%llds] pkts=%llu  gaps=%llu  dups=%llu  bytes=%llu  "
-                    "non-zero=%.1f%%  peak=%.4f",
-                    elapsed, packetCount, seqGaps, seqDups, totalPayloadBytes,
+            fprintf(stderr, "\r  [%" PRId64 "s] pkts=%" PRIu64 "  gaps=%" PRIu64 "  dups=%" PRIu64
+                    "  bytes=%" PRIu64 "  non-zero=%.1f%%  peak=%.4f",
+                    static_cast<int64_t>(elapsed), packetCount, seqGaps, seqDups, totalPayloadBytes,
                     pctNonZero, peakLevel);
             fflush(stderr);
             lastReportTime = now;
@@ -220,20 +236,22 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "AES67 Test Receiver - Results\n");
     fprintf(stderr, "========================================\n");
     fprintf(stderr, "  Duration:       %.1f seconds\n", elapsedMs / 1000.0);
-    fprintf(stderr, "  Packets:        %llu\n", packetCount);
-    fprintf(stderr, "  Payload bytes:  %llu\n", totalPayloadBytes);
-    fprintf(stderr, "  Seq gaps:       %llu\n", seqGaps);
-    fprintf(stderr, "  Seq duplicates: %llu\n", seqDups);
+    fprintf(stderr, "  Packets:        %" PRIu64 "\n", packetCount);
+    fprintf(stderr, "  Payload bytes:  %" PRIu64 "\n", totalPayloadBytes);
+    fprintf(stderr, "  Seq gaps:       %" PRIu64 "\n", seqGaps);
+    fprintf(stderr, "  Seq duplicates: %" PRIu64 "\n", seqDups);
+    fprintf(stderr, "  Oversized:      %" PRIu64 "\n", oversizedPackets);
+    fprintf(stderr, "  Wrong size:     %" PRIu64 "\n", mismatchedPackets);
 
     if (packetCount > 0) {
         double avgPktRate = (packetCount * 1000.0) / elapsedMs;
         fprintf(stderr, "  Packet rate:    %.1f pkt/s\n", avgPktRate);
     }
 
-    fprintf(stderr, "  Total samples:  %llu\n", totalSamples);
+    fprintf(stderr, "  Total samples:  %" PRIu64 "\n", totalSamples);
     if (totalSamples > 0) {
         double pctNonZero = 100.0 * nonZeroSamples / totalSamples;
-        fprintf(stderr, "  Non-zero:       %llu (%.1f%%)\n", nonZeroSamples, pctNonZero);
+        fprintf(stderr, "  Non-zero:       %" PRIu64 " (%.1f%%)\n", nonZeroSamples, pctNonZero);
         if (peakLevel > 0.0) {
             fprintf(stderr, "  Peak level:     %.4f (%.1f dBFS)\n", peakLevel, 20.0 * log10(peakLevel));
         } else {
@@ -241,9 +259,17 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    const bool badPackets = oversizedPackets > 0 || mismatchedPackets > 0;
     if (packetCount == 0) {
         fprintf(stderr, "\n  NO PACKETS RECEIVED\n");
         fprintf(stderr, "  Check: multicast routing, firewall, sender is running\n");
+    } else if (oversizedPackets > 0) {
+        fprintf(stderr, "\n  ERROR: PACKETS TOO LARGE\n");
+        fprintf(stderr, "  The driver drops packets with more than %zu bytes of audio\n",
+                AES67::TestTools::kMaxPayloadBytes);
+    } else if (mismatchedPackets > 0) {
+        fprintf(stderr, "\n  ERROR: PACKETS DON'T MATCH %u CHANNELS OF %s\n", channels, encoding.c_str());
+        fprintf(stderr, "  Check: --channels and --encoding match the stream\n");
     } else if (nonZeroSamples == 0) {
         fprintf(stderr, "\n  PACKETS RECEIVED BUT ALL SILENCE\n");
         fprintf(stderr, "  Check: audio is routed to driver output channels 9-16\n");
@@ -254,5 +280,5 @@ int main(int argc, char* argv[]) {
 
     rtpSocket.close();
 
-    return (packetCount > 0 && nonZeroSamples > 0) ? 0 : 1;
+    return (packetCount > 0 && nonZeroSamples > 0 && !badPackets) ? 0 : 1;
 }
