@@ -45,7 +45,8 @@ public:
 #ifdef AES67_LOAD_TEST_HOOK
     /// Load test only (Tests/LoadTest.cpp), not compiled into the driver
     /// (#300): while set, threads get the high-precedence fallback instead
-    /// of the time-constraint policy.
+    /// of the time-constraint policy, and configureThreadForRealTime()
+    /// returns true, since that is what was asked for.
     static inline std::atomic<bool> timeConstraintDisabledForTesting{false};
 #endif
 };

@@ -8,7 +8,8 @@ import json
 import sys
 
 COLUMNS = [
-    ("Streams each way", lambda r: f'{r["streams"]}' + (" (precedence)" if r.get("streamPriority") == "precedence" else "")),
+    ("Streams each way", lambda r: r["streams"]),
+    ("Stream threads", lambda r: r.get("streamPriority", "time-constraint")),
     ("Seconds", lambda r: round(r["seconds"])),
     ("CPU % of one core", lambda r: f'{r["cpuPercent"]:.1f}'),
     ("Sent", lambda r: r["txSent"]),
@@ -32,7 +33,14 @@ COLUMNS = [
     ("Arrived a link offset late", lambda r: r["rxArrivalLateLinkOffset"]),
     ("Late in transit / by mapping", lambda r: f'{r["rxLateInTransit"]} / {r["rxLateByMapping"]}'),
     ("Re-anchors shared / private", lambda r: f'{r["rxSharedReanchors"]} / {r["rxPrivateReanchors"]}'),
+    ("Unmatched / before sendto returned", lambda r: f'{r["rxUnmatched"]} / {r["rxBeforeSendReturned"]}'),
 ]
+
+
+def label(run):
+    """How a run is named outside the table: its streams and their threads' policy."""
+    return f'{run["streams"]} streams, {run.get("streamPriority", "time-constraint")}'
+
 
 
 def main():
@@ -49,7 +57,7 @@ def main():
             continue
         runs.append(run)
         print("| " + " | ".join(str(value(run)) for _, value in COLUMNS) + " |")
-    errors = [f'{r["streams"]} streams: {e}' for r in runs for e in r["errors"]]
+    errors = [f"{label(r)}: {e}" for r in runs for e in r["errors"]]
     if errors:
         print()
         for error in errors:

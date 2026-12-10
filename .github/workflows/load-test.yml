@@ -1,8 +1,9 @@
 name: Load test
 
 # 1, 4, 8 and 16 send and receive streams of 8 channels each way over
-# loopback, up to the device's 128 channels (#289), and the IO handler
-# benchmark. Reports numbers in the job summary and a JSON artifact. Fails
+# loopback, up to the device's 128 channels (#289), 16 again with the stream
+# threads at high precedence instead of time-constraint (#300), and the IO
+# handler benchmark. Reports numbers in the job summary and a JSON artifact. Fails
 # only on a hard error: a stream that does not start, or a receive stream
 # that gets no packets. Not a required check.
 #
@@ -26,8 +27,6 @@ on:
       - Tests/RxTestSupport.h
       - NetworkEngine/RTP/RTPTransmitter.*
       - NetworkEngine/RTP/RTPReceiver.*
-      - NetworkEngine/RTP/RtpPlacement.*
-      - NetworkEngine/Clock/NetworkTimeMapping.h
       - Driver/AES67IOHandler.*
       - Driver/AudioThreadPriority.*
       - .github/workflows/load-test.yml
