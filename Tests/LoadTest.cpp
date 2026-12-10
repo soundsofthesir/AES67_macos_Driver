@@ -1,0 +1,583 @@
+//
+// LoadTest.cpp
+// AES67 macOS Driver
+// Load test (#289): N send and N receive streams of 8 channels in one
+// process, with a simulated Core Audio IO cycle on a real-time thread
+// through AES67IOHandler, as the device runs them. Receive stream i plays
+// send stream i. Prints the measurements and can write them as JSON.
+//
+// It measures and reports. It fails only on a hard error: a stream that does
+// not start, or a receive stream that gets no packets.
+//
+// Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
+//                 [--json PATH] [--interface NAME] [--ttl N]
+//
+
+#include "RxTestSupport.h"
+#include "TestPorts.h"
+#include "../Driver/AES67IOHandler.h"
+#include "../Driver/AudioThreadPriority.h"
+#include "../Driver/SDPParser.h"
+#include "../NetworkEngine/RTP/RTPReceiver.h"
+#include "../NetworkEngine/RTP/RTPTransmitter.h"
+#include "../NetworkEngine/RTP/TxContext.h"
+#include "../NetworkEngine/RTSafeStreamInterface.h"
+#include "../Shared/Types.h"
+#include <mach/mach.h>
+#include <mach/thread_policy.h>
+#include <sys/resource.h>
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace AES67;
+
+#ifndef AES67_LOAD_TEST_HOOK
+#error "LoadTest needs RTPTransmitter's send lateness hook (AES67_LOAD_TEST_HOOK)"
+#endif
+
+namespace {
+
+constexpr uint16_t kStreamChannels = 8;
+constexpr uint32_t kDeviceChannels = 128;
+constexpr int kMaxStreams = static_cast<int>(kDeviceChannels / kStreamChannels);
+constexpr int kFirstPort = 16000;  // this binary's row in Tests/TestPorts.h; stream i uses kFirstPort + 2i
+constexpr double kSampleRate = 48000.0;
+
+struct Options {
+    int streams{16};
+    double seconds{30.0};
+    uint32_t bufferFrames{256};
+    double warmupSeconds{5.0};
+    std::string jsonPath;
+    std::string interfaceName;
+    int ttl{0};  // host-only unless asked
+};
+
+// A whole number from low to high, with nothing after it
+bool parseInteger(const char* text, long low, long high, long& out) {
+    errno = 0;
+    char* end = nullptr;
+    const long value = std::strtol(text, &end, 10);
+    if (end == text || *end != '\0' || errno != 0 || value < low || value > high) return false;
+    out = value;
+    return true;
+}
+
+// A finite number: not empty, NaN or infinity
+bool parseNumber(const char* text, double& out) {
+    errno = 0;
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (end == text || *end != '\0' || errno != 0 || !std::isfinite(value)) return false;
+    out = value;
+    return true;
+}
+
+bool parseOptions(int argc, char** argv, Options& options) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (i + 1 >= argc) {
+            std::cerr << "missing value for " << arg << "\n";
+            return false;
+        }
+        const char* value = argv[++i];
+        long whole = 0;
+        bool ok = true;
+        if (arg == "--streams") {
+            ok = parseInteger(value, 1, kMaxStreams, whole);
+            options.streams = static_cast<int>(whole);
+        } else if (arg == "--seconds") {
+            ok = parseNumber(value, options.seconds) && options.seconds > 0.0;
+        } else if (arg == "--buffer") {
+            ok = parseInteger(value, 16, 4096, whole);
+            options.bufferFrames = static_cast<uint32_t>(whole);
+        } else if (arg == "--warmup") {
+            ok = parseNumber(value, options.warmupSeconds) && options.warmupSeconds >= 0.0;
+        } else if (arg == "--json") {
+            options.jsonPath = value;
+        } else if (arg == "--interface") {
+            options.interfaceName = value;
+        } else if (arg == "--ttl") {
+            ok = parseInteger(value, 0, 255, whole);
+            options.ttl = static_cast<int>(whole);
+        } else {
+            std::cerr << "unknown option " << arg << "\n";
+            return false;
+        }
+        if (!ok) {
+            std::cerr << "bad value for " << arg << ": '" << value
+                      << "' (--streams 1 to " << kMaxStreams
+                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255)\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+SDPSession streamSdp(int index, uint16_t port, uint8_t ttl) {
+    SDPSession sdp;
+    sdp.sessionName = "Load " + std::to_string(index + 1);
+    sdp.connectionAddress = "239.69.95." + std::to_string(index + 1);
+    sdp.port = port;
+    sdp.encoding = "L24";
+    sdp.sampleRate = 48000;
+    sdp.numChannels = kStreamChannels;
+    sdp.payloadType = RTP::PT_AES67_L24;
+    sdp.ptime = 1;
+    sdp.framecount = 48;
+    sdp.originAddress = "127.0.0.1";
+    sdp.ptpDomain = 0;
+    sdp.ttl = ttl;
+    return sdp;
+}
+
+ChannelMapping streamMapping(const std::string& name, int index) {
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamName = name;
+    mapping.streamChannelCount = kStreamChannels;
+    mapping.deviceChannelStart = static_cast<size_t>(index) * kStreamChannels;
+    mapping.deviceChannelCount = kStreamChannels;
+    return mapping;
+}
+
+// How late a transmit thread woke against each packet's due time, filled on
+// that thread through RTPTransmitter's test hook and read after it stops.
+class WakeLateness {
+public:
+    static void record(void* context, uint64_t lateTicks) {
+        auto* self = static_cast<WakeLateness*>(context);
+        if (!self->measuring.load(std::memory_order_relaxed)) return;
+        const uint64_t us = HostTimebase::current().ticksToNanos(lateTicks) / 1000;
+        ++self->histogram_[std::min<uint64_t>(us, kBuckets - 1)];
+        self->maxUs_ = std::max(self->maxUs_, us);
+    }
+
+    std::atomic<bool> measuring{false};
+
+    const std::vector<uint64_t>& histogram() const { return histogram_; }
+    uint64_t maxUs() const { return maxUs_; }
+
+    static constexpr uint64_t kBuckets = 100000;  // 1 us each; the last holds everything from 100 ms
+
+private:
+    std::vector<uint64_t> histogram_ = std::vector<uint64_t>(kBuckets, 0);
+    uint64_t maxUs_{0};
+};
+
+// The 99th percentile of the merged histograms, in microseconds
+uint64_t percentile99(const std::vector<std::unique_ptr<WakeLateness>>& all) {
+    std::vector<uint64_t> merged(WakeLateness::kBuckets, 0);
+    uint64_t total = 0;
+    for (const auto& one : all) {
+        for (size_t b = 0; b < merged.size(); ++b) merged[b] += one->histogram()[b];
+    }
+    for (uint64_t n : merged) total += n;
+    if (total == 0) return 0;
+    const uint64_t rank = (total * 99 + 99) / 100;  // ceiling
+    uint64_t seen = 0;
+    for (size_t b = 0; b < merged.size(); ++b) {
+        seen += merged[b];
+        if (seen >= rank) return b;
+    }
+    return merged.size() - 1;
+}
+
+// Plays Core Audio's IO cycle: every buffer, read the input of every receive
+// stream and write one buffer of output ahead for every send stream, through
+// AES67IOHandler, on a real-time thread.
+class IoCycle {
+public:
+    IoCycle(AES67IOHandler& handler, const MediaClock& clock, uint32_t bufferFrames)
+        : handler_(handler), clock_(clock), frames_(bufferFrames) {}
+
+    void start() {
+        thread_ = std::thread([this] { run(); });
+    }
+
+    void stop() {
+        running_ = false;
+        if (thread_.joinable()) thread_.join();
+    }
+
+    bool gotTimeConstraint() const { return timeConstraint_.load(); }
+    uint64_t cycles() const { return cycles_.load(); }
+    uint64_t lateCycles() const { return lateCycles_.load(); }
+    mach_port_t machThread() const { return machThread_.load(); }
+
+private:
+    void run() {
+        machThread_ = pthread_mach_thread_np(pthread_self());
+        const size_t samples = static_cast<size_t>(frames_) * kDeviceChannels;
+        std::vector<float> input(samples, 0.0f);
+        std::vector<float> output(samples);
+        // Every device channel carries its own level, so a stream is never silent
+        for (size_t f = 0; f < frames_; ++f) {
+            for (size_t c = 0; c < kDeviceChannels; ++c) {
+                output[f * kDeviceChannels + c] = 0.001f * static_cast<float>(c + 1);
+            }
+        }
+        const auto bytes = static_cast<UInt32>(samples * sizeof(float));
+        // Real-time only once the buffers exist, as on Core Audio's IO thread
+        const auto period = std::chrono::nanoseconds(static_cast<int64_t>(frames_ * 1e9 / kSampleRate));
+        timeConstraint_ = AudioThreadPriority::configureForRealTime(period);
+        const int64_t frames = frames_;
+
+        MediaClock::Snapshot clock = clock_.snapshot();
+        int64_t cycleStart = (clock.sampleAt(hostTimeNow()) - clock.origin) / frames * frames;
+        while (running_) {
+            clock = clock_.snapshot();
+            mach_wait_until(clock.hostAt(clock.origin + cycleStart + frames));
+            const int64_t now = clock.sampleAt(hostTimeNow()) - clock.origin;
+            if (now >= cycleStart + 2 * frames) {
+                // A buffer or more behind: carry on from the cycle in progress
+                lateCycles_.fetch_add(1, std::memory_order_relaxed);
+                cycleStart = now / frames * frames - frames;
+            }
+            handler_.OnReadClientInput({}, {}, 0.0, static_cast<Float64>(cycleStart), input.data(), bytes);
+            handler_.OnWriteMixedOutput({}, 0.0, static_cast<Float64>(cycleStart + 2 * frames), output.data(), bytes);
+            cycles_.fetch_add(1, std::memory_order_relaxed);
+            cycleStart += frames;
+        }
+    }
+
+    AES67IOHandler& handler_;
+    const MediaClock& clock_;
+    const uint32_t frames_;
+    std::thread thread_;
+    std::atomic<bool> running_{true};
+    std::atomic<bool> timeConstraint_{false};
+    std::atomic<uint64_t> cycles_{0};
+    std::atomic<uint64_t> lateCycles_{0};
+    std::atomic<mach_port_t> machThread_{MACH_PORT_NULL};
+};
+
+// Threads of this process that run under the time-constraint policy,
+// leaving out `except`
+int countTimeConstraintThreads(mach_port_t except) {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return -1;
+    int found = 0;
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        thread_time_constraint_policy_data_t policy{};
+        mach_msg_type_number_t policyCount = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+        boolean_t isDefault = FALSE;  // in: ask for the thread's own policy; out: TRUE if it has none
+        if (threads[i] != except &&
+            thread_policy_get(threads[i], THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&policy),
+                              &policyCount, &isDefault) == KERN_SUCCESS &&
+            !isDefault) {
+            ++found;
+        }
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    return found;
+}
+
+// "N datagrams dropped due to full socket buffers" from netstat -s -p udp,
+// or -1 if netstat could not be read
+long long kernelUdpDrops() {
+    FILE* pipe = popen("/usr/sbin/netstat -s -p udp 2>/dev/null", "r");
+    if (pipe == nullptr) return -1;
+    long long drops = -1;
+    char line[512];
+    while (std::fgets(line, sizeof(line), pipe) != nullptr) {
+        if (std::strstr(line, "dropped due to full socket buffers") != nullptr) {
+            drops = std::strtoll(line, nullptr, 10);
+        }
+    }
+    pclose(pipe);
+    return drops;
+}
+
+double cpuSeconds() {
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    const auto seconds = [](const timeval& t) { return static_cast<double>(t.tv_sec) + t.tv_usec / 1e6; };
+    return seconds(usage.ru_utime) + seconds(usage.ru_stime);
+}
+
+struct TxCounts {
+    uint64_t sent{0};
+    uint64_t skipped{0};
+    uint64_t restarts{0};
+};
+
+struct RxCounts {
+    uint64_t received{0};
+    uint64_t lost{0};
+    uint64_t late{0};
+    uint64_t missedPlayout{0};
+    uint64_t malformed{0};
+    uint64_t earlyDrops{0};
+    uint64_t foreignDrops{0};
+    uint64_t reanchors{0};
+    uint64_t timestampResyncs{0};
+    uint64_t fewestReceived{0};  // by any one receive stream
+};
+
+TxCounts txCounts(const std::vector<std::unique_ptr<RTPTransmitter>>& transmitters) {
+    TxCounts counts;
+    for (const auto& tx : transmitters) {
+        const auto stats = tx->getTransmitStatistics();
+        counts.sent += stats.packetsSent;
+        counts.skipped += stats.packetsSkipped;
+        counts.restarts += stats.timelineRestarts;
+    }
+    return counts;
+}
+
+std::vector<RxCounts> rxCountsEach(const std::vector<std::unique_ptr<RTPReceiver>>& receivers) {
+    std::vector<RxCounts> each;
+    for (const auto& rx : receivers) {
+        const auto stats = rx->getStatistics();
+        const auto placement = rx->getPlacementStatistics();
+        RxCounts counts;
+        counts.received = stats.packetsReceived;
+        counts.lost = stats.packetsLost;
+        counts.malformed = stats.malformedPackets;
+        counts.late = placement.lateDrops;
+        counts.missedPlayout = placement.missedPlayout;
+        counts.earlyDrops = placement.earlyDrops;
+        counts.foreignDrops = placement.foreignDrops;
+        counts.reanchors = placement.reanchors;
+        counts.timestampResyncs = placement.timestampResyncs;
+        each.push_back(counts);
+    }
+    return each;
+}
+
+// Totals of what changed between two readings, and the fewest any one
+// stream received. The lost count goes down when a late packet fills a gap,
+// so it is summed signed and the total kept at zero or above.
+RxCounts rxDelta(const std::vector<RxCounts>& before, const std::vector<RxCounts>& after) {
+    const auto grew = [](uint64_t from, uint64_t to) { return to > from ? to - from : 0; };
+    RxCounts total;
+    total.fewestReceived = UINT64_MAX;
+    int64_t lost = 0;
+    for (size_t i = 0; i < after.size(); ++i) {
+        const uint64_t received = grew(before[i].received, after[i].received);
+        total.received += received;
+        lost += static_cast<int64_t>(after[i].lost) - static_cast<int64_t>(before[i].lost);
+        total.late += grew(before[i].late, after[i].late);
+        total.missedPlayout += grew(before[i].missedPlayout, after[i].missedPlayout);
+        total.malformed += grew(before[i].malformed, after[i].malformed);
+        total.earlyDrops += grew(before[i].earlyDrops, after[i].earlyDrops);
+        total.foreignDrops += grew(before[i].foreignDrops, after[i].foreignDrops);
+        total.reanchors += grew(before[i].reanchors, after[i].reanchors);
+        total.timestampResyncs += grew(before[i].timestampResyncs, after[i].timestampResyncs);
+        total.fewestReceived = std::min(total.fewestReceived, received);
+    }
+    total.lost = static_cast<uint64_t>(std::max<int64_t>(lost, 0));
+    return total;
+}
+
+struct Result {
+    Options options;
+    double wallSeconds{0};
+    double cpuPercent{0};
+    TxCounts tx;
+    RxCounts rx;
+    uint64_t ioCycles{0};
+    uint64_t ioLateCycles{0};
+    uint64_t ioUnderruns{0};
+    bool ioTimeConstraint{false};
+    long long kernelDrops{-1};
+    int timeConstraintThreads{-1};
+    uint64_t wakeP99Us{0};
+    uint64_t wakeMaxUs{0};
+    std::vector<std::string> errors;
+};
+
+std::string jsonEscape(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+std::string toJson(const Result& r) {
+    std::ostringstream out;
+    out << "{\n"
+        << "  \"streams\": " << r.options.streams << ",\n"
+        << "  \"seconds\": " << r.wallSeconds << ",\n"
+        << "  \"bufferFrames\": " << r.options.bufferFrames << ",\n"
+        << "  \"cpuPercent\": " << r.cpuPercent << ",\n"
+        << "  \"txSent\": " << r.tx.sent << ",\n"
+        << "  \"txSkipped\": " << r.tx.skipped << ",\n"
+        << "  \"txTimelineRestarts\": " << r.tx.restarts << ",\n"
+        << "  \"rxReceived\": " << r.rx.received << ",\n"
+        << "  \"rxFewestReceivedByOneStream\": " << r.rx.fewestReceived << ",\n"
+        << "  \"rxLost\": " << r.rx.lost << ",\n"
+        << "  \"rxLate\": " << r.rx.late << ",\n"
+        << "  \"rxMissedPlayout\": " << r.rx.missedPlayout << ",\n"
+        << "  \"rxMalformed\": " << r.rx.malformed << ",\n"
+        << "  \"rxEarlyDrops\": " << r.rx.earlyDrops << ",\n"
+        << "  \"rxForeignDrops\": " << r.rx.foreignDrops << ",\n"
+        << "  \"rxReanchors\": " << r.rx.reanchors << ",\n"
+        << "  \"rxTimestampResyncs\": " << r.rx.timestampResyncs << ",\n"
+        << "  \"ioCycles\": " << r.ioCycles << ",\n"
+        << "  \"ioLateCycles\": " << r.ioLateCycles << ",\n"
+        << "  \"ioUnderruns\": " << r.ioUnderruns << ",\n"
+        << "  \"ioTimeConstraint\": " << (r.ioTimeConstraint ? "true" : "false") << ",\n"
+        << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
+        << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
+        << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
+        << "  \"txWakeLateP99Us\": " << r.wakeP99Us << ",\n"
+        << "  \"txWakeLateMaxUs\": " << r.wakeMaxUs << ",\n"
+        << "  \"errors\": [";
+    for (size_t i = 0; i < r.errors.size(); ++i) {
+        out << (i ? ", " : "") << "\"" << jsonEscape(r.errors[i]) << "\"";
+    }
+    out << "]\n}\n";
+    return out.str();
+}
+
+void printResult(const Result& r) {
+    std::cout << "Load test: " << r.options.streams << " send and " << r.options.streams << " receive streams of "
+              << kStreamChannels << " channels, " << r.options.bufferFrames << "-frame IO buffer, " << r.wallSeconds
+              << " s measured\n"
+              << "  CPU                 " << r.cpuPercent << " % of one core\n"
+              << "  Sent                " << r.tx.sent << " (skipped " << r.tx.skipped << ", timeline restarts "
+              << r.tx.restarts << ")\n"
+              << "  Received            " << r.rx.received << " (fewest by one stream " << r.rx.fewestReceived
+              << ")\n"
+              << "  Lost, late, malformed " << r.rx.lost << ", " << r.rx.late << ", " << r.rx.malformed
+              << " (missed playout " << r.rx.missedPlayout << ")\n"
+              << "  Early, foreign      " << r.rx.earlyDrops << ", " << r.rx.foreignDrops << "\n"
+              << "  Re-anchors, resyncs " << r.rx.reanchors << ", " << r.rx.timestampResyncs << "\n"
+              << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
+              << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
+              << "  Kernel UDP drops    " << r.kernelDrops << "\n"
+              << "  Time-constraint     " << r.timeConstraintThreads << " of " << 2 * r.options.streams
+              << " stream threads\n"
+              << "  TX wake lateness    p99 " << r.wakeP99Us << " us, max " << r.wakeMaxUs << " us\n";
+    for (const auto& error : r.errors) std::cout << "ERROR: " << error << "\n";
+}
+
+Result run(const Options& options) {
+    Result result;
+    result.options = options;
+    const auto ttl = static_cast<uint8_t>(options.ttl);
+
+    TestSupport::RxHarness harness;
+    TxRouting txRouting;
+    std::atomic<uint64_t> inputUnderruns{0};
+    std::atomic<uint64_t> outputUnderruns{0};
+    RTSafeStreamInterface rtInterface(harness.routing, harness.clock, harness.linkOffsetFrames, txRouting,
+                                      inputUnderruns, outputUnderruns);
+    AES67IOHandler handler(rtInterface);
+
+    std::vector<std::unique_ptr<RTPTransmitter>> transmitters;
+    std::vector<std::unique_ptr<RTPReceiver>> receivers;
+    std::vector<std::unique_ptr<WakeLateness>> lateness;
+    for (int i = 0; i < options.streams; ++i) {
+        const uint16_t port =
+            TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
+        const SDPSession sdp = streamSdp(i, port, ttl);
+
+        auto rx = std::make_unique<RTPReceiver>(sdp, streamMapping(sdp.sessionName + " RX", i), harness.context(),
+                                                options.interfaceName);
+        if (!rx->start()) result.errors.push_back("receive stream " + std::to_string(i + 1) + " did not start");
+        receivers.push_back(std::move(rx));
+
+        auto tx = std::make_unique<RTPTransmitter>(sdp, streamMapping(sdp.sessionName + " TX", i),
+                                                   TxContext{harness.clock, txRouting}, options.interfaceName);
+        auto wake = std::make_unique<WakeLateness>();
+        tx->sendLatenessObserverForTesting = &WakeLateness::record;
+        tx->sendLatenessContextForTesting = wake.get();
+        if (!tx->start()) result.errors.push_back("send stream " + std::to_string(i + 1) + " did not start");
+        transmitters.push_back(std::move(tx));
+        lateness.push_back(std::move(wake));
+    }
+
+    IoCycle io(handler, harness.clock, options.bufferFrames);
+    io.start();
+    std::this_thread::sleep_for(std::chrono::duration<double>(options.warmupSeconds));
+
+    // Measure
+    const TxCounts txBefore = txCounts(transmitters);
+    const auto rxBefore = rxCountsEach(receivers);
+    const uint64_t underrunsBefore = inputUnderruns.load();
+    const uint64_t cyclesBefore = io.cycles();
+    const uint64_t lateCyclesBefore = io.lateCycles();
+    const long long dropsBefore = kernelUdpDrops();
+    for (auto& wake : lateness) wake->measuring = true;
+    const double cpuBefore = cpuSeconds();
+    const auto wallBefore = std::chrono::steady_clock::now();
+
+    std::this_thread::sleep_for(std::chrono::duration<double>(options.seconds));
+
+    const auto wallAfter = std::chrono::steady_clock::now();
+    const double cpuAfter = cpuSeconds();
+    for (auto& wake : lateness) wake->measuring = false;
+    const TxCounts txAfter = txCounts(transmitters);
+    const auto rxAfter = rxCountsEach(receivers);
+    result.ioUnderruns = inputUnderruns.load() - underrunsBefore;
+    result.ioCycles = io.cycles() - cyclesBefore;
+    result.ioLateCycles = io.lateCycles() - lateCyclesBefore;
+    const long long dropsAfter = kernelUdpDrops();
+    // Counted while every stream thread runs
+    result.timeConstraintThreads = countTimeConstraintThreads(io.machThread());
+    result.ioTimeConstraint = io.gotTimeConstraint();
+
+    io.stop();
+    for (auto& tx : transmitters) tx->stop();
+    for (auto& rx : receivers) rx->stop();
+
+    result.wallSeconds = std::chrono::duration<double>(wallAfter - wallBefore).count();
+    result.cpuPercent = 100.0 * (cpuAfter - cpuBefore) / result.wallSeconds;
+    result.tx = {txAfter.sent - txBefore.sent, txAfter.skipped - txBefore.skipped,
+                 txAfter.restarts - txBefore.restarts};
+    result.rx = rxDelta(rxBefore, rxAfter);
+    if (dropsBefore >= 0 && dropsAfter >= 0) result.kernelDrops = dropsAfter - dropsBefore;
+    result.wakeP99Us = percentile99(lateness);
+    for (const auto& wake : lateness) result.wakeMaxUs = std::max(result.wakeMaxUs, wake->maxUs());
+
+    for (size_t i = 0; i < rxAfter.size(); ++i) {
+        if (rxAfter[i].received == rxBefore[i].received) {
+            result.errors.push_back("receive stream " + std::to_string(i + 1) + " got no packets");
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    Options options;
+    if (!parseOptions(argc, argv, options)) {
+        std::cerr << "usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S] [--json PATH] "
+                     "[--interface NAME] [--ttl N]\n";
+        return 2;
+    }
+
+    const Result result = run(options);
+    printResult(result);
+    if (!options.jsonPath.empty()) {
+        std::ofstream file(options.jsonPath);
+        file << toJson(result);
+        if (!file) {
+            std::cerr << "could not write " << options.jsonPath << "\n";
+            return 1;
+        }
+    }
+    return result.errors.empty() ? 0 : 1;
+}

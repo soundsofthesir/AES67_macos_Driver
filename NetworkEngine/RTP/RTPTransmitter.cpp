@@ -226,6 +226,13 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
+#ifdef AES67_LOAD_TEST_HOOK
+        // Every wake for a due packet, whether it is then sent or skipped
+        if (sendLatenessObserverForTesting != nullptr) {
+            sendLatenessObserverForTesting(sendLatenessContextForTesting, now - due);
+        }
+#endif
+
         // Too far behind (the thread was descheduled): skip to the packet in
         // progress rather than bursting late packets at receivers. Whole packets from
         // `position`, not from the timeline's own grid: after a restart that

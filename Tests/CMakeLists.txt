@@ -233,6 +233,37 @@ target_include_directories(TestIntegrationAudioPath PRIVATE
 
 target_compile_features(TestIntegrationAudioPath PRIVATE cxx_std_17)
 
+# Load test (#289): N send and N receive streams with a simulated IO cycle.
+# Not a ctest test; .github/workflows/load-test.yml runs it nightly.
+add_executable(LoadTest
+    LoadTest.cpp
+    ../Driver/AES67IOHandler.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(LoadTest PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(LoadTest PRIVATE cxx_std_17)
+# RTPTransmitter's send lateness hook, compiled into this binary only
+target_compile_definitions(LoadTest PRIVATE AES67_LOAD_TEST_HOOK)
+
+if(ASPL_LIBRARY)
+    target_link_libraries(LoadTest PRIVATE ${ASPL_LIBRARY} "-framework CoreFoundation")
+endif()
+
 # Regression Test: Critical path defects (links the full driver)
 set(DRIVER_TEST_SOURCES ${ALL_CPP_SOURCES})
 list(TRANSFORM DRIVER_TEST_SOURCES PREPEND "${CMAKE_SOURCE_DIR}/")
@@ -598,6 +629,7 @@ endif()
 #   TestHalExceptions            239.69.97.x                 23000-23299
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
+#   LoadTest                     239.69.95.x                 16000-16299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
