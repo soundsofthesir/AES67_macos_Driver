@@ -349,6 +349,18 @@ std::vector<Scenario> scenarios() {
         all.push_back(s);
     }
 
+    // #236: a real jump with no Delay_Resp is still followed, a jump down
+    // once its Syncs have stayed below the line long enough to rule out
+    // queueing. The phase is off by the unmeasured path delay throughout
+    for (double ms : {+20.0, -20.0}) {
+        Scenario s = jump(ms);
+        s.name = "no Delay_Resp, " + s.name;
+        s.delayReqHz = 0;
+        s.expectedPhaseBiasUs = -Network{}.delayNs / 1000.0;
+        if (ms < 0) s.limits.maxWrongWhileLockedSeconds = 4.0 + confirmSeconds(s.syncHz);
+        all.push_back(s);
+    }
+
     // #242, #279: the master goes quiet for 5 s. The servo holds over, then
     // the first Sync back returns it to Locked on the same timeline, never
     // Acquiring. In the second, every Sync from 3 s before the outage to 2 s

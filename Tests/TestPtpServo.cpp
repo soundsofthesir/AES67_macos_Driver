@@ -359,6 +359,52 @@ void testStepDownAfterDelayResponsesStopIsFollowed() {
           "phase off by the path delay's error only (" << r.phaseErrorNs << " ns, path delay " << r.pathDelayNs << ")");
 }
 
+// #236: with no Delay_Resp, Syncs held 20 ms for 3 s look like a jump down.
+// The servo keeps the old line while they are held, and the Syncs come back
+// to it: no new timeline. A real jump down never comes back, and is followed
+// once the Syncs have stayed below the line for syncOnlyStepDownSeconds
+void testSyncOnlyQueueingKeepsTheLineAndARealJumpIsFollowed() {
+    std::cout << "no Delay_Resp: Syncs held 20 ms for 3 s keep the line, a -20 ms jump is followed" << std::endl;
+    Servo servo;
+    Master master;
+    const uint64_t syncInterval = 125000000, pathDelay = 300000;
+    uint64_t i = 0;
+    auto syncsUntil = [&](double seconds, uint64_t heldNs) {
+        while (static_cast<double>((i + 1) * syncInterval) <= seconds * 1e9) {
+            const uint64_t t = ++i * syncInterval;
+            servo.onSync(t + pathDelay + heldNs + (i % 3) * 100000, master.at(t), 0.0);
+        }
+    };
+    auto phaseNs = [&]() {
+        const uint64_t now = i * syncInterval;
+        const auto e = servo.estimate();
+        return e ? static_cast<double>(static_cast<int64_t>(e->masterAt(now) - master.at(now))) : 1e18;
+    };
+    syncsUntil(60, 0);
+    CHECK(servo.state() == Servo::State::Locked, "locked before the queueing");
+    const uint32_t before = servo.generation();
+    syncsUntil(63, 20000000);
+    CHECK(servo.generation() == before, "no new timeline while the Syncs are held (" << servo.generation() - before
+                                                                                     << ")");
+    syncsUntil(80, 0);
+    CHECK(servo.generation() == before, "none once they are back on the line (" << servo.generation() - before << ")");
+    CHECK(servo.state() == Servo::State::Locked, "locked on the old line");
+    CHECK(std::fabs(phaseNs() + static_cast<double>(pathDelay)) < 20000, "phase off by the path delay only ("
+                                                                             << phaseNs() << " ns)");
+
+    master.stepNs = -20000000;
+    syncsUntil(83, 0);
+    CHECK(servo.generation() == before, "a jump down is held as queueing for 3 s (" << servo.generation() - before
+                                                                                   << ")");
+    syncsUntil(84.5, 0);
+    CHECK(servo.generation() == before + 1, "and followed within 4.5 s (" << servo.generation() - before << ")");
+    syncsUntil(110, 0);
+    CHECK(servo.generation() == before + 1, "one new timeline (" << servo.generation() - before << ")");
+    CHECK(servo.state() == Servo::State::Locked, "locked on the new time");
+    CHECK(std::fabs(phaseNs() + static_cast<double>(pathDelay)) < 20000, "phase off by the path delay only ("
+                                                                             << phaseNs() << " ns)");
+}
+
 // Two Syncs with the same receive time (a duplicated packet) leave the hull
 // with two points at one x: the slope must stay finite
 void testDuplicateSyncTimesKeepTheSlopeFinite() {
@@ -850,6 +896,7 @@ int main() {
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
     testStepDownAfterDelayResponsesStopIsFollowed();
+    testSyncOnlyQueueingKeepsTheLineAndARealJumpIsFollowed();
     testDuplicateSyncTimesKeepTheSlopeFinite();
     testStepOnAnAlternatingPathIsFollowed();
     testHoldover();
