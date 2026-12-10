@@ -37,11 +37,11 @@ PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](
 - Stereo and 8-channel streams on hardware.
 - Runs of several hours, grandmaster changes, and stopping and restarting a send stream while a receiver is playing it.
 
-The clocking design is in the [step 2 plan](Docs/Step2-Clocking-Plan.md).
+The clocking design is in the [clocking plan](Docs/Step2-Clocking-Plan.md).
 
 ## Roadmap
 
-Next up is more hardware testing (Dante, RAVENNA, longer runs, more channels), then a Manager app that controls the driver, and per-app routing. See the [roadmap](Docs/Roadmap.md) for the full order and how to help.
+The work is in phases that match the issue labels: multichannel transmit (phase 2), PTP accuracy (phase 3), pre-release fixes (phase 4), shared networks (phase 5), a Manager app that controls the driver (phase 6) and per-app routing (phase 7). Hardware testing with Dante and RAVENNA devices runs alongside. See the [roadmap](Docs/Roadmap.md) for the issues in each phase and how to help.
 
 ## Known limitations
 
