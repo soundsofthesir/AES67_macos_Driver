@@ -101,6 +101,15 @@ public:
     bool failStartsForTesting{false};
 #endif
 
+#ifdef AES67_LOAD_TEST_HOOK
+    /// Load test only (Tests/LoadTest.cpp), not compiled into the driver:
+    /// called on the transmit thread before each packet goes out, with how
+    /// far past the packet's due time the thread is, in host ticks. Set both
+    /// before start().
+    void (*sendLatenessObserverForTesting)(void* context, uint64_t lateTicks){nullptr};
+    void* sendLatenessContextForTesting{nullptr};
+#endif
+
 private:
     void transmitLoop();
     void sendPosition(int64_t position, uint32_t timestamp);

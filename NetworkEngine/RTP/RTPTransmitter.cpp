@@ -238,6 +238,11 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
+#ifdef AES67_LOAD_TEST_HOOK
+        if (sendLatenessObserverForTesting != nullptr) {
+            sendLatenessObserverForTesting(sendLatenessContextForTesting, now - due);
+        }
+#endif
         sendPosition(position, timeline_.timestampFor(ptpOffsetFor(clock.generation)));
         timeline_.advance(1);
     }
