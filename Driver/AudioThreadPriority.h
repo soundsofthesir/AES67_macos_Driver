@@ -3,6 +3,9 @@
 
 #include <pthread.h>
 #include <chrono>
+#ifdef AES67_LOAD_TEST_HOOK
+#include <atomic>
+#endif
 
 namespace AES67 {
 
@@ -38,6 +41,13 @@ public:
      * Return the current thread to the standard (timeshare) policy.
      */
     static void restoreNormalPriority();
+
+#ifdef AES67_LOAD_TEST_HOOK
+    /// Load test only (Tests/LoadTest.cpp), not compiled into the driver
+    /// (#300): while set, threads get the high-precedence fallback instead
+    /// of the time-constraint policy.
+    static inline std::atomic<bool> timeConstraintDisabledForTesting{false};
+#endif
 };
 
 } // namespace AES67

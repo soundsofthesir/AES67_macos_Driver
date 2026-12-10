@@ -8,7 +8,7 @@ import json
 import sys
 
 COLUMNS = [
-    ("Streams each way", lambda r: r["streams"]),
+    ("Streams each way", lambda r: f'{r["streams"]}' + (" (precedence)" if r.get("streamPriority") == "precedence" else "")),
     ("Seconds", lambda r: round(r["seconds"])),
     ("CPU % of one core", lambda r: f'{r["cpuPercent"]:.1f}'),
     ("Sent", lambda r: r["txSent"]),

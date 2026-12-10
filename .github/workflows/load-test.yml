@@ -93,6 +93,11 @@ jobs:
               --json "results/load-$streams.json" || status=1
             echo "::endgroup::"
           done
+          # 16 again with the stream threads off time-constraint (#300)
+          echo "::group::16 streams each way, precedence stream threads, 60 s"
+          sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer "$BUFFER" --stream-priority precedence \
+            --json results/load-16-precedence.json || status=1
+          echo "::endgroup::"
           exit "$status"
 
       - name: IO handler benchmark
@@ -110,7 +115,8 @@ jobs:
             echo "### Load test, ${BUFFER}-frame IO buffer"
             echo
             python3 .github/scripts/load-test-summary.py results/load-test-results.json \
-              results/load-1.json results/load-4.json results/load-8.json results/load-16.json
+              results/load-1.json results/load-4.json results/load-8.json results/load-16.json \
+              results/load-16-precedence.json
             echo
             echo "<details><summary>IO handler benchmark</summary>"
             echo

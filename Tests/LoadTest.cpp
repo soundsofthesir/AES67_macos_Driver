@@ -11,6 +11,7 @@
 //
 // Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
 //                 [--json PATH] [--interface NAME] [--ttl N]
+//                 [--stream-priority time-constraint|precedence]
 //
 
 #include "RxTestSupport.h"
@@ -65,6 +66,7 @@ struct Options {
     std::string jsonPath;
     std::string interfaceName;
     int ttl{0};  // host-only unless asked
+    bool streamTimeConstraint{true};  // false: stream threads get the high-precedence fallback
 };
 
 // A whole number from low to high, with nothing after it
@@ -111,6 +113,9 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.jsonPath = value;
         } else if (arg == "--interface") {
             options.interfaceName = value;
+        } else if (arg == "--stream-priority") {
+            ok = std::strcmp(value, "time-constraint") == 0 || std::strcmp(value, "precedence") == 0;
+            options.streamTimeConstraint = std::strcmp(value, "time-constraint") == 0;
         } else if (arg == "--ttl") {
             ok = parseInteger(value, 0, 255, whole);
             options.ttl = static_cast<int>(whole);
@@ -121,7 +126,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
         if (!ok) {
             std::cerr << "bad value for " << arg << ": '" << value
                       << "' (--streams 1 to " << kMaxStreams
-                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255)\n";
+                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255,\n"
+                      << "  --stream-priority time-constraint or precedence)\n";
             return false;
         }
     }
@@ -342,6 +348,7 @@ public:
     }
 
     bool gotTimeConstraint() const { return timeConstraint_.load(); }
+    bool configured() const { return configured_.load(); }
     uint64_t cycles() const { return cycles_.load(); }
     uint64_t lateCycles() const { return lateCycles_.load(); }
     mach_port_t machThread() const { return machThread_.load(); }
@@ -362,6 +369,7 @@ private:
         // Real-time only once the buffers exist, as on Core Audio's IO thread
         const auto period = std::chrono::nanoseconds(static_cast<int64_t>(frames_ * 1e9 / kSampleRate));
         timeConstraint_ = AudioThreadPriority::configureForRealTime(period);
+        configured_ = true;
         const int64_t frames = frames_;
 
         MediaClock::Snapshot clock = clock_.snapshot();
@@ -388,6 +396,7 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{true};
     std::atomic<bool> timeConstraint_{false};
+    std::atomic<bool> configured_{false};
     std::atomic<uint64_t> cycles_{0};
     std::atomic<uint64_t> lateCycles_{0};
     std::atomic<mach_port_t> machThread_{MACH_PORT_NULL};
@@ -577,6 +586,7 @@ std::string toJson(const Result& r) {
         << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
         << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
         << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
+        << "  \"streamPriority\": \"" << (r.options.streamTimeConstraint ? "time-constraint" : "precedence") << "\",\n"
         << "  \"txWakeLateP99Us\": " << r.wake.p99Us << ",\n"
         << "  \"txWakeLateMaxUs\": " << r.wake.maxUs << ",\n"
         << "  \"txSentLateP99Us\": " << r.sent.p99Us << ",\n"
@@ -669,6 +679,13 @@ Result run(const Options& options) {
     std::atomic<bool> measuring{false};
     std::atomic<uint64_t> measureStartHost{0};
     const auto linkOffsetUs = static_cast<int64_t>(harness.linkOffsetFrames.load() * 1000000 / 48000);
+
+    // The IO thread first, so it gets time-constraint whatever the stream threads get
+    IoCycle io(handler, harness.clock, options.bufferFrames);
+    io.start();
+    while (!io.configured()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    AudioThreadPriority::timeConstraintDisabledForTesting = !options.streamTimeConstraint;
+
     for (int i = 0; i < options.streams; ++i) {
         const uint16_t port =
             TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
@@ -693,8 +710,6 @@ Result run(const Options& options) {
         probes.push_back(std::move(probe));
     }
 
-    IoCycle io(handler, harness.clock, options.bufferFrames);
-    io.start();
     std::this_thread::sleep_for(std::chrono::duration<double>(options.warmupSeconds));
 
     // Measure
@@ -766,7 +781,7 @@ int main(int argc, char** argv) {
     Options options;
     if (!parseOptions(argc, argv, options)) {
         std::cerr << "usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S] [--json PATH] "
-                     "[--interface NAME] [--ttl N]\n";
+                     "[--interface NAME] [--ttl N] [--stream-priority time-constraint|precedence]\n";
         return 2;
     }
 
