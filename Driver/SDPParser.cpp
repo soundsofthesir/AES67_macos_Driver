@@ -118,16 +118,6 @@ std::string kilohertz(uint32_t sampleRate) {
 
 }  // namespace
 
-std::pair<size_t, size_t> packetFrameRange(const SDPSession& session) {
-    const double exact = static_cast<double>(session.sampleRate) * session.ptime / 1000.0;
-    const double nearest = std::round(exact);
-    if (exact < 1.0 || std::fabs(exact - nearest) < 0.05) {
-        const size_t frames = framesPerPacket(session);
-        return {frames, frames};
-    }
-    return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
-}
-
 std::string packetSizeProblem(const SDPSession& session) {
     const bool send = session.direction == "sendonly" || session.direction == "sendrecv";
     const size_t limit = send ? kMaxSendPayloadBytes : kMaxReceivePayloadBytes;

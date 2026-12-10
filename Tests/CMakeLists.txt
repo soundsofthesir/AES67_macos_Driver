@@ -163,6 +163,17 @@ target_include_directories(TestAes67ctl PRIVATE
 
 target_compile_features(TestAes67ctl PRIVATE cxx_std_17)
 
+# Test: the test tools' option checks, packet sizing and pacing (#134, #168)
+add_executable(TestToolChecks
+    TestToolChecks.cpp
+)
+
+target_include_directories(TestToolChecks PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestToolChecks PRIVATE cxx_std_17)
+
 # Integration Test: Multi-Stream Scenarios
 add_executable(TestMultiStream
     TestMultiStream.cpp
@@ -536,6 +547,7 @@ add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
+add_test(NAME ToolChecks COMMAND TestToolChecks)
 if(TARGET aes67ctl)
     add_test(NAME Aes67ctlCli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/aes67ctl-cli-test.sh $<TARGET_FILE:aes67ctl>)
 endif()
