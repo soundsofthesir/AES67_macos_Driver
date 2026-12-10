@@ -62,8 +62,19 @@ struct Network {
     // A spell in which nothing arrives either way (the master goes quiet)
     double outageStartSeconds{0.0};
     double outageSeconds{0.0};  // 0: no outage
-    // Every nth Delay_Resp is forged to claim a 1 us path delay (#149); 0: none
-    unsigned forgedDelayRespEvery{0};
+    // A busier path toward the master: Delay_Reqs see no queueing this often
+    // (negative: as cleanFraction), and are otherwise held at least this long
+    double delayReqCleanFraction{-1.0};
+    double delayReqQueueFloorNs{0.0};
+};
+
+// Forged Delay_Resps that answer first (#149): from startSeconds, every nth
+// claims oneWayNs of path delay, and each later one rampFactor of the one before
+struct Forgery {
+    unsigned every{0};  // 0: none
+    double startSeconds{0.0};
+    double oneWayNs{30000.0};
+    double rampFactor{1.0};
 };
 
 struct Run {
@@ -76,11 +87,12 @@ struct Run {
 
 class Simulation {
 public:
-    Simulation(Master master, Network network, double syncHz, uint32_t seed = 1)
-        : master_(master), network_(network), syncHz_(syncHz), rng_(seed) {}
+    Simulation(Master master, Network network, double syncHz, uint32_t seed = 1, Servo::Config config = {})
+        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed) {}
 
     Servo servo;
     double delayReqHz{1.0};
+    Forgery forgery;
 
     // Advance to `seconds`, exchanging Syncs at syncHz and Delay_Reqs at delayReqHz
     void runUntil(double seconds) {
@@ -107,9 +119,8 @@ public:
                     uint64_t t4 =
                         master_.at(t3 + static_cast<uint64_t>(network_.delayNs + queueing(t3, false) + noise()));
                     // Drawn as above either way, so forging changes no other packet
-                    if (network_.forgedDelayRespEvery > 0 && ++delayResps_ % network_.forgedDelayRespEvery == 0) {
-                        t4 = master_.at(t3) - static_cast<uint64_t>(network_.delayNs) + 2000;
-                    }
+                    if (forged(t3)) t4 = master_.at(t3) - static_cast<uint64_t>(network_.delayNs) +
+                                         static_cast<uint64_t>(std::llround(2.0 * claimedNs_));
                     servo.onDelay(t3, t4, 0.0);
                 }
                 nextDelayNs_ += static_cast<uint64_t>(1e9 / delayReqHz);
@@ -140,6 +151,14 @@ public:
     }
 
 private:
+    // Whether this Delay_Resp is forged; if so, claimedNs_ is what it claims
+    bool forged(uint64_t t3) {
+        if (forgery.every == 0 || static_cast<double>(t3) / 1e9 < forgery.startSeconds) return false;
+        if (++delayResps_ % forgery.every != 0) return false;
+        claimedNs_ = claimedNs_ > 0 ? claimedNs_ * forgery.rampFactor : forgery.oneWayNs;
+        return true;
+    }
+
     double noise() {
         std::uniform_real_distribution<double> either(-network_.timestampNoiseNs, network_.timestampNoiseNs);
         return either(rng_);
@@ -174,9 +193,13 @@ private:
             return network_.burstMinNs + unit(rng_) * (network_.jitterNs - network_.burstMinNs);
         }
         const double u = unit(rng_);
+        const bool towardMaster = !towardHost;
+        const double clean = towardMaster && network_.delayReqCleanFraction >= 0 ? network_.delayReqCleanFraction
+                                                                                : network_.cleanFraction;
+        const double floor = towardMaster ? network_.delayReqQueueFloorNs : 0.0;
         if (u < network_.outlierFraction) return 50e6;
-        if (u < network_.outlierFraction + network_.cleanFraction) return 0.0;
-        return unit(rng_) * network_.jitterNs;
+        if (u < network_.outlierFraction + clean) return 0.0;
+        return floor + unit(rng_) * (network_.jitterNs - floor);
     }
 
     Master master_;
@@ -185,6 +208,7 @@ private:
     std::mt19937 rng_;
     uint64_t nowNs_{0};
     uint64_t delayResps_{0};
+    double claimedNs_{0.0};
     uint64_t nextSyncNs_{1000000};
     uint64_t nextDelayNs_{500000000};
 };

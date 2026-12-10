@@ -92,6 +92,8 @@ bool TimeReceiver::start() {
     pairer_.reset();
     delaySentNs_.reset();
     logDelayInterval_ = 0;
+    ignoredDelayResps_ = 0;
+    ignoredDelayRespLogNs_ = 0;
     counters_ = Status{};
     publish();
 
@@ -190,7 +192,7 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     ++counters_.announces;
-    addresses_[message.header.source] = sourceAddress;
+    addresses_.onAnnounce(message.header.source, sourceAddress);
     if (bestMaster_->onAnnounce(message, seconds(nowNanos()))) {
         masterChanged();
     }
@@ -199,6 +201,7 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
 void TimeReceiver::masterChanged() {
     const auto selected = bestMaster_->selected();
     master_ = selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt;
+    addresses_.select(master_);
     pairer_.reset();
     delaySentNs_.reset();
     if (!master_) {
@@ -251,17 +254,15 @@ TimeReceiver::DelayRespCheck TimeReceiver::checkDelayResp(const Message& message
         message.header.sequenceId != sequenceId) {
         return DelayRespCheck::NotOurs;
     }
-    // Anyone on the LAN can copy the master's identity; its address is harder (#149)
+    // Anyone on the LAN can copy the master's identity; the address it was
+    // selected at takes sending from that address (#149)
     return masterAddress && *masterAddress == sourceAddress ? DelayRespCheck::Answers : DelayRespCheck::WrongAddress;
 }
 
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     if (!master_ || !delaySentNs_) return;
-    const auto address = addresses_.find(*master_);
-    const auto check = checkDelayResp(message, sourceAddress, *master_,
-                                      address != addresses_.end() ? std::optional<uint32_t>(address->second)
-                                                                  : std::nullopt,
-                                      self_, static_cast<uint16_t>(delaySequence_ - 1));
+    const auto check = checkDelayResp(message, sourceAddress, *master_, addresses_.selectedAddress(), self_,
+                                      static_cast<uint16_t>(delaySequence_ - 1));
     if (check == DelayRespCheck::NotOurs) return;
     if (check == DelayRespCheck::WrongAddress) {
         ignoreDelayResp("not from the master's address");  // the real answer may still come
@@ -283,8 +284,8 @@ void TimeReceiver::ignoreDelayResp(const char* reason) {
     ++ignoredDelayResps_;
     const uint64_t now = nowNanos();
     if (ignoredDelayRespLogNs_ != 0 && now - ignoredDelayRespLogNs_ < kIgnoredLogIntervalNs) return;
-    AES67_LOGF("PTP: ignored %llu Delay_Resp (latest: %s)", static_cast<unsigned long long>(ignoredDelayResps_),
-               reason);
+    AES67_LOGF("PTP: ignored %llu Delay_Resp since the last report (latest: %s)",
+               static_cast<unsigned long long>(ignoredDelayResps_), reason);
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = now;
 }
@@ -299,11 +300,12 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     if (!master_ || !servoMaster_ || nowNs < nextDelayNs_) {
         return;  // no point measuring the delay before there is a line to measure it against
     }
-    const bool unicast = config_.unicastDelayRequests && addresses_.count(*master_) != 0;
+    const auto masterAddress = addresses_.selectedAddress();
+    const bool unicast = config_.unicastDelayRequests && masterAddress.has_value();
     const auto request = buildDelayReq(self_, config_.domain, delaySequence_, unicast);
     const uint64_t t3 = nowNanos();
     const bool sent = unicast
-        ? event_.sendTo(addresses_[*master_], config_.eventPort, request.data(), request.size())
+        ? event_.sendTo(*masterAddress, config_.eventPort, request.data(), request.size())
         : event_.sendTo(config_.group, config_.eventPort, request.data(), request.size());
     ++delaySequence_;
     delaySentNs_ = sent ? std::optional<uint64_t>(t3) : std::nullopt;

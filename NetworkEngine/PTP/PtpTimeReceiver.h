@@ -20,12 +20,43 @@
 namespace AES67 {
 namespace Ptp {
 
+/// The address each master announces from, and the one the selected master's
+/// Delay_Resps must come from. That one is fixed when the master is selected:
+/// anyone can copy a master's identity into an Announce, so a later Announce
+/// with it from another address does not move it. Only selecting a master
+/// again does (#149). A filter, not authentication: it does not stop a host
+/// that sends from the master's own address.
+class MasterAddresses {
+public:
+    void onAnnounce(const PortIdentity& sender, uint32_t address) {
+        if (selected_ && *selected_ == sender) return;  // held at its address
+        latest_[sender] = address;
+    }
+    /// Call on every change of the selected master; the same master again changes nothing.
+    void select(const std::optional<PortIdentity>& master) {
+        if (master && selected_ && *master == *selected_) return;
+        selected_ = master;
+        address_.reset();
+        if (!master) return;
+        const auto found = latest_.find(*master);
+        if (found != latest_.end()) address_ = found->second;
+    }
+    /// The selected master's address (network byte order), if it has one
+    std::optional<uint32_t> selectedAddress() const { return address_; }
+    void clear() { *this = MasterAddresses{}; }
+
+private:
+    std::map<PortIdentity, uint32_t> latest_;  // each master's IPv4 address, from its Announces
+    std::optional<PortIdentity> selected_;
+    std::optional<uint32_t> address_;
+};
+
 /// Listens for a PTP master on one interface and models its clock in host
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
 /// Servo turns them into a line. Delay_Req goes to the PTP group, or to the
 /// master's own address in hybrid mode. A Delay_Resp counts only from the
-/// address the master announces from (#149).
+/// address the master announced from when it was selected (MasterAddresses).
 ///
 /// Receive times are kernel timestamps. Send times (t3) are taken just
 /// before the send: macOS has no transmit timestamps, and an early t3 only
@@ -83,7 +114,7 @@ public:
         NotOurs,       // another master's, another receiver's, or a stale one
         WrongAddress,  // ours by its fields, but not from the address the master announces from
     };
-    /// @param masterAddress The address the master's Announces come from (network byte order).
+    /// @param masterAddress The address the master announced from when selected (network byte order).
     static DelayRespCheck checkDelayResp(const Message& message, uint32_t sourceAddress, const PortIdentity& master,
                                          std::optional<uint32_t> masterAddress, const PortIdentity& self,
                                          uint16_t sequenceId);
@@ -133,7 +164,7 @@ private:
     // master change clears it.
     std::optional<PortIdentity> master_;       // the selected master
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
-    std::map<PortIdentity, uint32_t> addresses_;  // each master's IPv4 address
+    MasterAddresses addresses_;
     SyncPairer pairer_;
     uint16_t delaySequence_{0};
     std::optional<uint64_t> delaySentNs_;  // t3 of the outstanding Delay_Req

@@ -86,9 +86,10 @@ Before the driver is used on networks other people control.
 2. [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154): Socket setup and receive loop limits.
 3. [#160](https://github.com/soundsofthesir/AES67_macos_Driver/issues/160): Size limits for config files, SDP and SAP packets, and no writes through symlinks.
 4. [#150](https://github.com/soundsofthesir/AES67_macos_Driver/issues/150): A rogue grandmaster can take over the clock.
-5. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
-6. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
-7. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
+5. [#312](https://github.com/soundsofthesir/AES67_macos_Driver/issues/312): Delay_Resp forgeries that need authentication to stop.
+6. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
+7. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
+8. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
 
 ### Phase 6: Manager app and control channel
 
