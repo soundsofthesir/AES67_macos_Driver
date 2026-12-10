@@ -2340,14 +2340,16 @@ void testSendStreamsMustFitOnePacket() {
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
 
-    // L24, 1 ms packets: frames x channels x 3 bytes may be at most 1440
+    // L24, 1 ms packets: frames x channels x 3 bytes may be at most 1440.
+    // Below 88.2 kHz the 8-channel send limit (#171) comes first.
     const std::pair<uint32_t, uint16_t> limits[] = {{44100, 10}, {48000, 10},  {88200, 5},  {96000, 5},
                                                     {176400, 2}, {192000, 2},  {352800, 1}, {384000, 1}};
     for (const auto& [rate, most] : limits) {
         CHECK(manager.setDeviceSampleRate(rate), "the device should take " << rate << " Hz");
         std::string error;
-        CHECK(manager.canAddStream(txSdpAt(rate, most), &error),
-              most << " channels at " << rate << " Hz should be accepted (" << error << ")");
+        const uint16_t accepted = std::min(most, kMaxSendStreamChannels);
+        CHECK(manager.canAddStream(txSdpAt(rate, accepted), &error),
+              accepted << " channels at " << rate << " Hz should be accepted (" << error << ")");
         error.clear();
         CHECK(!manager.canAddStream(txSdpAt(rate, most + 1), &error) &&
                   error.find("The most is " + std::to_string(most) + ".") != std::string::npos,
@@ -2458,6 +2460,58 @@ void testSavedWideSendStreamIsNotLoaded() {
               notLoaded[0].reason.find("The most is 10.") != std::string::npos,
           "it is listed with the reason it was refused ("
               << (notLoaded.empty() ? std::string("none") : notLoaded[0].reason) << ")");
+}
+
+void testSendStreamsCarryAtMostEightChannels() {
+    std::cout << "#171: a send stream over 8 channels is refused; a receive stream may be wider" << std::endl;
+    const std::string path = useEmptyConfig("eightchannels");
+    RxHarness harness;
+    TxRouting txRouting;
+    {
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        std::string error;
+        CHECK(manager.canAddStream(txSdpAt(48000, 8), &error), "8 send channels are accepted (" << error << ")");
+        CHECK(!manager.canAddStream(txSdpAt(48000, 9), &error) &&
+                  error.find("A send stream carries at most 8 channels and this one has 9.") != std::string::npos &&
+                  error.find("Split it into streams of up to 8 channels") != std::string::npos,
+              "9 send channels are refused, saying how to split them (" << error << ")");
+        CHECK(manager.createTxStream("Nine", "239.69.99.162", testPort(25324), 9, makeMapping(9, 0), kHostOnly)
+                  .isNull(),
+              "createTxStream refuses 9 channels");
+        error.clear();
+        CHECK(manager.canAddStream(makeRxSDP("239.69.99.163", testPort(25326), 10), &error),
+              "a 10-channel receive stream is accepted (" << error << ")");
+        CHECK(!manager.addStream(makeRxSDP("239.69.99.163", testPort(25326), 10), makeMapping(10, 0)).isNull(),
+              "and added");
+    }
+
+    // A send stream saved by an older version is refused at load, with the
+    // reason, and stays in the file
+    SDPSession nine = txSdpAt(48000, 9);
+    nine.sessionName = "Saved nine";
+    nine.connectionAddress = "239.69.99.164";
+    SDPSession eight = txSdpAt(48000, 8);
+    eight.sessionName = "Saved eight";
+    eight.connectionAddress = "239.69.99.165";
+    eight.port = testPort(25328);
+    writeStreamsFile(path, {savedEntry(nine, makeMapping(9, 0), true), savedEntry(eight, makeMapping(8, 16), true)});
+
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "only the 8-channel send stream loads");
+    const auto notLoaded = manager.getStreamsNotLoaded();
+    CHECK(notLoaded.size() == 1 && notLoaded[0].name == "Saved nine" &&
+              notLoaded[0].reason.find("at most 8 channels") != std::string::npos &&
+              notLoaded[0].reason.find("Split it") != std::string::npos,
+          "the 9-channel one is listed with how to split it ("
+              << (notLoaded.empty() ? std::string("none") : notLoaded[0].reason) << ")");
+    CHECK(manager.saveAllStreams(), "the streams are saved");
+    bool kept = false;
+    for (const auto& entry : StreamConfigManager::fromJSON(readText(path)).value_or(std::vector<SavedStreamEntry>{})) {
+        kept = kept || (entry.config && entry.config->sdp.sessionName == "Saved nine" &&
+                        entry.config->sdp.numChannels == 9 && entry.config->enabled);
+    }
+    CHECK(kept, "the 9-channel stream is written back unchanged");
+    manager.removeAllStreams();
 }
 
 // Only the encodings the RTP path implements, and dynamic payload types, are
@@ -3686,6 +3740,7 @@ int main() {
     testStreamAddressesAreParsed();
     testEncodingAndPayloadTypeRefused();
     testSendStreamsMustFitOnePacket();
+    testSendStreamsCarryAtMostEightChannels();
     testReceiveStreamsMustFitThePayloadLimit();
     testSavedWideSendStreamIsNotLoaded();
     testUnicastRxNeedsItsOwnPort();

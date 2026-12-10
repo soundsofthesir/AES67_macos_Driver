@@ -244,6 +244,105 @@ void testHasEnabledSend() {
     CHECK(hasEnabledSend({receive, send}), "an enabled send stream needs IO kept running");
 }
 
+// #171: a send stream wider than 8 channels is written as 8-channel parts
+StreamRequest deskRequest(uint16_t channels) {
+    StreamRequest request = sendRequest("239.69.1.2");
+    request.name = "Desk";
+    request.channels = channels;
+    request.port = 5006;
+    return request;
+}
+
+/// The readable send entries of `entries`, as the driver reads them back
+std::vector<PersistedStreamConfig> sends(const std::vector<SavedStreamEntry>& entries) {
+    std::vector<PersistedStreamConfig> result;
+    for (const auto& entry : reread(entries)) {
+        if (entry.config && directionOf(entry) == Direction::Send) result.push_back(*entry.config);
+    }
+    return result;
+}
+
+bool isPart(const PersistedStreamConfig& c, const std::string& name, const std::string& group, uint16_t channels,
+            uint16_t deviceStart) {
+    return c.sdp.sessionName == name && c.sdp.connectionAddress == group && c.sdp.port == 5006 &&
+           c.sdp.numChannels == channels && c.mapping.deviceChannelStart == deviceStart &&
+           c.mapping.deviceChannelCount == channels && c.sdp.direction == "sendonly";
+}
+
+void testWideSendIsSplitIntoParts() {
+    std::cout << "#171: a send stream over 8 channels is written as 8-channel parts" << std::endl;
+    std::string error;
+    const auto sixteen = addSendStream({}, deskRequest(16), kAddress, &error);
+    CHECK(sixteen.has_value(), "16 channels are added: " << error);
+    const auto two = sends(sixteen.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(two.size() == 2 && isPart(two[0], "Desk 1-8", "239.69.1.2", 8, 0) &&
+              isPart(two[1], "Desk 9-16", "239.69.1.3", 8, 8),
+          "16 channels are Desk 1-8 on .2, outputs 1-8, and Desk 9-16 on .3, outputs 9-16, both on port 5006");
+
+    const auto twelve = addSendStream({}, deskRequest(12), kAddress, &error);
+    const auto parts = sends(twelve.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(parts.size() == 2 && isPart(parts[0], "Desk 1-8", "239.69.1.2", 8, 0) &&
+              isPart(parts[1], "Desk 9-12", "239.69.1.3", 4, 8),
+          "12 channels are Desk 1-8 and Desk 9-12");
+    CHECK(two.size() == 2 && parts.size() == 2 && two[0].sdp.sessionID != two[1].sdp.sessionID,
+          "each part has its own session ID");
+
+    const auto eight = addSendStream({}, deskRequest(8), kAddress, &error);
+    const auto one = sends(eight.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(one.size() == 1 && isPart(one[0], "Desk", "239.69.1.2", 8, 0), "8 channels are one stream named Desk");
+
+    StreamRequest offset = deskRequest(10);
+    offset.firstDeviceChannel = 4;
+    const auto shifted = sends(addSendStream({}, offset, kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(shifted.size() == 2 && isPart(shifted[0], "Desk 1-8", "239.69.1.2", 8, 4) &&
+              isPart(shifted[1], "Desk 9-10", "239.69.1.3", 2, 12),
+          "parts follow on from the first device channel");
+}
+
+void testSplitPastTheAddressRangeIsRefused() {
+    std::cout << "#171: parts that would need an address past .255 are refused, and nothing is added" << std::endl;
+    const auto existing = addStream({}, build(sendRequest("239.69.1.40")), nullptr);
+    StreamRequest request = deskRequest(16);
+    request.group = "239.69.1.255";
+    std::string error;
+    CHECK(!sendParts(request, &error) && error.find("go past 239.69.1.255") != std::string::npos,
+          "16 channels from .255 need .256 (got '" << error << "')");
+    error.clear();
+    CHECK(!addSendStream(existing.value_or(std::vector<SavedStreamEntry>{}), request, kAddress, &error) &&
+              error.find("go past") != std::string::npos,
+          "addSendStream refuses it (got '" << error << "')");
+    request.group = "239.69.1.254";
+    CHECK(sendParts(request, &error).has_value(), "16 channels from .254 end on .255");
+    request.channels = 17;
+    CHECK(!sendParts(request, &error), "17 channels from .254 would need .256");
+}
+
+void testReAddingASplitStreamReplacesItsParts() {
+    std::cout << "#171: adding a split stream again replaces all its parts" << std::endl;
+    std::string error;
+    StreamRequest other = sendRequest("239.69.1.40");
+    other.firstDeviceChannel = 100;
+    auto entries = addStream({}, build(other), nullptr);
+    entries = addStream(entries.value_or(std::vector<SavedStreamEntry>{}), build(receiveRequest("239.69.1.3")), nullptr);
+    entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), deskRequest(24), kAddress, &error);
+    CHECK(entries && entries->size() == 5, "24 channels add three parts beside two other streams: " << error);
+
+    entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), deskRequest(12), kAddress, &error);
+    auto now = sends(entries.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(entries && entries->size() == 4 && now.size() == 3 && isPart(now[1], "Desk 1-8", "239.69.1.2", 8, 0) &&
+              isPart(now[2], "Desk 9-12", "239.69.1.3", 4, 8),
+          "12 channels again leave Desk 1-8 and Desk 9-12, and the third part is gone");
+
+    entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), deskRequest(2), kAddress, &error);
+    now = sends(entries.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(entries && entries->size() == 3 && now.size() == 2 && isPart(now[1], "Desk", "239.69.1.2", 2, 0),
+          "2 channels again replace both parts with one stream");
+    CHECK(now.size() == 2 && now[0].sdp.connectionAddress == "239.69.1.40", "the other send stream is kept");
+    CHECK(entries && entries->size() == 3 && directionOf((*entries)[0]) == Direction::Send &&
+              directionOf((*entries)[1]) == Direction::Receive,
+          "the receive stream on .3 is kept");
+}
+
 int main() {
     testSendStreamDefaults();
     testEachStreamGetsItsOwnIDs();
@@ -256,6 +355,9 @@ int main() {
     testRemoveByGroup();
     testPtpFile();
     testHasEnabledSend();
+    testWideSendIsSplitIntoParts();
+    testSplitPastTheAddressRangeIsRefused();
+    testReAddingASplitStreamReplacesItsParts();
     std::cout << "Stream setup: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

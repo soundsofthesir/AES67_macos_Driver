@@ -89,7 +89,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
-| `sdp.numChannels` | 1 to 8 channels, as `aes67ctl` writes them. The driver also loads wider streams whose packets aren't too big. A send stream's packets must fit in one network packet, so it carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver receives at most 1500 bytes of audio a packet, and doesn't load a receive stream whose packets are bigger. |
+| `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
 | `sdp.encoding` | `L24` or `L16`. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
@@ -99,6 +99,8 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `mapping.deviceChannelStart` | The first device channel, counted from 0. Inputs and outputs are numbered separately, so a receive stream and a send stream can both start at 0. |
 
 The Mac's stereo output plays on device outputs 1 and 2 (`deviceChannelStart` 0, 2 channels). A 1-channel send stream on output 1 carries only the left channel.
+
+To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them. It refuses a stream whose addresses would go past .255, and then writes nothing.
 
 When the driver saves the file, it keeps disabled streams and entries it can't read. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
 

@@ -122,6 +122,8 @@ Options:
 
 Running `setup` again with the same group replaces that stream; other streams stay.
 
+An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
+
 ### Sending and receiving at once
 
 "AES67 Device" always has 128 inputs and 128 outputs at 48 kHz. Only channels mapped to a stream carry audio. Unmapped inputs are silent, and audio sent to unmapped outputs is dropped. Inputs and outputs are numbered separately, so a send stream and a receive stream can both start at channel 1.

@@ -53,6 +53,44 @@ std::string rawDirection(const JsonValue& raw) {
     return text ? *text : "";
 }
 
+/// "9-16", or "9" for one channel: 1-based channels of a split stream
+std::string rangeText(uint16_t first, uint16_t count) {
+    const std::string start = std::to_string(first + 1);
+    return count == 1 ? start : start + "-" + std::to_string(first + count);
+}
+
+std::optional<uint32_t> hostAddress(const std::string& text) {
+    in_addr addr{};
+    if (inet_pton(AF_INET, text.c_str(), &addr) != 1) return std::nullopt;
+    return ntohl(addr.s_addr);
+}
+
+std::string addressText(uint32_t host) {
+    in_addr addr{};
+    addr.s_addr = htonl(host);
+    char text[INET_ADDRSTRLEN] = {};
+    inet_ntop(AF_INET, &addr, text, sizeof(text));
+    return text;
+}
+
+/// Whether `entry` is a part (or the unsplit stream) that sendParts() writes
+/// for `request`: a send stream named `name` or `name` and a channel range,
+/// on the same port, within the most parts from the base address on.
+bool isPartOf(const SavedStreamEntry& entry, const StreamRequest& request, const std::string& name) {
+    if (!entry.config || directionOf(entry) != Direction::Send || entry.config->sdp.port != request.port) return false;
+    const auto base = hostAddress(request.group);
+    const auto address = hostAddress(entry.config->sdp.connectionAddress);
+    constexpr uint32_t kMostParts = StreamChannelMapper::kMaxDeviceChannels / kMaxStreamChannels;
+    if (!base || !address || *address < *base || *address - *base >= kMostParts) return false;
+    const std::string& sessionName = entry.config->sdp.sessionName;
+    if (sessionName == name) return true;
+    if (sessionName.size() <= name.size() + 1 || sessionName.compare(0, name.size() + 1, name + " ") != 0) {
+        return false;
+    }
+    const std::string range = sessionName.substr(name.size() + 1);
+    return range.find_first_not_of("0123456789-") == std::string::npos;
+}
+
 std::string rawGroup(const SavedStreamEntry& entry) {
     if (entry.config) return entry.config->sdp.connectionAddress;
     const JsonValue* sdp = entry.raw.find("sdp");
@@ -150,6 +188,54 @@ std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedSt
         result.push_back(entry);
     }
     result.push_back(added);
+    return result;
+}
+
+std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error) {
+    if (request.channels <= kMaxStreamChannels) return std::vector<StreamRequest>{request};
+    const auto base = hostAddress(request.group);
+    if (!base || !isMulticastIPv4(request.group)) {
+        fail(error, request.group + " is not an IPv4 multicast address");
+        return std::nullopt;
+    }
+    const uint32_t count = (request.channels + kMaxStreamChannels - 1u) / kMaxStreamChannels;
+    if ((*base & 0xFFu) + count - 1u > 0xFFu) {
+        fail(error, std::to_string(request.channels) + " channels need " + std::to_string(count) +
+                        " multicast addresses from " + request.group + ", which go past " +
+                        addressText(*base | 0xFFu));
+        return std::nullopt;
+    }
+    const std::string name = request.name.empty() ? request.group : request.name;
+    std::vector<StreamRequest> parts;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto offset = static_cast<uint16_t>(i * kMaxStreamChannels);
+        StreamRequest part = request;
+        part.channels = std::min(kMaxStreamChannels, static_cast<uint16_t>(request.channels - offset));
+        part.firstDeviceChannel = static_cast<uint16_t>(request.firstDeviceChannel + offset);
+        part.group = addressText(*base + i);
+        part.name = name + " " + rangeText(offset, part.channels);
+        parts.push_back(part);
+    }
+    return parts;
+}
+
+std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<SavedStreamEntry>& existing,
+                                                           const StreamRequest& request,
+                                                           const std::string& interfaceAddress,
+                                                           std::string* error) {
+    const auto parts = sendParts(request, error);
+    if (!parts) return std::nullopt;
+    const std::string name = request.name.empty() ? request.group : request.name;
+    std::optional<std::vector<SavedStreamEntry>> result{std::vector<SavedStreamEntry>{}};
+    for (const auto& entry : existing) {
+        if (!isPartOf(entry, request, name)) result->push_back(entry);
+    }
+    for (const auto& part : *parts) {
+        const auto stream = buildStream(part, interfaceAddress, error);
+        if (!stream) return std::nullopt;
+        result = addStream(*result, *stream, error);
+        if (!result) return std::nullopt;
+    }
     return result;
 }
 

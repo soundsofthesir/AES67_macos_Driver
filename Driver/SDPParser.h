@@ -102,6 +102,11 @@ inline uint32_t framesPerPacket(const SDPSession& session) {
 /// spare. A bigger packet is fragmented, and AES67 receivers drop those (#100).
 constexpr size_t kMaxSendPayloadBytes = 1440;
 
+/// The most channels a send stream carries: AES67 and ST 2110-30 receivers
+/// take at most 8 per stream (#171). A wider output goes out as several
+/// streams (aes67ctl setup writes them). Receive streams may be wider.
+constexpr uint16_t kMaxSendStreamChannels = 8;
+
 /// The most audio bytes RTPReceiver accepts in one packet. It drops bigger
 /// ones, so a receive stream whose packets are bigger is refused when added.
 constexpr size_t kMaxReceivePayloadBytes = 1500;
