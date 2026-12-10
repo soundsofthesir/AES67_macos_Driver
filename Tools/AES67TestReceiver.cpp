@@ -135,8 +135,7 @@ int main(int argc, char* argv[]) {
     uint64_t packetCount = 0;
     uint64_t totalPayloadBytes = 0;
     uint16_t lastSeqNum = 0;
-    uint32_t lastTimestamp = 0;
-    size_t lastPayloadSize = 0;
+    AES67::TestTools::PacketFraming lastFraming;
     uint64_t seqGaps = 0;
     uint64_t seqDups = 0;
     bool firstPacket = true;
@@ -145,7 +144,8 @@ int main(int argc, char* argv[]) {
     uint64_t totalSamples = 0;
     uint64_t oversizedPackets = 0;   // bigger than the driver accepts
     uint64_t mismatchedPackets = 0;  // empty, or not whole frames of --channels
-    uint64_t framingMismatches = 0;  // frames per packet differ from the timestamp step
+    uint64_t framingCompared = 0;    // packets whose frames were compared with the timestamp step
+    uint64_t framingMismatches = 0;  // ...and differed from it
 
     auto startTime = std::chrono::steady_clock::now();
     auto lastReportTime = startTime;
@@ -182,13 +182,15 @@ int main(int argc, char* argv[]) {
 
         // Check sequence continuity
         uint16_t seqNum = packet.header.sequenceNumber;
+        const AES67::TestTools::PacketFraming framing{seqNum, packet.header.timestamp, packet.payloadSize,
+                                                      packet.header.marker != 0};
+        // The first packet can only be size-checked: there is no timestamp step yet
+        const AES67::TestTools::FramingCheck framingCheck = AES67::TestTools::checkFraming(
+            firstPacket ? nullptr : &lastFraming, framing, channels, bytesPerSample);
+        if (framingCheck != AES67::TestTools::FramingCheck::NotCompared) ++framingCompared;
+        if (framingCheck == AES67::TestTools::FramingCheck::Mismatch) ++framingMismatches;
         if (!firstPacket) {
             uint16_t expected = static_cast<uint16_t>(lastSeqNum + 1);
-            if (seqNum == expected &&
-                !AES67::TestTools::framesMatchTimestampStep(lastPayloadSize, channels, bytesPerSample,
-                                                            packet.header.timestamp - lastTimestamp)) {
-                ++framingMismatches;
-            }
             if (seqNum != expected) {
                 int16_t diff = static_cast<int16_t>(seqNum - expected);
                 if (diff > 0) {
@@ -199,8 +201,7 @@ int main(int argc, char* argv[]) {
             }
         }
         lastSeqNum = seqNum;
-        lastTimestamp = packet.header.timestamp;
-        lastPayloadSize = packet.payloadSize;
+        lastFraming = framing;
         firstPacket = false;
 
         // Decode and analyze audio levels
@@ -259,7 +260,7 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "  Seq duplicates: %" PRIu64 "\n", seqDups);
     fprintf(stderr, "  Oversized:      %" PRIu64 "\n", oversizedPackets);
     fprintf(stderr, "  Wrong size:     %" PRIu64 "\n", mismatchedPackets);
-    fprintf(stderr, "  Wrong framing:  %" PRIu64 "\n", framingMismatches);
+    fprintf(stderr, "  Unmarked jumps: %" PRIu64 " of %" PRIu64 " packets compared\n", framingMismatches, framingCompared);
 
     if (packetCount > 0) {
         double avgPktRate = (packetCount * 1000.0) / elapsedMs;
@@ -277,7 +278,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    const bool badPackets = oversizedPackets > 0 || mismatchedPackets > 0 || framingMismatches > 0;
+    const bool wrongChannels = AES67::TestTools::channelsLookWrong(framingCompared, framingMismatches);
+    const bool badPackets = oversizedPackets > 0 || mismatchedPackets > 0 || wrongChannels;
     if (packetCount == 0) {
         fprintf(stderr, "\n  NO PACKETS RECEIVED\n");
         fprintf(stderr, "  Check: multicast routing, firewall, sender is running\n");
@@ -288,7 +290,7 @@ int main(int argc, char* argv[]) {
     } else if (mismatchedPackets > 0) {
         fprintf(stderr, "\n  ERROR: PACKETS DON'T MATCH %u CHANNELS OF %s\n", channels, encoding.c_str());
         fprintf(stderr, "  Check: --channels and --encoding match the stream\n");
-    } else if (framingMismatches > 0) {
+    } else if (wrongChannels) {
         fprintf(stderr, "\n  ERROR: PACKETS DON'T MATCH --channels %u\n", channels);
         fprintf(stderr, "  The frames in a packet at %u channels of %s differ from its RTP timestamp step\n",
                 channels, encoding.c_str());

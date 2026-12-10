@@ -323,15 +323,14 @@ int main(int argc, char* argv[]) {
     std::printf("\ncallbacks %zu, frames/callback %u, timeline jumps %zu, ramp breaks %zu, overloads %u, worst rate error %.1f ppm\n",
                 n, cbs[0].frames, timelineJumps, rampBreaks, state.overloads.load(), worstError);
     if (options.levelCheck) {
-        std::printf("input channel 0 at %.4f: %.1f%% of %llu samples\n", options.expectedLevel,
+        std::printf("input channel 0 at %.4f: %.1f%% of %" PRIu64 " samples\n", options.expectedLevel,
                     100.0 * state.levelMatches.load() / std::max<uint64_t>(1, state.levelSamples.load()),
-                    static_cast<unsigned long long>(state.levelSamples.load()));
+                    state.levelSamples.load());
     }
     bool audioOk = true;
     if (options.sawtoothPeriod > 0.0) {
-        std::printf("sawtooth on channel 0: %llu samples checked, %llu breaks\n",
-                    static_cast<unsigned long long>(state.sawtoothSamples.load()),
-                    static_cast<unsigned long long>(state.sawtoothBreaks.load()));
+        std::printf("sawtooth on channel 0: %" PRIu64 " samples checked, %" PRIu64 " breaks\n",
+                    state.sawtoothSamples.load(), state.sawtoothBreaks.load());
         audioOk = audioOk && state.sawtoothSamples.load() > 0 && state.sawtoothBreaks.load() == 0;
     }
     if (const uint32_t channels = state.compareOutOfRange.load(); channels > 0) {
@@ -348,7 +347,7 @@ int main(int argc, char* argv[]) {
     if (options.dumpPath) {
         if (FILE* f = std::fopen(options.dumpPath, "w")) {
             for (size_t i = 0; i < n; ++i) {
-                std::fprintf(f, "%.0f %llu\n", state.checksums[i].first, static_cast<unsigned long long>(state.checksums[i].second));
+                std::fprintf(f, "%.0f %" PRIu64 "\n", state.checksums[i].first, state.checksums[i].second);
             }
             std::fclose(f);
         }

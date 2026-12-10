@@ -78,7 +78,7 @@ void testPacketTime() {
     // Every standard rate, channel count and encoding: the sender refuses the
     // stream, or every packet over a full pacing period fits in 1500 bytes and
     // holds a frame count the driver's packetFrameRange() accepts (#134)
-    const uint32_t rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
+    const uint32_t rates[] = {8000, 44100, 48000, 88200, 96000, 176400, 192000};
     for (uint32_t rate : rates) {
         for (uint32_t channels = 1; channels <= 128; ++channels) {
             for (size_t bytes : {size_t{2}, size_t{3}}) {
@@ -111,6 +111,40 @@ void testTimestampStep() {
     CHECK(!framesMatchTimestampStep(1152, 16, 3, 48), "8 ch read as 16 ch doesn't match");
     CHECK(framesMatchTimestampStep(270, 2, 3, 45), "a 45-frame 44.1 kHz packet matches its step");
     CHECK(!framesMatchTimestampStep(0, 2, 3, 45), "an empty packet doesn't match");
+}
+
+void testFraming() {
+    // 8 ch L24, 48 frames a packet: 1152 bytes, timestamp step 48
+    const PacketFraming previous{10, 1000, 1152, false};
+    const PacketFraming next{11, 1048, 1152, false};
+    CHECK(checkFraming(nullptr, next, 8, 3) == FramingCheck::NotCompared, "the first packet isn't compared");
+    CHECK(checkFraming(&previous, next, 8, 3) == FramingCheck::Match, "a healthy packet matches");
+    CHECK(checkFraming(&previous, next, 2, 3) == FramingCheck::Mismatch, "8 ch read as 2 ch mismatches (#168)");
+
+    const PacketFraming beforeWrap{65535, 0xFFFFFFF0u, 1152, false};
+    const PacketFraming afterWrap{0, 0x20u, 1152, false};
+    CHECK(checkFraming(&beforeWrap, afterWrap, 8, 3) == FramingCheck::Match,
+          "sequence and timestamp wraparound match");
+
+    const PacketFraming afterLoss{12, 1096, 1152, false};
+    CHECK(checkFraming(&previous, afterLoss, 8, 3) == FramingCheck::NotCompared, "a lost packet isn't compared");
+    const PacketFraming reordered{9, 952, 1152, false};
+    CHECK(checkFraming(&previous, reordered, 8, 3) == FramingCheck::NotCompared,
+          "a reordered packet isn't compared");
+
+    // The driver's transmitter skipping ahead: sequence continuous, timestamp
+    // on by whole packets, marker set
+    const PacketFraming markedStep{11, 1000 + 10 * 48, 1152, true};
+    CHECK(checkFraming(&previous, markedStep, 8, 3) == FramingCheck::NotCompared, "a marked step isn't compared");
+    const PacketFraming unmarkedJump{11, 1000 + 10 * 48, 1152, false};
+    CHECK(checkFraming(&previous, unmarkedJump, 8, 3) == FramingCheck::Mismatch, "an unmarked jump mismatches");
+
+    // A single jump among healthy packets doesn't fail the run; a wrong
+    // --channels mismatches every packet and does
+    CHECK(!channelsLookWrong(1000, 1), "one unmarked jump doesn't make --channels wrong");
+    CHECK(!channelsLookWrong(0, 0), "nothing compared says nothing");
+    CHECK(channelsLookWrong(1000, 1000), "every packet mismatching makes --channels wrong");
+    CHECK(!channelsLookWrong(1000, 500), "half isn't most");
 }
 
 void testOptions() {
@@ -163,6 +197,7 @@ int main() {
     testOptions();
     testPayloadCheck();
     testTimestampStep();
+    testFraming();
     testCompareChannels();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -27,6 +27,8 @@
 #include <vector>
 #include <thread>
 #include <atomic>
+#include <functional>
+#include <utility>
 #include <chrono>
 
 #include <sys/socket.h>
@@ -144,36 +146,50 @@ static bool invalidValue(const std::string& option, const char* value, const cha
     return false;
 }
 
-static bool parseOption(const std::string& arg, const char* value, std::string& multicastIP,
-                        uint16_t& port, uint16_t& channels, uint32_t& sampleRate,
-                        std::string& encoding, double& freq, int& duration) {
+enum class OptionResult { Ok, Unknown, MissingValue, BadValue };
+
+// Applies option `arg` with `value` (null when it is the last argument).
+// A bad value prints its own message.
+static OptionResult parseOption(const std::string& arg, const char* value, std::string& multicastIP,
+                                uint16_t& port, uint16_t& channels, uint32_t& sampleRate,
+                                std::string& encoding, double& freq, int& duration) {
     using namespace AES67::TestTools;
     uint32_t number = 0;
-    if (arg == "--ip") {
-        multicastIP = value;
-    } else if (arg == "--port") {
-        if (!parseUnsigned(value, 1, 65535, number)) return invalidValue(arg, value, "1-65535");
-        port = static_cast<uint16_t>(number);
-    } else if (arg == "--channels") {
-        if (!parseUnsigned(value, 1, 128, number)) return invalidValue(arg, value, "1-128");
-        channels = static_cast<uint16_t>(number);
-    } else if (arg == "--rate") {
-        if (!parseUnsigned(value, kMinSampleRate, kMaxSampleRate, sampleRate)) {
-            return invalidValue(arg, value, "8000-192000");
-        }
-    } else if (arg == "--encoding") {
-        encoding = value;
-        if (encoding != "L16" && encoding != "L24") return invalidValue(arg, value, "L16 or L24");
-    } else if (arg == "--freq") {
-        if (!parseNumber(value, 0.0, kMaxSampleRate / 2.0, freq)) return invalidValue(arg, value, "0-96000");
-    } else if (arg == "--duration") {
-        if (!parseUnsigned(value, 0, INT32_MAX, number)) return invalidValue(arg, value, "0 or more seconds");
-        duration = static_cast<int>(number);
-    } else {
-        fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
-        return false;
+    const std::pair<const char*, std::function<bool(const char*)>> options[] = {
+        {"--ip", [&](const char* v) { multicastIP = v; return true; }},
+        {"--port", [&](const char* v) {
+            if (!parseUnsigned(v, 1, 65535, number)) return invalidValue(arg, v, "1-65535");
+            port = static_cast<uint16_t>(number);
+            return true;
+        }},
+        {"--channels", [&](const char* v) {
+            if (!parseUnsigned(v, 1, 128, number)) return invalidValue(arg, v, "1-128");
+            channels = static_cast<uint16_t>(number);
+            return true;
+        }},
+        {"--rate", [&](const char* v) {
+            return parseUnsigned(v, kMinSampleRate, kMaxSampleRate, sampleRate) ||
+                   invalidValue(arg, v, "8000-192000");
+        }},
+        {"--encoding", [&](const char* v) {
+            encoding = v;
+            return encoding == "L16" || encoding == "L24" || invalidValue(arg, v, "L16 or L24");
+        }},
+        {"--freq", [&](const char* v) {
+            return parseNumber(v, 0.0, kMaxSampleRate / 2.0, freq) || invalidValue(arg, v, "0-96000");
+        }},
+        {"--duration", [&](const char* v) {
+            if (!parseUnsigned(v, 0, INT32_MAX, number)) return invalidValue(arg, v, "0 or more seconds");
+            duration = static_cast<int>(number);
+            return true;
+        }},
+    };
+    for (const auto& [name, apply] : options) {
+        if (arg != name) continue;
+        if (!value) return OptionResult::MissingValue;
+        return apply(value) ? OptionResult::Ok : OptionResult::BadValue;
     }
-    return true;
+    return OptionResult::Unknown;
 }
 
 int main(int argc, char* argv[]) {
@@ -206,16 +222,21 @@ int main(int argc, char* argv[]) {
                 "  --no-sap          Disable SAP announcements\n",
                 argv[0]);
             return 0;
-        } else if (arg != "--ip" && arg != "--port" && arg != "--channels" && arg != "--rate" &&
-                   arg != "--encoding" && arg != "--freq" && arg != "--duration") {
-            fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
-            return 1;
-        } else if (i + 1 >= argc) {
-            fprintf(stderr, "Error: %s needs a value (use --help)\n", arg.c_str());
-            return 1;
-        } else if (!parseOption(arg, argv[++i], multicastIP, port, channels, sampleRate,
-                                encoding, freq, duration)) {
-            return 1;
+        } else {
+            const char* value = i + 1 < argc ? argv[i + 1] : nullptr;
+            switch (parseOption(arg, value, multicastIP, port, channels, sampleRate, encoding, freq, duration)) {
+            case OptionResult::Ok:
+                ++i;
+                break;
+            case OptionResult::Unknown:
+                fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
+                return 1;
+            case OptionResult::MissingValue:
+                fprintf(stderr, "Error: %s needs a value (use --help)\n", arg.c_str());
+                return 1;
+            case OptionResult::BadValue:
+                return 1;
+            }
         }
     }
 
@@ -232,8 +253,8 @@ int main(int argc, char* argv[]) {
     // The longest packet time whose packets the driver accepts (#134)
     const uint32_t packetTimeUs = AES67::TestTools::choosePacketTimeUs(sampleRate, channels, bytesPerSample);
     if (packetTimeUs == 0) {
-        fprintf(stderr, "Error: %u channels of %s at %u Hz don't fit in one packet "
-                "(the driver accepts at most %zu bytes of audio)\n",
+        fprintf(stderr, "Error: %u channels of %s at %u Hz fit no packet time: a packet must hold at most "
+                "%zu bytes of audio, and its frame counts must fit the driver's packet frame range\n",
                 channels, encoding.c_str(), sampleRate, AES67::TestTools::kMaxPayloadBytes);
         return 1;
     }

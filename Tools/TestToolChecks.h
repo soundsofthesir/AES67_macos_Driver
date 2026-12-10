@@ -77,7 +77,6 @@ inline std::pair<size_t, size_t> acceptedFrames(uint32_t sampleRate, uint32_t pa
     AES67::SDPSession session;
     session.sampleRate = sampleRate;
     session.ptime = packetTimeUs / 1000.0;
-    session.framecount = maxFramesInPacket(sampleRate, packetTimeUs);
     return AES67::packetFrameRange(session);
 }
 
@@ -123,6 +122,44 @@ inline bool framesMatchTimestampStep(size_t payloadBytes, uint32_t channels, siz
                                      uint32_t timestampStep) {
     const size_t bytesPerFrame = static_cast<size_t>(channels) * bytesPerSample;
     return bytesPerFrame > 0 && payloadBytes == static_cast<size_t>(timestampStep) * bytesPerFrame;
+}
+
+/// The receiver's record of one RTP packet, for checkFraming().
+struct PacketFraming {
+    uint16_t sequence = 0;
+    uint32_t timestamp = 0;
+    size_t payloadBytes = 0;
+    bool marker = false;
+};
+
+/// What one packet says about --channels.
+enum class FramingCheck {
+    NotCompared,  // first packet, lost or reordered packets, or a marked timestamp step
+    Match,
+    Mismatch,
+};
+
+/// Compares the frames in `previous` with the timestamp step to `current`.
+/// The first packet (no `previous`) can only be size-checked. A packet with
+/// the marker bit set says its timestamp moved on purpose (the driver's
+/// transmitter skipping ahead), so it isn't compared.
+inline FramingCheck checkFraming(const PacketFraming* previous, const PacketFraming& current,
+                                 uint32_t channels, size_t bytesPerSample) {
+    if (!previous || current.marker ||
+        current.sequence != static_cast<uint16_t>(previous->sequence + 1)) {
+        return FramingCheck::NotCompared;
+    }
+    return framesMatchTimestampStep(previous->payloadBytes, channels, bytesPerSample,
+                                    current.timestamp - previous->timestamp)
+               ? FramingCheck::Match
+               : FramingCheck::Mismatch;
+}
+
+/// Whether the compared packets say --channels is wrong: a wrong channel
+/// count mismatches every packet, while a sender may jump its timestamp now
+/// and then without the marker, so only a majority counts.
+inline bool channelsLookWrong(uint64_t compared, uint64_t mismatches) {
+    return compared > 0 && mismatches * 2 > compared;
 }
 
 /// Whether --compare's channels `a` and `b` exist in a buffer of `channels`.
