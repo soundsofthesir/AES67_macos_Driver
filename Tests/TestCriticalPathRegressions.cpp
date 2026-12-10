@@ -2896,13 +2896,13 @@ void testTimestampStepResyncsAfterOnePacket() {
         int packetsBetween;  // before a second jump; 0 for none
         uint64_t malformed;
         uint64_t resyncs;
-        bool marked = false;  // the jumped packet carries the marker
+        bool marked;  // the jumped packet carries the marker
     };
     const Case cases[] = {
-        {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1},
-        {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0},
+        {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1, false},
+        {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0, false},
         // A transmitter catching up skips twice within a few packets
-        {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2},
+        {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2, false},
         {"marked, after 4 packets", "239.69.99.205", testPort(25316), 4, 0, 0, 1, true},
         {"marked, after 1 packet", "239.69.99.206", testPort(25318), 1, 0, 0, 1, true},
     };
