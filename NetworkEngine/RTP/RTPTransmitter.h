@@ -95,6 +95,12 @@ public:
     /// so a descheduled thread leaves a gap instead of a burst.
     static constexpr int64_t kMaxLatePackets = 4;
 
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    /// Tests only, not compiled into the driver: every start() fails, as on an
+    /// interface that has gone. Set under StreamManager's lock.
+    bool failStartsForTesting{false};
+#endif
+
 private:
     void transmitLoop();
     void sendPosition(int64_t position, uint32_t timestamp);

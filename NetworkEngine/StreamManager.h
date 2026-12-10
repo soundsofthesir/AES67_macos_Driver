@@ -262,7 +262,23 @@ public:
         streamStatusCallback_ = callback;
     }
 
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    /// Tests only, not compiled into the driver: replace the interface
+    /// address lookup TX announcements use (empty: no address) and the NTP
+    /// clock their versions use, stop a transmitter or make its starts fail,
+    /// and report an interface change.
+    void setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve);
+    void setNtpSecondsForTesting(std::function<uint64_t()> now);
+    bool stopTransmitterForTesting(const StreamID& id);
+    bool failTransmitterStartsForTesting(const StreamID& id);
+    void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface); }
+#endif
+
 private:
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    std::function<std::string(const std::string&)> announceAddressForTesting_;  // guarded by streamsMutex_
+    std::function<uint64_t()> ntpSecondsForTesting_;                            // guarded by streamsMutex_
+#endif
     // Internal stream state
     struct ManagedStream {
         SDPSession sdp;
@@ -272,6 +288,7 @@ private:
         StreamInfo info;
         bool isTransmit{false};
         std::string networkInterface;  // as configured (saved with the stream)
+        std::string announcedSdp;      // the SDP last announced, without its version
     };
 
     // Validation helpers
@@ -300,8 +317,9 @@ private:
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
-    // Announce a running TX stream over SAP (caller holds streamsMutex_)
-    void announceTx(const StreamID& id, const ManagedStream& managed);
+    // Announce a running TX stream over SAP, or withdraw it when it isn't
+    // running or has no address (caller holds streamsMutex_)
+    void announceTx(const StreamID& id, ManagedStream& managed);
 
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread)

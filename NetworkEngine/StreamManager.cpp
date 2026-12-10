@@ -9,10 +9,12 @@
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <ctime>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -537,11 +539,17 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
         }
+        if (managed.transmitter) {
+            announceTx(id, managed);  // withdrawn if it did not restart
+        }
         return false;
     }
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
+    if (managed.transmitter) {
+        announceTx(id, managed);  // withdrawn if it did not restart
+    }
     reserveKeptChannels();
     notifyStreamStatusChanged(managed.info);
 
@@ -903,15 +911,40 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface);
 }
 
-void StreamManager::announceTx(const StreamID& id, const ManagedStream& managed) {
+namespace {
+// RFC 8866 recommends an NTP timestamp for the o= session version. In seconds
+// since the NTP epoch (1900) it keeps a version announced after a restart
+// above any from before, and stays in the 32-bit range of our session IDs
+// until 2036.
+uint64_t ntpSeconds() {
+    constexpr uint64_t kNtpEpochToUnix = 2208988800ull;
+    const auto unixSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return kNtpEpochToUnix + static_cast<uint64_t>(std::max<int64_t>(unixSeconds, 0));
+}
+} // namespace
+
+void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
         return;
     }
-    const std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface);
+    // A transmitter that failed to start sends nothing
+    if (!managed.transmitter || !managed.transmitter->isRunning()) {
+        announcer_.withdraw(id);
+        return;
+    }
+    std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface);
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    if (announceAddressForTesting_) {
+        address = announceAddressForTesting_(managed.networkInterface);
+    }
+#endif
     if (address.empty()) {
-        AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is not announced",
+        // An earlier announcement names an address the stream no longer has
+        AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is withdrawn",
                    managed.networkInterface.c_str(), managed.sdp.sessionName.c_str());
+        announcer_.withdraw(id);
         return;
     }
 
@@ -951,8 +984,55 @@ void StreamManager::announceTx(const StreamID& id, const ManagedStream& managed)
         sdp.mediaClockType.clear();
     }
 
+    // RFC 8866: a changed description gets a new version
+    sdp.sessionVersion = 0;
+    const std::string unversioned = SDPParser::generate(sdp);
+    if (unversioned != managed.announcedSdp) {
+        uint64_t versionFloor = ntpSeconds();
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+        if (ntpSecondsForTesting_) {
+            versionFloor = ntpSecondsForTesting_();
+        }
+#endif
+        managed.sdp.sessionVersion = std::max(managed.sdp.sessionVersion + 1, versionFloor);
+        managed.announcedSdp = unversioned;
+    }
+    sdp.sessionVersion = managed.sdp.sessionVersion;
+
     announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
 }
+
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+void StreamManager::setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    announceAddressForTesting_ = std::move(resolve);
+}
+
+void StreamManager::setNtpSecondsForTesting(std::function<uint64_t()> now) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    ntpSecondsForTesting_ = std::move(now);
+}
+
+bool StreamManager::stopTransmitterForTesting(const StreamID& id) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    auto it = streams_.find(id);
+    if (it == streams_.end() || !it->second.transmitter) {
+        return false;
+    }
+    it->second.transmitter->stop();
+    return true;
+}
+
+bool StreamManager::failTransmitterStartsForTesting(const StreamID& id) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    auto it = streams_.find(id);
+    if (it == streams_.end() || !it->second.transmitter) {
+        return false;
+    }
+    it->second.transmitter->failStartsForTesting = true;
+    return true;
+}
+#endif
 
 void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
@@ -963,9 +1043,9 @@ void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
     AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams", grandmaster.identity.c_str(),
                static_cast<unsigned>(grandmaster.domain));
     for (auto& [id, managed] : streams_) {
-        if (managed.transmitter) {
-            ++managed.sdp.sessionVersion;  // RFC 4566: a changed description gets a new version
-            announceTx(id, managed);
+        // One that failed to restart stays withdrawn
+        if (managed.transmitter && managed.transmitter->isRunning()) {
+            announceTx(id, managed);  // with a new version
         }
     }
 }

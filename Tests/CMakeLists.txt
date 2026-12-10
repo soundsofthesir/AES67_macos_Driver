@@ -515,6 +515,8 @@ target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EV
 
 # SAP test ports, one per binary that announces (Tests/SapTestSupport.h)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_SAP_TEST_PORT=19875)
+# StreamManager's test hooks (#148): announce address and transmitter access
+target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
 target_compile_definitions(TestSAPAnnouncer PRIVATE AES67_SAP_TEST_PORT=19885)
 
 # Add tests to CTest
