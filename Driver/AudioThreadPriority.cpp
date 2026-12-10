@@ -55,6 +55,14 @@ bool AudioThreadPriority::configureForRealTime(std::chrono::nanoseconds period) 
 
 bool AudioThreadPriority::configureThreadForRealTime(pthread_t thread, std::chrono::nanoseconds period) {
     const thread_act_t machThread = pthread_mach_thread_np(thread);
+#ifdef AES67_LOAD_TEST_HOOK
+    if (timeConstraintDisabledForTesting.load()) {
+        // Not a refusal: callers would log one
+        AES67_LOG("AudioThreadPriority: high precedence, as the load test asked");
+        applyFallback(machThread);
+        return true;
+    }
+#endif
     const kern_return_t result = applyTimeConstraint(machThread, period);
     if (result == KERN_SUCCESS) {
         return true;

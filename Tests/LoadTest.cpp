@@ -11,6 +11,7 @@
 //
 // Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
 //                 [--json PATH] [--interface NAME] [--ttl N]
+//                 [--stream-priority time-constraint|precedence]
 //
 
 #include "RxTestSupport.h"
@@ -46,7 +47,7 @@
 using namespace AES67;
 
 #ifndef AES67_LOAD_TEST_HOOK
-#error "LoadTest needs RTPTransmitter's send lateness hook (AES67_LOAD_TEST_HOOK)"
+#error "LoadTest needs RTPTransmitter's and RTPReceiver's test hooks (AES67_LOAD_TEST_HOOK)"
 #endif
 
 namespace {
@@ -65,6 +66,7 @@ struct Options {
     std::string jsonPath;
     std::string interfaceName;
     int ttl{0};  // host-only unless asked
+    bool streamTimeConstraint{true};  // false: stream threads get the high-precedence fallback
 };
 
 // A whole number from low to high, with nothing after it
@@ -111,6 +113,9 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.jsonPath = value;
         } else if (arg == "--interface") {
             options.interfaceName = value;
+        } else if (arg == "--stream-priority") {
+            ok = std::strcmp(value, "time-constraint") == 0 || std::strcmp(value, "precedence") == 0;
+            options.streamTimeConstraint = std::strcmp(value, "time-constraint") == 0;
         } else if (arg == "--ttl") {
             ok = parseInteger(value, 0, 255, whole);
             options.ttl = static_cast<int>(whole);
@@ -121,7 +126,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
         if (!ok) {
             std::cerr << "bad value for " << arg << ": '" << value
                       << "' (--streams 1 to " << kMaxStreams
-                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255)\n";
+                      << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255,\n"
+                      << "  --stream-priority time-constraint or precedence)\n";
             return false;
         }
     }
@@ -155,46 +161,202 @@ ChannelMapping streamMapping(const std::string& name, int index) {
     return mapping;
 }
 
-// How late a transmit thread woke against each packet's due time, filled on
-// that thread through RTPTransmitter's test hook and read after it stops.
-class WakeLateness {
+// A latency histogram, filled on one thread and read after it stops: 1 us
+// buckets to 100 ms, as the wake lateness had from #299, then 1 ms buckets
+// to 2 s, since packets at 16 streams arrived up to 472 ms late (#300). The
+// last bucket holds everything from 2 s.
+class Histogram {
 public:
-    static void record(void* context, uint64_t lateTicks) {
-        auto* self = static_cast<WakeLateness*>(context);
-        if (!self->measuring.load(std::memory_order_relaxed)) return;
-        const uint64_t us = HostTimebase::current().ticksToNanos(lateTicks) / 1000;
-        ++self->histogram_[std::min<uint64_t>(us, kBuckets - 1)];
-        self->maxUs_ = std::max(self->maxUs_, us);
+    static constexpr uint64_t kFineUs = 100000;
+    static constexpr uint64_t kCoarseUs = 1000;
+    static constexpr uint64_t kTopUs = 2000000;
+    static constexpr size_t kBuckets = kFineUs + (kTopUs - kFineUs) / kCoarseUs + 1;
+
+    void record(uint64_t us) {
+        ++buckets_[bucketOf(us)];
+        maxUs_ = std::max(maxUs_, us);
     }
 
-    std::atomic<bool> measuring{false};
+    static size_t bucketOf(uint64_t us) {
+        if (us < kFineUs) return static_cast<size_t>(us);
+        return static_cast<size_t>(kFineUs + (std::min(us, kTopUs) - kFineUs) / kCoarseUs);
+    }
+    // The smallest value a bucket holds
+    static uint64_t lowestUs(size_t bucket) {
+        return bucket < kFineUs ? bucket : kFineUs + (bucket - kFineUs) * kCoarseUs;
+    }
 
-    const std::vector<uint64_t>& histogram() const { return histogram_; }
+    const std::vector<uint32_t>& buckets() const { return buckets_; }
     uint64_t maxUs() const { return maxUs_; }
 
-    static constexpr uint64_t kBuckets = 100000;  // 1 us each; the last holds everything from 100 ms
-
 private:
-    std::vector<uint64_t> histogram_ = std::vector<uint64_t>(kBuckets, 0);
+    std::vector<uint32_t> buckets_ = std::vector<uint32_t>(kBuckets, 0);
     uint64_t maxUs_{0};
 };
 
-// The 99th percentile of the merged histograms, in microseconds
-uint64_t percentile99(const std::vector<std::unique_ptr<WakeLateness>>& all) {
-    std::vector<uint64_t> merged(WakeLateness::kBuckets, 0);
-    uint64_t total = 0;
-    for (const auto& one : all) {
-        for (size_t b = 0; b < merged.size(); ++b) merged[b] += one->histogram()[b];
+struct Spread {
+    uint64_t p99Us{0};
+    uint64_t maxUs{0};
+    uint64_t count{0};
+    uint64_t atLeastLinkOffset{0};  // values of one link offset or more
+};
+
+struct ReanchorEvent {
+    double seconds{0};          // since measuring started
+    int stream{0};              // 1-based
+    bool shared{false};         // moved the shared mapping, not only this stream's
+    int64_t arrivalLateUs{0};   // the re-anchoring packet's arrival after its due time
+};
+
+// Everything the load test measures about one send stream and the receive
+// stream that plays it, through RTPTransmitter's and RTPReceiver's test
+// hooks (#300). The transmit thread writes the send side, the receive thread
+// the receive side; both are read after the threads stop.
+struct StreamProbe {
+    StreamProbe(int index, const std::atomic<bool>& measuring, const std::atomic<uint64_t>& startHost,
+                const NetworkTimeMapping& mapping)
+        : index_(index), measuring_(measuring), startHost_(startHost), mapping_(mapping) {
+        events.reserve(kMaxEvents);
     }
-    for (uint64_t n : merged) total += n;
-    if (total == 0) return 0;
-    const uint64_t rank = (total * 99 + 99) / 100;  // ceiling
+
+    static constexpr size_t kMaxEvents = 64;
+    static constexpr size_t kSlots = 1024;  // packets the receive side can look back on
+
+    // Transmit thread
+    Histogram wake;     // woke for the packet, after its due time
+    Histogram sent;     // sendto() returned, after its due time
+    // Receive thread
+    Histogram arrival;  // kernel arrival timestamp, after its due time
+    Histogram transit;  // kernel arrival timestamp, after sendto() returned
+    Histogram handled;  // the receive thread placed it, after its arrival
+    uint64_t lateInTransit{0};    // late verdicts for packets that arrived a link offset or more after due
+    uint64_t lateByMapping{0};    // late verdicts for packets that arrived in time
+    // Early drops of packets that arrived a link offset or more after due: a
+    // private re-anchor onto a late run moved this stream's mapping forward,
+    // so its later packets land too far ahead of the read point
+    uint64_t earlyInTransit{0};
+    uint64_t sharedReanchors{0};  // re-anchors that moved the shared mapping
+    uint64_t privateReanchors{0}; // re-anchors of this stream alone
+    uint64_t unmatched{0};        // received packets the send side has no record of
+    uint64_t beforeSendReturned{0};  // judged before their sendto returned
+    std::vector<ReanchorEvent> events;
+
+    static void onWake(void* context, uint64_t lateTicks) {
+        auto* self = static_cast<StreamProbe*>(context);
+        if (self->measuring_.load(std::memory_order_relaxed)) self->wake.record(toUs(lateTicks));
+    }
+
+    // Before sendto: the receiver can judge a packet before sendto returns
+    static void onSending(void* context, uint32_t timestamp, uint64_t dueHost) {
+        auto* self = static_cast<StreamProbe*>(context);
+        // A seqlock: the key is cleared while the slot is rewritten
+        Slot& slot = self->slots_[slotOf(timestamp)];
+        slot.key.store(0, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        slot.dueHost.store(dueHost, std::memory_order_relaxed);
+        slot.sentHost.store(0, std::memory_order_relaxed);
+        slot.key.store(keyOf(timestamp), std::memory_order_release);
+    }
+
+    static void onSent(void* context, uint32_t timestamp, uint64_t sentHost) {
+        auto* self = static_cast<StreamProbe*>(context);
+        Slot& slot = self->slots_[slotOf(timestamp)];
+        slot.sentHost.store(sentHost, std::memory_order_release);
+        const uint64_t dueHost = slot.dueHost.load(std::memory_order_relaxed);  // this thread wrote it
+        if (self->measuring_.load(std::memory_order_relaxed)) self->sent.record(toUs(sentHost - dueHost));
+    }
+
+    static void onPlaced(void* context, uint32_t timestamp, uint64_t arrivalHost, RtpPlacement::Verdict verdict,
+                         bool reanchored) {
+        auto* self = static_cast<StreamProbe*>(context);
+        const uint64_t handledHost = hostTimeNow();
+        const int64_t sharedOffset = self->mapping_.offset();
+        const bool sharedMoved = sharedOffset != self->lastSharedOffset_;
+        self->lastSharedOffset_ = sharedOffset;
+        if (!self->measuring_.load(std::memory_order_relaxed)) return;
+
+        self->handled.record(toUs(handledHost > arrivalHost ? handledHost - arrivalHost : 0));
+        const Slot& slot = self->slots_[slotOf(timestamp)];
+        const bool keyBefore = slot.key.load(std::memory_order_acquire) == keyOf(timestamp);
+        const uint64_t dueHost = slot.dueHost.load(std::memory_order_relaxed);
+        const uint64_t sentHost = slot.sentHost.load(std::memory_order_acquire);
+        // The transmit thread may have rewritten the slot meanwhile: the key must still match
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (!keyBefore || slot.key.load(std::memory_order_relaxed) != keyOf(timestamp)) {
+            ++self->unmatched;
+            return;
+        }
+        const int64_t arrivalLateUs = signedUs(arrivalHost, dueHost);
+        self->arrival.record(static_cast<uint64_t>(std::max<int64_t>(arrivalLateUs, 0)));
+        if (sentHost == 0) {
+            ++self->beforeSendReturned;  // judged before sendto returned: no transit time
+        } else {
+            self->transit.record(static_cast<uint64_t>(std::max<int64_t>(signedUs(arrivalHost, sentHost), 0)));
+        }
+        const bool arrivedLate = arrivalLateUs >= self->linkOffsetUs;
+        if (verdict == RtpPlacement::Verdict::Late) ++(arrivedLate ? self->lateInTransit : self->lateByMapping);
+        if (verdict == RtpPlacement::Verdict::Early && arrivedLate) ++self->earlyInTransit;
+        if (reanchored) {
+            ++(sharedMoved ? self->sharedReanchors : self->privateReanchors);
+            if (self->events.size() < kMaxEvents) {
+                const double seconds =
+                    static_cast<double>(signedUs(arrivalHost, self->startHost_.load(std::memory_order_relaxed))) / 1e6;
+                self->events.push_back({seconds, self->index_ + 1, sharedMoved, arrivalLateUs});
+            }
+        }
+    }
+
+    int64_t linkOffsetUs{8000};
+
+private:
+    struct Slot {
+        std::atomic<uint64_t> key{0};  // keyOf(timestamp) once written
+        std::atomic<uint64_t> dueHost{0};
+        std::atomic<uint64_t> sentHost{0};
+    };
+
+    static uint64_t toUs(uint64_t ticks) { return HostTimebase::current().ticksToNanos(ticks) / 1000; }
+    static int64_t signedUs(uint64_t later, uint64_t earlier) {
+        return later >= earlier ? static_cast<int64_t>(toUs(later - earlier))
+                                : -static_cast<int64_t>(toUs(earlier - later));
+    }
+    // Consecutive packets step by a packet's frames, so each gets its own slot
+    static size_t slotOf(uint32_t timestamp) { return (timestamp / TestSupport::kFramesPerPacket) % kSlots; }
+    static uint64_t keyOf(uint32_t timestamp) { return (uint64_t{1} << 32) | timestamp; }
+
+    const int index_;
+    const std::atomic<bool>& measuring_;
+    const std::atomic<uint64_t>& startHost_;
+    const NetworkTimeMapping& mapping_;
+    int64_t lastSharedOffset_{NetworkTimeMapping::kUnset};
+    std::vector<Slot> slots_ = std::vector<Slot>(kSlots);
+};
+
+// The streams' histograms merged
+template <typename Get>
+Spread spreadOf(const std::vector<std::unique_ptr<StreamProbe>>& probes, Get get, uint64_t linkOffsetUs) {
+    std::vector<uint64_t> merged(Histogram::kBuckets, 0);
+    Spread spread;
+    for (const auto& probe : probes) {
+        const Histogram& one = get(*probe);
+        for (size_t b = 0; b < merged.size(); ++b) merged[b] += one.buckets()[b];
+        spread.maxUs = std::max(spread.maxUs, one.maxUs());
+    }
+    for (size_t b = 0; b < merged.size(); ++b) {
+        spread.count += merged[b];
+        if (b >= Histogram::bucketOf(linkOffsetUs)) spread.atLeastLinkOffset += merged[b];
+    }
+    if (spread.count == 0) return spread;
+    const uint64_t rank = (spread.count * 99 + 99) / 100;  // ceiling
     uint64_t seen = 0;
     for (size_t b = 0; b < merged.size(); ++b) {
         seen += merged[b];
-        if (seen >= rank) return b;
+        if (seen >= rank) {
+            spread.p99Us = Histogram::lowestUs(b);  // Histogram::kTopUs: at least that
+            break;
+        }
     }
-    return merged.size() - 1;
+    return spread;
 }
 
 // Plays Core Audio's IO cycle: every buffer, read the input of every receive
@@ -215,6 +377,7 @@ public:
     }
 
     bool gotTimeConstraint() const { return timeConstraint_.load(); }
+    bool configured() const { return configured_.load(); }
     uint64_t cycles() const { return cycles_.load(); }
     uint64_t lateCycles() const { return lateCycles_.load(); }
     mach_port_t machThread() const { return machThread_.load(); }
@@ -235,6 +398,7 @@ private:
         // Real-time only once the buffers exist, as on Core Audio's IO thread
         const auto period = std::chrono::nanoseconds(static_cast<int64_t>(frames_ * 1e9 / kSampleRate));
         timeConstraint_ = AudioThreadPriority::configureForRealTime(period);
+        configured_ = true;
         const int64_t frames = frames_;
 
         MediaClock::Snapshot clock = clock_.snapshot();
@@ -261,6 +425,7 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{true};
     std::atomic<bool> timeConstraint_{false};
+    std::atomic<bool> configured_{false};
     std::atomic<uint64_t> cycles_{0};
     std::atomic<uint64_t> lateCycles_{0};
     std::atomic<mach_port_t> machThread_{MACH_PORT_NULL};
@@ -399,8 +564,19 @@ struct Result {
     bool ioTimeConstraint{false};
     long long kernelDrops{-1};
     int timeConstraintThreads{-1};
-    uint64_t wakeP99Us{0};
-    uint64_t wakeMaxUs{0};
+    Spread wake;     // send: woke for a due packet, after its due time
+    Spread sent;     // send: sendto() returned, after the packet's due time
+    Spread arrival;  // receive: kernel arrival timestamp, after the packet's due time
+    Spread transit;  // receive: kernel arrival timestamp, after sendto() returned
+    Spread handled;  // receive: placed by the receive thread, after its arrival
+    uint64_t lateInTransit{0};
+    uint64_t lateByMapping{0};
+    uint64_t earlyInTransit{0};
+    uint64_t sharedReanchors{0};
+    uint64_t privateReanchors{0};
+    uint64_t unmatched{0};
+    uint64_t beforeSendReturned{0};
+    std::vector<ReanchorEvent> reanchorEvents;  // the first few of each stream, in time order
     std::vector<std::string> errors;
 };
 
@@ -440,8 +616,36 @@ std::string toJson(const Result& r) {
         << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
         << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
         << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
-        << "  \"txWakeLateP99Us\": " << r.wakeP99Us << ",\n"
-        << "  \"txWakeLateMaxUs\": " << r.wakeMaxUs << ",\n"
+        << "  \"streamPriority\": \"" << (r.options.streamTimeConstraint ? "time-constraint" : "precedence") << "\",\n"
+        << "  \"txWakeLateP99Us\": " << r.wake.p99Us << ",\n"
+        << "  \"txWakeLateMaxUs\": " << r.wake.maxUs << ",\n"
+        << "  \"txSentLateP99Us\": " << r.sent.p99Us << ",\n"
+        << "  \"txSentLateMaxUs\": " << r.sent.maxUs << ",\n"
+        << "  \"txSentLateLinkOffset\": " << r.sent.atLeastLinkOffset << ",\n"
+        << "  \"rxArrivalLateP99Us\": " << r.arrival.p99Us << ",\n"
+        << "  \"rxArrivalLateMaxUs\": " << r.arrival.maxUs << ",\n"
+        << "  \"rxArrivalLateLinkOffset\": " << r.arrival.atLeastLinkOffset << ",\n"
+        << "  \"rxTransitP99Us\": " << r.transit.p99Us << ",\n"
+        << "  \"rxTransitMaxUs\": " << r.transit.maxUs << ",\n"
+        << "  \"rxTransitLinkOffset\": " << r.transit.atLeastLinkOffset << ",\n"
+        << "  \"rxHandledLateP99Us\": " << r.handled.p99Us << ",\n"
+        << "  \"rxHandledLateMaxUs\": " << r.handled.maxUs << ",\n"
+        << "  \"rxJudged\": " << r.arrival.count << ",\n"
+        << "  \"rxUnmatched\": " << r.unmatched << ",\n"
+        << "  \"rxBeforeSendReturned\": " << r.beforeSendReturned << ",\n"
+        << "  \"rxLateInTransit\": " << r.lateInTransit << ",\n"
+        << "  \"rxLateByMapping\": " << r.lateByMapping << ",\n"
+        << "  \"rxEarlyInTransit\": " << r.earlyInTransit << ",\n"
+        << "  \"rxSharedReanchors\": " << r.sharedReanchors << ",\n"
+        << "  \"rxPrivateReanchors\": " << r.privateReanchors << ",\n"
+        << "  \"rxReanchorEvents\": [";
+    for (size_t i = 0; i < r.reanchorEvents.size(); ++i) {
+        const ReanchorEvent& e = r.reanchorEvents[i];
+        out << (i ? "," : "") << "\n    {\"seconds\": " << e.seconds << ", \"stream\": " << e.stream
+            << ", \"shared\": " << (e.shared ? "true" : "false") << ", \"arrivalLateUs\": " << e.arrivalLateUs
+            << "}";
+    }
+    out << "\n  ],\n"
         << "  \"errors\": [";
     for (size_t i = 0; i < r.errors.size(); ++i) {
         out << (i ? ", " : "") << "\"" << jsonEscape(r.errors[i]) << "\"";
@@ -468,7 +672,24 @@ void printResult(const Result& r) {
               << "  Kernel UDP drops    " << r.kernelDrops << "\n"
               << "  Time-constraint     " << r.timeConstraintThreads << " of " << 2 * r.options.streams
               << " stream threads\n"
-              << "  TX wake lateness    p99 " << r.wakeP99Us << " us, max " << r.wakeMaxUs << " us\n";
+              << "  TX wake lateness    p99 " << r.wake.p99Us << " us, max " << r.wake.maxUs << " us\n"
+              << "  TX after sendto     p99 " << r.sent.p99Us << " us, max " << r.sent.maxUs << " us, "
+              << r.sent.atLeastLinkOffset << " a link offset or more\n"
+              << "  RX arrival lateness p99 " << r.arrival.p99Us << " us, max " << r.arrival.maxUs << " us, "
+              << r.arrival.atLeastLinkOffset << " of " << r.arrival.count << " a link offset or more (unmatched "
+              << r.unmatched << ", before sendto returned " << r.beforeSendReturned << ")\n"
+              << "  Sendto to arrival   p99 " << r.transit.p99Us << " us, max " << r.transit.maxUs << " us, "
+              << r.transit.atLeastLinkOffset << " a link offset or more\n"
+              << "  RX thread after arrival p99 " << r.handled.p99Us << " us, max " << r.handled.maxUs << " us\n"
+              << "  Late in transit, by mapping " << r.lateInTransit << ", " << r.lateByMapping
+              << " (early drops that arrived late " << r.earlyInTransit << ")\n"
+              << "  Re-anchors shared, private " << r.sharedReanchors << ", " << r.privateReanchors << "\n";
+    // The first few; the JSON has up to 64 a stream
+    for (size_t i = 0; i < std::min<size_t>(r.reanchorEvents.size(), 20); ++i) {
+        const ReanchorEvent& e = r.reanchorEvents[i];
+        std::cout << "    re-anchor at " << e.seconds << " s, stream " << e.stream << (e.shared ? ", shared" : ", private")
+                  << ", arrived " << e.arrivalLateUs << " us after due\n";
+    }
     for (const auto& error : r.errors) std::cout << "ERROR: " << error << "\n";
 }
 
@@ -487,29 +708,42 @@ Result run(const Options& options) {
 
     std::vector<std::unique_ptr<RTPTransmitter>> transmitters;
     std::vector<std::unique_ptr<RTPReceiver>> receivers;
-    std::vector<std::unique_ptr<WakeLateness>> lateness;
+    std::vector<std::unique_ptr<StreamProbe>> probes;
+    std::atomic<bool> measuring{false};
+    std::atomic<uint64_t> measureStartHost{0};
+    const auto linkOffsetUs = static_cast<int64_t>(harness.linkOffsetFrames.load() * 1000000 / 48000);
+
+    // The IO thread first, so it gets time-constraint whatever the stream threads get
+    IoCycle io(handler, harness.clock, options.bufferFrames);
+    io.start();
+    while (!io.configured()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    AudioThreadPriority::timeConstraintDisabledForTesting = !options.streamTimeConstraint;
+
     for (int i = 0; i < options.streams; ++i) {
         const uint16_t port =
             TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
         const SDPSession sdp = streamSdp(i, port, ttl);
 
+        auto probe = std::make_unique<StreamProbe>(i, measuring, measureStartHost, harness.networkTime);
+        probe->linkOffsetUs = linkOffsetUs;
         auto rx = std::make_unique<RTPReceiver>(sdp, streamMapping(sdp.sessionName + " RX", i), harness.context(),
                                                 options.interfaceName);
+        rx->placementObserverForTesting = &StreamProbe::onPlaced;
+        rx->placementContextForTesting = probe.get();
         if (!rx->start()) result.errors.push_back("receive stream " + std::to_string(i + 1) + " did not start");
         receivers.push_back(std::move(rx));
 
         auto tx = std::make_unique<RTPTransmitter>(sdp, streamMapping(sdp.sessionName + " TX", i),
                                                    TxContext{harness.clock, txRouting}, options.interfaceName);
-        auto wake = std::make_unique<WakeLateness>();
-        tx->sendLatenessObserverForTesting = &WakeLateness::record;
-        tx->sendLatenessContextForTesting = wake.get();
+        tx->sendLatenessObserverForTesting = &StreamProbe::onWake;
+        tx->sendingObserverForTesting = &StreamProbe::onSending;
+        tx->sentObserverForTesting = &StreamProbe::onSent;
+        tx->sendLatenessContextForTesting = probe.get();
         if (!tx->start()) result.errors.push_back("send stream " + std::to_string(i + 1) + " did not start");
         transmitters.push_back(std::move(tx));
-        lateness.push_back(std::move(wake));
+        probes.push_back(std::move(probe));
     }
 
-    IoCycle io(handler, harness.clock, options.bufferFrames);
-    io.start();
     std::this_thread::sleep_for(std::chrono::duration<double>(options.warmupSeconds));
 
     // Measure
@@ -519,7 +753,8 @@ Result run(const Options& options) {
     const uint64_t cyclesBefore = io.cycles();
     const uint64_t lateCyclesBefore = io.lateCycles();
     const long long dropsBefore = kernelUdpDrops();
-    for (auto& wake : lateness) wake->measuring = true;
+    measureStartHost = hostTimeNow();
+    measuring = true;
     const double cpuBefore = cpuSeconds();
     const auto wallBefore = std::chrono::steady_clock::now();
 
@@ -527,7 +762,7 @@ Result run(const Options& options) {
 
     const auto wallAfter = std::chrono::steady_clock::now();
     const double cpuAfter = cpuSeconds();
-    for (auto& wake : lateness) wake->measuring = false;
+    measuring = false;
     const TxCounts txAfter = txCounts(transmitters);
     const auto rxAfter = rxCountsEach(receivers);
     result.ioUnderruns = inputUnderruns.load() - underrunsBefore;
@@ -548,8 +783,24 @@ Result run(const Options& options) {
                  txAfter.restarts - txBefore.restarts};
     result.rx = rxDelta(rxBefore, rxAfter);
     if (dropsBefore >= 0 && dropsAfter >= 0) result.kernelDrops = dropsAfter - dropsBefore;
-    result.wakeP99Us = percentile99(lateness);
-    for (const auto& wake : lateness) result.wakeMaxUs = std::max(result.wakeMaxUs, wake->maxUs());
+    const auto offsetUs = static_cast<uint64_t>(linkOffsetUs);
+    result.wake = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.wake; }, offsetUs);
+    result.sent = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.sent; }, offsetUs);
+    result.arrival = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.arrival; }, offsetUs);
+    result.transit = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.transit; }, offsetUs);
+    result.handled = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.handled; }, offsetUs);
+    for (const auto& probe : probes) {
+        result.lateInTransit += probe->lateInTransit;
+        result.lateByMapping += probe->lateByMapping;
+        result.earlyInTransit += probe->earlyInTransit;
+        result.sharedReanchors += probe->sharedReanchors;
+        result.privateReanchors += probe->privateReanchors;
+        result.unmatched += probe->unmatched;
+        result.beforeSendReturned += probe->beforeSendReturned;
+        result.reanchorEvents.insert(result.reanchorEvents.end(), probe->events.begin(), probe->events.end());
+    }
+    std::sort(result.reanchorEvents.begin(), result.reanchorEvents.end(),
+              [](const ReanchorEvent& a, const ReanchorEvent& b) { return a.seconds < b.seconds; });
 
     for (size_t i = 0; i < rxAfter.size(); ++i) {
         if (rxAfter[i].received == rxBefore[i].received) {
@@ -565,7 +816,7 @@ int main(int argc, char** argv) {
     Options options;
     if (!parseOptions(argc, argv, options)) {
         std::cerr << "usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S] [--json PATH] "
-                     "[--interface NAME] [--ttl N]\n";
+                     "[--interface NAME] [--ttl N] [--stream-priority time-constraint|precedence]\n";
         return 2;
     }
 

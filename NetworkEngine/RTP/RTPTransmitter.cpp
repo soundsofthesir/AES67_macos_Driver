@@ -252,7 +252,18 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
-        sendPosition(position, timeline_.timestampFor(ptpOffsetFor(clock.generation)));
+        const uint32_t timestamp = timeline_.timestampFor(ptpOffsetFor(clock.generation));
+#ifdef AES67_LOAD_TEST_HOOK
+        if (sendingObserverForTesting != nullptr) {
+            sendingObserverForTesting(sendLatenessContextForTesting, timestamp, due);
+        }
+#endif
+        sendPosition(position, timestamp);
+#ifdef AES67_LOAD_TEST_HOOK
+        if (sentObserverForTesting != nullptr) {
+            sentObserverForTesting(sendLatenessContextForTesting, timestamp, hostTimeNow());
+        }
+#endif
         timeline_.advance(1);
     }
 }

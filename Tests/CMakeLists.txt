@@ -257,7 +257,7 @@ target_include_directories(LoadTest PRIVATE
 )
 
 target_compile_features(LoadTest PRIVATE cxx_std_17)
-# RTPTransmitter's send lateness hook, compiled into this binary only
+# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into this binary only
 target_compile_definitions(LoadTest PRIVATE AES67_LOAD_TEST_HOOK)
 
 if(ASPL_LIBRARY)

@@ -9,6 +9,7 @@ import sys
 
 COLUMNS = [
     ("Streams each way", lambda r: r["streams"]),
+    ("Stream threads", lambda r: r.get("streamPriority", "time-constraint")),
     ("Seconds", lambda r: round(r["seconds"])),
     ("CPU % of one core", lambda r: f'{r["cpuPercent"]:.1f}'),
     ("Sent", lambda r: r["txSent"]),
@@ -26,7 +27,20 @@ COLUMNS = [
     ("Kernel drops", lambda r: r["kernelDrops"]),
     ("Time-constraint threads", lambda r: f'{r["timeConstraintStreamThreads"]} of {r["streamThreads"]}'),
     ("TX wake late p99 / max (us)", lambda r: f'{r["txWakeLateP99Us"]} / {r["txWakeLateMaxUs"]}'),
+    ("TX after sendto p99 / max (us)", lambda r: f'{r["txSentLateP99Us"]} / {r["txSentLateMaxUs"]}'),
+    ("RX arrival late p99 / max (us)", lambda r: f'{r["rxArrivalLateP99Us"]} / {r["rxArrivalLateMaxUs"]}'),
+    ("Sendto to arrival p99 / max (us)", lambda r: f'{r["rxTransitP99Us"]} / {r["rxTransitMaxUs"]}'),
+    ("Arrived a link offset late", lambda r: r["rxArrivalLateLinkOffset"]),
+    ("Late in transit / by mapping", lambda r: f'{r["rxLateInTransit"]} / {r["rxLateByMapping"]}'),
+    ("Re-anchors shared / private", lambda r: f'{r["rxSharedReanchors"]} / {r["rxPrivateReanchors"]}'),
+    ("Unmatched / before sendto returned", lambda r: f'{r["rxUnmatched"]} / {r["rxBeforeSendReturned"]}'),
 ]
+
+
+def label(run):
+    """How a run is named outside the table: its streams and their threads' policy."""
+    return f'{run["streams"]} streams, {run.get("streamPriority", "time-constraint")}'
+
 
 
 def main():
@@ -43,7 +57,7 @@ def main():
             continue
         runs.append(run)
         print("| " + " | ".join(str(value(run)) for _, value in COLUMNS) + " |")
-    errors = [f'{r["streams"]} streams: {e}' for r in runs for e in r["errors"]]
+    errors = [f"{label(r)}: {e}" for r in runs for e in r["errors"]]
     if errors:
         print()
         for error in errors:
