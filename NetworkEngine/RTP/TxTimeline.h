@@ -35,11 +35,16 @@ public:
     /// Puts the next packet on the clock's current timeline. Call with each
     /// valid clock snapshot before position() or timestampFor().
     /// @param generation the clock's generation
-    /// @param nowSample the clock's media position now
+    /// @param nowHost host time now
+    /// @param nowSample the clock's media position at `nowHost`
+    /// @param samplesPerTick the clock's rate, samples per host tick
     /// @param nextTimestamp the timestamp after the last packet sent
     /// @param ptpOffsetFor PTP's offset for a generation, while PTP has the clock
     template <typename PtpOffsetFor>
-    Followed follow(uint32_t generation, int64_t nowSample, uint32_t nextTimestamp, PtpOffsetFor&& ptpOffsetFor) {
+    Followed follow(uint32_t generation, uint64_t nowHost, int64_t nowSample, double samplesPerTick,
+                    uint32_t nextTimestamp, PtpOffsetFor&& ptpOffsetFor) {
+        (void)nowHost;
+        (void)samplesPerTick;
         Followed result;
         if (have_ && generation == generation_) {
             if (resuming_) {
