@@ -86,6 +86,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the main interface. An IP address also works, but stops working when the address changes. |
+| `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
 | `sdp.numChannels` | 1 to 8 channels, as `aes67ctl` writes them. The driver also loads wider streams whose packets aren't too big. A send stream's packets must fit in one network packet, so it carries at most 10 channels at 44.1 and 48 kHz, 5 at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver receives at most 1500 bytes of audio a packet, and doesn't load a receive stream whose packets are bigger. |
@@ -112,5 +113,6 @@ PTP is off unless `ptp.json` turns it on:
 - `interface` is a name, an address, or `""` for the main interface.
 - `domain` is 0 to 127.
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
+- `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 
 A file that can't be read leaves PTP off. With PTP on, the driver sends about one Delay_Req packet a second onto the network.

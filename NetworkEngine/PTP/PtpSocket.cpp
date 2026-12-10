@@ -26,6 +26,7 @@ void Socket::close() {
 
 bool Socket::open(const Options& options, std::string* failure) {
     close();
+    markFailure_.clear();
     // Names the step that failed and its errno; captured before close() can change errno
     const auto fail = [&](const std::string& step) {
         if (failure) *failure = step + ": " + std::strerror(errno);
@@ -35,6 +36,9 @@ bool Socket::open(const Options& options, std::string* failure) {
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd_ < 0) {
         return fail("socket");
+    }
+    if (!setDscp(fd_, options.dscp)) {
+        markFailure_ = options.dscp > kDscpMax ? "over 63" : std::strerror(errno);
     }
     const int on = 1;
     ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));

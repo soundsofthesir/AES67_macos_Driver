@@ -152,6 +152,11 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         } else if (key == "hybrid") {
             if (!std::holds_alternative<bool>(value)) return fail("\"hybrid\" must be true or false");
             s.unicastDelayRequests = std::get<bool>(value);
+        } else if (key == "dscp") {
+            if (!std::holds_alternative<long long>(value)) return fail("\"dscp\" must be a number");
+            const long long dscp = std::get<long long>(value);
+            if (dscp < 0 || dscp > 63) return fail("\"dscp\" must be 0 to 63");
+            s.dscp = static_cast<uint8_t>(dscp);
         }
         // Other keys are ignored, so a newer file still works here
     }

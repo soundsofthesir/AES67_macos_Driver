@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../Dscp.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,6 +24,7 @@ public:
         std::string group;            // multicast group to join, "" for none
         unsigned interfaceIndex{0};   // 0 lets the routing table choose
         uint8_t ttl{1};
+        uint8_t dscp{kDscpPtp};
     };
 
     Socket() = default;
@@ -37,6 +39,10 @@ public:
     bool isOpen() const { return fd_ >= 0; }
     int fd() const { return fd_; }
 
+    /// Why the last open() could not set the DSCP mark (strerror), or empty.
+    /// The socket still opens: it sends unmarked.
+    const std::string& markFailure() const { return markFailure_; }
+
     /// Non-blocking receive. @return bytes received, 0 if none waiting, -1 on error.
     /// @param hostTicks Kernel arrival time (mach ticks), 0 if unavailable.
     /// @param sourceAddress Sender's IPv4 address in network byte order.
@@ -48,6 +54,7 @@ public:
 
 private:
     int fd_{-1};
+    std::string markFailure_;
 };
 
 } // namespace Ptp

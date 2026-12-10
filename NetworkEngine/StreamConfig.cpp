@@ -308,14 +308,17 @@ std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>
 }
 
 JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config) {
-    return JsonValue::object()
-        .add("enabled", JsonValue::boolean(config.enabled))
+    JsonValue json = JsonValue::object();
+    json.add("enabled", JsonValue::boolean(config.enabled))
         .add("description", JsonValue::string(config.description))
         .add("createdTimestamp", JsonValue::number(config.createdTimestamp))
         .add("modifiedTimestamp", JsonValue::number(config.modifiedTimestamp))
-        .add("networkInterface", JsonValue::string(config.networkInterface))
-        .add("sdp", sdpToJSON(config.sdp))
-        .add("mapping", mappingToJSON(config.mapping));
+        .add("networkInterface", JsonValue::string(config.networkInterface));
+    if (config.dscp != kDscpRtp) {
+        json.add("dscp", JsonValue::number(static_cast<uint64_t>(config.dscp)));
+    }
+    json.add("sdp", sdpToJSON(config.sdp)).add("mapping", mappingToJSON(config.mapping));
+    return json;
 }
 
 JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
@@ -373,6 +376,19 @@ public:
         const auto n = value->asUInt64();
         if (!n || *n > std::numeric_limits<T>::max()) return fail(key);
         out = static_cast<T>(*n);
+    }
+
+    /// An integer from 0 to `max`; anything else is logged with the range.
+    void unsignedInt(const char* key, uint8_t& out, uint8_t max) {
+        const JsonValue* value = object_.find(key);
+        if (!value) return;
+        const auto n = value->asUInt64();
+        if (!n || *n > max) {
+            if (ok_) AES67_LOGF("StreamConfigManager: %s field \"%s\" must be 0 to %u", what_, key, unsigned{max});
+            ok_ = false;
+            return;
+        }
+        out = static_cast<uint8_t>(*n);
     }
 
     void signedInt(const char* key, int& out) {
@@ -508,6 +524,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     // No interface specified: left empty, which means the primary interface
     // as it is when the stream starts
     r.text("networkInterface", config.networkInterface);
+    r.unsignedInt("dscp", config.dscp, kDscpMax);
 
     const JsonValue* sdp = r.object("sdp");
     const JsonValue* mapping = r.object("mapping");
