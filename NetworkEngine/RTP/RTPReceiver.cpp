@@ -135,6 +135,7 @@ bool RTPReceiver::startStreaming() {
     lastPacket_ = LastPacket{};
     goodSteps_ = 0;
     timestampResyncs_.store(0, std::memory_order_relaxed);
+    timestampStepDrops_.store(0, std::memory_order_relaxed);
     missedPlayout_.store(0, std::memory_order_relaxed);
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
@@ -210,7 +211,7 @@ RTPReceiver::PlacementStatistics RTPReceiver::getPlacementStatistics() const {
     return {lateDrops_.load(std::memory_order_relaxed), earlyDrops_.load(std::memory_order_relaxed),
             foreignDrops_.load(std::memory_order_relaxed), missedPlayout_.load(std::memory_order_relaxed),
             reanchors_.load(std::memory_order_relaxed),
-            timestampResyncs_.load(std::memory_order_relaxed)};
+            timestampResyncs_.load(std::memory_order_relaxed), timestampStepDrops_.load(std::memory_order_relaxed)};
 }
 
 void RTPReceiver::resetStatistics() {
@@ -338,12 +339,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // packet size fits. A jump from it is the sender moving its timestamps
     // (onto PTP time, or after skipping packets): placement decides where the
     // packet goes. A stream configured with the wrong packet size never
-    // steps correctly, so it never gets here (#59). A marked jump is followed
-    // on a new stream too: the marker is the sender saying it moved its
-    // timestamps (RFC 3551), as a transmitter that stalls and skips ahead
-    // soon after it starts does (#301)
+    // steps correctly, so it never gets here (#59). A marked jump (the
+    // sender saying it moved its timestamps, RFC 3551) is followed after one
+    // correct step, so a transmitter that stalls and skips soon after it
+    // starts loses at most the jumps before that step (#301)
     const bool marked = packet.header.marker != 0;
-    const bool resync = follows && !stepMatches && (marked || goodSteps_ >= kProvenSteps);
+    const bool resync = follows && !stepMatches && (goodSteps_ >= kProvenSteps || (marked && goodSteps_ > 0));
     if (previous.valid && previous.ssrc != packet.header.ssrc) {
         goodSteps_ = 0;
     } else if (follows && !resync) {
@@ -361,6 +362,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     if (resync) {
         timestampResyncs_.fetch_add(1, std::memory_order_relaxed);
     } else if (!stepMatches) {
+        timestampStepDrops_.fetch_add(1, std::memory_order_relaxed);
         rejectMalformed(packet, "timestamp step");
         return;
     }

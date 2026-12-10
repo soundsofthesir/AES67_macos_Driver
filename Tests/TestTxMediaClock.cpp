@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -887,7 +888,8 @@ void testPtpTimelineRestartStaysOnPtpTime() {
 
 // #103: when the timestamps do move (onto PTP time, or PTP picks a new
 // offset) the packet that moves them carries the marker, and our receiver
-// follows it instead of dropping it as malformed
+// follows it instead of dropping it as malformed, once the stream has
+// stepped correctly (#301)
 void testTimestampStepsAreMarkedAndFollowed() {
     std::cout << "PTP: a timestamp step is sent with the marker, and our receiver follows it" << std::endl;
     RxHarness rx;
@@ -913,39 +915,58 @@ void testTimestampStepsAreMarkedAndFollowed() {
     writer.stop();
     const auto packets = capture.stop();
 
-    // Each step, with what the receiver's rule makes of it: it follows a
-    // marked step, and an unmarked one after 8 correct steps in a row (#301)
-    constexpr size_t kProvenSteps = 8;  // RTPReceiver::kProvenSteps
-    size_t steps = 0, unmarkedSteps = 0, markedWithoutStep = 0, correctInARow = 0;
+    // Each step, with what the receiver's rule makes of it (#301). It counts
+    // the correct steps in a row from the packets it reads, as here: a lost
+    // packet adds none and resets none. It follows an unmarked step after
+    // kProvenSteps of them, a marked one after one; it drops any other step
+    // as malformed and starts counting again. Under load the transmitter can
+    // skip before the stream's first correct step, and that one is dropped
+    uint32_t correctInARow = 0;
+    size_t steps = 0, unmarkedSteps = 0, markedWithoutStep = 0, predictedFollowed = 0, predictedDropped = 0;
     std::ostringstream stepList;
     for (size_t i = 1; i < packets.size(); ++i) {
         if (static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) != 1) continue;
         const auto delta = static_cast<int32_t>(packets[i].timestamp - packets[i - 1].timestamp);
         const bool step = delta != kFramesPerPacket;
-        if (step) {
-            ++steps;
-            const bool followed = packets[i].marker || correctInARow >= kProvenSteps;
-            stepList << "; seq " << packets[i].sequence << " ts " << packets[i].timestamp << " step " << delta
-                     << (packets[i].marker ? " marked" : " unmarked") << " after " << correctInARow
-                     << " correct steps: " << (followed ? "followed" : "rejected, unmarked on an unproven stream");
-            if (!followed) correctInARow = 0;
-        } else {
-            ++correctInARow;
-        }
         if (step && !packets[i].marker) ++unmarkedSteps;
         if (!step && packets[i].marker) ++markedWithoutStep;
+        if (!step) {
+            ++correctInARow;
+            continue;
+        }
+        ++steps;
+        const bool followed = correctInARow >= RTPReceiver::kProvenSteps || (packets[i].marker && correctInARow > 0);
+        stepList << "; seq " << packets[i].sequence << " ts " << packets[i].timestamp << " step " << delta
+                 << (packets[i].marker ? " marked" : " unmarked") << " after " << correctInARow << " correct steps: "
+                 << (followed ? "followed" : "dropped (no correct step yet, or unmarked before " +
+                                                 std::to_string(RTPReceiver::kProvenSteps) + ")");
+        if (followed) {
+            ++predictedFollowed;
+        } else {
+            ++predictedDropped;
+            correctInARow = 0;
+        }
     }
     const uint64_t sent = tx.getTransmitStatistics().timestampSteps;
-    const uint64_t resyncs = receiver.getPlacementStatistics().timestampResyncs;
-    const uint64_t malformed = receiver.getStatistics().malformedPackets;
+    const auto placement = receiver.getPlacementStatistics();
+    const auto received = receiver.getStatistics();
+    const uint64_t resyncs = placement.timestampResyncs;
+    const uint64_t malformed = received.malformedPackets;
     std::cout << "  " << steps << " timestamp steps seen, " << sent << " counted by the transmitter, " << resyncs
               << " followed by the receiver, " << malformed << " packets rejected" << std::endl;
+    std::ostringstream detail;
+    detail << malformed << " rejected: " << placement.timestampStepDrops << " for a timestamp step, "
+           << malformed - placement.timestampStepDrops << " unusable; " << resyncs << " followed; the rule says "
+           << predictedFollowed << " followed and " << predictedDropped << " dropped; the receiver lost "
+           << received.packetsLost << stepList.str();
     CHECK(steps >= 2, "the timestamps moved onto PTP time and then to the new offset (" << steps << ")");
     CHECK(unmarkedSteps == 0, "every step carries the marker (" << unmarkedSteps << " did not)");
     CHECK(markedWithoutStep == 0, "and nothing else does (" << markedWithoutStep << ")");
     CHECK(sent >= steps, "the transmitter counts its steps (" << sent << ")");
-    CHECK(malformed == 0, "the receiver rejects none of them as malformed (" << malformed << stepList.str() << ")");
-    CHECK(resyncs >= 2 && resyncs <= sent, "and follows each one (" << resyncs << " of " << sent << ")");
+    CHECK(malformed == predictedDropped && placement.timestampStepDrops == predictedDropped,
+          "the receiver rejects only the steps the rule drops (" << detail.str() << ")");
+    CHECK(predictedFollowed >= 2 && resyncs == predictedFollowed,
+          "and follows every other one (" << detail.str() << ")");
 }
 
 // A stream's TTL comes from its SDP: tests use 0 so nothing leaves the host

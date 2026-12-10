@@ -39,8 +39,14 @@ public:
         uint64_t foreignDrops{0};  // from another SSRC on the group
         uint64_t missedPlayout{0}; // on time, but written after the IO thread had read past them
         uint64_t reanchors{0};     // timeline re-anchored (restart or drift)
-        uint64_t timestampResyncs{0};  // timestamp jumps accepted: marked, or from a proven stream
+        uint64_t timestampResyncs{0};  // timestamp jumps accepted (see kProvenSteps)
+        uint64_t timestampStepDrops{0};  // timestamp jumps dropped as malformed (counted in malformedPackets too)
     };
+
+    /// Correct timestamp steps in a row (from one source) after which any
+    /// jump is followed. A marked jump is followed after one: a stream of
+    /// another packet size never makes one (#59, #301)
+    static constexpr uint32_t kProvenSteps = 8;
 
     /// @param sdp SDP session describing the stream to receive.
     /// @param mapping Channel mapping from stream channels to device channels.
@@ -145,7 +151,6 @@ private:
     };
     LastPacket lastPacket_;
     // Packets in a row (from one source) that stepped the timestamp correctly
-    static constexpr uint32_t kProvenSteps = 8;
     uint32_t goodSteps_{0};
     int64_t lastNetworkOffset_{NetworkTimeMapping::kUnset};  // shared mapping seen by the last packet
     int64_t linkOffsetFrames_{0};                            // fixed for this run (set by start)
@@ -165,6 +170,7 @@ private:
     std::atomic<uint64_t> missedPlayout_{0};
     std::atomic<uint64_t> reanchors_{0};
     std::atomic<uint64_t> timestampResyncs_{0};
+    std::atomic<uint64_t> timestampStepDrops_{0};
 
     // Connection state
     std::atomic<bool> connected_{false};
