@@ -111,8 +111,11 @@ public:
     /// Load test only (Tests/LoadTest.cpp), not compiled into the driver:
     /// called on the transmit thread each time a packet is due, before it is
     /// sent or skipped, with how far past its due time the thread is, in host
-    /// ticks. Set both before start().
+    /// ticks. Then, for each packet sent, called after sendto() returns with
+    /// its RTP timestamp, its due time and the host time sendto() returned
+    /// (#300). Both get sendLatenessContextForTesting. Set all before start().
     void (*sendLatenessObserverForTesting)(void* context, uint64_t lateTicks){nullptr};
+    void (*sentObserverForTesting)(void* context, uint32_t timestamp, uint64_t dueHost, uint64_t sentHost){nullptr};
     void* sendLatenessContextForTesting{nullptr};
 #endif
 

@@ -25,6 +25,9 @@ on:
       - Tests/TestPorts.h
       - Tests/RxTestSupport.h
       - NetworkEngine/RTP/RTPTransmitter.*
+      - NetworkEngine/RTP/RTPReceiver.*
+      - NetworkEngine/RTP/RtpPlacement.*
+      - NetworkEngine/Clock/NetworkTimeMapping.h
       - Driver/AES67IOHandler.*
       - Driver/AudioThreadPriority.*
       - .github/workflows/load-test.yml

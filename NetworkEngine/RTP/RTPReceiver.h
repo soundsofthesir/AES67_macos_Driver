@@ -97,6 +97,16 @@ public:
     const SDPSession& getSDPSession() const { return sdp_; }
     const ChannelMapping& getMapping() const { return mapping_; }
 
+#ifdef AES67_LOAD_TEST_HOOK
+    /// Load test only (Tests/LoadTest.cpp), not compiled into the driver
+    /// (#300): called on the receive thread for each packet placement judged,
+    /// with its RTP timestamp, the kernel's arrival time and the verdict. Set
+    /// both before start().
+    void (*placementObserverForTesting)(void* context, uint32_t rtpTimestamp, uint64_t arrivalHost,
+                                        RtpPlacement::Verdict verdict, bool reanchored){nullptr};
+    void* placementContextForTesting{nullptr};
+#endif
+
 private:
     static constexpr size_t kMaxFramesPerPacket = AES67::kMaxFramesPerPacket;
 

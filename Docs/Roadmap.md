@@ -34,8 +34,7 @@ In order. Each phase builds on the ones before it, so dates aren't promised. Eac
 
 Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream whose packets don't fit in one network packet: at most 10 channels at 44.1 and 48 kHz, fewer at higher rates.
 
-1. [#300](https://github.com/soundsofthesir/AES67_macos_Driver/issues/300): In the load test at 16 streams each way, a fifth of packets arrive late. Find where the time goes.
-2. [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171): Split sends over 8 channels into several 8-channel streams. Needs the owner's choices on how a split stream looks.
+1. [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171): Split sends over 8 channels into several 8-channel streams. Needs the owner's choices on how a split stream looks.
 
 ### Phase 3: PTP accuracy
 

@@ -41,3 +41,11 @@ All counts cover the measured time only.
 | Kernel drops | The change in `netstat -s -p udp` "dropped due to full socket buffers", for the whole machine |
 | Time-constraint threads | Stream threads the kernel gave the time-constraint policy, out of 2N |
 | TX wake late p99 / max | How far past each packet's due time its transmit thread was when it woke for it, over every wake, including those that then skipped packets |
+| TX after sendto p99 / max | How far past each sent packet's due time `sendto` returned |
+| RX arrival late p99 / max | How far past its due time each received packet reached the host, by the kernel's receive timestamp. Arriving a link offset (8 ms) or more after due makes a packet late on any mapping |
+| Sendto to arrival p99 / max | From `sendto` returning to the kernel's receive timestamp: the loopback input queue, or the network with `--interface` |
+| Arrived a link offset late | Packets whose arrival lateness was a link offset or more |
+| Late in transit / by mapping | Late packets that arrived a link offset or more after due, and late packets that arrived in time but were judged by a mapping that had moved |
+| Re-anchors shared / private | Re-anchors that moved the shared network time mapping, which moves every stream placed by it, and those that moved one stream only. A private re-anchor in the same packet time as another stream's shared one can be counted as shared |
+
+The JSON also has how long the receive thread took to place each packet after it arrived (`rxHandledLate*`), received packets the send side had no record of (`rxUnmatched`), and the first 64 re-anchors of each stream (`rxReanchorEvents`): when, which stream, shared or private, and how late the packet that caused it arrived. Latencies are in 10 us steps.

@@ -26,6 +26,12 @@ COLUMNS = [
     ("Kernel drops", lambda r: r["kernelDrops"]),
     ("Time-constraint threads", lambda r: f'{r["timeConstraintStreamThreads"]} of {r["streamThreads"]}'),
     ("TX wake late p99 / max (us)", lambda r: f'{r["txWakeLateP99Us"]} / {r["txWakeLateMaxUs"]}'),
+    ("TX after sendto p99 / max (us)", lambda r: f'{r["txSentLateP99Us"]} / {r["txSentLateMaxUs"]}'),
+    ("RX arrival late p99 / max (us)", lambda r: f'{r["rxArrivalLateP99Us"]} / {r["rxArrivalLateMaxUs"]}'),
+    ("Sendto to arrival p99 / max (us)", lambda r: f'{r["rxTransitP99Us"]} / {r["rxTransitMaxUs"]}'),
+    ("Arrived a link offset late", lambda r: r["rxArrivalLateLinkOffset"]),
+    ("Late in transit / by mapping", lambda r: f'{r["rxLateInTransit"]} / {r["rxLateByMapping"]}'),
+    ("Re-anchors shared / private", lambda r: f'{r["rxSharedReanchors"]} / {r["rxPrivateReanchors"]}'),
 ]
 
 

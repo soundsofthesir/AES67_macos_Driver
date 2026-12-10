@@ -419,6 +419,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         return;
     }
     publishPlacementStatistics();
+#ifdef AES67_LOAD_TEST_HOOK
+    if (placementObserverForTesting != nullptr) {
+        placementObserverForTesting(placementContextForTesting, packet.header.timestamp, arrivalHostTime,
+                                    placed.verdict, placed.reanchored);
+    }
+#endif
 
     if (placed.reanchored) {
         AES67_LOGF("RTPReceiver: re-anchored timeline at ssrc=%08x ts=%u (stream=%s)",
