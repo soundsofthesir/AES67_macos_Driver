@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Experimental.** Updated 19 November 2026.
+> **Experimental.** Updated 10 December 2026.
 
 A free, open-source AES67 driver for the Mac. The goal is to get a console's network audio onto a Mac without a licence, and to send the Mac's apps back out to the network as separate streams.
 
@@ -12,76 +12,111 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 |---|---|---|
 | Receive | Working | Fixed 8 ms latency. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
 | Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Not yet tried with Dante or RAVENNA, or with more than one channel. |
-| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locks to a real grandmaster in about 10 seconds with unicast Delay_Req. Only short runs so far ([#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21)). |
-| Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet ([#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27), [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38)). Streams are set with `aes67ctl` or in `streams.json`. |
+| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. |
+| Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service. |
 
 CI builds and tests every change on macOS (universal Release, AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer) and on Linux. A nightly run repeats the timing-sensitive tests on the newest macOS runner and executes the Intel slice through Rosetta.
 
-## Steps
+The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, PTP state has fixed limits so a flood of Announce or Sync messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. CI replays a fuzz corpus on every change and fuzzes each parser nightly. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
 
-In order. Each step depends on the ones before it, so dates aren't promised.
+## Done
 
-### 1. PTP and testing with real devices (next)
+- Phase 0: green CI, close what is done.
+- Phase 1: clock state cleanup.
+- Signed installer, 19 November 2026.
 
-Follow a PTP grandmaster on the network and timestamp sent audio against it. Then test with Dante devices in AES67 mode, RAVENNA devices and anything else people bring.
+## Phases
 
-- Riedel Artist plays a stream sent from the Mac, with PTP on (done, 18 November 2026).
-- Dante and RAVENNA devices play streams sent from the Mac.
-- Stereo and 8-channel streams, and runs of several hours, on hardware.
-- Several senders stay in sync with each other. The measured path delay moved between 62 and 141 µs from one lock to the next, so the servo issues [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192) to [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196) matter here.
+In order. Each phase builds on the ones before it, so dates aren't promised. Each issue below has the matching phase label, and each phase lists its issues in the order they will be worked. Fixes for problems testers hit come before features.
 
-Issues [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21), [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28). The design is in the [step 2 plan](Step2-Clocking-Plan.md).
+### Phase 2: Multichannel transmit (next)
 
-The work for this step, in order:
+Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream whose packets don't fit in one network packet: at most 10 channels at 44.1 and 48 kHz, fewer at higher rates.
 
-**a. Multichannel transmit.** Needed before stereo and 8-channel streams can be tested on hardware.
+1. [#148](https://github.com/soundsofthesir/AES67_macos_Driver/issues/148): Stopped send streams stay listed on receivers.
+2. [#134](https://github.com/soundsofthesir/AES67_macos_Driver/issues/134): The test sender sends packets the driver drops and runs at 44.0 kHz.
+3. [#168](https://github.com/soundsofthesir/AES67_macos_Driver/issues/168): The test tools misread their options. Same PR as #134.
+4. [#289](https://github.com/soundsofthesir/AES67_macos_Driver/issues/289): A CI load test with 128 channels each way.
+5. [#48](https://github.com/soundsofthesir/AES67_macos_Driver/issues/48): DSCP marking for PTP and RTP packets.
+6. [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171): Split sends over 8 channels into several 8-channel streams. Needs the owner's choices on how a split stream looks.
 
-| Issue | Why |
-|---|---|
-| [#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100), [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171) | The driver now refuses a send stream whose packets don't fit in one network packet (#100): at most 10 channels at 44.1 and 48 kHz, fewer at higher rates. Most devices also refuse more than 8 channels per stream. Larger sends will be split into several 8-channel streams. |
-| [#118](https://github.com/soundsofthesir/AES67_macos_Driver/issues/118) | The stream description the Mac sends can contain stray line breaks and drops TTL 0. Without PTP it still claims a PTP-locked clock, so receivers may refuse or mis-clock the stream. |
-| [#136](https://github.com/soundsofthesir/AES67_macos_Driver/issues/136) | Sending loses 1 bit on every sample. |
-| [#148](https://github.com/soundsofthesir/AES67_macos_Driver/issues/148) | Stopped send streams stay listed on receivers. |
-| [#146](https://github.com/soundsofthesir/AES67_macos_Driver/issues/146) | Restarting a send stream resets its timestamps, so receivers can't see the gap. |
+### Phase 3: PTP accuracy
 
-**b. PTP accuracy.** Needed for several senders to stay sample-aligned.
+Needed for several senders to stay sample-aligned. The measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
 
-| Issue | Why |
-|---|---|
-| [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192) to [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195) | Filter the servo's measurements and smooth its output, so lock is steady and the path delay doesn't move between locks. |
-| [#145](https://github.com/soundsofthesir/AES67_macos_Driver/issues/145) | Receive delays over 10 ms are mistaken for time steps, which can leave the Mac locked at the wrong rate. |
-| [#103](https://github.com/soundsofthesir/AES67_macos_Driver/issues/103) | Starting audio or changing the sample rate moves sent audio off PTP time for a moment. |
-| [#110](https://github.com/soundsofthesir/AES67_macos_Driver/issues/110) | The PTP domain can fall back to 0 during holdover. |
-| [#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197) | PTP drops every few minutes when the AES67 interface is shared with Internet Sharing. |
-| [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196) | Servo settings in `ptp.json`, so testers can tune it without a rebuild. |
+1. [#236](https://github.com/soundsofthesir/AES67_macos_Driver/issues/236): Without Delay_Resp, steady receive queueing over 10 ms restarts the timeline.
+2. [#149](https://github.com/soundsofthesir/AES67_macos_Driver/issues/149): A forged Delay_Resp can pin the path delay to zero.
+3. [#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197): PTP drops every few minutes when the interface is bridged by Internet Sharing. Needs hardware.
+4. [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196): Servo settings in `ptp.json`, so testers can tune it without a rebuild.
+5. [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192): Servo: filter raw offsets before the convex hull.
+6. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
+7. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
+8. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
+9. [#139](https://github.com/soundsofthesir/AES67_macos_Driver/issues/139): Follow grandmaster changes by grandmaster, not sender, and keep the servo when the interface changes.
+10. [#122](https://github.com/soundsofthesir/AES67_macos_Driver/issues/122): Take the Delay_Req send time from the kernel.
+11. [#49](https://github.com/soundsofthesir/AES67_macos_Driver/issues/49): Check a stream's clock reference against the grandmaster.
+12. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
+13. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+14. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
-**c. Pre-release fixes.** The first problems testers of the pre-release are likely to hit.
+### Phase 4: Pre-release fixes, StreamManager split
 
-| Issue | Why |
-|---|---|
-| [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104) | A fresh install saves a test receive stream nobody asked for. |
-| [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101), [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102) | Saved streams that aren't 48 kHz never load, and a send stream that fails at start-up is never retried. |
-| [#113](https://github.com/soundsofthesir/AES67_macos_Driver/issues/113), [#114](https://github.com/soundsofthesir/AES67_macos_Driver/issues/114) | An error on a network thread stops all Mac audio, and PTP start-up failures aren't logged. |
-| [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127), [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128), [#161](https://github.com/soundsofthesir/AES67_macos_Driver/issues/161) | Installer leftovers: a fixed log path written as root, wrong licence text and an incomplete uninstall. |
-| [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143) | A test kit and compatibility table template, so tester reports are comparable. |
+The first problems testers of the pre-release are likely to hit, then the stream manager split that runtime control needs.
 
-**d. Shared networks.** Before the driver is used on networks other people control: [#107](https://github.com/soundsofthesir/AES67_macos_Driver/issues/107) (audio is accepted from any host, and the first packet sets the shared clock mapping), [#149](https://github.com/soundsofthesir/AES67_macos_Driver/issues/149) and [#150](https://github.com/soundsofthesir/AES67_macos_Driver/issues/150) (a forged PTP reply or a rogue grandmaster can take over the clock), [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154) and [#160](https://github.com/soundsofthesir/AES67_macos_Driver/issues/160) (socket and input limits).
+1. [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104): A fresh install saves a test receive stream nobody asked for.
+2. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
+3. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
+4. [#158](https://github.com/soundsofthesir/AES67_macos_Driver/issues/158): Stream state is hard-coded, and a stream that fails while running is never retried.
+5. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
+6. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
+7. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
+8. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
+9. [#105](https://github.com/soundsofthesir/AES67_macos_Driver/issues/105): The list of sample rates changes without telling Core Audio.
+10. [#123](https://github.com/soundsofthesir/AES67_macos_Driver/issues/123): Device start order and object lifetimes.
+11. [#115](https://github.com/soundsofthesir/AES67_macos_Driver/issues/115): Send and receive statistics are wrong or never shown.
+12. [#120](https://github.com/soundsofthesir/AES67_macos_Driver/issues/120): Stream checks run netstat inside coreaudiod while holding a lock.
+13. [#157](https://github.com/soundsofthesir/AES67_macos_Driver/issues/157): Saving `streams.json` drops fields, and its version is never read.
+14. [#159](https://github.com/soundsofthesir/AES67_macos_Driver/issues/159): Stream manager callbacks run while it holds its lock.
+15. [#162](https://github.com/soundsofthesir/AES67_macos_Driver/issues/162): Small correctness fixes.
+16. [#131](https://github.com/soundsofthesir/AES67_macos_Driver/issues/131): Tests that don't test the real code.
+17. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): A test kit and compatibility table template, so tester reports are comparable.
+18. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
+19. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
 
-### 2. Signed installer (done)
+### Phase 5: Shared networks
 
-A signed and notarized download on the GitHub releases page, first published 19 November 2026. Installing it doesn't need Homebrew, a compiler or the command line.
+Before the driver is used on networks other people control.
 
-### 3. Manager app: streams and diagnostics (planned)
+1. [#107](https://github.com/soundsofthesir/AES67_macos_Driver/issues/107): Audio is accepted from any host, and the first packet sets the shared clock mapping.
+2. [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154): Socket setup and receive loop limits.
+3. [#160](https://github.com/soundsofthesir/AES67_macos_Driver/issues/160): Size limits for config files, SDP and SAP packets, and no writes through symlinks.
+4. [#150](https://github.com/soundsofthesir/AES67_macos_Driver/issues/150): A rogue grandmaster can take over the clock.
+5. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
+6. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
+7. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
+
+### Phase 6: Manager app and control channel
 
 The Manager app controls the driver directly. Streams announced on the network appear in a list and can be added with a click, without editing files or restarting Core Audio.
 
 - PTP lock and offset, packet loss, audio that arrived but was written too late to play, and the network interface in use, shown live. The driver already counts late audio per stream.
 - Plain warnings for common network problems: no IGMP querier on the switch, the AES67 interface in a bridge (Internet Sharing), Energy Efficient Ethernet, Wi-Fi, and streams outside Dante's 239.69.x.x range.
 
-First [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27) and [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38), with the stream manager split up ([#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141)) before runtime control. Then the app's own bugs: [#126](https://github.com/soundsofthesir/AES67_macos_Driver/issues/126), [#163](https://github.com/soundsofthesir/AES67_macos_Driver/issues/163) to [#166](https://github.com/soundsofthesir/AES67_macos_Driver/issues/166).
+1. [#164](https://github.com/soundsofthesir/AES67_macos_Driver/issues/164): Never overwrite a config file the app can't read.
+2. [#126](https://github.com/soundsofthesir/AES67_macos_Driver/issues/126): Mock PTP data, a crash on a 0-channel SDP, a blocking restart and settings that do nothing.
+3. [#163](https://github.com/soundsofthesir/AES67_macos_Driver/issues/163): SDP import loses payload type, TTL, PTP domain and disabled media.
+4. [#165](https://github.com/soundsofthesir/AES67_macos_Driver/issues/165): Channels are allocated from a running sum instead of the existing mappings.
+5. [#166](https://github.com/soundsofthesir/AES67_macos_Driver/issues/166): Menu bar actions and the restart command don't work, and the PTP panel can't be reached.
+6. [#125](https://github.com/soundsofthesir/AES67_macos_Driver/issues/125): Stream discovery and RTSP client.
+7. [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27): The app controls the driver.
+8. [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38): App overhaul.
+9. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Clock source selection and live PTP status.
+10. [#169](https://github.com/soundsofthesir/AES67_macos_Driver/issues/169): Configurable playout latency, and the real latency reported.
+11. [#172](https://github.com/soundsofthesir/AES67_macos_Driver/issues/172): Channel names, volume and mute.
+12. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Localisation and accessibility.
 
-### 4. Per-app routing (planned)
+### Phase 7: Per-app routing, later features
 
 Send each app's audio to its own stream. Set the AES67 device as the Mac's output, then choose which stream each app goes to. Apps that pick their own channels, like a DAW, keep doing so.
 
@@ -98,19 +133,23 @@ Example for a service or live show, with up to 8 channels per stream:
 | Reaper | Virtual soundcheck playback, picks its own channels | 15-46 | Streams 5-8 |
 | Everything else | Notifications and system sounds | - | Not sent |
 
-### 5. The Mac as the network clock (exploring)
+1. [#156](https://github.com/soundsofthesir/AES67_macos_Driver/issues/156): DSD over PCM.
+2. [#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142): What the driver needs first for per-app routing.
+3. [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47): More than one Core Audio device.
+4. [#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43): Resampling for senders on unrelated clocks that can't follow PTP.
+5. [#174](https://github.com/soundsofthesir/AES67_macos_Driver/issues/174): RTCP.
+6. [#177](https://github.com/soundsofthesir/AES67_macos_Driver/issues/177): SAP over IPv6.
 
-When no PTP grandmaster is present, the Mac provides the clock itself. That allows audio between computers with no console or other hardware in between: Mac to Mac, or Mac to Linux (PipeWire already supports AES67) and Windows.
+Exploring: the Mac as the network clock. When no PTP grandmaster is present, the Mac provides the clock itself. That allows audio between computers with no console or other hardware in between: Mac to Mac, or Mac to Linux (PipeWire already supports AES67) and Windows. One use is two-computer streaming setups, for example game and voice audio sent as separate streams to a streaming machine.
 
-- Two-computer streaming setups, for example game and voice audio sent as separate streams to a streaming machine.
+## Testing with real devices
 
-## Alongside the steps
+Testers do this alongside the phases. Results go into a public compatibility table of devices, firmware versions and results ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)).
 
-- **Compatibility list.** A public table of tested devices, firmware versions and results, filled in from testers' reports.
-- **Network input hardening.** The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, PTP state has fixed limits so a flood of Announce or Sync messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. CI replays a fuzz corpus on every change and fuzzes each parser nightly.
-- **Failures inside coreaudiod.** A C++ exception in a Core Audio callback, such as a failed allocation, now returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back ([#147](https://github.com/soundsofthesir/AES67_macos_Driver/issues/147)).
-- **Smaller fixes.** DSCP marking for PTP and RTP ([#48](https://github.com/soundsofthesir/AES67_macos_Driver/issues/48)), and checking a stream's clock against the grandmaster ([#49](https://github.com/soundsofthesir/AES67_macos_Driver/issues/49)).
-- **Resampling (optional).** For senders that run on a different clock and can't follow PTP ([#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43)).
+- Riedel Artist plays a stream sent from the Mac, with PTP on (done, 18 November 2026).
+- Dante and RAVENNA devices play streams sent from the Mac.
+- Stereo and 8-channel streams, and runs of several hours ([#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21), [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)).
+- Several senders stay in sync with each other.
 
 ## Not planned for now
 
@@ -125,7 +164,7 @@ These matter for broadcast facilities, which usually buy certified products. The
 - **Console owners:** desks with a Dante or AES67 card, recording multitrack to a Mac without a paid virtual soundcard.
 - **Live streamers:** getting console channels into OBS and sending a stream mix, a call and playback back to the desk as separate channels.
 - **Venues and churches:** small teams with networked audio gear and a Mac, but no budget for licensed software.
-- **Computer-to-computer setups:** later, after step 5. Moving many channels between machines with no extra hardware.
+- **Computer-to-computer setups:** later, in phase 7. Moving many channels between machines with no extra hardware.
 
 ## How to help
 
