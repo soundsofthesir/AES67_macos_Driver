@@ -100,6 +100,66 @@ const char* fieldWithLineBreak(const SDPSession& session) {
     return nullptr;
 }
 
+namespace {
+
+size_t bytesPerSample(const SDPSession& session) {
+    return session.encoding == "L16" ? 2 : 3;
+}
+
+// 48000 is "48", 44100 is "44.1"
+std::string kilohertz(uint32_t sampleRate) {
+    std::string text = std::to_string(sampleRate / 1000);
+    uint32_t rest = sampleRate % 1000;
+    if (rest == 0) return text;
+    std::string decimals = std::to_string(1000 + rest).substr(1);
+    while (!decimals.empty() && decimals.back() == '0') decimals.pop_back();
+    return text + "." + decimals;
+}
+
+}  // namespace
+
+std::pair<size_t, size_t> packetFrameRange(const SDPSession& session) {
+    const double exact = static_cast<double>(session.sampleRate) * session.ptime / 1000.0;
+    const double nearest = std::round(exact);
+    if (exact < 1.0 || std::fabs(exact - nearest) < 0.05) {
+        const size_t frames = framesPerPacket(session);
+        return {frames, frames};
+    }
+    return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
+}
+
+std::string packetSizeProblem(const SDPSession& session) {
+    const bool send = session.direction == "sendonly" || session.direction == "sendrecv";
+    const size_t limit = send ? kMaxSendPayloadBytes : kMaxReceivePayloadBytes;
+    // The transmitter always sends framesPerPacket() frames; a receiver must
+    // take the largest packet a sender may send
+    const size_t frames = send ? framesPerPacket(session) : packetFrameRange(session).second;
+    const size_t bytesPerChannel = frames * bytesPerSample(session);
+    const size_t bytes = bytesPerChannel * session.numChannels;
+    if (bytes <= limit) {
+        return {};
+    }
+    const size_t most = limit / bytesPerChannel;
+    std::string text = session.numChannels == 1 ? std::string("1 channel doesn't")
+                                                 : std::to_string(session.numChannels) + " channels don't";
+    text += " fit in one packet at " + kilohertz(session.sampleRate) + " kHz. ";
+    if (!send) {
+        text += "Its packets carry " + std::to_string(bytes) + " bytes of audio and the driver receives at most " +
+                std::to_string(limit) + ". ";
+    }
+    if (most == 0) {
+        return text + "Not even 1 channel fits at this packet time.";
+    }
+    text += "The most is " + std::to_string(most) + ".";
+    if (send) {
+        text += " Use two or more send streams.";
+        if (most >= 8) {
+            text += " Streams of 8 channels work with every AES67 receiver.";
+        }
+    }
+    return text;
+}
+
 bool SDPSession::isValid() const {
     return getValidationErrors().empty();
 }

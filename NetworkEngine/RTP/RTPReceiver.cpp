@@ -26,19 +26,6 @@ size_t nextPowerOfTwo(size_t value) {
     return power;
 }
 
-/// The frames a packet of this stream may hold: one packet time's worth.
-/// Where that isn't whole (1 ms at 44.1 kHz is 44.1) senders alternate the
-/// two counts either side; 333 us at 48 kHz (15.98) is always 16.
-std::pair<size_t, size_t> packetFrameRange(const SDPSession& sdp) {
-    const double exact = static_cast<double>(sdp.sampleRate) * sdp.ptime / 1000.0;
-    const double nearest = std::round(exact);
-    if (exact < 1.0 || std::fabs(exact - nearest) < 0.05) {
-        const size_t frames = framesPerPacket(sdp);
-        return {frames, frames};
-    }
-    return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
-}
-
 } // namespace
 
 RTPReceiver::RTPReceiver(
@@ -480,8 +467,8 @@ bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {
         return false;
     }
 
-    // Check payload size is reasonable
-    if (packet.payloadSize == 0 || packet.payloadSize > 1500) {
+    // Payloads up to what canAddStream() allowed for this stream (#100)
+    if (packet.payloadSize == 0 || packet.payloadSize > kMaxReceivePayloadBytes) {
         return false;
     }
 

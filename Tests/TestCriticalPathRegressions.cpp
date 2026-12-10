@@ -1975,6 +1975,143 @@ void testStreamAddressesAreParsed() {
     capture.close();
 }
 
+// A send stream at `rate` with `channels` channels, as createTxStream() builds it
+SDPSession txSdpAt(uint32_t rate, uint16_t channels) {
+    SDPSession sdp = makeRxSDP("239.69.99.160", testPort(25320), channels);
+    sdp.sessionName = "Wide TX";
+    sdp.direction = "sendonly";
+    sdp.sampleRate = rate;
+    sdp.framecount = framesPerPacket(sdp);
+    return sdp;
+}
+
+void testSendStreamsMustFitOnePacket() {
+    std::cout << "#100: a send stream whose packets don't fit in one network packet is refused" << std::endl;
+    useEmptyConfig("txpacketsize");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+
+    // L24, 1 ms packets: frames x channels x 3 bytes may be at most 1440
+    const std::pair<uint32_t, uint16_t> limits[] = {{44100, 10}, {48000, 10},  {88200, 5},  {96000, 5},
+                                                    {176400, 2}, {192000, 2},  {352800, 1}, {384000, 1}};
+    for (const auto& [rate, most] : limits) {
+        CHECK(manager.setDeviceSampleRate(rate), "the device should take " << rate << " Hz");
+        std::string error;
+        CHECK(manager.canAddStream(txSdpAt(rate, most), &error),
+              most << " channels at " << rate << " Hz should be accepted (" << error << ")");
+        error.clear();
+        CHECK(!manager.canAddStream(txSdpAt(rate, most + 1), &error) &&
+                  error.find("The most is " + std::to_string(most) + ".") != std::string::npos,
+              most + 1 << " channels at " << rate << " Hz should be refused (" << error << ")");
+    }
+
+    CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(44100, 11)).find("at 44.1 kHz") != std::string::npos,
+          "44.1 kHz is written as such (" << manager.getAddStreamError(txSdpAt(44100, 11)) << ")");
+
+    CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(48000, 16)) ==
+              "16 channels don't fit in one packet at 48 kHz. The most is 10. Use two or more send streams. "
+              "Streams of 8 channels work with every AES67 receiver.",
+          "the error names the channels, the rate and the limit (" << manager.getAddStreamError(txSdpAt(48000, 16))
+                                                                   << ")");
+    CHECK(manager.setDeviceSampleRate(96000), "the device should take 96 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(96000, 6)) ==
+              "6 channels don't fit in one packet at 96 kHz. The most is 5. Use two or more send streams.",
+          "a 96 kHz refusal doesn't suggest 8-channel streams (" << manager.getAddStreamError(txSdpAt(96000, 6))
+                                                                << ")");
+    CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
+    CHECK(manager.getAddStreamError(txSdpAt(48000, 129)).find("Invalid channel count") != std::string::npos,
+          "over 128 channels is a channel count error first (" << manager.getAddStreamError(txSdpAt(48000, 129))
+                                                              << ")");
+    CHECK(manager.createTxStream("Wide TX", "239.69.99.160", testPort(25320), 11, makeMapping(11, 0), kHostOnly)
+              .isNull(),
+          "createTxStream should refuse 11 channels at 48 kHz");
+    CHECK(manager.getStreamCount() == 0, "nothing was added");
+}
+
+void testReceiveStreamsMustFitThePayloadLimit() {
+    std::cout << "#100: a receive stream whose packets the receiver would drop is refused" << std::endl;
+    useEmptyConfig("rxpacketsize");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+
+    // frames x channels x bytes per sample may be at most kMaxReceivePayloadBytes (1500)
+    struct Case {
+        const char* encoding;
+        double ptime;
+        uint16_t most;
+    };
+    const Case cases[] = {
+        {"L24", 0.25, 41},   // 12 frames x 3 bytes = 36 bytes a channel
+        {"L16", 0.125, 125}, // 6 frames x 2 bytes = 12 bytes a channel
+        {"L24", 1.0, 10},    // 48 frames x 3 bytes = 144 bytes a channel
+        {"L16", 1.0, 15},    // 48 frames x 2 bytes = 96 bytes a channel
+    };
+    for (const auto& c : cases) {
+        SDPSession sdp = makeRxSDP("239.69.99.161", testPort(25322), c.most);
+        sdp.encoding = c.encoding;
+        sdp.payloadType = 97;
+        sdp.ptime = c.ptime;
+        sdp.framecount = framesPerPacket(sdp);
+        std::string error;
+        CHECK(manager.canAddStream(sdp, &error),
+              c.most << " channels of " << c.encoding << " in " << c.ptime << " ms packets should be accepted (" << error
+                     << ")");
+        sdp.numChannels = static_cast<uint16_t>(c.most + 1);
+        error.clear();
+        CHECK(!manager.canAddStream(sdp, &error) &&
+                  error.find("at most " + std::to_string(kMaxReceivePayloadBytes)) != std::string::npos &&
+                  error.find("The most is " + std::to_string(c.most) + ".") != std::string::npos,
+              c.most + 1 << " channels of " << c.encoding << " in " << c.ptime << " ms packets should be refused ("
+                         << error << ")");
+    }
+
+    // 1 ms at 44.1 kHz is 44 or 45 frames: the 45-frame packets must fit too
+    CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
+    SDPSession odd = makeRxSDP("239.69.99.161", testPort(25322), 16);
+    odd.encoding = "L16";
+    odd.payloadType = 97;
+    odd.sampleRate = 44100;
+    odd.framecount = framesPerPacket(odd);
+    std::string oddError;
+    CHECK(manager.canAddStream(odd, &oddError), "16 channels of L16 at 44.1 kHz should be accepted (" << oddError << ")");
+    odd.numChannels = 17;
+    oddError.clear();
+    CHECK(!manager.canAddStream(odd, &oddError) &&
+              oddError == "17 channels don't fit in one packet at 44.1 kHz. Its packets carry 1530 bytes of audio "
+                          "and the driver receives at most 1500. The most is 16.",
+          "17 channels of L16 at 44.1 kHz should be refused on the 45-frame packet (" << oddError << ")");
+    CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
+
+    SDPSession wide = makeRxSDP("239.69.99.161", testPort(25322), 11);
+    CHECK(manager.addStream(wide, makeMapping(11, 0)).isNull(), "addStream should refuse 11 channels of L24 at 1 ms");
+    CHECK(manager.getStreamCount() == 0, "nothing was added");
+}
+
+void testSavedWideSendStreamIsNotLoaded() {
+    std::cout << "#100: a saved send stream too wide for one packet is listed as not loaded, with the reason"
+              << std::endl;
+    const std::string path = useEmptyConfig("savedwide");
+    SDPSession wide = txSdpAt(48000, 16);
+    wide.sessionName = "Saved wide";
+    wide.ttl = 0;
+    writeStreamsFile(path, {savedEntry(wide, makeMapping(16, 0), true)});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(!manager.loadSavedStreams() && manager.getStreamCount() == 0, "the wide stream should not load");
+    const auto notLoaded = manager.getStreamsNotLoaded();
+    CHECK(notLoaded.size() == 1 && notLoaded[0].name == "Saved wide" &&
+              notLoaded[0].reason == manager.getAddStreamError(wide) &&
+              notLoaded[0].reason.find("The most is 10.") != std::string::npos,
+          "it is listed with the reason it was refused ("
+              << (notLoaded.empty() ? std::string("none") : notLoaded[0].reason) << ")");
+}
+
 // Only the encodings the RTP path implements, and dynamic payload types, are
 // accepted when a stream is added (#117)
 void testEncodingAndPayloadTypeRefused() {
@@ -3178,6 +3315,9 @@ int main() {
     testDuplicateGroupIsRejected();
     testStreamAddressesAreParsed();
     testEncodingAndPayloadTypeRefused();
+    testSendStreamsMustFitOnePacket();
+    testReceiveStreamsMustFitThePayloadLimit();
+    testSavedWideSendStreamIsNotLoaded();
     testUnicastRxNeedsItsOwnPort();
     testUnicastTxUsesItsTtlAndInterface();
     testMappingCoversTheWholeStream();

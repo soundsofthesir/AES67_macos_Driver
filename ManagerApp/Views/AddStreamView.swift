@@ -330,7 +330,13 @@ struct AddStreamView: View {
         !port.isEmpty &&
         multicastIPError == nil &&
         portError == nil &&
+        packetError == nil &&
         driverManager.totalChannelsUsed + numChannels <= deviceChannelLimit
+    }
+
+    private var packetError: String? {
+        packetSizeProblem(channels: UInt16(numChannels), sampleRate: UInt32(sampleRate), encoding: encoding,
+                          direction: .send)
     }
 
     private var validationFailureReason: String? {
@@ -339,6 +345,7 @@ struct AddStreamView: View {
         if port.isEmpty { return "Port is required" }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
+        if let err = packetError { return err }
         if driverManager.totalChannelsUsed + numChannels > deviceChannelLimit { return "Channel limit exceeded" }
         return nil
     }
@@ -375,6 +382,7 @@ struct AddStreamView: View {
             numChannels: UInt16(numChannels),
             sampleRate: UInt32(sampleRate),
             encoding: encoding,
+            direction: .send,
             ttl: UInt8(ttl),
             ptpDomain: ptpDomain,
             description: streamDescription.isEmpty ? nil : streamDescription,
@@ -386,7 +394,7 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .channelLimitExceeded, .invalidChannelCount:
+        case .channelLimitExceeded, .invalidChannelCount, .packetTooLarge:
             break
         }
     }

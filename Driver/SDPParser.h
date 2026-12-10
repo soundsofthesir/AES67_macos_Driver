@@ -7,10 +7,12 @@
 #pragma once
 
 #include "../Shared/Types.h"
+#include <cstddef>
 #include <string>
 #include <vector>
 #include <optional>
 #include <map>
+#include <utility>
 
 namespace AES67 {
 
@@ -93,6 +95,28 @@ inline uint32_t framesPerPacket(const SDPSession& session) {
     }
     return session.framecount > 0 ? session.framecount : 1;
 }
+
+/// The most audio bytes a send stream puts in one packet: under the 1460
+/// that fit a 1500-byte MTU after the IP, UDP and RTP headers, with room to
+/// spare. A bigger packet is fragmented, and AES67 receivers drop those (#100).
+constexpr size_t kMaxSendPayloadBytes = 1440;
+
+/// The most audio bytes RTPReceiver accepts in one packet. It drops bigger
+/// ones, so a receive stream whose packets are bigger is refused when added.
+constexpr size_t kMaxReceivePayloadBytes = 1500;
+
+/// The fewest and most frames a received packet of `session` may hold: one
+/// packet time's worth. Where that isn't whole (1 ms at 44.1 kHz is 44.1)
+/// senders alternate the two counts either side; 333 us at 48 kHz (15.98)
+/// is always 16.
+std::pair<size_t, size_t> packetFrameRange(const SDPSession& session);
+
+/// Why packets of `session` don't fit in one network packet, or empty if
+/// they do. A send stream (direction sendonly or sendrecv) sends
+/// framesPerPacket() frames and is held to kMaxSendPayloadBytes. A receive
+/// stream's largest packet (packetFrameRange()) is held to
+/// kMaxReceivePayloadBytes.
+std::string packetSizeProblem(const SDPSession& session);
 
 //
 // SDP Parser
