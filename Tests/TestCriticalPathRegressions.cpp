@@ -606,6 +606,104 @@ void testClockPropertiesReadWhilePtpStarts() {
     noPtpSettings();
 }
 
+// A TX packet as captured: lag is the master's time at arrival minus its end
+struct SentPacket { uint16_t sequence; uint32_t timestamp; bool marker; int64_t lag; };
+
+// How the timestamps of a captured TX window step, and whether the markers
+// match. The transmitter marks a packet when its timestamp does not follow on
+// from the previous packet's, so a marker is judged against the packet before
+// it. The first packet in the window, and one after a lost packet, have no
+// previous packet here, so their marker is listed but not judged (#297)
+struct TxMarks {
+    size_t partSteps = 0, sequenceBreaks = 0, skips = 0;
+    std::vector<size_t> skipAt;      // the packet after each whole-packet skip
+    std::vector<size_t> markedAt;    // every marked packet
+    std::vector<size_t> mismatched;  // a marker without a step, or a step without one
+};
+
+TxMarks countTxMarks(const std::vector<SentPacket>& sent) {
+    constexpr auto frames = static_cast<int32_t>(kFramesPerPacket);
+    TxMarks marks;
+    for (size_t i = 0; i < sent.size(); ++i) {
+        if (sent[i].marker) marks.markedAt.push_back(i);
+        if (i == 0) continue;
+        if (static_cast<uint16_t>(sent[i].sequence - sent[i - 1].sequence) != 1) {
+            ++marks.sequenceBreaks;
+            continue;
+        }
+        const auto step = static_cast<int32_t>(sent[i].timestamp - sent[i - 1].timestamp);
+        if (step <= 0 || step % frames != 0) {
+            ++marks.partSteps;  // backwards counts too
+        } else if (step != frames) {
+            ++marks.skips;  // a stalled machine
+            marks.skipAt.push_back(i);
+        }
+        if (sent[i].marker != (step != frames)) marks.mismatched.push_back(i);
+    }
+    return marks;
+}
+
+// Each marked packet: its index in the window, sequence number, RTP timestamp
+// and step from the previous packet, for a failure read from the CI log alone
+std::string describeTxMarks(const std::vector<SentPacket>& sent, const TxMarks& marks) {
+    std::ostringstream out;
+    out << marks.markedAt.size() << " marked, " << marks.skips << " skipped ahead, " << marks.mismatched.size()
+        << " mismatched;";
+    for (const size_t i : marks.markedAt) {
+        out << " [" << i << ": seq " << sent[i].sequence << ", ts " << sent[i].timestamp << ", step ";
+        if (i == 0) out << "none, first in window";
+        else if (static_cast<uint16_t>(sent[i].sequence - sent[i - 1].sequence) != 1) out << "none, after a lost packet";
+        else out << static_cast<int32_t>(sent[i].timestamp - sent[i - 1].timestamp);
+        out << "]";
+    }
+    if (!marks.mismatched.empty()) {
+        out << " mismatched at";
+        for (const size_t i : marks.mismatched) out << " " << i;
+    }
+    return out.str();
+}
+
+// #297: the check across an IO restart counted a marker on the first captured
+// packet, whose previous packet was outside the window, against the skips it
+// could see. Under load a skip landed just before the window and the check
+// failed though the transmitter marked correctly
+void testTxMarksAreJudgedAgainstThePreviousPacket() {
+    std::cout << "#297: TX markers are judged against the packet before them, not the window" << std::endl;
+    const uint32_t f = kFramesPerPacket;
+    auto window = [](std::vector<std::pair<uint32_t, bool>> stamps) {
+        std::vector<SentPacket> sent;
+        uint16_t sequence = 65533;  // wraps inside the window
+        for (const auto& [timestamp, marker] : stamps) sent.push_back({sequence++, timestamp, marker, 0});
+        return sent;
+    };
+
+    // The failing run: the first packet marked for a skip before the window,
+    // then one skip inside it. Counting markers against skips gave 2 and 1
+    const auto failing = window({{1000, true}, {1000 + f, false}, {1000 + 3 * f, true}, {1000 + 4 * f, false}});
+    const TxMarks failingMarks = countTxMarks(failing);
+    CHECK(failingMarks.markedAt.size() == 2 && failingMarks.skips == 1, "two marked, one skip seen in the window");
+    CHECK(failingMarks.mismatched.empty(), "and every marker matches a step (" << describeTxMarks(failing, failingMarks) << ")");
+    const std::string described = describeTxMarks(failing, failingMarks);
+    CHECK(described.find("[0: seq 65533, ts 1000, step none, first in window]") != std::string::npos &&
+              described.find("[2: seq 65535, ts " + std::to_string(1000 + 3 * f) + ", step 96]") != std::string::npos,
+          "each marked packet is described (" << described << ")");
+
+    // Timestamps wrapping, a lost packet and a marked step after it: nothing judged wrong
+    auto lost = window({{0xFFFFFFFFu - f + 1, false}, {0, false}, {f, false}});
+    lost.push_back({static_cast<uint16_t>(lost.back().sequence + 2), 5 * f, true, 0});
+    const TxMarks lostMarks = countTxMarks(lost);
+    CHECK(lostMarks.mismatched.empty() && lostMarks.sequenceBreaks == 1 && lostMarks.skips == 0,
+          "a wrap is no step and a marker after a lost packet is not judged (" << describeTxMarks(lost, lostMarks) << ")");
+
+    // What the check is there to catch: a marker where the timestamps follow
+    // on, and a skip without a marker
+    const auto wrong = window({{0, false}, {f, true}, {3 * f, false}, {4 * f, false}});
+    const TxMarks wrongMarks = countTxMarks(wrong);
+    CHECK((wrongMarks.mismatched == std::vector<size_t>{1, 2}),
+          "a marker without a step and a step without a marker are both caught (" << describeTxMarks(wrong, wrongMarks)
+                                                                                    << ")");
+}
+
 void testPtpTakesTheDeviceClock() {
     std::cout << "PTP on lo0: takes the device clock; a received stream no longer steers it" << std::endl;
     useDeviceRxConfig("ptp");
@@ -681,9 +779,8 @@ void testPtpTakesTheDeviceClock() {
     }
     // #103: restarting IO starts a new device timeline. With PTP locked the
     // transmitter stays on the master's time through it: timestamps step by
-    // whole packets with nothing marked, and still read the master's time
-    struct Sent { uint16_t sequence; uint32_t timestamp; bool marker; int64_t lag; };
-    std::vector<Sent> around;
+    // whole packets with only skips ahead marked, and still read the master's time
+    std::vector<SentPacket> around;
     const auto restartAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     const auto restartEnd = restartAt + std::chrono::seconds(1);
     bool restarted = false;
@@ -705,19 +802,8 @@ void testPtpTakesTheDeviceClock() {
                                                (packet.header.timestamp + kFramesPerPacket))});
     }
     CHECK(device->GetMediaClock().snapshot().generation != generation, "the IO restart started a new timeline");
-    size_t partSteps = 0, marked = 0, sequenceBreaks = 0, skips = 0;
-    std::vector<size_t> skipAt;
-    for (size_t i = 0; i < around.size(); ++i) {
-        if (around[i].marker) ++marked;
-        if (i == 0) continue;
-        const auto step = static_cast<int32_t>(around[i].timestamp - around[i - 1].timestamp);
-        if (static_cast<uint16_t>(around[i].sequence - around[i - 1].sequence) != 1) ++sequenceBreaks;
-        else if (step <= 0 || step % kFramesPerPacket != 0) ++partSteps;  // backwards counts too
-        else if (step != kFramesPerPacket) {
-            ++skips;  // a stalled machine
-            skipAt.push_back(i);
-        }
-    }
+    const TxMarks marks = countTxMarks(around);
+    const std::vector<size_t>& skipAt = marks.skipAt;
     // A transmitter that stalls sends the packets it was holding late and
     // then skips ahead (#239, #240). Those packets say how long the thread
     // was stalled, not what the timestamps read, so the lag is judged on the
@@ -739,14 +825,17 @@ void testPtpTakesTheDeviceClock() {
         latest = std::max(latest, around[i].lag);
     }
     std::cout << "  across an IO restart: " << around.size() << " TX packets (" << around.size() - sentBeforeRestart
-              << " after it), " << partSteps << " part-packet timestamp steps, " << marked << " marked, lag after it "
+              << " after it), " << marks.partSteps << " part-packet timestamp steps, " << marks.markedAt.size()
+              << " marked, lag after it "
               << earliest << " to " << latest << " samples (" << sentLate << " sent late before a skip left out)"
               << std::endl;
     CHECK(sentBeforeRestart > 300 && judged > 600,
           "TX packets before the restart, and nearly all after it judged (" << sentBeforeRestart << ", " << judged << ")");
-    CHECK(sequenceBreaks == 0, "sequence numbers carry on (" << sequenceBreaks << " breaks)");
-    CHECK(partSteps == 0, "timestamps step by whole packets through the restart (" << partSteps << " did not)");
-    CHECK(marked == skips, "no packet is marked as a timestamp step (" << marked << ", " << skips << " skipped ahead)");
+    CHECK(marks.sequenceBreaks == 0, "sequence numbers carry on (" << marks.sequenceBreaks << " breaks)");
+    CHECK(marks.partSteps == 0,
+          "timestamps step by whole packets through the restart (" << marks.partSteps << " did not)");
+    CHECK(marks.mismatched.empty(),
+          "only skips ahead are marked as timestamp steps (" << describeTxMarks(around, marks) << ")");
     CHECK(earliest > -5 && latest < 480, "and still read the master's time (" << earliest << " to " << latest << ")");
 
     device->GetStreamManager()->removeStream(tx);
@@ -3473,6 +3562,7 @@ int main() {
     testDeviceClockFollowsReceivedStream();
     testPtpIsOffByDefault();
     testClockPropertiesReadWhilePtpStarts();
+    testTxMarksAreJudgedAgainstThePreviousPacket();
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
     testTxOptionsAreSaved();
