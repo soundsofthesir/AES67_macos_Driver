@@ -42,6 +42,7 @@ public:
     struct TxOptions {
         std::string networkInterface;  // name ("en0") or IP; empty = default route
         uint8_t ttl{32};               // multicast TTL; 0 keeps the stream on this host
+        uint8_t dscp{kDscpRtp};        // DSCP mark on its packets, 0 to 63
     };
 
     /// The PTP grandmaster the device clock follows.
@@ -288,6 +289,7 @@ private:
         StreamInfo info;
         bool isTransmit{false};
         std::string networkInterface;  // as configured (saved with the stream)
+        uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
         std::string announcedSdp;      // the SDP last announced, without its version
     };
 
@@ -308,7 +310,8 @@ private:
     std::unique_ptr<RTPTransmitter> createTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
-        const std::string& networkInterface = ""
+        const std::string& networkInterface,
+        uint8_t dscp
     );
 
     // Callback invocation

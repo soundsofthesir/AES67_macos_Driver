@@ -63,14 +63,19 @@ bool TimeReceiver::start() {
     self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
 
     std::string failure;
-    if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl}, &failure) ||
-        !general_.open(Socket::Options{config_.generalPort, "", config_.group, index, config_.ttl}, &failure)) {
+    if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp}, &failure) ||
+        !general_.open(Socket::Options{config_.generalPort, "", config_.group, index, config_.ttl, config_.dscp}, &failure)) {
         event_.close();
         general_.close();
         startFailure_ = failure;
         return false;
     }
     startFailure_.clear();
+    if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
+        !markFailure.empty()) {
+        AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
+                   markFailure.c_str());
+    }
 
     BestMaster::Config bestMaster = config_.bestMaster;
     bestMaster.domain = config_.domain;

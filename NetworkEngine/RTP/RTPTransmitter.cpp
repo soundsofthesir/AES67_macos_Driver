@@ -41,12 +41,14 @@ RTPTransmitter::RTPTransmitter(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
     TxContext context,
-    const std::string& networkInterface
+    const std::string& networkInterface,
+    uint8_t dscp
 )
     : sdp_(sdp)
     , mapping_(mapping)
     , context_(context)
     , networkInterface_(networkInterface)
+    , dscp_(dscp)
     , framesPerPacket_(framesPerPacketFor(sdp))
     , timeline_(framesPerPacket_, parseMediaClockOffset(sdp.mediaClockType), kMaxLatePackets)
 {
@@ -108,6 +110,11 @@ bool RTPTransmitter::start() {
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription.c_str(),
                    sdp_.sessionName.c_str());
         return false;
+    }
+    // Unmarked packets still play: a failure only costs their priority
+    if (!rtpSocket_.setDscp(dscp_)) {
+        AES67_LOGF("RTPTransmitter::start: sending unmarked: cannot set DSCP %u (%s) (stream=%s)",
+                   static_cast<unsigned>(dscp_), std::strerror(errno), sdp_.sessionName.c_str());
     }
 
     // The IO thread writes this stream's output channels into the buffer

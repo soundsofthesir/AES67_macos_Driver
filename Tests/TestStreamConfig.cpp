@@ -335,6 +335,9 @@ void testBadValuesOnlyLoseTheirEntry() {
         {"ptime 1e300 (#75)", replaced(base, "\"ptime\": 1,", "\"ptime\": 1e300,")},
         {"ptime 0 (#75)", replaced(base, "\"ptime\": 1,", "\"ptime\": 0,")},
         {"framecount 4000000000 (#75)", replaced(base, "\"framecount\": 48", "\"framecount\": 4000000000")},
+        {"dscp 64 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": 64")},
+        {"dscp -1 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": -1")},
+        {"dscp as a string (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": \"34\"")},
     };
 
     for (const auto& c : cases) {
@@ -359,6 +362,30 @@ void testBadValuesOnlyLoseTheirEntry() {
         CHECK(loaded.entries[1].raw.dump() == JsonValue::parse(c.entry)->dump(),
               c.what << ": the bad entry should be kept exactly");
     }
+}
+
+void testDscpIsOptionalAndRoundTrips() {
+    std::cout << "#48: a stream's DSCP defaults to AF41 and a set value is saved" << std::endl;
+    const PersistedStreamConfig standard = makeConfig("Standard");
+    CHECK(standard.dscp == 34, "a new stream marks AF41 (34), got " << int(standard.dscp));
+    CHECK(entryText(standard).find("dscp") == std::string::npos, "the default is not written");
+
+    const std::string path = testDir() + "/dscp.json";
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    PersistedStreamConfig custom = makeConfig("Custom");
+    custom.dscp = 10;
+    PersistedStreamConfig top = makeConfig("Top");
+    top.dscp = 63;
+    CHECK(manager.saveConfig({standard, custom, top}), "should save");
+    const LoadedStreamConfig loaded = manager.loadConfig();
+    CHECK(loaded.entries.size() == 3, "every entry should come back");
+    if (loaded.entries.size() != 3) return;
+    for (const auto& entry : loaded.entries) CHECK(entry.config, "every entry should be readable");
+    if (!loaded.entries[0].config || !loaded.entries[1].config || !loaded.entries[2].config) return;
+    CHECK(loaded.entries[0].config->dscp == 34, "no field reads as 34");
+    CHECK(loaded.entries[1].config->dscp == 10, "10 is kept, got " << int(loaded.entries[1].config->dscp));
+    CHECK(loaded.entries[2].config->dscp == 63, "63 is kept, got " << int(loaded.entries[2].config->dscp));
 }
 
 void testCorruptFileIsBackedUpAndKept() {
@@ -542,6 +569,7 @@ int main() {
     testAwkwardNamesRoundTrip();
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();
+    testDscpIsOptionalAndRoundTrips();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testSaveIsAtomic();

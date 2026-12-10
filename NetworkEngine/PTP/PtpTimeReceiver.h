@@ -41,6 +41,7 @@ public:
         uint16_t generalPort{320};
         bool unicastDelayRequests{false};  // hybrid mode
         uint8_t ttl{1};
+        uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
         Servo::Config servo;
         BestMaster::Config bestMaster;     // domain and self are set from the fields above
@@ -74,6 +75,11 @@ public:
 
     Status status() const;
     PortIdentity identity() const { return self_; }
+
+    /// The DSCP on the event and general sockets' packets, as the kernel
+    /// reports it; -1 while not started.
+    int eventDscp() const { return event_.isOpen() ? dscpOf(event_.fd()) : -1; }
+    int generalDscp() const { return general_.isOpen() ? dscpOf(general_.fd()) : -1; }
 
 private:
     void run();

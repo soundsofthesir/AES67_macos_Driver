@@ -30,8 +30,10 @@ int checksFailed = 0;
 
 void testParsesAllFields() {
     std::cout << "A full settings file" << std::endl;
-    const Settings s = Settings::parse(R"({ "enabled": true, "interface": "en7", "domain": 5, "hybrid": true })");
-    CHECK(s.enabled && s.networkInterface == "en7" && s.domain == 5 && s.unicastDelayRequests, "every field is read");
+    const Settings s =
+        Settings::parse(R"({ "enabled": true, "interface": "en7", "domain": 5, "hybrid": true, "dscp": 10 })");
+    CHECK(s.enabled && s.networkInterface == "en7" && s.domain == 5 && s.unicastDelayRequests && s.dscp == 10,
+          "every field is read");
 }
 
 void testDefaults() {
@@ -39,6 +41,7 @@ void testDefaults() {
     const Settings none = Settings::parse("{}");
     CHECK(!none.enabled && none.networkInterface.empty() && none.domain == 0 && !none.unicastDelayRequests,
           "an empty object is all defaults, PTP off");
+    CHECK(none.dscp == 46, "PTP packets are marked EF (46) by default, got " << int(none.dscp));
     const Settings on = Settings::parse(R"({"enabled":true})");
     CHECK(on.enabled && on.networkInterface.empty() && on.domain == 0 && !on.unicastDelayRequests,
           "enabled alone: the primary interface, domain 0, multicast Delay_Req");
@@ -57,6 +60,9 @@ void testRejectsBadFiles() {
         R"({"enabled": "yes"})",
         R"({"enabled": true, "interface": 7})",
         R"({"enabled": true, "hybrid": 1})",
+        R"({"enabled": true, "dscp": 64})",          // DSCP is 6 bits
+        R"({"enabled": true, "dscp": -1})",
+        R"({"enabled": true, "dscp": "46"})",
         R"({"enabled": true, "domain": 0)",          // unterminated
     };
     for (const char* json : bad) {
@@ -67,6 +73,11 @@ void testRejectsBadFiles() {
     std::string error;
     Settings::parse(R"({"enabled": true, "domain": 127, "interface": "192.168.1.20"})", &error);
     CHECK(error.empty(), "domain 127 and an address are fine (" << error << ")");
+    Settings::parse(R"({"enabled": true, "dscp": 64})", &error);
+    CHECK(error == "\"dscp\" must be 0 to 63", "a DSCP over 63 says why (" << error << ")");
+    const Settings edges = Settings::parse(R"({"enabled": true, "dscp": 63})", &error);
+    CHECK(error.empty() && edges.dscp == 63, "DSCP 63 is fine (" << error << ")");
+    CHECK(Settings::parse(R"({"enabled": true, "dscp": 0})").dscp == 0, "DSCP 0 is fine");
 }
 
 void testLoadsFromTheOverridePath() {

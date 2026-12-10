@@ -135,6 +135,13 @@ public:
     /// The socket's multicast TTL as the kernel reports it (0 if not open).
     uint8_t multicastTTL() const;
 
+    /// Marks sent packets with `dscp` (0 to 63). @return false if it is out
+    /// of range or the kernel refuses (errno says why).
+    bool setDscp(uint8_t dscp);
+
+    /// The DSCP on sent packets as the kernel reports it (-1 if not open).
+    int dscp() const;
+
     // Send RTP packet
     ssize_t send(const RTPPacket& packet);
 

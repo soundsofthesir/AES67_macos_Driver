@@ -8,6 +8,7 @@
 #include "../StreamChannelMapper.h"
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
+#include "../Dscp.h"
 #include "TxContext.h"
 #include "TxTimeline.h"
 #include <optional>
@@ -48,11 +49,13 @@ public:
     /// @param mapping Channel mapping from device output channels to stream channels.
     /// @param context Media clock and the routing the IO thread writes through.
     /// @param networkInterface Interface name ("en0") or IP to bind multicast. Empty = default.
+    /// @param dscp DSCP mark on sent packets, 0 to 63.
     RTPTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         TxContext context,
-        const std::string& networkInterface = ""
+        const std::string& networkInterface = "",
+        uint8_t dscp = kDscpRtp
     );
 
     ~RTPTransmitter();
@@ -82,6 +85,9 @@ public:
 
     /// Multicast TTL in use (from the SDP; 0 keeps the stream on this host).
     uint8_t multicastTtl() const { return rtpSocket_.multicastTTL(); }
+
+    /// DSCP on sent packets as the kernel reports it (-1 while stopped).
+    int dscp() const { return rtpSocket_.dscp(); }
 
     //
     // Configuration
@@ -125,6 +131,7 @@ private:
     ChannelMapping mapping_;
     TxContext context_;
     std::string networkInterface_;
+    const uint8_t dscp_;
     const uint32_t framesPerPacket_;
     // Next packet's media position and RTP offset; kept across stop and
     // start so a restart does not erase the outage (#146)

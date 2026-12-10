@@ -451,9 +451,10 @@ StreamID StreamManager::createTxStream(
     managed.mapping = completeMapping;
     managed.isTransmit = true;
     managed.networkInterface = options.networkInterface;
+    managed.dscp = options.dscp;
 
     // Create RTP transmitter
-    managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface);
+    managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp);
     if (!managed.transmitter) {
         AES67_LOGF("StreamManager::createTxStream: failed to create RTP transmitter for '%s'",
                    name.c_str());
@@ -1136,10 +1137,11 @@ std::optional<StatisticsSnapshot> StreamManager::getStreamStatistics(const Strea
 std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
-    const std::string& networkInterface
+    const std::string& networkInterface,
+    uint8_t dscp
 ) {
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
-    return std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface);
+    return std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp);
 }
 
 //
@@ -1378,10 +1380,11 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.mapping = mapping;
     managed.isTransmit = (config.sdp.direction == "sendonly" || config.sdp.direction == "sendrecv");
     managed.networkInterface = config.networkInterface;
+    managed.dscp = config.dscp;
 
     // Transmitters start now; receivers start only if IO is active
     if (managed.isTransmit) {
-        managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface);
+        managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
         if (!managed.transmitter || !managed.transmitter->start()) {
             mapper.removeMapping(id);
             return false;
@@ -1455,6 +1458,7 @@ bool StreamManager::saveAllStreamsInternal() {
             managed.info.description
         );
         config.networkInterface = managed.networkInterface;
+        config.dscp = managed.dscp;
 
         configs.push_back(config);
     }

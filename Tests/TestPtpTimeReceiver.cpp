@@ -280,6 +280,24 @@ void testKernelReceiveTimeIsHostTime() {
           "stamped between the send and the read (" << received << " not in " << before << ".." << after << ")");
 }
 
+// #48: both sockets mark their packets EF (46) unless ptp.json says otherwise
+void testMarksPacketsWithDscp() {
+    std::cout << "PTP packets carry DSCP EF, or the configured value" << std::endl;
+    TimeReceiver standard(receiverConfig());
+    CHECK(standard.start(), "the receiver should start");
+    CHECK(standard.eventDscp() == 46 && standard.generalDscp() == 46,
+          "both sockets mark EF (event " << standard.eventDscp() << ", general " << standard.generalDscp() << ")");
+    standard.stop();
+
+    TimeReceiver::Config config = receiverConfig();
+    config.dscp = 10;
+    TimeReceiver custom(config);
+    CHECK(custom.start(), "the receiver should start");
+    CHECK(custom.eventDscp() == 10 && custom.generalDscp() == 10,
+          "both sockets use the configured value (event " << custom.eventDscp() << ", general " << custom.generalDscp() << ")");
+    custom.stop();
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -292,6 +310,7 @@ int main(int argc, char** argv) {
         {"holdover", testHoldoverWhenTheMasterGoes},
         {"syncsStop", testHoldoverWhenSyncsStop},
         {"kernelTime", testKernelReceiveTimeIsHostTime},
+        {"dscp", testMarksPacketsWithDscp},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

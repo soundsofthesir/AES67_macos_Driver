@@ -32,14 +32,6 @@ public:
                                     const std::string& interfaceName);
     
     /**
-     * Set QoS/DSCP markings for AES67 traffic
-     * @param sockfd Socket file descriptor
-     * @param dscpValue DSCP value to set (e.g., 46 for EF, 34 for AF41)
-     * @return True on success, false on failure
-     */
-    static bool setQoSTrafficClass(int sockfd, int dscpValue);
-    
-    /**
      * Bind socket to a specific network interface
      * @param sockfd Socket file descriptor
      * @param interfaceName Name of the network interface

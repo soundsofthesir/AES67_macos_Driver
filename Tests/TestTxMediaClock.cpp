@@ -1189,6 +1189,21 @@ void testMulticastTtlFollowsTheSdp() {
     network.stop();
 }
 
+// #48: RTP packets carry DSCP AF41 (34) unless the stream sets its own
+void testMarksPacketsWithDscp() {
+    std::cout << "TX packets carry DSCP AF41, or the stream's value" << std::endl;
+    TxHarness h;
+    RTPTransmitter standard(txSdp("239.69.98.45", testPort(24080)), txMapping(0), h.context());
+    CHECK(standard.start(), "transmitter should start");
+    CHECK(standard.dscp() == 34, "the socket marks AF41 (DSCP " << standard.dscp() << ")");
+    standard.stop();
+
+    RTPTransmitter custom(txSdp("239.69.98.45", testPort(24080)), txMapping(2), h.context(), "", 10);
+    CHECK(custom.start(), "transmitter should start");
+    CHECK(custom.dscp() == 10, "the socket uses the stream's value (DSCP " << custom.dscp() << ")");
+    custom.stop();
+}
+
 // Streams bind to an interface by name, joining and sending by its index, so
 // a new address (DHCP) cannot break them. Uses lo0, which carries multicast.
 void testStreamsBindByInterfaceName() {
@@ -1330,6 +1345,7 @@ int main() {
     testTimelineRestartKeepsRtpContinuous();
     testLoopbackThroughOurReceiverIsSampleExact();
     testMulticastTtlFollowsTheSdp();
+    testMarksPacketsWithDscp();
     testStreamsBindByInterfaceName();
     testFramesPerPacketFollowsPtime();
 

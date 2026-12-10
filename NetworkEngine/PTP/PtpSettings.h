@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../Dscp.h"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,14 +17,16 @@ namespace Ptp {
 /// never starts unasked. Anything malformed leaves it off.
 ///
 /// ptp.json, next to streams.json:
-///   { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false }
+///   { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46 }
 /// "interface" is a name, an address, or "" for the primary interface;
-/// "hybrid" sends Delay_Req unicast to the master.
+/// "hybrid" sends Delay_Req unicast to the master; "dscp" (optional, 0 to
+/// 63) marks every PTP packet sent.
 struct Settings {
     bool enabled{false};
     std::string networkInterface;
     uint8_t domain{0};
     bool unicastDelayRequests{false};
+    uint8_t dscp{kDscpPtp};
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);

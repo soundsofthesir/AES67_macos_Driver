@@ -10,6 +10,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "Json.h"
+#include "Dscp.h"
 #include <string>
 #include <vector>
 #include <optional>
@@ -36,6 +37,10 @@ struct PersistedStreamConfig {
     // Network interface for multicast binding (e.g., "en0" or "192.168.1.10").
     // Empty string = bind to INADDR_ANY (all interfaces).
     std::string networkInterface;
+
+    // Send streams: DSCP mark on their packets, 0 to 63. Saved only when not
+    // the default.
+    uint8_t dscp{kDscpRtp};
 
     // Validation
     bool isValid() const;

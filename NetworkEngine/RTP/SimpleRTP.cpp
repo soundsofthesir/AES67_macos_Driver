@@ -5,6 +5,7 @@
 //
 
 #include "SimpleRTP.h"
+#include "../Dscp.h"
 #include "../Clock/HostTime.h"
 #include <cstring>
 #include <unistd.h>
@@ -199,6 +200,14 @@ uint8_t RTPSocket::multicastTTL() const {
         return 0;
     }
     return ttl;
+}
+
+bool RTPSocket::setDscp(uint8_t dscp) {
+    return sockfd_ >= 0 && AES67::setDscp(sockfd_, dscp);
+}
+
+int RTPSocket::dscp() const {
+    return sockfd_ >= 0 ? dscpOf(sockfd_) : -1;
 }
 
 ssize_t RTPSocket::send(const RTPPacket& packet) {

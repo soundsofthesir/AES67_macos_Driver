@@ -97,19 +97,6 @@ bool NetworkUtils::leaveMulticastGroup(int sockfd, const std::string& multicastA
     return true;
 }
 
-bool NetworkUtils::setQoSTrafficClass(int sockfd, int dscpValue) {
-    // Convert DSCP value to the format expected by IP_TOS
-    // DSCP is upper 6 bits of TOS field
-    int tosValue = (dscpValue & 0x3F) << 2;
-    
-    if (setsockopt(sockfd, IPPROTO_IP, IP_TOS, &tosValue, sizeof(tosValue)) < 0) {
-        perror("Failed to set IP_TOS for QoS");
-        return false;
-    }
-    
-    return true;
-}
-
 bool NetworkUtils::bindToInterface(int sockfd, const std::string& interfaceName) {
 #ifdef __APPLE__
     // macOS binds by interface index. SO_BINDTODEVICE exists only in newer
