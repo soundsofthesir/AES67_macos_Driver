@@ -201,8 +201,9 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
-        const TxTimeline::Followed followed =
-            timeline_.follow(clock.generation, clock.sampleAt(hostTimeNow()), nextTimestamp_, ptpOffset);
+        const uint64_t followHost = hostTimeNow();
+        const TxTimeline::Followed followed = timeline_.follow(clock.generation, followHost, clock.sampleAt(followHost),
+                                                               clock.samplesPerTick, nextTimestamp_, ptpOffset);
         if (followed.packetsPassedOver > 0) {
             packetsSkipped_.fetch_add(followed.packetsPassedOver, std::memory_order_relaxed);
         }

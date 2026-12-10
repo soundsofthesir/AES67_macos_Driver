@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -35,11 +36,14 @@ public:
     /// Puts the next packet on the clock's current timeline. Call with each
     /// valid clock snapshot before position() or timestampFor().
     /// @param generation the clock's generation
-    /// @param nowSample the clock's media position now
+    /// @param nowHost host time now
+    /// @param nowSample the clock's media position at `nowHost`
+    /// @param samplesPerTick the clock's rate, samples per host tick
     /// @param nextTimestamp the timestamp after the last packet sent
     /// @param ptpOffsetFor PTP's offset for a generation, while PTP has the clock
     template <typename PtpOffsetFor>
-    Followed follow(uint32_t generation, int64_t nowSample, uint32_t nextTimestamp, PtpOffsetFor&& ptpOffsetFor) {
+    Followed follow(uint32_t generation, uint64_t nowHost, int64_t nowSample, double samplesPerTick,
+                    uint32_t nextTimestamp, PtpOffsetFor&& ptpOffsetFor) {
         Followed result;
         if (have_ && generation == generation_) {
             if (resuming_) {
@@ -51,36 +55,56 @@ public:
                 if (behind > 0) position_ += behind * frames_;
                 resuming_ = false;
             }
+            remember(nowHost, nowSample, samplesPerTick);
             return result;
+        }
+
+        // The timestamp the next packet would have had on the old timeline.
+        // Running, that is the one after the last packet sent (#103). Started
+        // again, the old timeline's positions have stopped, but host time has
+        // not: move on along the old line by the packets that passed in host
+        // time since the last follow(), as on the same generation (#292)
+        uint32_t lineNext = nextTimestamp;
+        const bool resumed = have_ && resuming_;
+        if (resumed) {
+            const auto ticks = static_cast<double>(static_cast<int64_t>(nowHost - lastHost_));
+            const int64_t oldNow = lastSample_ + static_cast<int64_t>(std::floor(ticks * lastSamplesPerTick_));
+            const int64_t behind = floorDiv(oldNow - position_, frames_);
+            lineNext = static_cast<uint32_t>(position_ + (behind > 0 ? behind * frames_ : 0)) + rtpOffset_;
         }
         resuming_ = false;
 
         // Start at the packet now in progress; keep the RTP timeline
         // continuous across the media clock's restarts
         position_ = floorDiv(nowSample, frames_) * frames_;
-        if (const std::optional<int64_t> ptp = have_ ? ptpOffsetFor(generation) : std::nullopt) {
-            // Still on PTP time (the device carried PTP's offset over):
-            // carry on from the packet that was next, so the timestamps do
-            // not step (#103). The new timeline's grid is out of phase with
-            // the old one, so that packet starts up to a packet either side
-            // of `position_`. A thread that noticed the restart late is
-            // further past it: the packet is sent late, as it would have
-            // been without the restart. Further off than a late thread
-            // explains, only the packet grid is kept where it was in network
-            // time, and the transmitter's late check skips
-            const auto ahead = static_cast<int32_t>(static_cast<uint32_t>(position_ - *ptp) + mediaClockOffset_ -
-                                                    nextTimestamp);
+        const std::optional<int64_t> ptp = have_ && sentOnPtp_ ? ptpOffsetFor(generation) : std::nullopt;
+        if (ptp) {
+            // Still on PTP time (the device carried PTP's offset over) and
+            // the RTP line came from PTP, not the random start: carry on
+            // from the packet that was next, so the timestamps do not step
+            // (#103). The new timeline's grid is out of phase with the old
+            // one, so that packet starts up to a packet either side of
+            // `position_`. A thread that noticed the restart late is further past it: the
+            // packet is sent late, as it would have been without the
+            // restart. Further off than a late thread explains, only the
+            // packet grid is kept where it was in network time, and the
+            // transmitter's late check skips
+            const auto ahead =
+                static_cast<int32_t>(static_cast<uint32_t>(position_ - *ptp) + mediaClockOffset_ - lineNext);
             const bool nextPacketIsNear = ahead > -frames_ && ahead <= (maxLatePackets_ + 1) * frames_;
             position_ -= nextPacketIsNear ? ahead : ahead - floorDiv(ahead, frames_) * frames_;
-            if (!nextPacketIsNear && ahead > 0) {
-                // Whole packets passed over: skipped, like any other the thread was too late for
+            if (!nextPacketIsNear && ahead > 0 && !resumed) {
+                // Whole packets passed over: skipped, like any other the
+                // thread was too late for. Not on a resume: the thread was
+                // stopped, not late
                 result.packetsPassedOver = static_cast<uint64_t>(floorDiv(ahead, frames_));
             }
         }
-        rtpOffset_ = nextTimestamp - static_cast<uint32_t>(position_);
+        rtpOffset_ = lineNext - static_cast<uint32_t>(position_);
         result.timelineRestart = have_;
         generation_ = generation;
         have_ = true;
+        remember(nowHost, nowSample, samplesPerTick);
         return result;
     }
 
@@ -96,7 +120,10 @@ public:
     /// timestamp: packets skipped just before PTP let go must still move the
     /// timestamps.
     uint32_t timestampFor(std::optional<int64_t> ptpOffset) noexcept {
-        if (ptpOffset) rtpOffset_ = mediaClockOffset_ - static_cast<uint32_t>(*ptpOffset);
+        if (ptpOffset) {
+            rtpOffset_ = mediaClockOffset_ - static_cast<uint32_t>(*ptpOffset);
+            sentOnPtp_ = true;
+        }
         return static_cast<uint32_t>(position_) + rtpOffset_;
     }
 
@@ -106,6 +133,12 @@ public:
     }
 
 private:
+    void remember(uint64_t host, int64_t sample, double samplesPerTick) noexcept {
+        lastHost_ = host;
+        lastSample_ = sample;
+        lastSamplesPerTick_ = samplesPerTick;
+    }
+
     const int64_t frames_;
     const uint32_t mediaClockOffset_;
     const int64_t maxLatePackets_;
@@ -115,6 +148,10 @@ private:
     uint32_t generation_{0};   // the clock generation position_ is on
     int64_t position_{0};      // media position of the next packet's first frame
     uint32_t rtpOffset_{0};    // RTP timestamp = position + rtpOffset (mod 2^32); with PTP, the PTP line
+    bool sentOnPtp_{false};    // a packet has been stamped on PTP's line, so the RTP line is PTP's
+    uint64_t lastHost_{0};     // host time of the last follow()
+    int64_t lastSample_{0};    // media position on generation_ at lastHost_
+    double lastSamplesPerTick_{0.0};  // generation_'s rate at lastHost_
 };
 
 } // namespace AES67
