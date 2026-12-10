@@ -2881,6 +2881,9 @@ void testRejectedPacketDoesNotDropTheNext() {
 // has stepped correctly for 8 packets has shown its packet size fits, so a
 // jump is its sender moving the timestamps and is followed. One that has not
 // may be a stream of another packet size (#59), and the packet is dropped.
+// #301: a marked jump is the sender saying it moved its timestamps, and is
+// followed on a new stream too: a transmitter that stalls and skips ahead
+// soon after it starts sends one.
 void testTimestampStepResyncsAfterOnePacket() {
     std::cout << "#144, #103: a timestamp step is followed on a proven stream, and costs one packet on a new one"
               << std::endl;
@@ -2893,12 +2896,15 @@ void testTimestampStepResyncsAfterOnePacket() {
         int packetsBetween;  // before a second jump; 0 for none
         uint64_t malformed;
         uint64_t resyncs;
+        bool marked = false;  // the jumped packet carries the marker
     };
     const Case cases[] = {
         {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1},
         {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0},
         // A transmitter catching up skips twice within a few packets
         {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2},
+        {"marked, after 4 packets", "239.69.99.205", testPort(25316), 4, 0, 0, 1, true},
+        {"marked, after 1 packet", "239.69.99.206", testPort(25318), 1, 0, 0, 1, true},
     };
     for (const auto& c : cases) {
         RxHarness harness;
@@ -2912,7 +2918,7 @@ void testTimestampStepResyncsAfterOnePacket() {
         // Contiguous sequence, timestamp jumps by 1000 frames: valid RTP,
         // another place on the timeline.
         const uint32_t jumped = static_cast<uint32_t>(n - 1) * kFramesPerPacket + 1000;
-        sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678);
+        sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678, kFramesPerPacket, 0, c.marked);
         pacer.wait();
         auto sequence = static_cast<uint16_t>(2001 + n);
         uint32_t timestamp = jumped + kFramesPerPacket;

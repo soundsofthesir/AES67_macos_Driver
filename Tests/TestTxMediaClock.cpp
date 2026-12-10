@@ -26,6 +26,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -912,11 +913,25 @@ void testTimestampStepsAreMarkedAndFollowed() {
     writer.stop();
     const auto packets = capture.stop();
 
-    size_t steps = 0, unmarkedSteps = 0, markedWithoutStep = 0;
+    // Each step, with what the receiver's rule makes of it: it follows a
+    // marked step, and an unmarked one after 8 correct steps in a row (#301)
+    constexpr size_t kProvenSteps = 8;  // RTPReceiver::kProvenSteps
+    size_t steps = 0, unmarkedSteps = 0, markedWithoutStep = 0, correctInARow = 0;
+    std::ostringstream stepList;
     for (size_t i = 1; i < packets.size(); ++i) {
         if (static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) != 1) continue;
-        const bool step = packets[i].timestamp - packets[i - 1].timestamp != static_cast<uint32_t>(kFramesPerPacket);
-        if (step) ++steps;
+        const auto delta = static_cast<int32_t>(packets[i].timestamp - packets[i - 1].timestamp);
+        const bool step = delta != kFramesPerPacket;
+        if (step) {
+            ++steps;
+            const bool followed = packets[i].marker || correctInARow >= kProvenSteps;
+            stepList << "; seq " << packets[i].sequence << " ts " << packets[i].timestamp << " step " << delta
+                     << (packets[i].marker ? " marked" : " unmarked") << " after " << correctInARow
+                     << " correct steps: " << (followed ? "followed" : "rejected, unmarked on an unproven stream");
+            if (!followed) correctInARow = 0;
+        } else {
+            ++correctInARow;
+        }
         if (step && !packets[i].marker) ++unmarkedSteps;
         if (!step && packets[i].marker) ++markedWithoutStep;
     }
@@ -929,7 +944,7 @@ void testTimestampStepsAreMarkedAndFollowed() {
     CHECK(unmarkedSteps == 0, "every step carries the marker (" << unmarkedSteps << " did not)");
     CHECK(markedWithoutStep == 0, "and nothing else does (" << markedWithoutStep << ")");
     CHECK(sent >= steps, "the transmitter counts its steps (" << sent << ")");
-    CHECK(malformed == 0, "the receiver rejects none of them as malformed (" << malformed << ")");
+    CHECK(malformed == 0, "the receiver rejects none of them as malformed (" << malformed << stepList.str() << ")");
     CHECK(resyncs >= 2 && resyncs <= sent, "and follows each one (" << resyncs << " of " << sent << ")");
 }
 

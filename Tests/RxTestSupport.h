@@ -169,12 +169,12 @@ public:
     ~LoopbackSender() { if (fd_ >= 0) close(fd_); }
 
     /// One L24 packet of `frames` frames where every sample of every channel
-    /// equals `value`, followed by `extraBytes` zero bytes.
+    /// equals `value`, followed by `extraBytes` zero bytes. `marker` sets M.
     void sendL24(uint16_t seq, uint32_t timestamp, uint16_t channels, float value, uint32_t ssrc = 0x12345678,
-                 size_t frames = kFramesPerPacket, size_t extraBytes = 0) {
+                 size_t frames = kFramesPerPacket, size_t extraBytes = 0, bool marker = false) {
         std::vector<uint8_t> pkt(12 + frames * channels * 3 + extraBytes);
         pkt[0] = 0x80;
-        pkt[1] = kPayloadTypeL24;
+        pkt[1] = static_cast<uint8_t>(kPayloadTypeL24 | (marker ? 0x80 : 0));
         pkt[2] = seq >> 8;
         pkt[3] = seq & 0xFF;
         for (int i = 0; i < 4; ++i) pkt[4 + i] = (timestamp >> (24 - 8 * i)) & 0xFF;

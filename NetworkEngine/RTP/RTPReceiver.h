@@ -39,7 +39,7 @@ public:
         uint64_t foreignDrops{0};  // from another SSRC on the group
         uint64_t missedPlayout{0}; // on time, but written after the IO thread had read past them
         uint64_t reanchors{0};     // timeline re-anchored (restart or drift)
-        uint64_t timestampResyncs{0};  // timestamp jumps accepted from a stream that had been stepping correctly
+        uint64_t timestampResyncs{0};  // timestamp jumps accepted: marked, or from a proven stream
     };
 
     /// @param sdp SDP session describing the stream to receive.
