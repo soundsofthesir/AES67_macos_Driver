@@ -359,10 +359,10 @@ bool Servo::updatePathDelay() {
     }
     // t4 = E(t3) + 2 x delay + queueing: the least-queued exchange gives the
     // delay. A forged Delay_Resp can claim any t4 (#149), so a delay of zero
-    // or less is never used, and the lowest is used only with another
-    // exchange near it. Queueing only adds delay, so genuine unqueued
-    // exchanges come in company; a real fall in the path delay shows in the
-    // next exchange too, and from then on the two vouch for each other
+    // or less is never used, and on a long enough history the lowest is used
+    // only with another exchange near it. Queueing only adds delay, so
+    // genuine unqueued exchanges come in company; a real fall in the path
+    // delay shows in the next exchange too, and the two vouch for each other
     const bool fix = lockedOnce_;
     double lowest = 0.0;
     double next = 0.0;
@@ -387,7 +387,8 @@ bool Servo::updatePathDelay() {
     }
     if (positive == 0) return false;
     const bool isolated =
-        positive >= 2 && next - lowest > config_.delayIsolationFraction * next + config_.delayIsolationNs;
+        positive >= std::max<size_t>(config_.delayIsolationHistory, 2) &&
+        next - lowest > config_.delayIsolationFraction * next + config_.delayIsolationNs;
     pathDelayNs_ = (isolated ? next : lowest) / 2.0;
     return newest > 0.0 && !(isolated && newestIsLowest);
 }

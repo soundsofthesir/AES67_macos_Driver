@@ -74,9 +74,12 @@ public:
         // The least-queued exchange is used only with another within this of it
         // (a fraction of the other's delay, plus timestamp noise). Queueing
         // spreads exchanges upward, so unqueued ones come in company; one far
-        // below all the rest is a forged or broken Delay_Resp (#149)
+        // below all the rest is a forged or broken Delay_Resp (#149). Judged
+        // only on this many exchanges: a short history, on a jittery path,
+        // can hold just one unqueued exchange
         double delayIsolationFraction{0.1};
         double delayIsolationNs{10000};
+        size_t delayIsolationHistory{32};
         size_t lockHistory{16};          // predictions judged to acquire lock
         double lockThresholdNs{100000};  // a good prediction is within 100 us
         double lockGoodFraction{0.25};   // of recent predictions that must be good

@@ -726,15 +726,17 @@ void testForgedDelayRespCannotPinThePathDelay() {
     CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
           "a genuine reply keeps the path delay near 300 us (" << sim.servo.pathDelayNs() << ")");
 
-    // The path gets shorter: 100 us each way from now on
+    // The Delay_Req path gets 200 us shorter. Only Delay_Reqs are fed here,
+    // so the Sync line stays put and the path delay, half the round trip,
+    // falls from 300 to 200 us
     next();
     CHECK(!sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "the first exchange at the new delay waits for a second");
     CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
           "one exchange does not move the path delay (" << sim.servo.pathDelayNs() << ")");
     next();
     CHECK(sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "a second exchange at the new delay is used");
-    CHECK(std::fabs(sim.servo.pathDelayNs() - 100000) < 5000,
-          "a fall to 100 us is followed by the second exchange (" << sim.servo.pathDelayNs() << ")");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 200000) < 5000,
+          "a fall to 200 us is followed by the second exchange (" << sim.servo.pathDelayNs() << ")");
 }
 
 } // namespace
