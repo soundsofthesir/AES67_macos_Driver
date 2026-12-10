@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../Shared/Types.h"
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -108,8 +109,16 @@ constexpr size_t kMaxReceivePayloadBytes = 1500;
 /// The fewest and most frames a received packet of `session` may hold: one
 /// packet time's worth. Where that isn't whole (1 ms at 44.1 kHz is 44.1)
 /// senders alternate the two counts either side; 333 us at 48 kHz (15.98)
-/// is always 16.
-std::pair<size_t, size_t> packetFrameRange(const SDPSession& session);
+/// is always 16. Inline so the test tools pace to the same rule.
+inline std::pair<size_t, size_t> packetFrameRange(const SDPSession& session) {
+    const double exact = static_cast<double>(session.sampleRate) * session.ptime / 1000.0;
+    const double nearest = std::round(exact);
+    if (exact < 1.0 || std::fabs(exact - nearest) < 0.05) {
+        const size_t frames = framesPerPacket(session);
+        return {frames, frames};
+    }
+    return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
+}
 
 /// Why packets of `session` don't fit in one network packet, or empty if
 /// they do. A send stream (direction sendonly or sendrecv) sends

@@ -5,12 +5,10 @@
 #include "../Driver/SDPParser.h"
 #include <algorithm>
 #include <iostream>
+#include <numeric>
 #include <string>
 
 using namespace AES67::TestTools;
-
-static_assert(kMaxPayloadBytes == AES67::kMaxReceivePayloadBytes,
-              "the test tools must size packets to what RTPReceiver accepts");
 
 namespace {
 
@@ -68,24 +66,51 @@ void testPacketTime() {
     CHECK(choosePacketTimeUs(96000, 8, 3) == 250, "8 ch L24 96 kHz drops to 250 us");
     // 44.1 kHz: the 45-frame packets count, 45 x 11 x 3 = 1485 fits, 12 ch is 1620
     CHECK(choosePacketTimeUs(44100, 11, 3) == 1000, "11 ch L24 44.1 kHz fits 1 ms");
-    CHECK(choosePacketTimeUs(44100, 12, 3) == 250, "12 ch L24 44.1 kHz drops to 250 us");
+    // 250 us at 44.1 kHz alternates 11 and 12 frames, but the driver takes
+    // 11.025 as exactly 11 and drops the 12-frame packets, so 125 us it is
+    CHECK(choosePacketTimeUs(44100, 12, 3) == 125, "12 ch L24 44.1 kHz drops to 125 us");
+    CHECK(choosePacketTimeUs(44100, 41, 3) == 125, "41 ch L24 44.1 kHz uses 125 us");
+    CHECK(choosePacketTimeUs(88200, 8, 3) == 250, "8 ch L24 88.2 kHz uses 250 us");
     CHECK(choosePacketTimeUs(48000, 64, 3) == 125, "64 ch L24 48 kHz needs 125 us");
     CHECK(choosePacketTimeUs(48000, 128, 3) == 0, "128 ch L24 48 kHz fits no packet time");
     CHECK(choosePacketTimeUs(8000, 1, 2) == 1000, "8 kHz mono fits 1 ms");
 
-    // Whatever is chosen, every packet fits
-    const uint32_t rates[] = {8000, 44100, 48000, 88200, 96000, 192000};
+    // Every standard rate, channel count and encoding: the sender refuses the
+    // stream, or every packet over a full pacing period fits in 1500 bytes and
+    // holds a frame count the driver's packetFrameRange() accepts (#134)
+    const uint32_t rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
     for (uint32_t rate : rates) {
         for (uint32_t channels = 1; channels <= 128; ++channels) {
             for (size_t bytes : {size_t{2}, size_t{3}}) {
                 const uint32_t ptime = choosePacketTimeUs(rate, channels, bytes);
                 if (ptime == 0) continue;
-                const size_t payload = static_cast<size_t>(maxFramesInPacket(rate, ptime)) * channels * bytes;
-                CHECK(payload <= kMaxPayloadBytes && payload > 0,
-                      "packet fits: " << rate << " Hz " << channels << " ch " << bytes << " B, " << payload);
+                AES67::SDPSession session;
+                session.sampleRate = rate;
+                session.ptime = ptime / 1000.0;
+                const auto accepted = AES67::packetFrameRange(session);
+                const uint64_t framesPerMillion = static_cast<uint64_t>(rate) * ptime;
+                const uint64_t period = 1000000 / std::gcd(framesPerMillion, uint64_t{1000000});
+                bool fits = true;
+                for (uint64_t i = 0; i < period && fits; ++i) {
+                    const uint32_t frames = framesInPacket(rate, ptime, i);
+                    fits = frames >= accepted.first && frames <= accepted.second &&
+                           frames > 0 && static_cast<size_t>(frames) * channels * bytes <= kMaxPayloadBytes;
+                }
+                CHECK(fits, "packets fit: " << rate << " Hz " << channels << " ch " << bytes << " B at " << ptime
+                                            << " us");
             }
         }
     }
+    CHECK(choosePacketTimeUs(48000, 1, 3) == 1000, "the sweep covers a stream that is sent");
+}
+
+void testTimestampStep() {
+    // 8 ch L24, 48 frames: 1152 bytes, timestamp step 48
+    CHECK(framesMatchTimestampStep(1152, 8, 3, 48), "8 ch read as 8 ch matches");
+    CHECK(!framesMatchTimestampStep(1152, 2, 3, 48), "8 ch read as 2 ch doesn't match (#168)");
+    CHECK(!framesMatchTimestampStep(1152, 16, 3, 48), "8 ch read as 16 ch doesn't match");
+    CHECK(framesMatchTimestampStep(270, 2, 3, 45), "a 45-frame 44.1 kHz packet matches its step");
+    CHECK(!framesMatchTimestampStep(0, 2, 3, 45), "an empty packet doesn't match");
 }
 
 void testOptions() {
@@ -115,7 +140,7 @@ void testPayloadCheck() {
     CHECK(checkPayload(1152, 8, 3) == PayloadCheck::Ok, "48 frames of 8 ch L24 is fine");
     CHECK(checkPayload(0, 8, 3) == PayloadCheck::Empty, "an empty payload is flagged");
     CHECK(checkPayload(1152, 7, 3) == PayloadCheck::NotWholeFrames, "8 ch packets don't fit --channels 7");
-    CHECK(checkPayload(2304, 8, 3) == PayloadCheck::TooLarge, "96 kHz 8 ch L24 at 1 ms is too large (#168)");
+    CHECK(checkPayload(2304, 8, 3) == PayloadCheck::TooLarge, "96 kHz 8 ch L24 at 1 ms is too large (#134)");
     CHECK(checkPayload(1500, 7, 2) == PayloadCheck::NotWholeFrames, "1500 bytes isn't whole 7 ch L16 frames");
     CHECK(checkPayload(1500, 1, 3) == PayloadCheck::Ok, "1500 bytes is the most accepted");
     CHECK(checkPayload(1503, 1, 3) == PayloadCheck::TooLarge, "1503 bytes is too large");
@@ -137,6 +162,7 @@ int main() {
     testPacketTime();
     testOptions();
     testPayloadCheck();
+    testTimestampStep();
     testCompareChannels();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

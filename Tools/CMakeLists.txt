@@ -27,6 +27,13 @@ target_include_directories(AES67TestReceiver PRIVATE
 
 target_compile_features(AES67TestReceiver PRIVATE cxx_std_17)
 
+# ClockProbeClient compiled on its own, so CI and clang-tidy see it without
+# BUILD_SPIKES (which also needs libASPL and the probe plug-ins)
+if(APPLE)
+    add_library(AES67ClockProbeClientCompile OBJECT ClockProbe/ClockProbeClient.cpp)
+    target_compile_features(AES67ClockProbeClientCompile PRIVATE cxx_std_17)
+endif()
+
 # Spike S1: throwaway HAL plug-in (no device) that probes whether PTP can run
 # inside the Core Audio driver host. Off by default; see Docs/Spikes/.
 option(BUILD_SPIKES "Build investigation spikes" OFF)

@@ -206,6 +206,10 @@ int main(int argc, char* argv[]) {
                 "  --no-sap          Disable SAP announcements\n",
                 argv[0]);
             return 0;
+        } else if (arg != "--ip" && arg != "--port" && arg != "--channels" && arg != "--rate" &&
+                   arg != "--encoding" && arg != "--freq" && arg != "--duration") {
+            fprintf(stderr, "Unknown option: %s (use --help)\n", arg.c_str());
+            return 1;
         } else if (i + 1 >= argc) {
             fprintf(stderr, "Error: %s needs a value (use --help)\n", arg.c_str());
             return 1;

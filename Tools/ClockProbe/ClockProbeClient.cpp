@@ -22,6 +22,7 @@
 #include <mach/mach_time.h>
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -338,9 +339,10 @@ int main(int argc, char* argv[]) {
                     options.compareB, channels);
         audioOk = false;
     } else if (options.compareA >= 0) {
-        std::printf("channels %d and %d: %llu of %llu frames differ\n", options.compareA, options.compareB,
-                    static_cast<unsigned long long>(state.compareMismatches.load()),
-                    static_cast<unsigned long long>(state.compareFrames.load()));
+        const uint64_t mismatches = state.compareMismatches.load();
+        const uint64_t frames = state.compareFrames.load();
+        std::printf("channels %d and %d: %" PRIu64 " of %" PRIu64 " frames differ\n", options.compareA,
+                    options.compareB, mismatches, frames);
         audioOk = audioOk && state.compareMismatches.load() == 0;
     }
     if (options.dumpPath) {

@@ -12,12 +12,13 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "../Driver/SDPParser.h"
+
 namespace AES67::TestTools {
 
-/// The most audio bytes the driver's RTPReceiver accepts in one packet
-/// (AES67::kMaxReceivePayloadBytes in Driver/SDPParser.h; the test checks
-/// they agree). It drops bigger packets as malformed.
-constexpr size_t kMaxPayloadBytes = 1500;
+/// The most audio bytes the driver's RTPReceiver accepts in one packet. It
+/// drops bigger packets as malformed.
+constexpr size_t kMaxPayloadBytes = AES67::kMaxReceivePayloadBytes;
 
 /// Packet times the sender tries, longest first: AES67's 1 ms, 250 us and
 /// 125 us. 333 us is left out because 48 kHz needs exactly 16 frames there,
@@ -55,6 +56,7 @@ inline bool parseNumber(const char* text, double min, double max, double& out) {
 /// 44.1 kHz is 44.1) the count alternates between the whole numbers either
 /// side, so the frames sent always total sampleRate per second (nine packets
 /// of 44 then one of 45 at 44.1 kHz).
+/// AES67 devices more often send 48 frames per 1.088 ms at 44.1 kHz.
 inline uint32_t framesInPacket(uint32_t sampleRate, uint32_t packetTimeUs, uint64_t index) {
     // Frames per million packets is a whole number, so the pattern repeats
     // every million packets; reducing the index keeps the products small
@@ -69,14 +71,30 @@ inline uint32_t maxFramesInPacket(uint32_t sampleRate, uint32_t packetTimeUs) {
     return static_cast<uint32_t>((framesPerMillion + 999999) / 1000000);
 }
 
-/// The longest packet time in kPacketTimesUs whose largest packet fits in
-/// kMaxPayloadBytes and holds at least one frame, or 0 if none does (too
-/// many channels for one packet).
+/// The frame counts the driver's RTPReceiver accepts in a packet of a
+/// stream at `sampleRate` with `packetTimeUs` packets (packetFrameRange()).
+inline std::pair<size_t, size_t> acceptedFrames(uint32_t sampleRate, uint32_t packetTimeUs) {
+    AES67::SDPSession session;
+    session.sampleRate = sampleRate;
+    session.ptime = packetTimeUs / 1000.0;
+    session.framecount = maxFramesInPacket(sampleRate, packetTimeUs);
+    return AES67::packetFrameRange(session);
+}
+
+/// The longest packet time in kPacketTimesUs whose packets all hold at least
+/// one frame, a frame count the driver accepts for that packet time, and at
+/// most kMaxPayloadBytes; 0 if none does. At 44.1 kHz, 250 us packets
+/// alternate 11 and 12 frames, but the driver takes 11.025 as exactly 11 and
+/// would drop the 12-frame ones.
 inline uint32_t choosePacketTimeUs(uint32_t sampleRate, uint32_t channels, size_t bytesPerSample) {
     for (const uint32_t packetTimeUs : kPacketTimesUs) {
-        const uint64_t frames = maxFramesInPacket(sampleRate, packetTimeUs);
-        if (static_cast<uint64_t>(sampleRate) * packetTimeUs < 1000000) continue;  // under one frame
-        if (frames * channels * bytesPerSample <= kMaxPayloadBytes) return packetTimeUs;
+        const uint64_t framesPerMillion = static_cast<uint64_t>(sampleRate) * packetTimeUs;
+        if (framesPerMillion < 1000000) continue;  // under one frame
+        const uint64_t fewest = framesPerMillion / 1000000;
+        const uint64_t most = maxFramesInPacket(sampleRate, packetTimeUs);
+        const std::pair<size_t, size_t> accepted = acceptedFrames(sampleRate, packetTimeUs);
+        if (fewest < accepted.first || most > accepted.second) continue;
+        if (most * channels * bytesPerSample <= kMaxPayloadBytes) return packetTimeUs;
     }
     return 0;
 }
@@ -95,6 +113,16 @@ inline PayloadCheck checkPayload(size_t payloadBytes, uint32_t channels, size_t 
     const size_t bytesPerFrame = static_cast<size_t>(channels) * bytesPerSample;
     if (bytesPerFrame == 0 || payloadBytes % bytesPerFrame != 0) return PayloadCheck::NotWholeFrames;
     return PayloadCheck::Ok;
+}
+
+/// Whether a packet of `payloadBytes` holds as many frames of `channels`
+/// as the RTP timestamp moved on to the next packet (`timestampStep`). A
+/// stream read with the wrong --channels fails this even when its packets
+/// happen to be whole frames.
+inline bool framesMatchTimestampStep(size_t payloadBytes, uint32_t channels, size_t bytesPerSample,
+                                     uint32_t timestampStep) {
+    const size_t bytesPerFrame = static_cast<size_t>(channels) * bytesPerSample;
+    return bytesPerFrame > 0 && payloadBytes == static_cast<size_t>(timestampStep) * bytesPerFrame;
 }
 
 /// Whether --compare's channels `a` and `b` exist in a buffer of `channels`.

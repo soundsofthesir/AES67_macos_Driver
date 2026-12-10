@@ -63,10 +63,21 @@ int main(int argc, char* argv[]) {
                 fprintf(stderr, "Error: %s must be %s\n", arg.c_str(), isPort ? "1-65535" : "1-128");
                 return 1;
             }
-            (isPort ? port : channels) = static_cast<uint16_t>(value);
+            if (isPort) {
+                port = static_cast<uint16_t>(value);
+            } else {
+                channels = static_cast<uint16_t>(value);
+            }
         }
         else if (arg == "--encoding" && i + 1 < argc)  encoding = argv[++i];
-        else if (arg == "--duration" && i + 1 < argc)  duration = atoi(argv[++i]);
+        else if (arg == "--duration" && i + 1 < argc) {
+            uint32_t value = 0;
+            if (!AES67::TestTools::parseUnsigned(argv[++i], 0, INT32_MAX, value)) {
+                fprintf(stderr, "Error: --duration must be 0 or more seconds\n");
+                return 1;
+            }
+            duration = static_cast<int>(value);
+        }
         else if (arg == "--help" || arg == "-h") {
             fprintf(stderr,
                 "AES67 Test Receiver - receives RTP multicast and reports statistics\n\n"
@@ -86,10 +97,6 @@ int main(int argc, char* argv[]) {
     }
 
     // Validate
-    if (channels == 0 || channels > 128) {
-        fprintf(stderr, "Error: channels must be 1-128\n");
-        return 1;
-    }
     if (encoding != "L16" && encoding != "L24") {
         fprintf(stderr, "Error: encoding must be L16 or L24\n");
         return 1;
@@ -128,6 +135,8 @@ int main(int argc, char* argv[]) {
     uint64_t packetCount = 0;
     uint64_t totalPayloadBytes = 0;
     uint16_t lastSeqNum = 0;
+    uint32_t lastTimestamp = 0;
+    size_t lastPayloadSize = 0;
     uint64_t seqGaps = 0;
     uint64_t seqDups = 0;
     bool firstPacket = true;
@@ -136,6 +145,7 @@ int main(int argc, char* argv[]) {
     uint64_t totalSamples = 0;
     uint64_t oversizedPackets = 0;   // bigger than the driver accepts
     uint64_t mismatchedPackets = 0;  // empty, or not whole frames of --channels
+    uint64_t framingMismatches = 0;  // frames per packet differ from the timestamp step
 
     auto startTime = std::chrono::steady_clock::now();
     auto lastReportTime = startTime;
@@ -174,6 +184,11 @@ int main(int argc, char* argv[]) {
         uint16_t seqNum = packet.header.sequenceNumber;
         if (!firstPacket) {
             uint16_t expected = static_cast<uint16_t>(lastSeqNum + 1);
+            if (seqNum == expected &&
+                !AES67::TestTools::framesMatchTimestampStep(lastPayloadSize, channels, bytesPerSample,
+                                                            packet.header.timestamp - lastTimestamp)) {
+                ++framingMismatches;
+            }
             if (seqNum != expected) {
                 int16_t diff = static_cast<int16_t>(seqNum - expected);
                 if (diff > 0) {
@@ -184,6 +199,8 @@ int main(int argc, char* argv[]) {
             }
         }
         lastSeqNum = seqNum;
+        lastTimestamp = packet.header.timestamp;
+        lastPayloadSize = packet.payloadSize;
         firstPacket = false;
 
         // Decode and analyze audio levels
@@ -242,6 +259,7 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "  Seq duplicates: %" PRIu64 "\n", seqDups);
     fprintf(stderr, "  Oversized:      %" PRIu64 "\n", oversizedPackets);
     fprintf(stderr, "  Wrong size:     %" PRIu64 "\n", mismatchedPackets);
+    fprintf(stderr, "  Wrong framing:  %" PRIu64 "\n", framingMismatches);
 
     if (packetCount > 0) {
         double avgPktRate = (packetCount * 1000.0) / elapsedMs;
@@ -259,7 +277,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    const bool badPackets = oversizedPackets > 0 || mismatchedPackets > 0;
+    const bool badPackets = oversizedPackets > 0 || mismatchedPackets > 0 || framingMismatches > 0;
     if (packetCount == 0) {
         fprintf(stderr, "\n  NO PACKETS RECEIVED\n");
         fprintf(stderr, "  Check: multicast routing, firewall, sender is running\n");
@@ -270,6 +288,10 @@ int main(int argc, char* argv[]) {
     } else if (mismatchedPackets > 0) {
         fprintf(stderr, "\n  ERROR: PACKETS DON'T MATCH %u CHANNELS OF %s\n", channels, encoding.c_str());
         fprintf(stderr, "  Check: --channels and --encoding match the stream\n");
+    } else if (framingMismatches > 0) {
+        fprintf(stderr, "\n  ERROR: PACKETS DON'T MATCH --channels %u\n", channels);
+        fprintf(stderr, "  The frames in a packet at %u channels of %s differ from its RTP timestamp step\n",
+                channels, encoding.c_str());
     } else if (nonZeroSamples == 0) {
         fprintf(stderr, "\n  PACKETS RECEIVED BUT ALL SILENCE\n");
         fprintf(stderr, "  Check: audio is routed to driver output channels 9-16\n");
