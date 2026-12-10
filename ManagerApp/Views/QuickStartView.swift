@@ -284,13 +284,6 @@ struct NetworkCheckStep: View {
 
             Spacer()
 
-            if addMethod == .manual, let addError {
-                Text(addError)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .padding(.horizontal, 40)
-            }
-
             // Navigation
             HStack {
                 Button("Back") {
@@ -514,6 +507,13 @@ struct AddStreamStep: View {
             .padding(.horizontal, 40)
 
             Spacer()
+
+            if addMethod == .manual, let addError {
+                Text(addError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 40)
+            }
 
             // Navigation
             HStack {
