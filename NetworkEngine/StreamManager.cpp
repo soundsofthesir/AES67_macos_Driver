@@ -9,10 +9,12 @@
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <ctime>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -903,15 +905,39 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface);
 }
 
-void StreamManager::announceTx(const StreamID& id, const ManagedStream& managed) {
+namespace {
+// RFC 4566 recommends an NTP timestamp for the o= session version. In
+// milliseconds since the NTP epoch (1900) a new version is above any announced
+// before a restart, with nothing saved.
+uint64_t ntpMilliseconds() {
+    constexpr uint64_t kNtpEpochToUnixMs = 2208988800ull * 1000;
+    const auto unixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return kNtpEpochToUnixMs + static_cast<uint64_t>(std::max<int64_t>(unixMs, 0));
+}
+} // namespace
+
+void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
         return;
     }
-    const std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface);
+    // A transmitter that failed to start sends nothing
+    if (!managed.transmitter || !managed.transmitter->isRunning()) {
+        announcer_.withdraw(id);
+        return;
+    }
+    std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface);
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    if (announceAddressForTesting_) {
+        address = announceAddressForTesting_(managed.networkInterface);
+    }
+#endif
     if (address.empty()) {
-        AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is not announced",
+        // An earlier announcement names an address the stream no longer has
+        AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is withdrawn",
                    managed.networkInterface.c_str(), managed.sdp.sessionName.c_str());
+        announcer_.withdraw(id);
         return;
     }
 
@@ -951,8 +977,30 @@ void StreamManager::announceTx(const StreamID& id, const ManagedStream& managed)
         sdp.mediaClockType.clear();
     }
 
+    // RFC 4566: a changed description gets a new version
+    sdp.sessionVersion = 0;
+    const std::string unversioned = SDPParser::generate(sdp);
+    if (unversioned != managed.announcedSdp) {
+        managed.sdp.sessionVersion = std::max(managed.sdp.sessionVersion + 1, ntpMilliseconds());
+        managed.announcedSdp = unversioned;
+    }
+    sdp.sessionVersion = managed.sdp.sessionVersion;
+
     announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
 }
+
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+void StreamManager::setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    announceAddressForTesting_ = std::move(resolve);
+}
+
+RTPTransmitter* StreamManager::transmitterForTesting(const StreamID& id) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    auto it = streams_.find(id);
+    return it == streams_.end() ? nullptr : it->second.transmitter.get();
+}
+#endif
 
 void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
@@ -963,9 +1011,9 @@ void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
     AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams", grandmaster.identity.c_str(),
                static_cast<unsigned>(grandmaster.domain));
     for (auto& [id, managed] : streams_) {
-        if (managed.transmitter) {
-            ++managed.sdp.sessionVersion;  // RFC 4566: a changed description gets a new version
-            announceTx(id, managed);
+        // One that failed to restart stays withdrawn
+        if (managed.transmitter && managed.transmitter->isRunning()) {
+            announceTx(id, managed);  // with a new version
         }
     }
 }

@@ -1292,6 +1292,155 @@ void testTxAnnouncesThePtpGrandmaster() {
           "with a newer version");
 }
 
+// #148: a TX stream is announced only while it runs and has an address, and
+// each change to what is announced carries a higher o= version, also across
+// a restart.
+bool namesText(const std::vector<std::string>& texts, const std::string& text) {
+    return std::any_of(texts.begin(), texts.end(),
+                       [&](const std::string& t) { return t.find(text) != std::string::npos; });
+}
+
+void testTxWithoutAddressIsWithdrawn() {
+    std::cout << "A TX stream whose interface has no IPv4 address is withdrawn" << std::endl;
+    useEmptyConfig("sapnoaddress");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty()) {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamManager manager(harness.context(), txContext, testSap());
+    CHECK(!manager.createTxStream("SAP No Address", "239.69.99.213", testPort(25330), 2, makeMapping(2, 0), kHostOnly)
+               .isNull(),
+          "TX stream should be created");
+    CHECK(waitForAnnouncement(capture, "SAP No Address"), "the stream is announced once created");
+
+    // As on a DHCP renew or Wi-Fi drop: the interface changes and has no address
+    manager.setAnnounceAddressForTesting([](const std::string&) { return std::string{}; });
+    const size_t before = capture.packets().size();
+    manager.interfaceChangedForTesting("");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // over two re-announce intervals
+    const auto since = packetsFrom(capture, before);
+    const auto deletion = std::find_if(since.begin(), since.end(), isDeletion);
+    CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
+    if (deletion != since.end()) {
+        CHECK(announcedSessions(std::vector<Received>(deletion, since.end()), "SAP No Address").empty(),
+              "and it is no longer announced with its old address");
+    }
+}
+
+void testStoppedTxIsNotAnnouncedOnGrandmasterChange() {
+    std::cout << "A stopped TX stream is not re-announced when the PTP grandmaster changes" << std::endl;
+    useEmptyConfig("sapstopped");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty()) {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamManager manager(harness.context(), txContext, testSap());
+    const StreamID id =
+        manager.createTxStream("SAP Stopped", "239.69.99.214", testPort(25332), 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull(), "TX stream should be created");
+    CHECK(waitForAnnouncement(capture, "SAP Stopped"), "the stream is announced once created");
+
+    // As a transmitter that failed to restart
+    RTPTransmitter* transmitter = manager.transmitterForTesting(id);
+    CHECK(transmitter != nullptr, "the stream has a transmitter");
+    if (!transmitter) return;
+    transmitter->stop();
+    const size_t before = capture.packets().size();
+    manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-57", 0});
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // over two re-announce intervals
+    CHECK(!namesText(announcedTexts(packetsFrom(capture, before), "SAP Stopped"), "00-1D-C1-FF-FE-12-34-57"),
+          "a stopped transmitter is not announced with the new grandmaster");
+}
+
+void testTxNewAddressGetsANewVersion() {
+    std::cout << "A TX stream announced from a new address gets a new session version" << std::endl;
+    useEmptyConfig("sapnewaddress");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty() || address == "127.0.0.1") {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    SapCapture loopback("239.255.255.255", testSapPort(), "127.0.0.1");
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamManager manager(harness.context(), txContext, testSap());
+    CHECK(!manager.createTxStream("SAP New Address", "239.69.99.215", testPort(25334), 2, makeMapping(2, 0), kHostOnly)
+               .isNull(),
+          "TX stream should be created");
+    CHECK(waitForAnnouncement(capture, "SAP New Address"), "the stream is announced once created");
+    const auto first = announcedSessions(capture.packets(), "SAP New Address");
+
+    // The interface changes and now has another address
+    manager.setAnnounceAddressForTesting([](const std::string&) { return std::string("127.0.0.1"); });
+    manager.interfaceChangedForTesting("");
+    const auto fromLoopback = [&] {
+        std::vector<SDPSession> moved;
+        for (const auto& sdp : announcedSessions(loopback.packets(), "SAP New Address")) {
+            if (sdp.originAddress == "127.0.0.1") moved.push_back(sdp);
+        }
+        return moved;
+    };
+    CHECK(TestWait::waitUntil([&] { return !fromLoopback().empty(); }), "re-announced from the new address");
+    const auto moved = fromLoopback();
+    CHECK(!first.empty() && !moved.empty() && moved.front().sessionID == first.back().sessionID &&
+              moved.front().sessionVersion > first.back().sessionVersion,
+          "same session, new version (was " << (first.empty() ? 0 : first.back().sessionVersion) << ", now "
+                                            << (moved.empty() ? 0 : moved.front().sessionVersion) << ")");
+}
+
+void testTxVersionIsHigherAfterARestart() {
+    std::cout << "A TX stream's session version is higher after a restart than any announced before" << std::endl;
+    useEmptyConfig("sapversion");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty()) {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    uint64_t highestBefore = 0;
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(!manager.createTxStream("SAP Version", "239.69.99.216", testPort(25336), 2, makeMapping(2, 0), kHostOnly)
+                   .isNull(),
+              "TX stream should be created");
+        CHECK(waitForAnnouncement(capture, "SAP Version"), "the stream is announced once created");
+        // A new version that is not saved
+        manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-58", 0});
+        CHECK(TestWait::waitUntil([&] {
+                  return namesText(announcedTexts(capture.packets(), "SAP Version"), "00-1D-C1-FF-FE-12-34-58");
+              }),
+              "re-announced with the grandmaster");
+        for (const auto& sdp : announcedSessions(capture.packets(), "SAP Version")) {
+            highestBefore = std::max(highestBefore, sdp.sessionVersion);
+        }
+    }
+    // A driver restart takes far longer than the millisecond a version counts
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const size_t before = capture.packets().size();
+    StreamManager reloaded(harness.context(), txContext, testSap());
+    CHECK(reloaded.loadSavedStreams(), "the saved TX stream should load");
+    CHECK(waitForAnnouncement(capture, "SAP Version", before), "the reloaded stream is announced");
+    const auto after = announcedSessions(packetsFrom(capture, before), "SAP Version");
+    CHECK(!after.empty() && after.front().sessionVersion > highestBefore,
+          "its version is above " << highestBefore << " (got " << (after.empty() ? 0 : after.front().sessionVersion)
+                                  << ")");
+}
+
 // ---------------------------------------------------------------------------
 // Input and output channels are separate: a Core Audio device has 128 of
 // each, in different buffers, so RX on inputs 1-2 and TX from outputs 1-2 is
@@ -3301,6 +3450,10 @@ int main() {
     testTxNameWithLineBreakIsRefused();
     testTxAnnouncesTheLiveSourceAddress();
     testTxAnnouncesThePtpGrandmaster();
+    testTxWithoutAddressIsWithdrawn();
+    testStoppedTxIsNotAnnouncedOnGrandmasterChange();
+    testTxNewAddressGetsANewVersion();
+    testTxVersionIsHigherAfterARestart();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultTxStream();
     testUnloadedStreamsStayInTheConfig();
