@@ -1055,23 +1055,31 @@ void testStopAndStartKeepsTheOutageInTheRtpTimeline() {
     const auto packets = settled(capture.stop());
     const uint64_t skipped = skippedPackets(tx);
 
+    // The largest timestamp step is the outage. Any other is a late skip
+    // (a descheduled thread), by whole packets the transmitter counted
     bool sequential = true;
-    size_t outageJumps = 0;
-    uint64_t otherJumps = 0;
+    size_t outage = 0;
     for (size_t i = 1; i < packets.size(); ++i) {
         sequential = sequential && static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) == 1;
-        const uint32_t step = packets[i].timestamp - packets[i - 1].timestamp;
-        if (step == static_cast<uint32_t>(kFramesPerPacket)) continue;
-        // The stop lasted at least 300 ms
-        if (step >= 250 * kFramesPerPacket && step < 100000 * kFramesPerPacket && step % kFramesPerPacket == 0) {
-            ++outageJumps;
-        } else {
-            otherJumps += step / kFramesPerPacket;
+        if (outage == 0 || packets[i].timestamp - packets[i - 1].timestamp >
+                               packets[outage].timestamp - packets[outage - 1].timestamp) {
+            outage = i;
         }
     }
+    bool wholePackets = true;
+    uint64_t otherSkips = 0;
+    for (size_t i = 1; i < packets.size(); ++i) {
+        const uint32_t step = packets[i].timestamp - packets[i - 1].timestamp;
+        wholePackets = wholePackets && step % kFramesPerPacket == 0;
+        if (i != outage) otherSkips += step / kFramesPerPacket - 1;
+    }
+    const uint32_t outageStep = outage > 0 ? packets[outage].timestamp - packets[outage - 1].timestamp : 0;
     CHECK(sequential, "sequence numbers carry on from the last one sent");
-    CHECK(outageJumps == 1, "the timestamps jump once, by the outage (got " << outageJumps << ")");
-    CHECK(otherJumps <= skipped, "any other jump is a counted skip");
+    // The stop lasted at least 300 ms
+    CHECK(outageStep >= 250 * kFramesPerPacket && outageStep < 100000 * kFramesPerPacket,
+          "the timestamps jump by the outage (" << outageStep << " frames)");
+    CHECK(wholePackets, "the timestamps move by whole packets");
+    CHECK(otherSkips <= skipped, "any other jump is a counted skip (" << otherSkips << " of " << skipped << ")");
 
     bool sameOffset = true;
     size_t audiblePackets = 0;
