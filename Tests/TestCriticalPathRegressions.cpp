@@ -2754,7 +2754,9 @@ void testDuplicateEntryIsSavedOnce() {
 // sender into an 8-channel stream was decoded as garbage (1152 bytes is 24
 // frames of 16 channels or 48 of 8: only the RTP timestamps, stepping by 24,
 // tell them apart, so the first such packet still gets through). At 44.1 kHz
-// and 1 ms a packet is 44 or 45 frames, so both are accepted.
+// and 1 ms a packet is 44 or 45 frames, so both are accepted. A sender that
+// marks every packet as a timestamp jump is still dropped (#301): the marker
+// counts only once the stream has stepped correctly.
 // ---------------------------------------------------------------------------
 void testPacketsMustMatchTheStream() {
     std::cout << "#59: packets that don't hold the stream's channels for one packet time are dropped" << std::endl;
@@ -2766,16 +2768,18 @@ void testPacketsMustMatchTheStream() {
         size_t extraBytes;
         bool accepted;
         uint64_t firstAccepted;  // packets let through before the timestamps show the mismatch
+        bool marked;             // every packet carries the marker
     };
     const Case cases[] = {
-        {"8 channels x 48 frames", 48000, 8, 48, 0, true, 0},
-        {"16 channels x 24 frames (the same 1152 bytes)", 48000, 16, 24, 0, false, 1},
-        {"8 channels x 24 frames", 48000, 8, 24, 0, false, 0},
-        {"8 channels x 48 frames + 5 bytes", 48000, 8, 48, 5, false, 0},
-        {"4 channels x 48 frames", 48000, 4, 48, 0, false, 0},
-        {"8 channels x 44 frames at 44.1 kHz", 44100, 8, 44, 0, true, 0},
-        {"8 channels x 45 frames at 44.1 kHz", 44100, 8, 45, 0, true, 0},
-        {"8 channels x 46 frames at 44.1 kHz", 44100, 8, 46, 0, false, 0},
+        {"8 channels x 48 frames", 48000, 8, 48, 0, true, 0, false},
+        {"16 channels x 24 frames (the same 1152 bytes)", 48000, 16, 24, 0, false, 1, false},
+        {"8 channels x 24 frames", 48000, 8, 24, 0, false, 0, false},
+        {"8 channels x 48 frames + 5 bytes", 48000, 8, 48, 5, false, 0, false},
+        {"4 channels x 48 frames", 48000, 4, 48, 0, false, 0, false},
+        {"8 channels x 44 frames at 44.1 kHz", 44100, 8, 44, 0, true, 0, false},
+        {"8 channels x 45 frames at 44.1 kHz", 44100, 8, 45, 0, true, 0, false},
+        {"8 channels x 46 frames at 44.1 kHz", 44100, 8, 46, 0, false, 0, false},
+        {"16 channels x 24 frames, every packet marked", 48000, 16, 24, 0, false, 1, true},
     };
     constexpr int kPackets = 50;
     uint16_t port = testPort(25200);
@@ -2789,7 +2793,7 @@ void testPacketsMustMatchTheStream() {
         LoopbackSender sender(group.c_str(), port);
         for (int i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(i), static_cast<uint32_t>(i * c.frames), c.sentChannels, 0.25f,
-                           0x12345678, c.frames, c.extraBytes);
+                           0x12345678, c.frames, c.extraBytes, c.marked);
             std::this_thread::sleep_for(std::chrono::microseconds(300));
         }
         CHECK(waitForDatagrams(receiver, kPackets), c.what << ": the receiver should read every packet");
@@ -2881,8 +2885,13 @@ void testRejectedPacketDoesNotDropTheNext() {
 // has stepped correctly for 8 packets has shown its packet size fits, so a
 // jump is its sender moving the timestamps and is followed. One that has not
 // may be a stream of another packet size (#59), and the packet is dropped.
+// #301: a marked jump is the sender saying it moved its timestamps (a
+// transmitter that stalls and skips soon after it starts sends one). It is
+// followed once the stream has stepped correctly once, which a stream of
+// another packet size never does; before that it costs one packet.
 void testTimestampStepResyncsAfterOnePacket() {
-    std::cout << "#144, #103: a timestamp step is followed on a proven stream, and costs one packet on a new one"
+    std::cout << "#144, #103, #301: a timestamp step is followed on a proven stream or marked after one correct "
+                 "step, and costs one packet otherwise"
               << std::endl;
 
     struct Case {
@@ -2893,12 +2902,16 @@ void testTimestampStepResyncsAfterOnePacket() {
         int packetsBetween;  // before a second jump; 0 for none
         uint64_t malformed;
         uint64_t resyncs;
+        bool marked;  // the jumped packet carries the marker
     };
     const Case cases[] = {
-        {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1},
-        {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0},
+        {"after 10 packets", "239.69.99.202", testPort(25304), 10, 0, 0, 1, false},
+        {"after 4 packets", "239.69.99.203", testPort(25306), 4, 0, 1, 0, false},
         // A transmitter catching up skips twice within a few packets
-        {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2},
+        {"twice, 3 packets apart", "239.69.99.204", testPort(25308), 10, 3, 0, 2, false},
+        {"marked, after 4 packets", "239.69.99.205", testPort(25316), 4, 0, 0, 1, true},
+        {"marked, after 2 packets (one correct step)", "239.69.99.206", testPort(25318), 2, 0, 0, 1, true},
+        {"marked, after 1 packet (no correct step yet)", "239.69.99.207", testPort(25324), 1, 0, 1, 0, true},
     };
     for (const auto& c : cases) {
         RxHarness harness;
@@ -2912,7 +2925,7 @@ void testTimestampStepResyncsAfterOnePacket() {
         // Contiguous sequence, timestamp jumps by 1000 frames: valid RTP,
         // another place on the timeline.
         const uint32_t jumped = static_cast<uint32_t>(n - 1) * kFramesPerPacket + 1000;
-        sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678);
+        sender.sendL24(static_cast<uint16_t>(2000 + n), jumped, 2, 0.5f, 0x12345678, kFramesPerPacket, 0, c.marked);
         pacer.wait();
         auto sequence = static_cast<uint16_t>(2001 + n);
         uint32_t timestamp = jumped + kFramesPerPacket;
@@ -2935,8 +2948,9 @@ void testTimestampStepResyncsAfterOnePacket() {
         const uint64_t expected = static_cast<uint64_t>(c.packetsBefore + extra) + 10 + (c.malformed ? 0 : 1);
         CHECK(stats.packetsReceived == expected,
               c.what << ": " << expected << " packets should be accepted (got " << stats.packetsReceived << ")");
-        CHECK(stats.malformedPackets == c.malformed,
-              c.what << ": " << c.malformed << " packet(s) dropped for the step (got " << stats.malformedPackets << ")");
+        CHECK(stats.malformedPackets == c.malformed && placement.timestampStepDrops == c.malformed,
+              c.what << ": " << c.malformed << " packet(s) dropped for the step (got " << stats.malformedPackets
+                     << ", " << placement.timestampStepDrops << " for the step)");
         CHECK(placement.timestampResyncs == c.resyncs,
               c.what << ": " << c.resyncs << " step(s) followed (got " << placement.timestampResyncs << ")");
     }

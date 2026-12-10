@@ -36,7 +36,7 @@ All counts cover the measured time only.
 | Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind or passed over when the media clock restarted; and media clock timeline restarts they followed |
 | Received, lost, late, malformed | From the receivers: packets read with a valid header (late ones included), sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read past them) |
 | Early, foreign | Packets dropped for arriving too far ahead of playout, and packets from another sender (SSRC) on the stream's group |
-| Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it accepted from a stream that had been stepping correctly |
+| Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it followed: marked ones after one correct step, any after 8 in a row |
 | IO underruns | IO cycles in which at least one receive stream had no audio for part of the buffer |
 | Kernel drops | The change in `netstat -s -p udp` "dropped due to full socket buffers", for the whole machine |
 | Time-constraint threads | Stream threads the kernel gave the time-constraint policy, out of 2N |
