@@ -16,7 +16,9 @@
 #include "../NetworkEngine/Clock/NetworkTimeMapping.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
 #include <aspl/Device.hpp>
+#include <aspl/MuteControl.hpp>
 #include <aspl/Stream.hpp>
+#include <aspl/VolumeControl.hpp>
 #include <aspl/Context.hpp>
 #include <memory>
 #include <array>
@@ -95,6 +97,20 @@ public:
     std::shared_ptr<aspl::Stream> GetOutputStream() const { return outputStream_; }
 
     //
+    // Controls (#172)
+    //
+
+    // Main volume and mute of each direction (VolumeScale's range). The
+    // direction's stream applies them on the IO thread to what clients read
+    // (input) and to the mix before it is sent (output). Start at 0 dB and
+    // unmuted, where they leave the audio untouched. Not saved: every load
+    // starts there.
+    std::shared_ptr<aspl::VolumeControl> GetInputVolumeControl() const { return inputVolume_; }
+    std::shared_ptr<aspl::VolumeControl> GetOutputVolumeControl() const { return outputVolume_; }
+    std::shared_ptr<aspl::MuteControl> GetInputMuteControl() const { return inputMute_; }
+    std::shared_ptr<aspl::MuteControl> GetOutputMuteControl() const { return outputMute_; }
+
+    //
     // RT-Safe Interface Access
     //
 
@@ -171,10 +187,20 @@ private:
     void InitializeStreams();
     void InitializeIOHandler();
 
+    // Add a direction's volume and mute controls to the device
+    void InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
+                            std::shared_ptr<aspl::MuteControl>& mute);
+
 
     // Streams
     std::shared_ptr<aspl::Stream> inputStream_;
     std::shared_ptr<aspl::Stream> outputStream_;
+
+    // Controls
+    std::shared_ptr<aspl::VolumeControl> inputVolume_;
+    std::shared_ptr<aspl::VolumeControl> outputVolume_;
+    std::shared_ptr<aspl::MuteControl> inputMute_;
+    std::shared_ptr<aspl::MuteControl> outputMute_;
 
     // IO Handler
     std::shared_ptr<AES67IOHandler> ioHandler_;

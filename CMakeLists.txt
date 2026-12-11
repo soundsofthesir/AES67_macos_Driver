@@ -161,6 +161,7 @@ set(DRIVER_SOURCES
     Driver/SDPParser.cpp
     Driver/AES67Device.cpp
     Driver/AES67IOHandler.cpp
+    Driver/VolumeScale.cpp
     Driver/AudioThreadPriority.cpp
 )
 

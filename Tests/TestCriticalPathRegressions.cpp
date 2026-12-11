@@ -29,6 +29,7 @@
 #include "../NetworkEngine/NetworkMonitor.h"
 #include "../Driver/AES67Device.h"
 #include "../Driver/AES67IOHandler.h"
+#include "../Driver/VolumeScale.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../Driver/AudioThreadPriority.h"
@@ -447,6 +448,84 @@ void testDeviceSampleRate() {
     CHECK(device->GetInputStream()->GetPhysicalFormat().mSampleRate == 96000.0, "input physical format should follow");
     CHECK(device->GetOutputStream()->GetPhysicalFormat().mSampleRate == 96000.0, "output physical format should follow");
     CHECK(device->GetOutputStream()->GetVirtualFormat().mSampleRate == 96000.0, "output virtual format should follow");
+}
+
+// ---------------------------------------------------------------------------
+// #172: main volume and mute in both directions, applied by the IO path.
+// ---------------------------------------------------------------------------
+void testVolumeAndMuteControls() {
+    std::cout << "#172: volume and mute controls" << std::endl;
+    useEmptyConfig("controls");
+
+    auto context = std::make_shared<aspl::Context>();
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+
+    for (const AudioObjectPropertyScope scope : {kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput}) {
+        const bool output = scope == kAudioObjectPropertyScopeOutput;
+        const char* const name = output ? "output" : "input";
+        auto stream = output ? device->GetOutputStream() : device->GetInputStream();
+        auto volume = output ? device->GetOutputVolumeControl() : device->GetInputVolumeControl();
+        auto mute = output ? device->GetOutputMuteControl() : device->GetInputMuteControl();
+
+        CHECK(device->GetVolumeControlCount(scope) == 1, name << ": the device should have one volume control");
+        CHECK(device->GetMuteControlCount(scope) == 1, name << ": the device should have one mute control");
+        CHECK(volume && device->GetVolumeControlByIndex(scope, 0) == volume, name << ": volume control is the device's");
+        CHECK(mute && device->GetMuteControlByIndex(scope, 0) == mute, name << ": mute control is the device's");
+        if (!volume || !mute) {
+            continue;
+        }
+        CHECK(volume->GetScope() == scope && mute->GetScope() == scope, name << ": controls should have its scope");
+        CHECK(volume->GetElement() == kAudioObjectPropertyElementMain, name << ": volume should be the main element");
+        CHECK(volume->GetDecibelValue() == 0.0f && volume->GetScalarValue() == 1.0f,
+              name << ": volume should start at 0 dB");
+        CHECK(!mute->GetIsMuted(), name << ": should start unmuted");
+
+        // Through the hook libASPL calls for this direction on the IO thread
+        constexpr UInt32 kFrames = 4;
+        constexpr UInt32 kChannels = AES67Device::kNumChannels;
+        auto process = [&](std::vector<float> samples) {
+            aspl::IORequestHandler& io = *device->GetIOHandler();
+            if (output) {
+                io.OnProcessMixedOutput(stream, 0.0, 0.0, samples.data(), kFrames, kChannels);
+            } else {
+                io.OnProcessClientInput(std::shared_ptr<aspl::Client>(), stream, 0.0, 0.0, samples.data(), kFrames,
+                                        kChannels);
+            }
+            return samples;
+        };
+        std::vector<float> in(kFrames * kChannels);
+        for (size_t i = 0; i < in.size(); ++i) {
+            in[i] = (i % 3 == 0) ? 1.5f : (static_cast<float>(i % 17) / 17.0f - 0.5f);  // some beyond full scale
+        }
+
+        CHECK(process(in) == in, name << ": at 0 dB samples should pass untouched, none clipped");
+
+        CHECK(volume->SetDecibelValue(-6.0f) == kAudioHardwareNoError, name << ": volume should take -6 dB");
+        const float gain = std::pow(10.0f, -6.0f / 20.0f);
+        CHECK(std::abs(VolumeScale::GainForRaw(volume->GetRawValue()) - gain) < 1e-6f,
+              name << ": -6 dB should be a gain of about 0.5");
+        const auto scaled = process(in);
+        bool allScaled = true;
+        for (size_t i = 0; i < in.size(); ++i) {
+            allScaled = allScaled && std::abs(scaled[i] - in[i] * gain) < 1e-6f;
+        }
+        CHECK(allScaled, name << ": samples should be scaled by the gain, without clipping");
+
+        CHECK(volume->SetScalarValue(0.0f) == kAudioHardwareNoError, name << ": volume should go to the bottom");
+        CHECK(process(in) == std::vector<float>(in.size(), 0.0f), name << ": the bottom of the range is silence");
+
+        CHECK(volume->SetDecibelValue(0.0f) == kAudioHardwareNoError, name << ": volume should go back to 0 dB");
+        CHECK(mute->SetIsMuted(true) == kAudioHardwareNoError, name << ": mute should take");
+        CHECK(process(in) == std::vector<float>(in.size(), 0.0f), name << ": muted is silence");
+        CHECK(mute->SetIsMuted(false) == kAudioHardwareNoError, name << ": unmute should take");
+        CHECK(process(in) == in, name << ": unmuted at 0 dB is untouched again");
+    }
+
+    CHECK(VolumeScale::GainForRaw(0) == 0.0f, "the bottom is a gain of 0");
+    CHECK(VolumeScale::GainForRaw(VolumeScale::kRawSteps) == 1.0f, "the top is unity gain");
+    CHECK(VolumeScale::GainForRaw(-5) == 0.0f && VolumeScale::GainForRaw(VolumeScale::kRawSteps + 5) == 1.0f,
+          "raw values outside the range are clamped");
 }
 
 // ---------------------------------------------------------------------------
@@ -3695,6 +3774,7 @@ int main() {
     testMixedOutputReachesTxBuffers();
     testInputReadsByDeviceTime();
     testDeviceSampleRate();
+    testVolumeAndMuteControls();
     testDeviceClockFromMediaClock();
     testRealTimePriorityReportsSuccess();
     testIOStartStopLeavesStreamActivityToHAL();
