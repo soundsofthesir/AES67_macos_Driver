@@ -298,6 +298,69 @@ void testMarksPacketsWithDscp() {
     custom.stop();
 }
 
+// #149: a Delay_Resp counts only from the address the master announces
+// from. A host copying the master's identity, our port and the sequence
+// number still can't answer for it. The servo never sees such a reply, so
+// the path delay is left alone
+void testDelayRespOnlyFromTheMastersAddress() {
+    std::cout << "A Delay_Resp from another address is not used" << std::endl;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity self{ClockIdentity{{0x02, 0x00, 0x00, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t otherAddress = inet_addr("192.168.1.66");
+    const auto bytes = buildDelayResp(master, 0, 7, 0, Timestamp{100, 0}, self);
+    const auto resp = parse(bytes.data(), bytes.size());
+    CHECK(resp.has_value(), "the Delay_Resp parses");
+    if (!resp) return;
+    using Check = TimeReceiver::DelayRespCheck;
+    CHECK(TimeReceiver::checkDelayResp(*resp, masterAddress, master, masterAddress, self, 7) == Check::Answers,
+          "from the master's address, for our port and sequence number: used");
+    CHECK(TimeReceiver::checkDelayResp(*resp, otherAddress, master, masterAddress, self, 7) == Check::WrongAddress,
+          "the same reply from another address: not used");
+    CHECK(TimeReceiver::checkDelayResp(*resp, masterAddress, master, std::nullopt, self, 7) == Check::WrongAddress,
+          "with no address known for the master: not used");
+    CHECK(TimeReceiver::checkDelayResp(*resp, masterAddress, master, masterAddress, self, 8) == Check::NotOurs,
+          "another sequence number: not ours");
+}
+
+// #149: the master's address is fixed when it is selected. An Announce with
+// its identity from another address, which anyone can send, does not move
+// it, so Delay_Resps from that address are still not used
+void testForgedAnnounceDoesNotMoveTheMastersAddress() {
+    std::cout << "An Announce copying the master's identity does not move its address" << std::endl;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity other{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x03}}, 1};
+    const PortIdentity self{ClockIdentity{{0x02, 0x00, 0x00, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t forgerAddress = inet_addr("192.168.1.66");
+    const uint32_t otherAddress = inet_addr("192.168.1.20");
+    MasterAddresses addresses;
+    addresses.onAnnounce(master, masterAddress);
+    addresses.select(master);
+    CHECK(addresses.selectedAddress() == masterAddress, "the master is held to the address it announced from");
+
+    addresses.onAnnounce(master, forgerAddress);
+    addresses.select(master);  // the same master again, as a forged Announce may cause
+    CHECK(addresses.selectedAddress() == masterAddress, "an Announce with its identity from elsewhere changes nothing");
+    const auto bytes = buildDelayResp(master, 0, 7, 0, Timestamp{100, 0}, self);
+    const auto resp = parse(bytes.data(), bytes.size());
+    CHECK(resp.has_value(), "the Delay_Resp parses");
+    if (!resp) return;
+    using Check = TimeReceiver::DelayRespCheck;
+    CHECK(TimeReceiver::checkDelayResp(*resp, forgerAddress, master, addresses.selectedAddress(), self, 7) ==
+              Check::WrongAddress,
+          "a Delay_Resp from the forger's address is still not used");
+    CHECK(TimeReceiver::checkDelayResp(*resp, masterAddress, master, addresses.selectedAddress(), self, 7) ==
+              Check::Answers,
+          "the master's own Delay_Resp is still used");
+
+    addresses.onAnnounce(other, otherAddress);
+    addresses.select(other);
+    CHECK(addresses.selectedAddress() == otherAddress, "a new master is held to its own address");
+    addresses.select(std::nullopt);
+    CHECK(!addresses.selectedAddress(), "no master, no address");
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -311,6 +374,8 @@ int main(int argc, char** argv) {
         {"syncsStop", testHoldoverWhenSyncsStop},
         {"kernelTime", testKernelReceiveTimeIsHostTime},
         {"dscp", testMarksPacketsWithDscp},
+        {"delayRespAddress", testDelayRespOnlyFromTheMastersAddress},
+        {"forgedAnnounce", testForgedAnnounceDoesNotMoveTheMastersAddress},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

@@ -314,8 +314,10 @@ void testStepDownWithoutDelayResponsesIsFollowed() {
     const Run r = sim.measure();
     CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
     CHECK(r.state == Servo::State::Locked, "locked on the new time");
-    // No path delay was ever measured, so the phase is off by it
-    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
+    // The new timeline measures no path delay of its own: it keeps the one
+    // the old timeline had (#149), so the phase is off by that one's error
+    CHECK(std::fabs(r.phaseErrorNs - (r.pathDelayNs - 300000)) < 20000,
+          "phase off by the path delay's error only (" << r.phaseErrorNs << " ns, path delay " << r.pathDelayNs << ")");
 }
 
 // #145: the master answered Delay_Reqs, then stopped, then jumped down. No
@@ -351,8 +353,10 @@ void testStepDownAfterDelayResponsesStopIsFollowed() {
     const Run r = sim.measure();
     CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
     CHECK(r.state == Servo::State::Locked, "locked on the new time");
-    // The new timeline never measures its path delay, so the phase is off by it
-    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000, "phase off by the path delay only (" << r.phaseErrorNs << " ns)");
+    // The new timeline measures no path delay of its own: it keeps the one
+    // the old timeline had (#149), so the phase is off by that one's error
+    CHECK(std::fabs(r.phaseErrorNs - (r.pathDelayNs - 300000)) < 20000,
+          "phase off by the path delay's error only (" << r.phaseErrorNs << " ns, path delay " << r.pathDelayNs << ")");
 }
 
 // Two Syncs with the same receive time (a duplicated packet) leave the hull
@@ -690,6 +694,145 @@ void testStaysLockedThroughBursts() {
     CHECK(worstLocked < 50000, "phase within 50 us whenever locked (" << worstLocked << " ns)");
 }
 
+// #149: a forged Delay_Resp can claim any t4. One that puts the path delay
+// at zero or less, or alone far below every other exchange and the current
+// path delay, is not used; a genuine one is. A real fall in the path delay is
+// taken up once a second exchange shows it, and then followed at the capped rate
+void testForgedDelayRespCannotPinThePathDelay() {
+    std::cout << "A forged Delay_Resp cannot pin the path delay; a real change is followed" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(120);
+    // Within 5 us of it from here on: the oldest exchange leaves the history
+    // as each new one comes, which can move the least-queued a little
+    const double steady = sim.servo.pathDelayNs();
+    CHECK(sim.servo.state() == Servo::State::Locked && std::fabs(steady - 300000) < 5000,
+          "locked with the path delay near 300 us (" << steady << ")");
+    Master& master = sim.master();
+    uint64_t t3 = sim.nowNs();
+    auto next = [&t3] { t3 += 100000000; };
+
+    // t4 at the master's time for t3 less the path delay: no delay at all
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3) - 300000, 0.0), "a zero delay is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "a zero delay leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+    next();
+    CHECK(!sim.servo.onDelay(t3, t3, 0.0), "t4 equal to t3 is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "t4 equal to t3 leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+    // 30 us each way: clearly above zero, so only the check on a lone low
+    // exchange stands in its way
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3) - 300000 + 60000, 0.0), "a 30 us delay among 300 us ones is not used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - steady) < 5000,
+          "a 30 us delay leaves the path delay (" << sim.servo.pathDelayNs() << ")");
+
+    next();
+    CHECK(sim.servo.onDelay(t3, master.at(t3 + 300000), 0.0), "a genuine reply is used");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
+          "a genuine reply keeps the path delay near 300 us (" << sim.servo.pathDelayNs() << ")");
+
+    // The Delay_Req path gets 200 us shorter. Only Delay_Reqs are fed here,
+    // so the Sync line stays put and the path delay, half the round trip,
+    // falls from 300 to 200 us
+    next();
+    CHECK(!sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "the first exchange at the new delay waits for a second");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 5000,
+          "one exchange does not move the path delay (" << sim.servo.pathDelayNs() << ")");
+    const double before = sim.servo.pathDelayNs();
+    next();
+    CHECK(sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "a second exchange at the new delay is used");
+    const Servo::Config config;
+    const double maxFall = config.delayMaxFallFraction * before + config.delayMaxFallNs;
+    CHECK(sim.servo.pathDelayNs() < before - 1000 && sim.servo.pathDelayNs() >= before - maxFall - 1,
+          "the path delay starts down, by at most " << maxFall << " ns (" << before << " to "
+                                                     << sim.servo.pathDelayNs() << ")");
+    for (int i = 0; i < 40; ++i) {
+        next();
+        sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0);
+    }
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 200000) < 5000,
+          "40 exchanges later it has reached 200 us (" << sim.servo.pathDelayNs() << ")");
+}
+
+// #149: forged Delay_Resps that answer every Delay_Req, each claiming 9% less
+// than the one before, never stand alone, so only the cap on how fast a locked
+// path delay may fall holds them back. Shows how long they take to move it
+// 100 us (the lock threshold), so a change that makes it quicker fails
+void testForgedRampIsSlowed() {
+    std::cout << "A forged ramp of Delay_Resps moves the path delay only at the capped rate" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 6);
+    sim.forgery = Forgery{1, 120.0, 0.91 * 300000.0, 0.91};
+    sim.runUntil(120);
+    const double steady = sim.servo.pathDelayNs();
+    double seconds = 0;
+    for (int t = 121; t <= 240; ++t) {
+        sim.runUntil(t);
+        if (sim.servo.pathDelayNs() < steady - 100000) break;
+        seconds = t - 120;
+    }
+    std::cout << "  100 us off after " << seconds + 1 << " s of forged replies" << std::endl;
+    CHECK(seconds >= 15, "the ramp takes at least 15 s to move the path delay 100 us (" << seconds + 1 << " s)");
+}
+
+// #149: on a busy path toward the master, unqueued Delay_Reqs are rare. After
+// a stretch with none in the history, a plain minimum drops to the first one
+// at once; the servo waits for a second, then falls at the capped rate. The
+// path delay is then high by up to half the queueing floor (75 us here), as a
+// plain minimum's is during the stretch itself. Bounds how often and how far
+void testBusyPathIsNotRaised() {
+    std::cout << "Few unqueued Delay_Reqs: the path delay stays as low as a plain minimum's" << std::endl;
+    Network busy;
+    busy.delayReqCleanFraction = 0.05;
+    busy.delayReqQueueFloorNs = 150000.0;
+    Servo::Config plain;
+    plain.delayIsolationHistory = 1000000;
+    plain.delayMaxFallFraction = 1.0;
+    for (uint32_t seed : {21u, 22u, 23u}) {
+        Simulation checked(Master{}, busy, 8.0, seed);
+        Simulation minimum(Master{}, busy, 8.0, seed, plain);
+        int higher = 0;
+        int samples = 0;
+        double worst = 0;
+        for (int t = 121; t <= 600; ++t) {
+            checked.runUntil(t);
+            minimum.runUntil(t);
+            const double excess = checked.servo.pathDelayNs() - minimum.servo.pathDelayNs();
+            worst = std::max(worst, excess);
+            if (excess > 5000) ++higher;
+            ++samples;
+        }
+        std::cout << "  seed " << seed << ": more than 5 us higher for " << higher << " of " << samples
+                  << " s, at most " << worst / 1000 << " us" << std::endl;
+        CHECK(higher <= samples * 15 / 100, "seed " << seed << ": higher than a plain minimum at most 15% of the time ("
+                                                    << higher << " of " << samples << " s)");
+        CHECK(worst < 85000, "seed " << seed << ": never more than half the floor plus 10 us higher (" << worst << " ns)");
+    }
+}
+
+// #149: a step in the master's time starts a new timeline. Forged Syncs can
+// cause one, so the path delay must not start again from nothing: a forged
+// Delay_Resp in the new timeline's first exchanges can't lower it
+void testRestartKeepsThePathDelay() {
+    std::cout << "A new timeline of the same master keeps the path delay" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 7);
+    sim.runUntil(120);
+    const double steady = sim.servo.pathDelayNs();
+    const uint32_t generation = sim.servo.generation();
+    sim.master().stepNs = 20000000;
+    sim.runUntil(121);
+    CHECK(sim.servo.generation() == generation + 1, "a 20 ms step starts a new timeline");
+    CHECK(sim.servo.pathDelayNs() >= steady - 5000,
+          "the new timeline starts no lower than the path delay (" << sim.servo.pathDelayNs() << ")");
+    const uint64_t t3 = sim.nowNs() + 100000000;
+    sim.servo.onDelay(t3, sim.master().at(t3) - 300000 + 60000, 0.0);
+    CHECK(sim.servo.pathDelayNs() >= steady - 5000,
+          "a forged 30 us reply early in the new timeline does not lower it (" << sim.servo.pathDelayNs() << ")");
+    sim.runUntil(240);
+    CHECK(sim.servo.state() == Servo::State::Locked && std::fabs(sim.servo.pathDelayNs() - 300000) < 10000,
+          "locked again with the path delay near 300 us (" << sim.servo.pathDelayNs() << ")");
+}
+
 } // namespace
 
 int main() {
@@ -719,6 +862,10 @@ int main() {
     testHoldoverFallsToAcquiringWhenLineNoLongerPredicts();
     testHoldoverOnlyFromLocked();
     testStaysLockedAndAccurate();
+    testForgedDelayRespCannotPinThePathDelay();
+    testForgedRampIsSlowed();
+    testBusyPathIsNotRaised();
+    testRestartKeepsThePathDelay();
 
     std::cout << "\nPTP servo: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

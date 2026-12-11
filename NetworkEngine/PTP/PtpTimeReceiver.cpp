@@ -19,6 +19,7 @@ constexpr int kPollMilliseconds = 20;     // how often silent masters are checke
 constexpr int8_t kMinLogDelayInterval = -7;
 constexpr int8_t kMaxLogDelayInterval = 6;
 constexpr int8_t kUnspecifiedLogInterval = 0x7F;
+constexpr uint64_t kIgnoredLogIntervalNs = 10000000000ULL;  // a flood of bad Delay_Resp: one line per 10 s
 
 uint64_t nowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
 
@@ -91,6 +92,8 @@ bool TimeReceiver::start() {
     pairer_.reset();
     delaySentNs_.reset();
     logDelayInterval_ = 0;
+    ignoredDelayResps_ = 0;
+    ignoredDelayRespLogNs_ = 0;
     counters_ = Status{};
     publish();
 
@@ -182,14 +185,14 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
         case MessageType::Announce: onAnnounce(message, sourceAddress); break;
         case MessageType::Sync: onSync(message, hostReceiveNs); break;
         case MessageType::FollowUp: onFollowUp(message); break;
-        case MessageType::DelayResp: onDelayResp(message); break;
+        case MessageType::DelayResp: onDelayResp(message, sourceAddress); break;
         default: break;
     }
 }
 
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     ++counters_.announces;
-    addresses_[message.header.source] = sourceAddress;
+    addresses_.onAnnounce(message.header.source, sourceAddress);
     if (bestMaster_->onAnnounce(message, seconds(nowNanos()))) {
         masterChanged();
     }
@@ -198,6 +201,7 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
 void TimeReceiver::masterChanged() {
     const auto selected = bestMaster_->selected();
     master_ = selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt;
+    addresses_.select(master_);
     pairer_.reset();
     delaySentNs_.reset();
     if (!master_) {
@@ -242,19 +246,48 @@ void TimeReceiver::onFollowUp(const Message& message) {
     }
 }
 
-void TimeReceiver::onDelayResp(const Message& message) {
-    if (!fromSelectedMaster(message) || !message.requestingPort || *message.requestingPort != self_ ||
-        !delaySentNs_ || message.header.sequenceId != static_cast<uint16_t>(delaySequence_ - 1)) {
+TimeReceiver::DelayRespCheck TimeReceiver::checkDelayResp(const Message& message, uint32_t sourceAddress,
+                                                         const PortIdentity& master,
+                                                         std::optional<uint32_t> masterAddress,
+                                                         const PortIdentity& self, uint16_t sequenceId) {
+    if (message.header.source != master || !message.requestingPort || *message.requestingPort != self ||
+        message.header.sequenceId != sequenceId) {
+        return DelayRespCheck::NotOurs;
+    }
+    // Anyone on the LAN can copy the master's identity; the address it was
+    // selected at takes sending from that address (#149)
+    return masterAddress && *masterAddress == sourceAddress ? DelayRespCheck::Answers : DelayRespCheck::WrongAddress;
+}
+
+void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
+    if (!master_ || !delaySentNs_) return;
+    const auto check = checkDelayResp(message, sourceAddress, *master_, addresses_.selectedAddress(), self_,
+                                      static_cast<uint16_t>(delaySequence_ - 1));
+    if (check == DelayRespCheck::NotOurs) return;
+    if (check == DelayRespCheck::WrongAddress) {
+        ignoreDelayResp("not from the master's address");  // the real answer may still come
         return;
     }
     ++counters_.delayResponses;
-    servo_->onDelay(*delaySentNs_, message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds());
+    if (!servo_->onDelay(*delaySentNs_, message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds())) {
+        ignoreDelayResp("implausible path delay");
+    }
     delaySentNs_.reset();
     // The master says how often it wants Delay_Req (logMinDelayReqInterval)
     const int8_t log = message.header.logMessageInterval;
     if (log != kUnspecifiedLogInterval) {
         logDelayInterval_ = std::clamp(log, kMinLogDelayInterval, kMaxLogDelayInterval);
     }
+}
+
+void TimeReceiver::ignoreDelayResp(const char* reason) {
+    ++ignoredDelayResps_;
+    const uint64_t now = nowNanos();
+    if (ignoredDelayRespLogNs_ != 0 && now - ignoredDelayRespLogNs_ < kIgnoredLogIntervalNs) return;
+    AES67_LOGF("PTP: ignored %llu Delay_Resp since the last report (latest: %s)",
+               static_cast<unsigned long long>(ignoredDelayResps_), reason);
+    ignoredDelayResps_ = 0;
+    ignoredDelayRespLogNs_ = now;
 }
 
 void TimeReceiver::scheduleDelayRequest(uint64_t fromNs) {
@@ -267,11 +300,12 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     if (!master_ || !servoMaster_ || nowNs < nextDelayNs_) {
         return;  // no point measuring the delay before there is a line to measure it against
     }
-    const bool unicast = config_.unicastDelayRequests && addresses_.count(*master_) != 0;
+    const auto masterAddress = addresses_.selectedAddress();
+    const bool unicast = config_.unicastDelayRequests && masterAddress.has_value();
     const auto request = buildDelayReq(self_, config_.domain, delaySequence_, unicast);
     const uint64_t t3 = nowNanos();
     const bool sent = unicast
-        ? event_.sendTo(addresses_[*master_], config_.eventPort, request.data(), request.size())
+        ? event_.sendTo(*masterAddress, config_.eventPort, request.data(), request.size())
         : event_.sendTo(config_.group, config_.eventPort, request.data(), request.size());
     ++delaySequence_;
     delaySentNs_ = sent ? std::optional<uint64_t>(t3) : std::nullopt;

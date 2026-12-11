@@ -23,7 +23,13 @@ namespace Ptp {
 /// quarters of the way across the window (a long baseline, so timestamp
 /// noise barely tilts it; the hull edge over the mean time when the hull is
 /// too sparse), and the line at that slope rests on the hull. The path delay
-/// comes from the least-queued Delay_Req over a long history (it is stable).
+/// comes from the least-queued Delay_Req over a long history (it is stable),
+/// as long as that exchange is believable: a delay above zero, and not alone
+/// far below every other exchange and the current path delay. Once locked it
+/// falls only a little per exchange, and a new timeline of the same master
+/// keeps it as a floor until it has its own history. Delay_Resps are not
+/// authenticated, so these bound what forged ones can do (#149); a sustained
+/// forgery still walks it down at the capped rate (#312).
 /// Until the first lock each is measured against the newest line; from then
 /// on, against the line when it arrived, so a later change of slope cannot
 /// rewrite it.
@@ -69,6 +75,21 @@ public:
         double maxChordSagNs{25000};
         size_t delaySamples{64};         // Delay_Req exchanges kept for the path delay: it is
                                          // stable, and a long history all but ensures an unqueued one
+        // An exchange that would lower the path delay by more than this (a
+        // fraction of the delay, plus timestamp noise) is used only with
+        // another within this of it. Queueing spreads exchanges upward, so
+        // unqueued ones come in company; one alone far below the rest is a
+        // forged or broken Delay_Resp (#149). Judged only on this many
+        // exchanges: a short history, on a jittery path, can hold just one
+        // unqueued exchange
+        double delayIsolationFraction{0.1};
+        double delayIsolationNs{10000};
+        size_t delayIsolationHistory{32};
+        // Once locked, the path delay falls by at most this per exchange (a
+        // fraction of it, plus timestamp noise): a forged ramp can't walk it
+        // down faster. It rises at once, as queueing never lowers a delay
+        double delayMaxFallFraction{0.02};
+        double delayMaxFallNs{1000};
         size_t lockHistory{16};          // predictions judged to acquire lock
         double lockThresholdNs{100000};  // a good prediction is within 100 us
         double lockGoodFraction{0.25};   // of recent predictions that must be good
@@ -135,7 +156,9 @@ public:
 
     /// A Delay_Req: sent at host time t3, received at master time t4.
     /// @param correctionNs The Delay_Resp correction field (subtracted from t4).
-    void onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
+    /// @return false if the exchange does not count toward the path delay (yet):
+    /// a delay of zero or less, or alone far below every other exchange.
+    bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     /// The master has gone: keep a locked line until it (or another) returns.
     void holdover(uint64_t hostNowNs);
@@ -145,6 +168,11 @@ public:
 
     /// Forget everything (a different master); starts a new generation.
     void reset();
+
+    /// A new timeline of the same master (a step in its time, or holdover
+    /// ran out): a new generation, keeping the path delay as a floor until
+    /// the new timeline has locked with a history of its own (#149).
+    void restart();
 
     State state() const { return state_; }
     uint32_t generation() const { return generation_; }
@@ -193,7 +221,9 @@ private:
     void addSample(const Sample& sample);
     void refit();
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
-    void updatePathDelay();
+    // newExchange: called for a new Delay_Req exchange, the only time the
+    // path delay may fall once locked. False if the newest exchange is not used
+    bool updatePathDelay(bool newExchange);
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up
@@ -228,6 +258,7 @@ private:
     uint64_t lastSyncNs_{0};       // host receive time of the latest Sync
     uint64_t holdoverSinceNs_{0};
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
+    std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
 
     State state_{State::Acquiring};
     uint32_t generation_{1};

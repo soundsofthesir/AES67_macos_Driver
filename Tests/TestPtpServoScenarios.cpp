@@ -66,6 +66,7 @@ struct Scenario {
     double syncHz{8.0};
     double delayReqHz{1.0};  // 0: the master never answers Delay_Reqs
     Network network;
+    Forgery forgery;
     std::function<void(Master&)> event;  // applied at kEventSeconds, if set
     Limits limits;
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
@@ -106,6 +107,7 @@ std::string pathText(const std::vector<Servo::State>& path) {
 Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
     sim.delayReqHz = s.delayReqHz > 0 ? s.delayReqHz : 1e-9;
+    sim.forgery = s.forgery;
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
@@ -362,6 +364,31 @@ std::vector<Scenario> scenarios() {
         s.name = "the master goes quiet for 5 s, Syncs around it 120-180 us late";
         s.network.congestion = congested(0.12, 0.18, 10, true, kEventSeconds - 3.0).congestion;
         s.network.congestion.everySeconds = 1e9;
+        all.push_back(s);
+    }
+
+    {
+        // #149: a host copying the master's identity answers one Delay_Req
+        // in 100 first, claiming a 30 us path delay. The path delay comes from
+        // the last 64 exchanges, so each forged one is alone among them.
+        // Nothing changed, so the phase must stay as on a quiet network
+        Scenario s;
+        s.name = "every 100th Delay_Resp forged with a 30 us path delay";
+        s.forgery.every = 100;
+        all.push_back(s);
+    }
+
+    {
+        // #149: a busy path toward the master, where few Delay_Reqs go
+        // unqueued and the rest are held 150-500 us. The path delay may be up
+        // to half that floor high (75 us) while no unqueued exchange is in the
+        // history, as with a plain minimum; the check on a lone low exchange
+        // must not hold it there once one is
+        Scenario s;
+        s.name = "Delay_Reqs 5% unqueued, the rest held 150-500 us";
+        s.network.delayReqCleanFraction = 0.05;
+        s.network.delayReqQueueFloorNs = 150000.0;
+        s.limits.maxFinalPhaseUs = 80.0;
         all.push_back(s);
     }
 

@@ -44,12 +44,22 @@ void Servo::startTimeline() {
     slope_ = 1.0;
     intercept_ = 0.0;
     pathDelayNs_ = 0.0;
+    pathDelayFloorNs_.reset();
     transitionTo(State::Acquiring);
 }
 
 void Servo::reset() {
     startTimeline();
     ++generation_;
+}
+
+void Servo::restart() {
+    // A path delay measured on a locked line, or itself kept from one
+    const std::optional<double> kept = lockedOnce_ && pathDelayNs_ > 0.0 ? std::optional<double>(pathDelayNs_)
+                                                                          : pathDelayFloorNs_;
+    reset();
+    pathDelayFloorNs_ = kept;
+    if (kept) pathDelayNs_ = *kept;
 }
 
 bool Servo::transitionTo(State next) {
@@ -75,7 +85,7 @@ void Servo::tick(uint64_t hostNowNs) {
         }
     }
     if (state_ == State::Holdover && nanosBetween(hostNowNs, holdoverSinceNs_) > config_.holdoverLimitSeconds * 1e9) {
-        reset();
+        restart();
     }
 }
 
@@ -139,7 +149,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
             if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
             if (stepCandidates_.size() >= config_.stepConfirmSamples) {
                 const std::vector<Sample> confirmed = stepCandidates_;
-                reset();
+                restart();
                 for (const auto& s : confirmed) addSample(s);
             } else if (state_ != State::Holdover) {
                 // A rejected Sync says nothing good about the line: holdover
@@ -168,7 +178,7 @@ void Servo::addSample(const Sample& sample) {
         samples_.pop_front();
     }
     refit();
-    updatePathDelay();
+    updatePathDelay(false);
     estimates_.push_back(*estimate());
     if (estimates_.size() > config_.lockHistory) estimates_.pop_front();
     judgeLock();
@@ -255,13 +265,14 @@ void Servo::refit() {
     for (const auto& p : hull) intercept_ = std::max(intercept_, p.y - slope_ * p.x);
 }
 
-void Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
+bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
     delays_.push_back(DelayPair{hostSendNs, masterReceiveNs - static_cast<uint64_t>(std::llround(correctionNs)), {}});
     if (delays_.size() > config_.delaySamples) delays_.pop_front();
-    updatePathDelay();
+    const bool used = updatePathDelay(true);
     // This exchange may be the one that shows a suspected step down is real:
     // stop reporting Locked on the old time now, not at the next Sync
     if (state_ == State::Locked && downStepEvidence()) transitionTo(State::Acquiring);
+    return used;
 }
 
 bool Servo::settled() const {
@@ -352,24 +363,53 @@ bool Servo::downStepEvidence() const {
     });
 }
 
-void Servo::updatePathDelay() {
+bool Servo::updatePathDelay(bool newExchange) {
     if (!haveLine_ || delays_.empty()) {
-        return;
+        return true;  // nothing to measure against yet
     }
-    // t4 = E(t3) + 2 x delay + queueing: the least-queued exchange gives the delay
+    // t4 = E(t3) + 2 x delay + queueing: the least-queued exchange gives the
+    // delay. A forged Delay_Resp can claim any t4 (#149), so a delay of zero
+    // or less is never used, and on a long enough history an exchange that
+    // would lower the path delay a lot is used only with another near it.
+    // Queueing only adds delay, so genuine unqueued exchanges come in
+    // company; a real fall in the path delay shows in the next exchange too
     const bool fix = lockedOnce_;
-    double best = 0.0;
-    bool first = true;
+    std::vector<double> twice;
+    twice.reserve(delays_.size());
+    double newest = 0.0;
     for (auto& d : delays_) {
-        const double twice = d.twiceDelay ? *d.twiceDelay
-                                          : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
-        if (fix && !d.twiceDelay) d.twiceDelay = twice;
-        if (first || twice < best) {
-            best = twice;
-            first = false;
+        newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+        if (fix && !d.twiceDelay) d.twiceDelay = newest;
+        if (newest > 0.0) twice.push_back(newest);
+    }
+    if (twice.empty()) return false;
+    std::sort(twice.begin(), twice.end());
+    const auto far = [this](double below, double above) {
+        return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
+    };
+    // Skip each lowest exchange that is alone: far below the next and below
+    // the current path delay
+    size_t used = 0;
+    if (twice.size() >= config_.delayIsolationHistory) {
+        while (used + 1 < twice.size() && far(twice[used], twice[used + 1]) &&
+               far(twice[used], 2.0 * pathDelayNs_)) {
+            ++used;
         }
     }
-    pathDelayNs_ = std::max(0.0, best / 2.0);
+    const double measured = twice[used] / 2.0;
+
+    if (pathDelayFloorNs_) {
+        // A new timeline of the same master: no lower than the last one's
+        // until this one has locked with a history of its own
+        pathDelayNs_ = std::max(*pathDelayFloorNs_, measured);
+        if (lockedOnce_ && twice.size() >= config_.delayIsolationHistory) pathDelayFloorNs_.reset();
+    } else if (!lockedOnce_ || measured >= pathDelayNs_) {
+        pathDelayNs_ = measured;  // acquiring, or a rise: at once
+    } else if (newExchange) {
+        const double maxFall = config_.delayMaxFallFraction * pathDelayNs_ + config_.delayMaxFallNs;
+        pathDelayNs_ = std::max(measured, pathDelayNs_ - maxFall);
+    }
+    return newest > 0.0 && newest >= twice[used];
 }
 
 void Servo::judgeLock() {
