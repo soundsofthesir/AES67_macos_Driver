@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <random>
+#include <string_view>
 
 namespace AES67 {
 namespace Setup {
@@ -73,26 +74,6 @@ std::string addressText(uint32_t host) {
     return text;
 }
 
-/// Whether `entry` is a part sendParts() wrote for a stream named `name` on
-/// `request`'s base address and port, of any width: part k is on the base
-/// address + k and named `name` and a range starting at 8k + 1. The unsplit
-/// stream (just `name`) counts on the base address only.
-bool isPartOf(const SavedStreamEntry& entry, const StreamRequest& request, const std::string& name) {
-    if (!entry.config || directionOf(entry) != Direction::Send || entry.config->sdp.port != request.port) return false;
-    const auto base = hostAddress(request.group);
-    const auto address = hostAddress(entry.config->sdp.connectionAddress);
-    constexpr uint32_t kMostParts = StreamChannelMapper::kMaxDeviceChannels / kMaxStreamChannels;
-    if (!base || !address || *address < *base || *address - *base >= kMostParts) return false;
-    const uint32_t index = *address - *base;
-    const std::string& sessionName = entry.config->sdp.sessionName;
-    if (index == 0 && sessionName == name) return true;
-    const std::string first = name + " " + std::to_string(index * kMaxStreamChannels + 1);
-    if (sessionName == first) return true;  // a one-channel last part
-    if (sessionName.compare(0, first.size() + 1, first + "-") != 0) return false;
-    const std::string last = sessionName.substr(first.size() + 1);
-    return !last.empty() && last.size() <= 3 && last.find_first_not_of("0123456789") == std::string::npos;
-}
-
 std::string rawGroup(const SavedStreamEntry& entry) {
     if (entry.config) return entry.config->sdp.connectionAddress;
     const JsonValue* sdp = entry.raw.find("sdp");
@@ -108,6 +89,113 @@ std::optional<uint64_t> rawPort(const SavedStreamEntry& entry) {
     return port ? port->asUInt64() : std::nullopt;
 }
 
+const JsonValue* rawSdp(const SavedStreamEntry& entry, std::string_view key) {
+    const JsonValue* sdp = entry.raw.find("sdp");
+    return sdp ? sdp->find(key) : nullptr;
+}
+
+std::string rawSessionName(const SavedStreamEntry& entry) {
+    if (entry.config) return entry.config->sdp.sessionName;
+    const JsonValue* name = rawSdp(entry, "sessionName");
+    const std::string* text = name ? name->asString() : nullptr;
+    return text ? *text : "";
+}
+
+std::optional<uint32_t> rawSessionID(const SavedStreamEntry& entry) {
+    if (entry.config) return entry.config->sdp.sessionID;
+    const JsonValue* id = rawSdp(entry, "sessionID");
+    const auto value = id ? id->asUInt64() : std::nullopt;
+    if (!value || *value > UINT32_MAX) return std::nullopt;
+    return static_cast<uint32_t>(*value);
+}
+
+/// Part `index`'s session ID: on from the first part's, never 0
+uint32_t partSessionID(uint32_t first, uint32_t index) {
+    const uint32_t id = first + index;
+    return id < first ? id + 1 : id;
+}
+
+/// The first part's session ID for part `index` with session ID `id`: the
+/// inverse of partSessionID(), nullopt if no first ID gives `id`
+std::optional<uint32_t> firstPartSessionID(uint32_t id, uint32_t index) {
+    for (const uint32_t first : {id - index, id - index - 1u}) {
+        if (first != 0 && partSessionID(first, index) == id) return first;
+    }
+    return std::nullopt;
+}
+
+/// The digits of `text` as a number, nullopt unless it is 1 to 3 digits
+std::optional<uint32_t> smallNumber(const std::string& text) {
+    if (text.empty() || text.size() > 3 || text.find_first_not_of("0123456789") != std::string::npos) {
+        return std::nullopt;
+    }
+    return static_cast<uint32_t>(std::stoul(text));
+}
+
+/// What a part of a split send stream has in common with the other parts:
+/// the stream's name, the first part's address, the port and the first
+/// part's session ID. sendParts() and addSendStream() write part k as
+/// "Name 8k+1-8k+8" on the first address + k with the first session ID + k.
+struct SplitKey {
+    std::string name;
+    uint32_t base{0};
+    uint64_t port{0};
+    uint32_t firstSessionID{0};
+    bool operator==(const SplitKey& other) const {
+        return name == other.name && base == other.base && port == other.port &&
+               firstSessionID == other.firstSessionID;
+    }
+};
+
+/// `entry`'s split key if it is shaped like a part (any part, the first
+/// included), read from the raw entry so an entry this version can't read
+/// still has one when those fields are intact
+std::optional<SplitKey> splitKeyOf(const SavedStreamEntry& entry) {
+    if (directionOf(entry) != Direction::Send) return std::nullopt;
+    const std::string session = rawSessionName(entry);
+    const size_t space = session.rfind(' ');
+    if (space == std::string::npos || space == 0) return std::nullopt;
+    const std::string range = session.substr(space + 1);
+    const size_t dash = range.find('-');
+    const auto first = smallNumber(range.substr(0, dash));
+    if (!first || *first == 0 || (*first - 1) % kMaxStreamChannels != 0) return std::nullopt;
+    if (dash != std::string::npos) {
+        const auto last = smallNumber(range.substr(dash + 1));
+        if (!last || *last <= *first || *last >= *first + kMaxStreamChannels) return std::nullopt;
+    }
+    const uint32_t index = (*first - 1) / kMaxStreamChannels;
+    const auto address = hostAddress(rawGroup(entry));
+    const auto port = rawPort(entry);
+    const auto id = rawSessionID(entry);
+    if (!address || !port || !id || *id == 0 || (*address & 0xFFu) < index) return std::nullopt;
+    const auto firstID = firstPartSessionID(*id, index);
+    if (!firstID) return std::nullopt;
+    return SplitKey{session.substr(0, space), *address - index, *port, *firstID};
+}
+
+/// For each entry, the split it is a part of (an index shared by its parts),
+/// or nullopt. A split is two or more entries with the same key: one entry
+/// alone, or entries whose session IDs don't follow on, are never linked, so
+/// streams that are only named like parts stay separate.
+std::vector<std::optional<size_t>> splitsOf(const std::vector<SavedStreamEntry>& entries) {
+    std::vector<std::optional<SplitKey>> keys;
+    keys.reserve(entries.size());
+    for (const auto& entry : entries) keys.push_back(splitKeyOf(entry));
+    std::vector<std::optional<size_t>> splits(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!keys[i] || splits[i]) continue;
+        bool linked = false;
+        for (size_t j = i + 1; j < entries.size(); ++j) {
+            if (keys[j] && *keys[j] == *keys[i]) {
+                splits[j] = i;
+                linked = true;
+            }
+        }
+        if (linked) splits[i] = i;
+    }
+    return splits;
+}
+
 /// Why `part`'s address and port can't be used, or empty: an entry there
 /// (send, receive or unreadable) that addSendStream() would otherwise replace
 /// or send onto
@@ -121,12 +209,6 @@ std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRe
                ". Use another group for the send stream, or remove that one first";
     }
     return {};
-}
-
-/// Part `index`'s session ID: on from the first part's, never 0
-uint32_t partSessionID(uint32_t first, uint32_t index) {
-    const uint32_t id = first + index;
-    return id < first ? id + 1 : id;
 }
 
 }  // namespace
@@ -255,10 +337,16 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
                                                            std::string* error) {
     const auto parts = sendParts(request, error);
     if (!parts) return std::nullopt;
+    // The parts of an earlier add of this stream go: splits named `name`
+    // whose first part is on the group and port given
     const std::string name = request.name.empty() ? request.group : request.name;
+    const auto base = hostAddress(request.group);
+    const auto splits = splitsOf(existing);
     std::optional<std::vector<SavedStreamEntry>> result{std::vector<SavedStreamEntry>{}};
-    for (const auto& entry : existing) {
-        if (!isPartOf(entry, request, name)) result->push_back(entry);
+    for (size_t i = 0; i < existing.size(); ++i) {
+        const auto key = splits[i] ? splitKeyOf(existing[i]) : std::optional<SplitKey>{};
+        const bool earlierPart = key && key->name == name && base && key->base == *base && key->port == request.port;
+        if (!earlierPart) result->push_back(existing[i]);
     }
     // Parts after the first go on addresses nobody typed: they never replace
     // another stream there, or send onto a group this Mac receives
@@ -308,43 +396,17 @@ std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& ex
 std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>& existing,
                                             const std::string& group,
                                             size_t* removed) {
-    // A split send's first part is "Name 1-8" on some group. Each such entry
-    // (on any port) is a candidate first part; the rest of its split is found
-    // as addSendStream() put them on the following groups. A split with a part
-    // on `group` goes whole, whichever part `group` names.
-    const std::string firstSuffix = " 1-" + std::to_string(kMaxStreamChannels);
-    struct Split {
-        StreamRequest request;
-        std::string name;
-    };
-    std::vector<Split> splits;
-    for (const auto& entry : existing) {
-        if (!entry.config || directionOf(entry) != Direction::Send) continue;
-        const std::string& session = entry.config->sdp.sessionName;
-        if (session.size() <= firstSuffix.size() ||
-            session.compare(session.size() - firstSuffix.size(), firstSuffix.size(), firstSuffix) != 0) {
-            continue;
-        }
-        Split split;
-        split.request.group = entry.config->sdp.connectionAddress;
-        split.request.port = entry.config->sdp.port;
-        split.name = session.substr(0, session.size() - firstSuffix.size());
-        splits.push_back(split);
-    }
+    // Every entry on `group` goes, and with a part of a split the rest of
+    // that split, wherever its first part is or whether it is there at all
+    const auto splits = splitsOf(existing);
     std::vector<bool> drop(existing.size(), false);
-    for (const auto& split : splits) {
-        std::vector<size_t> parts;
-        bool onGroup = false;
-        for (size_t i = 0; i < existing.size(); ++i) {
-            if (!isPartOf(existing[i], split.request, split.name)) continue;
-            parts.push_back(i);
-            onGroup = onGroup || rawGroup(existing[i]) == group;
-        }
-        if (!onGroup) continue;
-        for (const size_t i : parts) drop[i] = true;
-    }
     for (size_t i = 0; i < existing.size(); ++i) {
-        if (rawGroup(existing[i]) == group) drop[i] = true;
+        if (rawGroup(existing[i]) != group) continue;
+        drop[i] = true;
+        if (!splits[i]) continue;
+        for (size_t j = 0; j < existing.size(); ++j) {
+            if (splits[j] == splits[i]) drop[j] = true;
+        }
     }
     std::vector<SavedStreamEntry> result;
     for (size_t i = 0; i < existing.size(); ++i) {

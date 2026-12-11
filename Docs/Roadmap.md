@@ -35,7 +35,6 @@ In order. Each phase builds on the ones before it, so dates aren't promised. Eac
 Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream over 8 channels, or whose packets don't fit in one network packet (fewer channels at 88.2 kHz and up). `aes67ctl setup` writes a wider send as 8-channel streams on consecutive addresses.
 
 1. [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309): At 16 streams each way, time-constraint stream threads make the kernel deliver packets hundreds of ms late. On CI a smaller computation doesn't help, and only precedence for every stream thread removes most of it ([load test](LoadTest.md)). Needs a real Mac run before the driver changes.
-2. [#316](https://github.com/soundsofthesir/AES67_macos_Driver/issues/316): `aes67ctl remove` leaves the other parts of a split send stream sending.
 
 ### Phase 3: PTP accuracy
 

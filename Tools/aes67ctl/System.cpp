@@ -152,7 +152,10 @@ InterfaceInfo interfaceInfo(const std::string& name) {
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups) {
     Facts facts;
     struct stat st {};
-    facts.driverInstalled = stat(kDriverBundle, &st) == 0 && S_ISDIR(st.st_mode);
+    // AES67_DRIVER_PATH stands in for the installed driver only with the
+    // config paths moved too, so tests can run setup without installing it
+    const char* driverPath = usingSystemPaths() ? nullptr : env("AES67_DRIVER_PATH");
+    facts.driverInstalled = stat(driverPath ? driverPath : kDriverBundle, &st) == 0 && S_ISDIR(st.st_mode);
     const std::string dir = std::filesystem::path(streamsPath()).parent_path();
     if (stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
         facts.configDirExists = true;

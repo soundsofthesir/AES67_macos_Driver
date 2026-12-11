@@ -60,13 +60,22 @@ std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedSt
 /// an address would go past .255.
 std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error);
 
-/// `existing` with the send stream `request` added as its sendParts(). The
-/// entries of an earlier add of the same name on the same base address and
-/// port are replaced, every part of it; another entry on the first part's
-/// address and port is replaced too, as addStream() does. Parts after the
-/// first take session IDs on from the first's. nullopt with `error` set, and
-/// nothing added, if a part can't be built or added, or a later part's
-/// address and port hold any other entry, send or receive.
+/// `existing` with the send stream `request` added as its sendParts(). Parts
+/// after the first take session IDs on from the first's, which is how later
+/// calls tell a split's parts from streams that are only named like them: a
+/// split is two or more send entries named "Name A-B" (or "Name A" for one
+/// channel) with A = 8k + 1 on the first part's address + k, one port, and
+/// session IDs the first's + k. The driver keeps session IDs when it saves
+/// the file, so files written before this rule follow it too. An entry that
+/// can't be read is part of a split only if those fields can still be read.
+///
+/// The parts of an earlier add of the same name with its first part on the
+/// same address and port are replaced, every part of it; another entry on
+/// the first part's address and port is replaced too, as addStream() does.
+/// So a request with another name, or on a later part's address, replaces
+/// only the entry on its own address. nullopt with `error` set, and nothing
+/// added, if a part can't be built or added, or a later part's address and
+/// port hold any other entry: send, receive, or one that can't be read.
 std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<SavedStreamEntry>& existing,
                                                            const StreamRequest& request,
                                                            const std::string& interfaceAddress,
@@ -79,7 +88,9 @@ std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& ex
                                          const StreamRequest& request);
 
 /// `existing` without the entries on `group` (any port, both directions).
-/// `removed` counts them.
+/// When one of them is a part of a split send stream (see addSendStream()),
+/// every other part goes too, whichever part `group` names and even when the
+/// first part is missing or can't be read. `removed` counts them.
 std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>& existing,
                                             const std::string& group,
                                             size_t* removed = nullptr);
