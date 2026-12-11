@@ -308,28 +308,47 @@ std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& ex
 std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>& existing,
                                             const std::string& group,
                                             size_t* removed) {
-    // A split send's first part is "Name 1-8" on `group`: the rest of it is the
-    // parts addSendStream() put on the following groups, found as add finds them
+    // A split send's first part is "Name 1-8" on some group. Each such entry
+    // (on any port) is a candidate first part; the rest of its split is found
+    // as addSendStream() put them on the following groups. A split with a part
+    // on `group` goes whole, whichever part `group` names.
     const std::string firstSuffix = " 1-" + std::to_string(kMaxStreamChannels);
-    std::string name;
-    uint16_t port = 0;
+    struct Split {
+        StreamRequest request;
+        std::string name;
+    };
+    std::vector<Split> splits;
     for (const auto& entry : existing) {
-        if (!entry.config || rawGroup(entry) != group || directionOf(entry) != Direction::Send) continue;
+        if (!entry.config || directionOf(entry) != Direction::Send) continue;
         const std::string& session = entry.config->sdp.sessionName;
-        if (session.size() > firstSuffix.size() &&
-            session.compare(session.size() - firstSuffix.size(), firstSuffix.size(), firstSuffix) == 0) {
-            name = session.substr(0, session.size() - firstSuffix.size());
-            port = entry.config->sdp.port;
+        if (session.size() <= firstSuffix.size() ||
+            session.compare(session.size() - firstSuffix.size(), firstSuffix.size(), firstSuffix) != 0) {
+            continue;
         }
-        break;
+        Split split;
+        split.request.group = entry.config->sdp.connectionAddress;
+        split.request.port = entry.config->sdp.port;
+        split.name = session.substr(0, session.size() - firstSuffix.size());
+        splits.push_back(split);
     }
-    StreamRequest request;
-    request.group = group;
-    request.port = port;
+    std::vector<bool> drop(existing.size(), false);
+    for (const auto& split : splits) {
+        std::vector<size_t> parts;
+        bool onGroup = false;
+        for (size_t i = 0; i < existing.size(); ++i) {
+            if (!isPartOf(existing[i], split.request, split.name)) continue;
+            parts.push_back(i);
+            onGroup = onGroup || rawGroup(existing[i]) == group;
+        }
+        if (!onGroup) continue;
+        for (const size_t i : parts) drop[i] = true;
+    }
+    for (size_t i = 0; i < existing.size(); ++i) {
+        if (rawGroup(existing[i]) == group) drop[i] = true;
+    }
     std::vector<SavedStreamEntry> result;
-    for (const auto& entry : existing) {
-        const bool part = !name.empty() && isPartOf(entry, request, name);
-        if (rawGroup(entry) != group && !part) result.push_back(entry);
+    for (size_t i = 0; i < existing.size(); ++i) {
+        if (!drop[i]) result.push_back(existing[i]);
     }
     if (removed) *removed = existing.size() - result.size();
     return result;
