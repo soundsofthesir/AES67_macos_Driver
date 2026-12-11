@@ -61,6 +61,11 @@ const char* kUsageText = R"(usage:
 Channels are 1-based in output: a 2-channel send stream from channel 1
 carries the Mac's stereo output. Without --first-channel, add places the
 stream on the first free channels in its direction.
+
+An AES67 send stream carries at most 8 channels. setup writes a wider one
+as streams of 8: for 12 channels, "HOST out 1-8" on G and outputs 1-8,
+then "HOST out 9-12" on the next address and outputs 9-12, same port.
+Running setup again with the same G replaces them all.
 )";
 
 struct Args {
@@ -337,6 +342,14 @@ bool readCommonOptions(const Args& args, Setup::StreamRequest& request) {
     return readNumber(args, "--port", 1, 65535, request.port) && readNumber(args, "--ttl", 0, 255, request.ttl);
 }
 
+void printAdded(const Setup::StreamRequest& request) {
+    std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
+              << request.channels << " ch  "
+              << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
+              << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
+              << std::endl;
+}
+
 /// Add `request` to `entries`; false with a message if it can't be built or clashes.
 bool addTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& request) {
     std::string error;
@@ -347,11 +360,23 @@ bool addTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& r
         return false;
     }
     entries = *added;
-    std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
-              << request.channels << " ch  "
-              << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
-              << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
-              << std::endl;
+    printAdded(request);
+    return true;
+}
+
+/// As addTo, with a send stream over 8 channels written as 8-channel parts (#171).
+bool addSendTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& request) {
+    std::string error;
+    const auto parts = Setup::sendParts(request, &error);
+    const auto added =
+        parts ? Setup::addSendStream(entries, request, interfaceInfo(request.networkInterface).ipv4, &error)
+              : std::nullopt;
+    if (!parts || !added) {
+        std::cerr << request.group << ": " << error << std::endl;
+        return false;
+    }
+    entries = *added;
+    for (const auto& part : *parts) printAdded(part);
     return true;
 }
 
@@ -373,11 +398,21 @@ int setup(const Args& args) {
     Setup::StreamRequest send = baseRequest(Setup::Direction::Send, sendGroup, name);
     Setup::StreamRequest receive = baseRequest(Setup::Direction::Receive, receiveGroup, name);
     uint8_t ptpDomain = 0;
-    if (!readNumber(args, "--send-channels", 1, Setup::kMaxStreamChannels, send.channels) ||
+    if (!readNumber(args, "--send-channels", 1, StreamChannelMapper::kMaxDeviceChannels, send.channels) ||
         !readNumber(args, "--receive-channels", 1, Setup::kMaxStreamChannels, receive.channels) ||
         !readCommonOptions(args, send) || !readCommonOptions(args, receive) ||
         !readNumber(args, "--ptp-domain", 0, 127, ptpDomain)) {
         return kUsage;
+    }
+    // A send over 8 channels also goes to the groups after --send: doctor checks them all
+    if (!sendGroup.empty()) {
+        std::string error;
+        const auto parts = Setup::sendParts(send, &error);
+        if (!parts) {
+            std::cerr << sendGroup << ": " << error << std::endl;
+            return kFailed;
+        }
+        for (size_t i = 1; i < parts->size(); ++i) groups.push_back((*parts)[i].group);
     }
     if (needsRoot()) return kFailed;
 
@@ -393,7 +428,8 @@ int setup(const Args& args) {
 
     auto entries = loadStreams();
     if (!entries) return kFailed;
-    if ((!sendGroup.empty() && !addTo(*entries, send)) || (!receiveGroup.empty() && !addTo(*entries, receive))) {
+    // Receive first, so a send part on a later group can't take the receive group
+    if ((!receiveGroup.empty() && !addTo(*entries, receive)) || (!sendGroup.empty() && !addSendTo(*entries, send))) {
         return kFailed;
     }
     // ptp.json first: if streams.json then fails, nothing that changes what
@@ -452,7 +488,9 @@ int add(const Args& args) {
         }
         request.firstDeviceChannel = *free;
     }
-    if (!addTo(*entries, request) || !saveStreams(*entries)) return kFailed;
+    // A send replaces every part of the stream it was split into by setup
+    const bool added = direction == Setup::Direction::Send ? addSendTo(*entries, request) : addTo(*entries, request);
+    if (!added || !saveStreams(*entries)) return kFailed;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 

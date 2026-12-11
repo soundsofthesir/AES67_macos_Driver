@@ -11,7 +11,7 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 | Area | Status | Notes |
 |---|---|---|
 | Receive | Working | Fixed 8 ms latency. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
-| Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Not yet tried with Dante or RAVENNA, or with more than one channel. |
+| Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. |
 | PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. |
 | Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service. |
@@ -32,10 +32,9 @@ In order. Each phase builds on the ones before it, so dates aren't promised. Eac
 
 ### Phase 2: Multichannel transmit (next)
 
-Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream whose packets don't fit in one network packet: at most 10 channels at 44.1 and 48 kHz, fewer at higher rates.
+Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream over 8 channels, or whose packets don't fit in one network packet (fewer channels at 88.2 kHz and up). `aes67ctl setup` writes a wider send as 8-channel streams on consecutive addresses.
 
 1. [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309): At 16 streams each way, time-constraint stream threads make the kernel deliver packets hundreds of ms late. Find why, then change the stream thread model.
-2. [#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171): Split sends over 8 channels into several 8-channel streams. Needs the owner's choices on how a split stream looks.
 
 ### Phase 3: PTP accuracy
 

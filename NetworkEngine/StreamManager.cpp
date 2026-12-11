@@ -680,6 +680,19 @@ bool StreamManager::canAddStream(const SDPSession& sdp, std::string* errorOut) c
         return false;
     }
 
+    // After the packet size, which still limits sends at higher rates.
+    // Receive streams aren't held to this: other devices send wider ones.
+    if (directionOf(sdp) == Direction::Transmit && sdp.numChannels > kMaxSendStreamChannels) {
+        if (errorOut) {
+            *errorOut = "A send stream carries at most " + std::to_string(kMaxSendStreamChannels) +
+                        " channels and this one has " + std::to_string(sdp.numChannels) +
+                        ". Split it into streams of up to " + std::to_string(kMaxSendStreamChannels) +
+                        " channels, each on its own multicast address and device channels: aes67ctl setup "
+                        "--send-channels " + std::to_string(sdp.numChannels) + " writes them.";
+        }
+        return false;
+    }
+
     if (!validateNetworkConfig(sdp, errorOut)) {
         return false;
     }

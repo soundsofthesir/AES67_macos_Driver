@@ -19,8 +19,11 @@ namespace Setup {
 
 enum class Direction { Send, Receive };
 
-/// AES67 (and ST 2110-30) streams carry at most 8 channels (#171).
-constexpr uint16_t kMaxStreamChannels = 8;
+/// The most channels in one stream this tool writes, send or receive:
+/// AES67 (and ST 2110-30) streams carry at most 8 (#171). The driver holds
+/// send streams to the same limit (kMaxSendStreamChannels) but accepts wider
+/// receive streams, which can be written by hand.
+constexpr uint16_t kMaxStreamChannels = kMaxSendStreamChannels;
 constexpr uint16_t kDefaultPort = 5004;
 
 struct StreamRequest {
@@ -48,6 +51,26 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);
+
+/// The send streams `request` is written as (#171): `request` itself when it
+/// has at most kMaxStreamChannels channels, otherwise parts of that many (the
+/// last may have fewer). For a stream named "Desk" the parts are "Desk 1-8",
+/// "Desk 9-16" and so on; each takes the next block of device channels and
+/// the next multicast address, on the same port. nullopt with `error` set if
+/// an address would go past .255.
+std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error);
+
+/// `existing` with the send stream `request` added as its sendParts(). The
+/// entries of an earlier add of the same name on the same base address and
+/// port are replaced, every part of it; another entry on the first part's
+/// address and port is replaced too, as addStream() does. Parts after the
+/// first take session IDs on from the first's. nullopt with `error` set, and
+/// nothing added, if a part can't be built or added, or a later part's
+/// address and port hold any other entry, send or receive.
+std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<SavedStreamEntry>& existing,
+                                                           const StreamRequest& request,
+                                                           const std::string& interfaceAddress,
+                                                           std::string* error);
 
 /// The lowest device channel (0-based) from which `request.channels`
 /// channels are free in `request`'s direction, ignoring the entry `request`
