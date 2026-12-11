@@ -395,6 +395,69 @@ void testSplitNeverTakesAnotherStreamsAddress() {
           "a stream on the group that was given is replaced, as for an unsplit stream");
 }
 
+void testRemoveSplitTakesEveryPart() {
+    std::cout << "#316: removing a split stream by its group removes every part" << std::endl;
+    std::string error;
+    auto entries = addSendStream({}, deskRequest(16), kAddress, &error);
+    CHECK(entries && entries->size() == 2, "16 channels are two parts: " << error);
+    if (!entries) return;
+    StreamRequest unrelated = sendRequest("239.69.1.9");
+    unrelated.firstDeviceChannel = 16;  // past the 16 channels of Desk
+    entries = addStream(*entries, build(unrelated), nullptr);
+    CHECK(entries && entries->size() == 3, "an unrelated stream is added too");
+    if (!entries) return;
+    size_t removed = 0;
+    const auto left = removeStreams(*entries, "239.69.1.2", &removed);
+    CHECK(removed == 2 && left.size() == 1 && left[0].config && left[0].config->sdp.connectionAddress == "239.69.1.9",
+          "both parts go and the unrelated stream stays (removed " << removed << ", left " << left.size() << ")");
+
+    // An entry this version can't read is kept, and must not crash the part check
+    const auto odd = StreamConfigManager::fromJSON(R"({"version": "1.0", "streams": [
+        {"enabled": true, "sdp": {"sessionName": "Odd", "port": "not a number",
+         "connectionAddress": "239.69.1.3", "direction": "sendonly"}, "mapping": {}}
+    ]})");
+    CHECK(odd && odd->size() == 1 && !(*odd)[0].config, "the unreadable entry is read");
+    if (!odd || odd->size() != 1) return;
+    std::vector<SavedStreamEntry> withOdd = *entries;
+    withOdd.push_back((*odd)[0]);
+    size_t removedWithOdd = 0;
+    const auto kept = removeStreams(withOdd, "239.69.1.2", &removedWithOdd);
+    CHECK(removedWithOdd == 2 && kept.size() == 2 && !kept.back().config,
+          "with an unreadable entry on the next group, the parts still go and it is kept (removed "
+              << removedWithOdd << ", kept " << kept.size() << ")");
+}
+
+void testRemoveSplitFoundFromAnyPart() {
+    std::cout << "#316: a split is found past another send on its group, and from any of its parts" << std::endl;
+    std::string error;
+    // Another send on the first part's group, on another port, comes first
+    StreamRequest other = sendRequest("239.69.1.2");
+    other.name = "Other";
+    other.firstDeviceChannel = 40;  // clear of Desk's channels
+    auto entries = addStream({}, build(other), nullptr);
+    CHECK(entries && entries->size() == 1, "the other send is added first");
+    if (!entries) return;
+    entries = addSendStream(*entries, deskRequest(16), kAddress, &error);
+    CHECK(entries && entries->size() == 3, "the split is added after it: " << error);
+    if (!entries) return;
+    size_t removed = 0;
+    const auto left = removeStreams(*entries, "239.69.1.2", &removed);
+    CHECK(removed == 3 && left.empty(),
+          "removing by the first part's group takes the split whole (removed " << removed << ", left " << left.size() << ")");
+
+    // Removing by a later part's group takes the whole split too
+    StreamRequest unrelated = sendRequest("239.69.1.9");
+    unrelated.firstDeviceChannel = 16;
+    entries = addSendStream({}, deskRequest(16), kAddress, &error);
+    if (!entries) return;
+    entries = addStream(*entries, build(unrelated), nullptr);
+    if (!entries) return;
+    const auto byLater = removeStreams(*entries, "239.69.1.3", &removed);
+    CHECK(removed == 2 && byLater.size() == 1 && byLater[0].config &&
+              byLater[0].config->sdp.connectionAddress == "239.69.1.9",
+          "removing by the second part's group takes both parts (removed " << removed << ", left " << byLater.size() << ")");
+}
+
 int main() {
     testSendStreamDefaults();
     testEachStreamGetsItsOwnIDs();
@@ -405,6 +468,8 @@ int main() {
     testFirstFreeChannel();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
+    testRemoveSplitTakesEveryPart();
+    testRemoveSplitFoundFromAnyPart();
     testPtpFile();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();
