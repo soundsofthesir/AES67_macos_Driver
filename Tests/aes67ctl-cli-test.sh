@@ -1,12 +1,15 @@
 #!/bin/bash
-# aes67ctl add/list/remove against files in a temp directory. Never restarts
-# coreaudiod and never sends: streams are only written, on lo0.
+# aes67ctl add/list/remove/setup against files in a temp directory. Never
+# restarts coreaudiod and never sends: streams are only written, on lo0.
 set -u
 CTL="$1"
 DIR="$(mktemp -d)"
 trap 'rm -rf "$DIR"' EXIT
 export AES67_CONFIG_PATH="$DIR/streams.json"
 export AES67_PTP_CONFIG_PATH="$DIR/ptp.json"
+# setup's checks want the driver installed; a directory stands in for it
+mkdir "$DIR/AES67Driver.driver"
+export AES67_DRIVER_PATH="$DIR/AES67Driver.driver"
 failures=0
 check() { if eval "$2"; then :; else echo "  FAIL: $1"; failures=$((failures + 1)); fi; }
 
@@ -41,6 +44,30 @@ check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
 "$CTL" remove 239.69.250.3 --no-restart 2>/dev/null >/dev/null
 check "removing an unknown group fails" '[ $? -eq 1 ]'
+
+# setup (#316): the receive stream is added before the send parts, and a
+# refused run writes nothing and prints no stream lines
+rm -f "$AES67_CONFIG_PATH"
+setupRun() { "$CTL" setup --interface lo0 --no-ptp --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+setupRun --receive 239.69.251.3 --send 239.69.251.2 --send-channels 16
+check "setup refuses a send part on the receive group it adds" '[ $? -eq 1 ] && grep -q "239.69.251.3:5004 has the receive stream" "$DIR/err"'
+check "a refused setup writes no streams file" '[ ! -e "$AES67_CONFIG_PATH" ]'
+check "a refused setup prints no stream lines" '! grep -Eq "^(send|receive) " "$DIR/out"'
+
+"$CTL" add send 239.69.251.21 --interface lo0 --first-channel 101 --no-restart >/dev/null
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+setupRun --receive 239.69.251.30 --send 239.69.251.20 --send-channels 16
+check "setup refuses a send part on a group already in use" '[ $? -eq 1 ] && grep -q "239.69.251.21:5004 has the send stream" "$DIR/err"'
+check "a refused setup leaves the streams file as it was" 'cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+check "a refused setup does not print the receive stream it didn't write" '! grep -Eq "^(send|receive) " "$DIR/out"'
+
+setupRun --receive 239.69.251.30 --send 239.69.251.40 --send-channels 12
+check "setup with a receive group and a split send succeeds" '[ $? -eq 0 ]'
+check "setup prints the receive stream, then each send part" '[ "$(grep -E "^(send|receive) " "$DIR/out" | awk "{print \$1, \$2, \$3}" | tr "\n" " ")" = "receive 239.69.251.30 2 send 239.69.251.40 8 send 239.69.251.41 4 " ]'
+out="$("$CTL" list)"
+check "the receive stream is written before the send parts" '[ "$(grep -vF 239.69.251.21 <<<"$out" | awk "{print \$1, \$2}" | tr "\n" " ")" = "receive 239.69.251.30:5004 send 239.69.251.40:5004 send 239.69.251.41:5004 " ]'
+"$CTL" remove 239.69.251.41 --no-restart >/dev/null
+check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
 
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" add send 239.69.250.5 --interface lo0 --no-restart 2>/dev/null >/dev/null
