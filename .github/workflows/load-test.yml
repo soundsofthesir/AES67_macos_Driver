@@ -2,10 +2,13 @@ name: Load test
 
 # 1, 4, 8 and 16 send and receive streams of 8 channels each way over
 # loopback, up to the device's 128 channels (#289), 16 again with the stream
-# threads at high precedence instead of time-constraint (#300), and the IO
+# threads at high precedence instead of time-constraint (#300), 16 with the
+# experiments of #309 (a 100 us computation, precedence for the send threads
+# only, then the receive threads only), and the IO
 # handler benchmark. Reports numbers in the job summary and a JSON artifact. Fails
-# only on a hard error: a stream that does not start, or a receive stream
-# that gets no packets. Not a required check.
+# only on a hard error: a stream that does not start, a receive stream that
+# gets no packets, or a group of stream threads that does not set its
+# priority within 5 s. Not a required check.
 #
 # Runners are shared VMs with fewer cores than most Macs: treat the numbers
 # as a rough guide. Docs/LoadTest.md says how to run it on a real Mac.
@@ -46,7 +49,7 @@ jobs:
   load-test:
     name: Load test
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +100,18 @@ jobs:
           sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer "$BUFFER" --stream-priority precedence \
             --json results/load-16-precedence.json || status=1
           echo "::endgroup::"
+          # The experiments of #309: a smaller computation, then precedence
+          # for one side only
+          for variant in "computation-100:--computation-us 100" \
+                         "send-precedence:--stream-priority send-precedence" \
+                         "receive-precedence:--stream-priority receive-precedence"; do
+            name="${variant%%:*}"
+            echo "::group::16 streams each way, $name, 60 s"
+            # shellcheck disable=SC2086 # the option and its value are two words
+            sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer "$BUFFER" ${variant#*:} \
+              --json "results/load-16-$name.json" || status=1
+            echo "::endgroup::"
+          done
           exit "$status"
 
       - name: IO handler benchmark
@@ -115,7 +130,8 @@ jobs:
             echo
             python3 .github/scripts/load-test-summary.py results/load-test-results.json \
               results/load-1.json results/load-4.json results/load-8.json results/load-16.json \
-              results/load-16-precedence.json
+              results/load-16-precedence.json results/load-16-computation-100.json \
+              results/load-16-send-precedence.json results/load-16-receive-precedence.json
             echo
             echo "<details><summary>IO handler benchmark</summary>"
             echo

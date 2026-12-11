@@ -24,7 +24,13 @@ uint32_t toAbsoluteTime(std::chrono::nanoseconds duration) {
 }
 
 kern_return_t applyTimeConstraint(thread_act_t thread, std::chrono::nanoseconds period) {
-    const auto computation = std::clamp(period / 2, kMinComputation, kMaxComputation);
+    std::chrono::nanoseconds wanted = period / 2;
+#ifdef AES67_LOAD_TEST_HOOK
+    if (const int64_t ns = AudioThreadPriority::computationNsForTesting.load(); ns > 0) {
+        wanted = std::chrono::nanoseconds(ns);
+    }
+#endif
+    const auto computation = std::clamp(wanted, kMinComputation, kMaxComputation);
     thread_time_constraint_policy_data_t policy{};
     policy.period = toAbsoluteTime(period);
     policy.computation = toAbsoluteTime(computation);
@@ -56,6 +62,9 @@ bool AudioThreadPriority::configureForRealTime(std::chrono::nanoseconds period) 
 bool AudioThreadPriority::configureThreadForRealTime(pthread_t thread, std::chrono::nanoseconds period) {
     const thread_act_t machThread = pthread_mach_thread_np(thread);
 #ifdef AES67_LOAD_TEST_HOOK
+    struct Counted {
+        ~Counted() { AudioThreadPriority::configuredForTesting.fetch_add(1); }
+    } counted;
     if (timeConstraintDisabledForTesting.load()) {
         // Not a refusal: callers would log one
         AES67_LOG("AudioThreadPriority: high precedence, as the load test asked");
