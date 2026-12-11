@@ -5,7 +5,6 @@
 //
 
 #include "Types.h"
-#include "PortableUtil.h"
 #include <algorithm>
 #include <array>
 #include <random>
@@ -92,14 +91,17 @@ StreamID StreamID::null() {
 }
 
 StreamID StreamID::generate() {
+    // Take all 16 bytes from random_device, 32 bits per draw. Seeding an
+    // engine from one draw would leave only 32 random bits per ID (#323).
     std::random_device rd;
-    std::mt19937_64 gen(rd());
 
     uint8_t uuid[16];
-    for (int i = 0; i < 16; i++) {
-        // uniform_int_distribution<uint8_t> is undefined behaviour (char types
-        // are not permitted IntTypes), so draw an unsigned and narrow it
-        uuid[i] = aes67::util::randomByte(gen);
+    for (int i = 0; i < 16; i += 4) {
+        const uint32_t bits = static_cast<uint32_t>(rd());
+        uuid[i] = static_cast<uint8_t>(bits);
+        uuid[i + 1] = static_cast<uint8_t>(bits >> 8);
+        uuid[i + 2] = static_cast<uint8_t>(bits >> 16);
+        uuid[i + 3] = static_cast<uint8_t>(bits >> 24);
     }
 
     // Set version (4) and variant bits for UUID v4
