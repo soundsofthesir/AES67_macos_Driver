@@ -395,6 +395,38 @@ void testSplitNeverTakesAnotherStreamsAddress() {
           "a stream on the group that was given is replaced, as for an unsplit stream");
 }
 
+void testRemoveSplitTakesEveryPart() {
+    std::cout << "#316: removing a split stream by its group removes every part" << std::endl;
+    std::string error;
+    auto entries = addSendStream({}, deskRequest(16), kAddress, &error);
+    CHECK(entries && entries->size() == 2, "16 channels are two parts: " << error);
+    if (!entries) return;
+    StreamRequest unrelated = sendRequest("239.69.1.9");
+    unrelated.firstDeviceChannel = 16;  // past the 16 channels of Desk
+    entries = addStream(*entries, build(unrelated), nullptr);
+    CHECK(entries && entries->size() == 3, "an unrelated stream is added too");
+    if (!entries) return;
+    size_t removed = 0;
+    const auto left = removeStreams(*entries, "239.69.1.2", &removed);
+    CHECK(removed == 2 && left.size() == 1 && left[0].config && left[0].config->sdp.connectionAddress == "239.69.1.9",
+          "both parts go and the unrelated stream stays (removed " << removed << ", left " << left.size() << ")");
+
+    // An entry this version can't read is kept, and must not crash the part check
+    const auto odd = StreamConfigManager::fromJSON(R"({"version": "1.0", "streams": [
+        {"enabled": true, "sdp": {"sessionName": "Odd", "port": "not a number",
+         "connectionAddress": "239.69.1.3", "direction": "sendonly"}, "mapping": {}}
+    ]})");
+    CHECK(odd && odd->size() == 1 && !(*odd)[0].config, "the unreadable entry is read");
+    if (!odd || odd->size() != 1) return;
+    std::vector<SavedStreamEntry> withOdd = *entries;
+    withOdd.push_back((*odd)[0]);
+    size_t removedWithOdd = 0;
+    const auto kept = removeStreams(withOdd, "239.69.1.2", &removedWithOdd);
+    CHECK(removedWithOdd == 2 && kept.size() == 2 && !kept.back().config,
+          "with an unreadable entry on the next group, the parts still go and it is kept (removed "
+              << removedWithOdd << ", kept " << kept.size() << ")");
+}
+
 int main() {
     testSendStreamDefaults();
     testEachStreamGetsItsOwnIDs();
@@ -405,6 +437,7 @@ int main() {
     testFirstFreeChannel();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
+    testRemoveSplitTakesEveryPart();
     testPtpFile();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();

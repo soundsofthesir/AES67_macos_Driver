@@ -308,9 +308,28 @@ std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& ex
 std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>& existing,
                                             const std::string& group,
                                             size_t* removed) {
+    // A split send's first part is "Name 1-8" on `group`: the rest of it is the
+    // parts addSendStream() put on the following groups, found as add finds them
+    const std::string firstSuffix = " 1-" + std::to_string(kMaxStreamChannels);
+    std::string name;
+    uint16_t port = 0;
+    for (const auto& entry : existing) {
+        if (!entry.config || rawGroup(entry) != group || directionOf(entry) != Direction::Send) continue;
+        const std::string& session = entry.config->sdp.sessionName;
+        if (session.size() > firstSuffix.size() &&
+            session.compare(session.size() - firstSuffix.size(), firstSuffix.size(), firstSuffix) == 0) {
+            name = session.substr(0, session.size() - firstSuffix.size());
+            port = entry.config->sdp.port;
+        }
+        break;
+    }
+    StreamRequest request;
+    request.group = group;
+    request.port = port;
     std::vector<SavedStreamEntry> result;
     for (const auto& entry : existing) {
-        if (rawGroup(entry) != group) result.push_back(entry);
+        const bool part = !name.empty() && isPartOf(entry, request, name);
+        if (rawGroup(entry) != group && !part) result.push_back(entry);
     }
     if (removed) *removed = existing.size() - result.size();
     return result;
