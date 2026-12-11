@@ -106,7 +106,7 @@ std::string pathText(const std::vector<Servo::State>& path) {
 
 Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
-    sim.delayReqHz = s.delayReqHz > 0 ? s.delayReqHz : 1e-9;
+    sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
@@ -321,12 +321,12 @@ std::vector<Scenario> scenarios() {
 
     // #236: a master that never answers Delay_Reqs leaves only the Syncs to
     // tell a jump down from queueing. The path delay is never measured
-    // either, so the phase is off by it (300 us) while Locked. An episode
-    // shorter than the Syncs a step needs passes; a longer one of steady
-    // queueing is read as a jump down, then a jump back up
-    struct Alone { double minMs, maxMs, seconds; uint32_t maxRestarts; double minLocked; bool gap; };
-    for (const Alone h : {Alone{12.0, 12.5, 0.5, 2, 0.9, false}, Alone{20.0, 20.3, 2, 30, 0.45, true},
-                          Alone{15.0, 25.0, 3, 22, 0.5, true}}) {
+    // either, so the phase is off by it (300 us), and is judged against
+    // that. Queueing ends with the Syncs back on the line, before they could
+    // confirm a jump down, so nothing may restart
+    const double unmeasuredPathDelayUs = -Network{}.delayNs / 1000.0;
+    struct Alone { double minMs, maxMs, seconds; };
+    for (const Alone h : {Alone{12.0, 12.5, 0.5}, Alone{20.0, 20.3, 2}, Alone{15.0, 25.0, 3}}) {
         Scenario s;
         char name[96];
         std::snprintf(name, sizeof name, "no Delay_Resp, Syncs held %g-%g ms for %g s every 20 s", h.minMs, h.maxMs,
@@ -334,17 +334,22 @@ std::vector<Scenario> scenarios() {
         s.name = name;
         s.delayReqHz = 0;
         s.network = congested(h.minMs, h.maxMs, h.seconds);
-        s.limits.maxRestarts = h.maxRestarts;
-        s.limits.minLockedFraction = h.minLocked;
-        s.limits.maxWrongWhileLockedSeconds = kEndSeconds;
-        s.limits.maxFinalPhaseUs = 400.0;
-        s.limits.maxFinalRatePpm = 2.0;
-        if (h.gap) {
-            Limits target = s.limits;
-            target.maxRestarts = 0;
-            target.minLockedFraction = 0.9;
-            target.maxFinalRatePpm = 1.0;
-            s.gap = KnownGap{"#236", target};
+        s.expectedPhaseBiasUs = unmeasuredPathDelayUs;
+        all.push_back(s);
+    }
+
+    // #236: a real jump with no Delay_Resp is still followed. A jump down
+    // is held as queueing until its Syncs have stayed below the line for
+    // syncOnlyStepDownSeconds, then confirmed, so the servo stays Locked on
+    // the old time that long (plus one Sync for timestamp noise)
+    for (double ms : {+20.0, -20.0}) {
+        Scenario s = jump(ms);
+        s.name = "no Delay_Resp, " + s.name;
+        s.delayReqHz = 0;
+        s.expectedPhaseBiasUs = unmeasuredPathDelayUs;
+        if (ms < 0) {
+            s.limits.maxWrongWhileLockedSeconds =
+                Servo::Config{}.syncOnlyStepDownSeconds + confirmSeconds(s.syncHz) + 1.0 / s.syncHz;
         }
         all.push_back(s);
     }

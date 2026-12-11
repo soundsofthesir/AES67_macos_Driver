@@ -126,8 +126,12 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         // Far off the line. Above it is a step. Below it, a settled line
         // waits for the Delay_Req comparison. With no Delay_Reqs to compare
         // (the master never answered them, or has stopped), the Syncs alone
-        // have to do, once enough in a row are below the line
-        const bool syncsAlone = downStepSuspected() && (!downStep_->baselineMinNs || !delayReqsAnswered(sample.host));
+        // have to do, once they have stayed below the line longer than a
+        // queueing episode lasts (#236): queueing ends with the Syncs back on
+        // the line, so the line is kept while they are below it
+        const bool syncsAlone = downStepSuspected() &&
+            (!downStep_->baselineMinNs || !delayReqsAnswered(sample.host)) &&
+            nanosBetween(sample.host, downStep_->firstBelowHostNs) >= config_.syncOnlyStepDownSeconds * 1e9;
         const bool farAbove = error > config_.stepThresholdNs;
         const bool farBelow = error < -config_.stepThresholdNs && (!settled() || downStepConfirmed || syncsAlone);
         const bool candidate = farAbove || farBelow || (settled() && (stepUp || stepDown));
@@ -337,7 +341,7 @@ void Servo::trackDownStep() {
     // Delay_Reqs sent before that Sync are the baseline, measured against the
     // line fitted before the first Sync below it; later ones are the evidence
     const RecentSync& first = recent_[recent_.size() - k];
-    DownStep d{first.line, recent_[recent_.size() - k - 1].sample.host, std::nullopt};
+    DownStep d{first.line, recent_[recent_.size() - k - 1].sample.host, first.sample.host, std::nullopt};
     size_t count = 0;
     double minimum = 0.0;
     for (const auto& delay : delays_) {

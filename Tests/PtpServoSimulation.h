@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <random>
 
 namespace PtpServoSim {
@@ -91,7 +92,7 @@ public:
         : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed) {}
 
     Servo servo;
-    double delayReqHz{1.0};
+    double delayReqHz{1.0};  // 0: no Delay_Reqs are answered, not even the first
     Forgery forgery;
 
     // Advance to `seconds`, exchanging Syncs at syncHz and Delay_Reqs at delayReqHz
@@ -100,7 +101,7 @@ public:
         const auto syncInterval = static_cast<uint64_t>(1e9 / syncHz_);
         while (true) {
             const uint64_t nextSync = nextSyncNs_;
-            const uint64_t nextDelay = nextDelayNs_;
+            const uint64_t nextDelay = delayReqHz > 0 ? nextDelayNs_ : std::numeric_limits<uint64_t>::max();
             const uint64_t next = std::min(nextSync, nextDelay);
             if (next > end) break;
             if (next == nextSync) {

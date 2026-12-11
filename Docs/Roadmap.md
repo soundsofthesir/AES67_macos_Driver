@@ -40,18 +40,17 @@ Needed before stereo and 8-channel streams can be tested on hardware. The driver
 
 Needed for several senders to stay sample-aligned. The measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
 
-1. [#236](https://github.com/soundsofthesir/AES67_macos_Driver/issues/236): Without Delay_Resp, steady receive queueing over 10 ms restarts the timeline.
-2. [#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197): PTP drops every few minutes when the interface is bridged by Internet Sharing. Needs hardware.
-3. [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196): Servo settings in `ptp.json`, so testers can tune it without a rebuild.
-4. [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192): Servo: filter raw offsets before the convex hull.
-5. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
-6. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
-7. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
-8. [#139](https://github.com/soundsofthesir/AES67_macos_Driver/issues/139): Follow grandmaster changes by grandmaster, not sender, and keep the servo when the interface changes.
-9. [#122](https://github.com/soundsofthesir/AES67_macos_Driver/issues/122): Take the Delay_Req send time from the kernel.
-10. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
-11. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
-12. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
+1. [#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197): PTP drops every few minutes when the interface is bridged by Internet Sharing. Needs hardware.
+2. [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196): Servo settings in `ptp.json`, so testers can tune it without a rebuild.
+3. [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192): Servo: filter raw offsets before the convex hull.
+4. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
+5. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
+6. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
+7. [#139](https://github.com/soundsofthesir/AES67_macos_Driver/issues/139): Follow grandmaster changes by grandmaster, not sender, and keep the servo when the interface changes.
+8. [#122](https://github.com/soundsofthesir/AES67_macos_Driver/issues/122): Take the Delay_Req send time from the kernel.
+9. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
+10. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+11. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 
