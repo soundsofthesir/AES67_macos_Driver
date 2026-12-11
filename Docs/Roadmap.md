@@ -114,7 +114,7 @@ The Manager app controls the driver directly. Streams announced on the network a
 8. [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38): App overhaul.
 9. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Clock source selection and live PTP status.
 10. [#169](https://github.com/soundsofthesir/AES67_macos_Driver/issues/169): Configurable playout latency, and the real latency reported.
-11. [#172](https://github.com/soundsofthesir/AES67_macos_Driver/issues/172): Channel names, volume and mute.
+11. [#172](https://github.com/soundsofthesir/AES67_macos_Driver/issues/172): Channel names, a unique device name or UID, and trim. Main volume and mute are done ([#319](https://github.com/soundsofthesir/AES67_macos_Driver/pull/319)).
 12. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Localisation and accessibility.
 
 ### Phase 7: Per-app routing, later features
