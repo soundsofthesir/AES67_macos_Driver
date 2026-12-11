@@ -4,6 +4,7 @@
 #include "../NetworkEngine/StreamSetup.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include <iostream>
+#include <optional>
 #include <string>
 
 using namespace AES67;
@@ -458,6 +459,160 @@ void testRemoveSplitFoundFromAnyPart() {
           "removing by the second part's group takes both parts (removed " << removed << ", left " << byLater.size() << ")");
 }
 
+/// One entry this version can't read ("numChannels" is text), with `sdp`'s
+/// fields (JSON members) besides; nullopt if the text doesn't give one
+std::optional<SavedStreamEntry> unreadableSend(const std::string& sdp) {
+    const auto entries = StreamConfigManager::fromJSON(
+        R"({"version": "1.0", "streams": [{"enabled": true, "sdp": {"direction": "sendonly", "numChannels": "eight", )" +
+        sdp + R"(}, "mapping": {}}]})");
+    if (!entries || entries->size() != 1 || (*entries)[0].config) return std::nullopt;
+    return (*entries)[0];
+}
+
+/// `entries` with a send stream on 239.69.1.9 that isn't part of anything
+std::vector<SavedStreamEntry> withUnrelated(const std::vector<SavedStreamEntry>& entries) {
+    StreamRequest unrelated = sendRequest("239.69.1.9");
+    unrelated.firstDeviceChannel = 100;
+    return addStream(entries, build(unrelated), nullptr).value_or(std::vector<SavedStreamEntry>{});
+}
+
+void testRemoveNineChannelSplit() {
+    std::cout << "#316: a 9-channel split (8 and 1) is removed whole from either part" << std::endl;
+    std::string error;
+    const auto entries = withUnrelated(addSendStream({}, deskRequest(9), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(entries.size() == 3, "Desk 1-8, Desk 9 and an unrelated stream: " << error);
+    for (const std::string group : {"239.69.1.2", "239.69.1.3"}) {
+        size_t removed = 0;
+        const auto left = removeStreams(entries, group, &removed);
+        CHECK(removed == 2 && left.size() == 1 && left[0].config && left[0].config->sdp.connectionAddress == "239.69.1.9",
+              "removing " << group << " takes both parts and leaves the unrelated stream (removed " << removed << ")");
+    }
+}
+
+void testRemoveThreeAndMorePartSplits() {
+    std::cout << "#316: a split of three or more parts is removed whole from any part" << std::endl;
+    std::string error;
+    const auto three = withUnrelated(addSendStream({}, deskRequest(24), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(three.size() == 4, "24 channels are three parts: " << error);
+    for (const std::string group : {"239.69.1.2", "239.69.1.3", "239.69.1.4"}) {
+        size_t removed = 0;
+        const auto left = removeStreams(three, group, &removed);
+        CHECK(removed == 3 && left.size() == 1, "removing " << group << " takes all three parts (removed " << removed << ")");
+    }
+    const auto five = addSendStream({}, deskRequest(36), kAddress, &error).value_or(std::vector<SavedStreamEntry>{});
+    const auto parts = sends(five);
+    CHECK(parts.size() == 5 && isPart(parts[4], "Desk 33-36", "239.69.1.6", 4, 32), "36 channels are five parts");
+    bool follows = parts.size() == 5;
+    for (size_t i = 1; follows && i < parts.size(); ++i) {
+        const uint32_t expected = parts[0].sdp.sessionID + static_cast<uint32_t>(i);
+        follows = parts[i].sdp.sessionID == (expected >= parts[0].sdp.sessionID ? expected : expected + 1u);
+    }
+    CHECK(follows, "each part's session ID is the first's plus its number, past the second part too");
+    size_t removed = 0;
+    removeStreams(five, "239.69.1.5", &removed);
+    CHECK(removed == 5, "removing the fourth part's group takes all five (removed " << removed << ")");
+}
+
+void testNamedLikeASplitIsNotOne() {
+    std::cout << "#316: streams only named like parts of a split are separate" << std::endl;
+    StreamRequest first = deskRequest(8);
+    first.name = "Bus 1-8";
+    StreamRequest second = deskRequest(8);
+    second.group = "239.69.1.3";
+    second.name = "Bus 9-16";
+    second.firstDeviceChannel = 8;
+    // Session IDs that don't follow on, as two streams set up by hand have
+    const auto pair = [&](uint32_t secondOffset) {
+        PersistedStreamConfig a = build(first);
+        PersistedStreamConfig b = build(second);
+        a.sdp.sessionID = 1000;
+        b.sdp.sessionID = 1000 + secondOffset;
+        auto both = addStream({}, a, nullptr).value_or(std::vector<SavedStreamEntry>{});
+        return addStream(both, b, nullptr).value_or(std::vector<SavedStreamEntry>{});
+    };
+    const auto entries = reread(pair(7));
+    CHECK(entries.size() == 2, "Bus 1-8 on .2 and Bus 9-16 on .3, same port");
+    for (const std::string group : {"239.69.1.2", "239.69.1.3"}) {
+        size_t removed = 0;
+        const auto left = removeStreams(entries, group, &removed);
+        CHECK(removed == 1 && left.size() == 1, "removing " << group << " takes only its own entry (removed " << removed << ")");
+    }
+    StreamRequest bus = deskRequest(16);
+    bus.name = "Bus";
+    std::string error;
+    CHECK(!addSendStream(entries, bus, kAddress, &error) && error.find("has the send stream Bus 9-16") != std::string::npos,
+          "adding Bus as 16 channels doesn't take Bus 9-16 as its part (got '" << error << "')");
+
+    // Session IDs that follow on are what make them one split
+    const auto linked = reread(pair(1));
+    size_t removed = 0;
+    removeStreams(linked, "239.69.1.2", &removed);
+    CHECK(removed == 2, "with session IDs that follow on they are one split (removed " << removed << ")");
+}
+
+void testRemoveSplitWithoutItsFirstPart() {
+    std::cout << "#316: a split whose first part is missing or can't be read is still removed whole" << std::endl;
+    std::string error;
+    const auto three = withUnrelated(addSendStream({}, deskRequest(24), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(three.size() == 4 && three[0].config, "three parts and an unrelated stream: " << error);
+    if (three.size() != 4 || !three[0].config) return;
+
+    const std::vector<SavedStreamEntry> missing(three.begin() + 1, three.end());
+    size_t removed = 0;
+    auto left = removeStreams(missing, "239.69.1.4", &removed);
+    CHECK(removed == 2 && left.size() == 1, "without the first part, removing the third takes the second (removed " << removed << ")");
+
+    const auto odd = unreadableSend(R"("sessionName": "Desk 1-8", "connectionAddress": "239.69.1.2", "port": 5006, "sessionID": )" +
+                                    std::to_string(three[0].config->sdp.sessionID));
+    CHECK(odd.has_value(), "an unreadable first part is built");
+    if (!odd) return;
+    std::vector<SavedStreamEntry> withOdd = missing;
+    withOdd.insert(withOdd.begin(), *odd);
+    left = removeStreams(withOdd, "239.69.1.3", &removed);
+    CHECK(removed == 3 && left.size() == 1 && left[0].config && left[0].config->sdp.connectionAddress == "239.69.1.9",
+          "an unreadable first part goes with the part removed (removed " << removed << ")");
+
+    const auto garbled = unreadableSend(R"("sessionName": "Desk 1-8", "connectionAddress": "239.69.1.2", "port": "x")");
+    CHECK(garbled.has_value(), "a first part without a readable port is built");
+    if (!garbled) return;
+    withOdd[0] = *garbled;
+    left = removeStreams(withOdd, "239.69.1.3", &removed);
+    CHECK(removed == 2 && left.size() == 2 && !left[0].config,
+          "a first part that can't be linked is kept; the readable parts still go (removed " << removed << ")");
+
+    // add replaces an unreadable first part it can link, as remove takes it
+    withOdd[0] = *odd;
+    const auto readded = addSendStream(withOdd, deskRequest(16), kAddress, &error);
+    CHECK(readded && readded->size() == 3 && sends(*readded).size() == 3,
+          "adding Desk again replaces all three old parts, the unreadable one too: " << error);
+}
+
+void testSplitRefusesAnUnreadableEntry() {
+    std::cout << "#316: a later part's group holding an entry that can't be read is refused" << std::endl;
+    const auto odd = unreadableSend(R"("sessionName": "Odd", "connectionAddress": "239.69.1.3", "port": 5006)");
+    CHECK(odd.has_value(), "the unreadable entry is built");
+    if (!odd) return;
+    std::string error;
+    CHECK(!addSendStream({*odd}, deskRequest(16), kAddress, &error) &&
+              error.find("239.69.1.3:5006 has an entry that can't be read") != std::string::npos,
+          "refused (got '" << error << "')");
+}
+
+void testRangeNamedStreamIsNotAPart() {
+    std::cout << "#316: a stream named with a range that no split uses is not a part" << std::endl;
+    StreamRequest desk = deskRequest(3);
+    desk.group = "239.69.1.3";
+    desk.name = "Desk 3-5";
+    desk.firstDeviceChannel = 100;
+    const auto existing = addStream({}, build(desk), nullptr).value_or(std::vector<SavedStreamEntry>{});
+    std::string error;
+    CHECK(!addSendStream(existing, deskRequest(16), kAddress, &error) &&
+              error.find("has the send stream Desk 3-5") != std::string::npos,
+          "Desk 3-5 on the next group isn't replaced as a part of Desk (got '" << error << "')");
+    const auto narrow = addSendStream(existing, deskRequest(2), kAddress, &error);
+    CHECK(narrow && narrow->size() == 2, "adding Desk as 2 channels keeps it: " << error);
+}
+
 int main() {
     testSendStreamDefaults();
     testEachStreamGetsItsOwnIDs();
@@ -476,6 +631,12 @@ int main() {
     testSplitPastTheAddressRangeIsRefused();
     testReAddingASplitStreamReplacesItsParts();
     testSplitNeverTakesAnotherStreamsAddress();
+    testRemoveNineChannelSplit();
+    testRemoveThreeAndMorePartSplits();
+    testNamedLikeASplitIsNotOne();
+    testRemoveSplitWithoutItsFirstPart();
+    testSplitRefusesAnUnreadableEntry();
+    testRangeNamedStreamIsNotAPart();
     std::cout << "Stream setup: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
