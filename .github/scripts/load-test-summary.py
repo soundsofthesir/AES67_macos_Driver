@@ -9,7 +9,7 @@ import sys
 
 COLUMNS = [
     ("Streams each way", lambda r: r["streams"]),
-    ("Stream threads", lambda r: r.get("streamPriority", "time-constraint")),
+    ("Stream threads", lambda r: threads(r)),
     ("Seconds", lambda r: round(r["seconds"])),
     ("CPU % of one core", lambda r: f'{r["cpuPercent"]:.1f}'),
     ("Sent", lambda r: r["txSent"]),
@@ -37,9 +37,16 @@ COLUMNS = [
 ]
 
 
+def threads(run):
+    """The stream threads' policy, and their computation when it was set (#309)."""
+    policy = run.get("streamPriority", "time-constraint")
+    computation = run.get("streamComputationUs", 0)
+    return f"{policy}, {computation} us" if computation else policy
+
+
 def label(run):
     """How a run is named outside the table: its streams and their threads' policy."""
-    return f'{run["streams"]} streams, {run.get("streamPriority", "time-constraint")}'
+    return f'{run["streams"]} streams, {threads(run)}'
 
 
 

@@ -5,6 +5,7 @@
 #include <chrono>
 #ifdef AES67_LOAD_TEST_HOOK
 #include <atomic>
+#include <cstdint>
 #endif
 
 namespace AES67 {
@@ -48,6 +49,13 @@ public:
     /// of the time-constraint policy, and configureThreadForRealTime()
     /// returns true, since that is what was asked for.
     static inline std::atomic<bool> timeConstraintDisabledForTesting{false};
+    /// Load test only (#309): while above 0, the time-constraint computation
+    /// in nanoseconds in place of half the period.
+    static inline std::atomic<int64_t> computationNsForTesting{0};
+    /// Load test only (#309): threads configured so far, so the load test
+    /// can wait for one group of threads before it changes the settings
+    /// above for the next.
+    static inline std::atomic<int> configuredForTesting{0};
 #endif
 };
 

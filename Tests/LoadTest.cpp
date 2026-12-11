@@ -11,7 +11,8 @@
 //
 // Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
 //                 [--json PATH] [--interface NAME] [--ttl N]
-//                 [--stream-priority time-constraint|precedence]
+//                 [--stream-priority time-constraint|precedence|send-precedence|receive-precedence]
+//                 [--computation-us US]
 //
 
 #include "RxTestSupport.h"
@@ -66,7 +67,16 @@ struct Options {
     std::string jsonPath;
     std::string interfaceName;
     int ttl{0};  // host-only unless asked
-    bool streamTimeConstraint{true};  // false: stream threads get the high-precedence fallback
+    // Which stream threads get the high-precedence fallback in place of
+    // time-constraint: none, all, the send threads only or the receive
+    // threads only (#300, #309)
+    std::string streamPriority{"time-constraint"};
+    long computationUs{0};  // time-constraint computation of the stream threads; 0: half the period (#309)
+
+    bool sendPrecedence() const { return streamPriority == "precedence" || streamPriority == "send-precedence"; }
+    bool receivePrecedence() const {
+        return streamPriority == "precedence" || streamPriority == "receive-precedence";
+    }
 };
 
 // A whole number from low to high, with nothing after it
@@ -114,8 +124,12 @@ bool parseOptions(int argc, char** argv, Options& options) {
         } else if (arg == "--interface") {
             options.interfaceName = value;
         } else if (arg == "--stream-priority") {
-            ok = std::strcmp(value, "time-constraint") == 0 || std::strcmp(value, "precedence") == 0;
-            options.streamTimeConstraint = std::strcmp(value, "time-constraint") == 0;
+            options.streamPriority = value;
+            ok = options.streamPriority == "time-constraint" || options.streamPriority == "precedence" ||
+                 options.streamPriority == "send-precedence" || options.streamPriority == "receive-precedence";
+        } else if (arg == "--computation-us") {
+            ok = parseInteger(value, 50, 1000, whole);
+            options.computationUs = whole;
         } else if (arg == "--ttl") {
             ok = parseInteger(value, 0, 255, whole);
             options.ttl = static_cast<int>(whole);
@@ -127,7 +141,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             std::cerr << "bad value for " << arg << ": '" << value
                       << "' (--streams 1 to " << kMaxStreams
                       << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255,\n"
-                      << "  --stream-priority time-constraint or precedence)\n";
+                      << "  --stream-priority time-constraint, precedence, send-precedence or receive-precedence,\n"
+                      << "  --computation-us 50 to 1000)\n";
             return false;
         }
     }
@@ -616,7 +631,8 @@ std::string toJson(const Result& r) {
         << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
         << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
         << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
-        << "  \"streamPriority\": \"" << (r.options.streamTimeConstraint ? "time-constraint" : "precedence") << "\",\n"
+        << "  \"streamPriority\": \"" << r.options.streamPriority << "\",\n"
+        << "  \"streamComputationUs\": " << r.options.computationUs << ",\n"
         << "  \"txWakeLateP99Us\": " << r.wake.p99Us << ",\n"
         << "  \"txWakeLateMaxUs\": " << r.wake.maxUs << ",\n"
         << "  \"txSentLateP99Us\": " << r.sent.p99Us << ",\n"
@@ -670,6 +686,9 @@ void printResult(const Result& r) {
               << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
               << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
               << "  Kernel UDP drops    " << r.kernelDrops << "\n"
+              << "  Stream threads      " << r.options.streamPriority << ", computation "
+              << (r.options.computationUs > 0 ? std::to_string(r.options.computationUs) + " us" : "half the period")
+              << "\n"
               << "  Time-constraint     " << r.timeConstraintThreads << " of " << 2 * r.options.streams
               << " stream threads\n"
               << "  TX wake lateness    p99 " << r.wake.p99Us << " us, max " << r.wake.maxUs << " us\n"
@@ -717,8 +736,22 @@ Result run(const Options& options) {
     IoCycle io(handler, harness.clock, options.bufferFrames);
     io.start();
     while (!io.configured()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    AudioThreadPriority::timeConstraintDisabledForTesting = !options.streamTimeConstraint;
+    AudioThreadPriority::computationNsForTesting = options.computationUs * 1000;
 
+    // Every receive stream, then every send stream, so each group's threads
+    // can get their own policy (#309)
+    const auto waitForThreads = [&result](int threads, const char* group) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (AudioThreadPriority::configuredForTesting.load() < threads) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                result.errors.push_back(std::string(group) + " threads did not set their priority");
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    int expectedThreads = AudioThreadPriority::configuredForTesting.load();
+    AudioThreadPriority::timeConstraintDisabledForTesting = options.receivePrecedence();
     for (int i = 0; i < options.streams; ++i) {
         const uint16_t port =
             TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
@@ -730,19 +763,35 @@ Result run(const Options& options) {
                                                 options.interfaceName);
         rx->placementObserverForTesting = &StreamProbe::onPlaced;
         rx->placementContextForTesting = probe.get();
-        if (!rx->start()) result.errors.push_back("receive stream " + std::to_string(i + 1) + " did not start");
+        if (rx->start()) {
+            ++expectedThreads;
+        } else {
+            result.errors.push_back("receive stream " + std::to_string(i + 1) + " did not start");
+        }
         receivers.push_back(std::move(rx));
+        probes.push_back(std::move(probe));
+    }
+    waitForThreads(expectedThreads, "receive");
 
+    AudioThreadPriority::timeConstraintDisabledForTesting = options.sendPrecedence();
+    for (int i = 0; i < options.streams; ++i) {
+        const uint16_t port =
+            TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
+        const SDPSession sdp = streamSdp(i, port, ttl);
         auto tx = std::make_unique<RTPTransmitter>(sdp, streamMapping(sdp.sessionName + " TX", i),
                                                    TxContext{harness.clock, txRouting}, options.interfaceName);
         tx->sendLatenessObserverForTesting = &StreamProbe::onWake;
         tx->sendingObserverForTesting = &StreamProbe::onSending;
         tx->sentObserverForTesting = &StreamProbe::onSent;
-        tx->sendLatenessContextForTesting = probe.get();
-        if (!tx->start()) result.errors.push_back("send stream " + std::to_string(i + 1) + " did not start");
+        tx->sendLatenessContextForTesting = probes[static_cast<size_t>(i)].get();
+        if (tx->start()) {
+            ++expectedThreads;
+        } else {
+            result.errors.push_back("send stream " + std::to_string(i + 1) + " did not start");
+        }
         transmitters.push_back(std::move(tx));
-        probes.push_back(std::move(probe));
     }
+    waitForThreads(expectedThreads, "send");
 
     std::this_thread::sleep_for(std::chrono::duration<double>(options.warmupSeconds));
 
@@ -816,7 +865,9 @@ int main(int argc, char** argv) {
     Options options;
     if (!parseOptions(argc, argv, options)) {
         std::cerr << "usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S] [--json PATH] "
-                     "[--interface NAME] [--ttl N] [--stream-priority time-constraint|precedence]\n";
+                     "[--interface NAME] [--ttl N]\n"
+                     "       [--stream-priority time-constraint|precedence|send-precedence|receive-precedence] "
+                     "[--computation-us US]\n";
         return 2;
     }
 
