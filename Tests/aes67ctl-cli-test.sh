@@ -63,9 +63,10 @@ check "a refused setup does not print the receive stream it didn't write" '! gre
 
 setupRun --receive 239.69.251.30 --send 239.69.251.40 --send-channels 12
 check "setup with a receive group and a split send succeeds" '[ $? -eq 0 ]'
-check "setup prints the receive stream, then each send part" '[ "$(grep -E "^(send|receive) " "$DIR/out" | awk "{print \$1, \$2, \$3}" | tr "\n" " ")" = "receive 239.69.251.30 2 send 239.69.251.40 8 send 239.69.251.41 4 " ]'
-out="$("$CTL" list)"
-check "the receive stream is written before the send parts" '[ "$(grep -vF 239.69.251.21 <<<"$out" | awk "{print \$1, \$2}" | tr "\n" " ")" = "receive 239.69.251.30:5004 send 239.69.251.40:5004 send 239.69.251.41:5004 " ]'
+printed="$(grep -E "^(send|receive) " "$DIR/out" | awk '{print $1, $2, $3}' | tr '\n' ' ')"
+check "setup prints the receive stream, then each send part (got: $printed)" '[ "$printed" = "receive 239.69.251.30 2 send 239.69.251.40 8 send 239.69.251.41 4 " ]'
+listed="$("$CTL" list | grep -vF 239.69.251.21 | awk '{print $1, $2}' | tr '\n' ' ')"
+check "the receive stream is written before the send parts (got: $listed)" '[ "$listed" = "receive 239.69.251.30:5004 send 239.69.251.40:5004 send 239.69.251.41:5004 " ]'
 "$CTL" remove 239.69.251.41 --no-restart >/dev/null
 check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
 
