@@ -7,7 +7,8 @@
 // send stream i. Prints the measurements and can write them as JSON.
 //
 // It measures and reports. It fails only on a hard error: a stream that does
-// not start, or a receive stream that gets no packets.
+// not start, a receive stream that gets no packets, or a group of stream
+// threads that does not set its priority within 5 s.
 //
 // Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
 //                 [--json PATH] [--interface NAME] [--ttl N]
@@ -58,6 +59,7 @@ constexpr uint32_t kDeviceChannels = 128;
 constexpr int kMaxStreams = static_cast<int>(kDeviceChannels / kStreamChannels);
 constexpr int kFirstPort = 16000;  // this binary's row in Tests/TestPorts.h; stream i uses kFirstPort + 2i
 constexpr double kSampleRate = 48000.0;
+constexpr int kPacketTimeMs = 1;  // every stream, so the stream threads wake every 1 ms
 
 struct Options {
     int streams{16};
@@ -128,7 +130,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             ok = options.streamPriority == "time-constraint" || options.streamPriority == "precedence" ||
                  options.streamPriority == "send-precedence" || options.streamPriority == "receive-precedence";
         } else if (arg == "--computation-us") {
-            ok = parseInteger(value, 50, 1000, whole);
+            // Below the stream threads' period
+            ok = parseInteger(value, 50, kPacketTimeMs * 1000 - 1, whole);
             options.computationUs = whole;
         } else if (arg == "--ttl") {
             ok = parseInteger(value, 0, 255, whole);
@@ -142,9 +145,14 @@ bool parseOptions(int argc, char** argv, Options& options) {
                       << "' (--streams 1 to " << kMaxStreams
                       << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255,\n"
                       << "  --stream-priority time-constraint, precedence, send-precedence or receive-precedence,\n"
-                      << "  --computation-us 50 to 1000)\n";
+                      << "  --computation-us 50 to 999)\n";
             return false;
         }
+    }
+    if (options.computationUs > 0 && options.streamPriority == "precedence") {
+        std::cerr << "--computation-us does nothing with --stream-priority precedence: no stream thread is "
+                     "time-constraint\n";
+        return false;
     }
     return true;
 }
@@ -158,7 +166,7 @@ SDPSession streamSdp(int index, uint16_t port, uint8_t ttl) {
     sdp.sampleRate = 48000;
     sdp.numChannels = kStreamChannels;
     sdp.payloadType = RTP::PT_AES67_L24;
-    sdp.ptime = 1;
+    sdp.ptime = kPacketTimeMs;
     sdp.framecount = 48;
     sdp.originAddress = "127.0.0.1";
     sdp.ptpDomain = 0;

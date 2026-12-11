@@ -6,8 +6,9 @@ name: Load test
 # experiments of #309 (a 100 us computation, precedence for the send threads
 # only, then the receive threads only), and the IO
 # handler benchmark. Reports numbers in the job summary and a JSON artifact. Fails
-# only on a hard error: a stream that does not start, or a receive stream
-# that gets no packets. Not a required check.
+# only on a hard error: a stream that does not start, a receive stream that
+# gets no packets, or a group of stream threads that does not set its
+# priority within 5 s. Not a required check.
 #
 # Runners are shared VMs with fewer cores than most Macs: treat the numbers
 # as a rough guide. Docs/LoadTest.md says how to run it on a real Mac.

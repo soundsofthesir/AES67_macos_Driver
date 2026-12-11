@@ -2,7 +2,7 @@
 
 `LoadTest` runs N send streams and N receive streams of 8 channels in one process, the way the driver runs them inside coreaudiod. Receive stream i plays send stream i. A real-time thread plays Core Audio's IO cycle through `AES67IOHandler`: every buffer it reads all receive streams and writes all send streams. At 16 streams that is the device's 128 channels each way, 16,000 packets a second each way.
 
-It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start or a receive stream gets no packets.
+It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s.
 
 ## Running it on a Mac
 
@@ -22,7 +22,7 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 | `--interface` | system default | Interface the streams send and listen on, such as `en0` |
 | `--ttl` | 0 | Multicast TTL |
 | `--stream-priority` | `time-constraint` | `precedence` gives the stream threads the high-precedence fallback instead of the time-constraint policy. `send-precedence` and `receive-precedence` give it to the send threads only or the receive threads only. The IO thread keeps time-constraint |
-| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 1000 us |
+| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their 1 ms period. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
 
 Run it as root, or from a terminal app that has Local Network permission (System Settings > Privacy & Security > Local Network). Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
@@ -74,11 +74,11 @@ What this rules out:
 
 What the runs don't settle: why time-constraint has this effect. At 4 and 8 streams the threads already asked for more than the runner's 3 cores and delivery was fine, and the process used about one core. Receive threads preempting the kernel's delivery of looped-back packets would fit, and so would the CI virtual machine's scheduling. The runs also don't show which side of the kernel the packets wait on. [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309) has the open questions and the fix options. A real Mac should confirm the finding first.
 
-The size varies from run to run, the direction doesn't: at 16 streams with time-constraint, 12% to 36% of packets were late (116,173 to 331,966), and `sendto` to arrival p99 ranged from 47 ms to 540 ms.
+The size varies from run to run, the direction doesn't. In the seven 16-stream time-constraint runs on record, runs [48626232850](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48626232850), [48637850398](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48637850398), [48651387923](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48651387923), [48660116885](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48660116885) and runs 1 to 3 below, 2.5% to 61% of packets were late (24,333 to 576,035), and `sendto` to arrival p99 ranged from 32 ms to 564 ms. The first four alone gave 12% to 36% (116,173 to 331,966) and 47 ms to 540 ms.
 
 ## The #309 experiments
 
-Two of the experiments #309 lists, run three times at 16 streams each way on the 3-core CI runner, next to the time-constraint and precedence pair. Each run measures 60 s of 1 ms packets, about 950,000 packets judged. The load test now starts every receive stream before any send stream, so each group's threads can get their own policy.
+Two of the experiments #309 lists, run three times at 16 streams each way on the 3-core CI runner, next to the time-constraint and precedence pair. Each run measures 60 s of 1 ms packets, and judged 894,500 to 960,724 packets. The load test now starts every receive stream before any send stream, so each group's threads can get their own policy. The four earlier runs started each receive stream and then its send stream, one pair at a time, so comparisons with them are approximate.
 
 | Stream threads | Run | Late | Early | Re-anchors shared / private | `sendto` to arrival p99 / max | Receive thread after arrival p99 | Send packets skipped | CPU, % of one core |
 |---|---|---|---|---|---|---|---|---|
@@ -87,7 +87,7 @@ Two of the experiments #309 lists, run three times at 16 streams each way on the
 | Time-constraint | [3](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48782484548) | 576,035 | 43,680 | 4 / 101 | 471.0 / 656.5 ms | 101 us | 18,630 | 113 |
 | Precedence | [1](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48779043848) | 2 | 0 | 0 / 0 | 0.44 / 5.1 ms | 500 us | 7,096 | 58 |
 | Precedence | [2](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48779061728) | 957 | 0 | 0 / 0 | 2.8 / 14.0 ms | 1.5 ms | 16,283 | 99 |
-| Precedence | [3](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48782484548) | 8,026 | 0 | 0 / 0 | 7.2 / 23.6 ms | 1.9 ms | 16,190 | 115 |
+| Precedence | [3](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48782484548) | 8,026 | 0 | 0 / 0 | 7.2 / 23.6 ms | 1.95 ms | 16,190 | 115 |
 | Time-constraint, 100 us computation | [1](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48779043848) | 289,617 | 957 | 0 / 10 | 576.0 / 736.6 ms | 88 us | 15,691 | 96 |
 | Time-constraint, 100 us computation | [2](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48779061728) | 319,516 | 199,918 | 48 / 618 | 554.0 / 584.2 ms | 106 us | 17,882 | 114 |
 | Time-constraint, 100 us computation | [3](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/48782484548) | 395,266 | 292,875 | 17 / 232 | 624.0 / 686.4 ms | 105 us | 5,511 | 115 |
@@ -100,10 +100,10 @@ Two of the experiments #309 lists, run three times at 16 streams each way on the
 
 What they show:
 
-- **The computation size doesn't matter.** With a 100 us computation in place of 500 us, the time-constraint threads still had 290,000 to 395,000 late packets and `sendto` to arrival p99 over 550 ms, as bad as the worst time-constraint runs.
-- **Both sides add to it, the receive side more.** With only the receive threads at precedence, 5,300 to 33,000 packets were late at 6 to 18 ms p99. With only the send threads at precedence, 43,000 to 76,000 were late at 19 to 101 ms p99. Neither came near precedence for all stream threads.
-- **Only precedence for every stream thread removes most of the late delivery.** It had 2, 957 and 8,026 late here, and 36 to 1,899 in the three runs before, against 24,000 to 576,000 with time-constraint. The receive threads then placed packets 0.5 to 2 ms after arrival at p99, against about 0.1 ms. The send threads skipped 7,096, 16,283 and 16,190 packets, against 474, 18,343 and 18,630 with time-constraint (12,979 against 3,416 in the first run above).
+- **The computation size doesn't matter.** In runs 1 to 3, with a 100 us computation in place of 500 us, the time-constraint threads still had 289,617 to 395,266 late packets and `sendto` to arrival p99 of 554 to 624 ms, as bad as the worst time-constraint runs.
+- **Both sides add to it, the receive side more.** In runs 1 to 3, with only the receive threads at precedence, 5,323 to 32,715 packets were late at 6 to 18 ms p99. With only the send threads at precedence, 42,620 to 76,226 were late at 19 to 101 ms p99. Neither came near precedence for all stream threads.
+- **Only precedence for every stream thread removes most of the late delivery.** In runs 1 to 3 it had 2, 957 and 8,026 late, against 24,333 to 576,035 with time-constraint, and in the three earlier paired runs (48637850398, 48651387923, 48660116885) 36 to 1,899. In runs 1 to 3 the receive threads then placed packets 0.5 to 1.95 ms after arrival at p99, against 56 to 109 us. The send threads skipped 7,096, 16,283 and 16,190 packets, against 474, 18,343 and 18,630 with time-constraint.
 
 Receive-side time-constraint threads doing more harm than send-side ones fits the first explanation in #309: a receive thread that wakes for each packet preempts the kernel thread that delivers the rest. It doesn't rule out the virtual machine's scheduling.
 
-The driver keeps time-constraint for now. Precedence for every stream thread would give up the few-microsecond wake times of #85 at every stream count, to fix a delay seen only at 16 streams on a 3-core virtual machine. Its send skips were higher in two of the four pairs and lower in the other two. Before the driver changes, a real Mac has to show the same: at 16 streams each way, thousands of late packets or more with time-constraint and `sendto` to arrival p99 above 8 ms, against near zero with precedence. It also has to show that at 1 to 8 streams precedence skips no more send packets than time-constraint and loses no more packets to lateness.
+The driver keeps time-constraint for now. Precedence for every stream thread would give up the few-microsecond wake times of #85 at every stream count, to fix a delay seen only at 16 streams on a 3-core virtual machine. In the six pairs on record, it skipped more send packets in four: 12,979 against 3,416 (48637850398), 27,586 against 24,336 (48651387923), 10,829 against 4,150 (48660116885) and 7,096 against 474 (run 1). It skipped fewer in runs 2 and 3. Before the driver changes, a real Mac has to show the same: at 16 streams each way, thousands of late packets or more with time-constraint and `sendto` to arrival p99 above 8 ms, against near zero with precedence. It also has to show that at 1 to 8 streams precedence skips no more send packets than time-constraint and loses no more packets to lateness.
