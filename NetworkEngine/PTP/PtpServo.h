@@ -27,7 +27,8 @@ namespace Ptp {
 /// as long as that exchange is believable: a delay above zero, and not alone
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
-/// least-queued of the rest. Once locked it
+/// least-queued of the rest, so one forged reply moves it by at most that or
+/// half the isolation margin, whichever is more. Once locked it
 /// falls only a little per second, and a new timeline of the same master
 /// keeps it as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
@@ -94,11 +95,12 @@ public:
         // exchanges are the lone ones: with every queued Delay_Req held at
         // least a queueing floor Q, waiting for a second would leave the path
         // delay, and so the phase, Q / 2 high. With this it is at most
-        // Q / 2 - delayLonePullNs high (70 us for Q = 240 us). One forged
-        // reply far below the rest moves the path delay by delayLonePullNs;
-        // one nearer, by at most delayLonePullNs more than an exchange inside
-        // the isolation margin above could already move it on its own. Half
-        // the lock threshold
+        // Q / 2 - delayLonePullNs high: 70 us for Q = 240 us, but still over
+        // the 100 us lock threshold once Q is over 300 us. One forged reply
+        // moves the path delay by at most the larger of this and half the
+        // isolation margin above (0.1 x the path delay plus 5 us, 35 us at
+        // 300 us): far below the rest it is skipped and pulls by this, and
+        // nearer it is used, as before #314. Half the lock threshold
         double delayLonePullNs{50000};
         // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
@@ -182,7 +184,8 @@ public:
     /// @param correctionNs The Delay_Resp correction field (subtracted from t4).
     /// @return false if the exchange does not count toward the path delay (yet):
     /// a delay of zero or less, or alone far below every other exchange (one
-    /// alone may still lower the path delay, by at most delayLonePullNs).
+    /// alone may still lower the path delay, by at most delayLonePullNs below
+    /// the least-queued of the rest).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     /// The master has gone: keep a locked line until it (or another) returns.
@@ -286,6 +289,7 @@ private:
     uint64_t holdoverSinceNs_{0};
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
+    double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
 
     State state_{State::Acquiring};
     uint32_t generation_{1};

@@ -814,9 +814,9 @@ void testForgedDelayRespCannotPinThePathDelay() {
     const Servo::Config config;
     next();
     CHECK(!sim.servo.onDelay(t3, master.at(t3) - 300000 + 60000, 0.0), "a 30 us delay among 300 us ones is not used");
-    CHECK(sim.servo.pathDelayNs() >= steady - config.delayLonePullNs,
-          "a 30 us delay lowers the path delay by at most " << config.delayLonePullNs << " ns ("
-                                                             << sim.servo.pathDelayNs() << ")");
+    CHECK(sim.servo.pathDelayNs() >= steady - config.delayLonePullNs && sim.servo.pathDelayNs() < steady - 1000,
+          "a 30 us delay lowers the path delay, by at most " << config.delayLonePullNs << " ns (" << steady
+                                                              << " to " << sim.servo.pathDelayNs() << ")");
     // Genuine replies from here on; the forged one stays in the history for
     // 63 more exchanges. The path delay falls, at the capped rate, to
     // delayLonePullNs below them and stops there
@@ -845,9 +845,9 @@ void testForgedDelayRespCannotPinThePathDelay() {
     next();
     CHECK(!sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "the first exchange at the new delay waits for a second");
     const double firstFall = config.delayMaxFallFraction * first + config.delayMaxFallNs;
-    CHECK(sim.servo.pathDelayNs() >= first - firstFall - 1,
-          "one exchange moves the path delay by at most " << firstFall << " ns (" << first << " to "
-                                                          << sim.servo.pathDelayNs() << ")");
+    CHECK(sim.servo.pathDelayNs() >= first - firstFall - 1 && sim.servo.pathDelayNs() < first - 1000,
+          "one exchange lowers the path delay, by at most " << firstFall << " ns (" << first << " to "
+                                                             << sim.servo.pathDelayNs() << ")");
     const double before = sim.servo.pathDelayNs();
     next();
     CHECK(sim.servo.onDelay(t3, master.at(t3 + 100000), 0.0), "a second exchange at the new delay is used");
@@ -861,6 +861,43 @@ void testForgedDelayRespCannotPinThePathDelay() {
     }
     CHECK(std::fabs(sim.servo.pathDelayNs() - 200000) < 5000,
           "40 exchanges later it has reached 200 us (" << sim.servo.pathDelayNs() << ")");
+}
+
+// How far one forged reply claiming oneWayNs, among exchanges at 300 us, moves
+// the path delay over the 64 exchanges it stays in the history
+double singleForgedReplyMove(double oneWayNs) {
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(120);
+    const double steady = sim.servo.pathDelayNs();
+    Master& master = sim.master();
+    uint64_t t3 = sim.nowNs() + 1000000000;
+    sim.servo.onDelay(t3, master.at(t3) - 300000 + static_cast<uint64_t>(2.0 * oneWayNs), 0.0);
+    double lowest = sim.servo.pathDelayNs();
+    for (int i = 0; i < 63; ++i) {
+        t3 += 1000000000;
+        sim.servo.onDelay(t3, master.at(t3 + 300000), 0.0);
+        lowest = std::min(lowest, sim.servo.pathDelayNs());
+    }
+    return steady - lowest;
+}
+
+// #314: one forged reply moves the path delay by at most the larger of
+// delayLonePullNs and half the isolation margin (0.1 x 300 us + 5 us = 35 us),
+// wherever it claims to be. The worst was just below the margin: skipped at
+// first, it pulled the path delay down by delayLonePullNs, then passed the
+// check against the lowered path delay and was used outright (77.5 us for a
+// 222.5 us claim)
+void testOneForgedReplyMovesThePathDelayALittle() {
+    std::cout << "One forged Delay_Resp moves the path delay by at most the stated bound" << std::endl;
+    const Servo::Config config;
+    const double margin = (config.delayIsolationFraction * 600000 + config.delayIsolationNs) / 2.0;
+    const double bound = std::max(config.delayLonePullNs, margin);
+    for (double claimUs : {30.0, 150.0, 200.0, 215.0, 220.0, 222.5, 225.0, 230.0, 245.0, 260.0, 265.0, 280.0}) {
+        const double moved = singleForgedReplyMove(claimUs * 1000.0);
+        std::cout << "  claiming " << claimUs << " us moves it " << moved / 1000 << " us" << std::endl;
+        CHECK(moved <= bound + 5000, "a forged " << claimUs << " us reply moves the path delay at most " << bound
+                                                 << " ns plus noise (" << moved << ")");
+    }
 }
 
 // #149: forged Delay_Resps that answer every Delay_Req, each claiming 9% less
@@ -995,6 +1032,7 @@ int main() {
     testHoldoverOnlyFromLocked();
     testStaysLockedAndAccurate();
     testForgedDelayRespCannotPinThePathDelay();
+    testOneForgedReplyMovesThePathDelayALittle();
     testForgedRampIsSlowed();
     testForgedRampIsSlowedAtAHighDelayReqRate();
     testBusyPathIsNotRaised();
