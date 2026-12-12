@@ -384,14 +384,21 @@ std::vector<Scenario> scenarios() {
     {
         // #149: a host copying the master's identity answers one Delay_Req
         // in 100 first, claiming a 30 us path delay. The path delay comes from
-        // the last 64 exchanges, so each forged one is alone among them, and
-        // lowers the path delay by delayLonePullNs (50 us) while it is in the
-        // history (#314), and no more
+        // the last 64 exchanges, so each forged one is alone among them. One
+        // forged reply moves the path delay by at most the larger of
+        // delayLonePullNs (50 us) and half the isolation margin (35 us at
+        // 300 us) while it is in the history (#314): 50 us here, plus 15 us
         Scenario s;
         s.name = "every 100th Delay_Resp forged with a 30 us path delay";
         s.forgery.every = 100;
         s.limits.maxWorstWhileLockedUs = kLonePullUs + 15.0;
         s.limits.maxFinalPhaseUs = kLonePullUs + 15.0;
+        all.push_back(s);
+        // The worst claim: just below the isolation margin once the path
+        // delay is 50 us lower, which could pass that check and be used
+        // outright (77.5 us)
+        s.name = "every 100th Delay_Resp forged with a 222.5 us path delay";
+        s.forgery.oneWayNs = 222500.0;
         all.push_back(s);
     }
 
@@ -414,19 +421,21 @@ std::vector<Scenario> scenarios() {
 
     {
         // #314: a busier path still, every queued Delay_Req held 240 us or
-        // more. The first unqueued one comes after lock, at the 40th
-        // exchange, with the path delay half the floor (120 us) high; then one
-        // every 60, so from then on the history always holds one. Alone among
-        // them, it may lower the path delay to delayLonePullNs (50 us, as far
-        // as one forged reply far below the rest can move it) below the
-        // least-queued of the rest, so the phase stays within half the floor
-        // less that (70 us), plus 20 us
+        // more. The first unqueued one comes at the 40th exchange (40 s, after
+        // lock but inside the 60 s warmup, so the path delay half the floor
+        // high before it is not measured); then one every 60, so from then on
+        // the history always holds one. Alone among them, it may lower the
+        // path delay to delayLonePullNs (50 us) below the least-queued of the
+        // rest, so the phase stays within half the floor less that (70 us),
+        // plus 20 us. That bound grows with the floor, and passes the 100 us
+        // lock threshold for floors over 300 us
         Scenario s;
         s.name = "Delay_Reqs 1 in 60 unqueued, the rest held 240-500 us";
         s.network.delayReqQueueFloorNs = 240000.0;
         s.network.delayReqCleanFirst = 40;
         s.network.delayReqCleanEvery = 60;
         s.limits.maxWorstWhileLockedUs = 240.0 / 2 - kLonePullUs + 20.0;
+        s.limits.maxFinalPhaseUs = s.limits.maxWorstWhileLockedUs;
         all.push_back(s);
     }
 
