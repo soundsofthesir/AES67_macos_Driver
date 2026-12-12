@@ -400,7 +400,14 @@ bool Servo::updatePathDelay(bool newExchange) {
             ++used;
         }
     }
-    const double measured = twice[used] / 2.0;
+    // A skipped exchange may still lower the path delay by delayLonePullNs
+    // from the one used (#314), so on a path where every queued exchange is
+    // held at least Q, a lone unqueued one leaves it at most
+    // Q / 2 - delayLonePullNs high, not Q / 2. A forged one far below moves
+    // it by delayLonePullNs. One that ends up within the isolation margin of
+    // the lowered path delay is no longer skipped, so it can move it that
+    // margin further
+    const double measured = std::max(twice.front(), twice[used] - 2.0 * config_.delayLonePullNs) / 2.0;
 
     if (pathDelayFloorNs_) {
         // A new timeline of the same master: no lower than the last one's
