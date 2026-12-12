@@ -67,6 +67,11 @@ struct Network {
     // (negative: as cleanFraction), and are otherwise held at least this long
     double delayReqCleanFraction{-1.0};
     double delayReqQueueFloorNs{0.0};
+    // Instead of at random: Delay_Req number delayReqCleanFirst (from 1) sees
+    // no queueing, then every delayReqCleanEvery-th after it; the rest are held
+    // delayReqQueueFloorNs to jitterNs. 0: off
+    unsigned delayReqCleanFirst{0};
+    unsigned delayReqCleanEvery{0};
 };
 
 // Forged Delay_Resps that answer first (#149): from startSeconds, every nth
@@ -198,6 +203,12 @@ private:
         const double clean = towardMaster && network_.delayReqCleanFraction >= 0 ? network_.delayReqCleanFraction
                                                                                 : network_.cleanFraction;
         const double floor = towardMaster ? network_.delayReqQueueFloorNs : 0.0;
+        if (towardMaster && network_.delayReqCleanEvery > 0) {
+            const unsigned n = ++delayReqs_;
+            const bool clean = n >= network_.delayReqCleanFirst &&
+                               (n - network_.delayReqCleanFirst) % network_.delayReqCleanEvery == 0;
+            return clean ? 0.0 : floor + u * (network_.jitterNs - floor);
+        }
         if (u < network_.outlierFraction) return 50e6;
         if (u < network_.outlierFraction + clean) return 0.0;
         return floor + unit(rng_) * (network_.jitterNs - floor);
@@ -209,6 +220,7 @@ private:
     std::mt19937 rng_;
     uint64_t nowNs_{0};
     uint64_t delayResps_{0};
+    unsigned delayReqs_{0};  // counted only with a fixed clean schedule
     double claimedNs_{0.0};
     uint64_t nextSyncNs_{1000000};
     uint64_t nextDelayNs_{500000000};
