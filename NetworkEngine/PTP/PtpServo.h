@@ -26,7 +26,7 @@ namespace Ptp {
 /// comes from the least-queued Delay_Req over a long history (it is stable),
 /// as long as that exchange is believable: a delay above zero, and not alone
 /// far below every other exchange and the current path delay. Once locked it
-/// falls only a little per exchange, and a new timeline of the same master
+/// falls only a little per second, and a new timeline of the same master
 /// keeps it as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
 /// forgery still walks it down at the capped rate (#312).
@@ -87,11 +87,16 @@ public:
         double delayIsolationFraction{0.1};
         double delayIsolationNs{10000};
         size_t delayIsolationHistory{32};
-        // Once locked, the path delay falls by at most this per exchange (a
+        // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
-        // down faster. It rises at once, as queueing never lowers a delay
+        // down faster. It rises at once, as queueing never lowers a delay.
+        // Per second of our own Delay_Req send times, not per exchange: the
+        // master sets the Delay_Req rate, so a forger could otherwise speed
+        // the walk by asking for more exchanges (#313). An exchange after a
+        // longer gap counts as at most delayMaxFallGapSeconds
         double delayMaxFallFraction{0.02};
         double delayMaxFallNs{1000};
+        double delayMaxFallGapSeconds{2.0};
         size_t lockHistory{16};          // predictions judged to acquire lock
         double lockThresholdNs{100000};  // a good prediction is within 100 us
         double lockGoodFraction{0.25};   // of recent predictions that must be good
@@ -231,6 +236,7 @@ private:
     // newExchange: called for a new Delay_Req exchange, the only time the
     // path delay may fall once locked. False if the newest exchange is not used
     bool updatePathDelay(bool newExchange);
+    double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up

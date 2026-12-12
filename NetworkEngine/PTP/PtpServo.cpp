@@ -410,10 +410,18 @@ bool Servo::updatePathDelay(bool newExchange) {
     } else if (!lockedOnce_ || measured >= pathDelayNs_) {
         pathDelayNs_ = measured;  // acquiring, or a rise: at once
     } else if (newExchange) {
-        const double maxFall = config_.delayMaxFallFraction * pathDelayNs_ + config_.delayMaxFallNs;
+        const double maxFall = (config_.delayMaxFallFraction * pathDelayNs_ + config_.delayMaxFallNs) *
+                               secondsSincePreviousExchange();
         pathDelayNs_ = std::max(measured, pathDelayNs_ - maxFall);
     }
     return newest > 0.0 && newest >= twice[used];
+}
+
+double Servo::secondsSincePreviousExchange() const {
+    // t3 is our own send time, so a forged Delay_Resp cannot stretch it
+    if (delays_.size() < 2) return config_.delayMaxFallGapSeconds;
+    const double seconds = nanosBetween(delays_.back().hostSend, delays_[delays_.size() - 2].hostSend) / 1e9;
+    return std::clamp(seconds, 0.0, config_.delayMaxFallGapSeconds);
 }
 
 void Servo::judgeLock() {

@@ -796,7 +796,7 @@ void testForgedDelayRespCannotPinThePathDelay() {
           "locked with the path delay near 300 us (" << steady << ")");
     Master& master = sim.master();
     uint64_t t3 = sim.nowNs();
-    auto next = [&t3] { t3 += 100000000; };
+    auto next = [&t3] { t3 += 1000000000; };  // 1 s apart: the fall cap is per second
 
     // t4 at the master's time for t3 less the path delay: no delay at all
     next();
@@ -846,20 +846,39 @@ void testForgedDelayRespCannotPinThePathDelay() {
 // than the one before, never stand alone, so only the cap on how fast a locked
 // path delay may fall holds them back. Shows how long they take to move it
 // 100 us (the lock threshold), so a change that makes it quicker fails
-void testForgedRampIsSlowed() {
-    std::cout << "A forged ramp of Delay_Resps moves the path delay only at the capped rate" << std::endl;
-    Simulation sim(Master{}, Network{}, 8.0, 6);
+// Seconds of forged replies, from 120 s, until the path delay is 100 us below
+// where it stood; 0 if it never gets there by 240 s
+int secondsToForge100us(Simulation& sim) {
     sim.forgery = Forgery{1, 120.0, 0.91 * 300000.0, 0.91};
     sim.runUntil(120);
     const double steady = sim.servo.pathDelayNs();
-    double seconds = 0;
     for (int t = 121; t <= 240; ++t) {
         sim.runUntil(t);
-        if (sim.servo.pathDelayNs() < steady - 100000) break;
-        seconds = t - 120;
+        if (sim.servo.pathDelayNs() < steady - 100000) return t - 120;
     }
-    std::cout << "  100 us off after " << seconds + 1 << " s of forged replies" << std::endl;
-    CHECK(seconds >= 15, "the ramp takes at least 15 s to move the path delay 100 us (" << seconds + 1 << " s)");
+    return 0;
+}
+
+void testForgedRampIsSlowed() {
+    std::cout << "A forged ramp of Delay_Resps moves the path delay only at the capped rate" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 6);
+    const int seconds = secondsToForge100us(sim);
+    std::cout << "  100 us off after " << seconds << " s of forged replies" << std::endl;
+    CHECK(seconds > 0, "the ramp moves the path delay 100 us within 120 s");
+    CHECK(seconds >= 15, "the ramp takes at least 15 s to move the path delay 100 us (" << seconds << " s)");
+}
+
+// #313: the master sets the Delay_Req rate, up to 128 per second, and a
+// forger can ask for that too. The cap is per second, so the same forged ramp
+// takes as long at that rate as at one per second
+void testForgedRampIsSlowedAtAHighDelayReqRate() {
+    std::cout << "At 128 Delay_Req per second, a forged ramp is no faster" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 6);
+    sim.delayReqHz = 128.0;
+    const int seconds = secondsToForge100us(sim);
+    std::cout << "  100 us off after " << seconds << " s of forged replies" << std::endl;
+    CHECK(seconds > 0, "the ramp moves the path delay 100 us within 120 s");
+    CHECK(seconds >= 15, "the ramp takes at least 15 s to move the path delay 100 us (" << seconds << " s)");
 }
 
 // #149: on a busy path toward the master, unqueued Delay_Reqs are rare. After
@@ -953,6 +972,7 @@ int main() {
     testStaysLockedAndAccurate();
     testForgedDelayRespCannotPinThePathDelay();
     testForgedRampIsSlowed();
+    testForgedRampIsSlowedAtAHighDelayReqRate();
     testBusyPathIsNotRaised();
     testRestartKeepsThePathDelay();
 
