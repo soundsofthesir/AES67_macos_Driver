@@ -191,8 +191,8 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 }
 
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
+    if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
-    addresses_.onAnnounce(message.header.source, sourceAddress);
     if (bestMaster_->onAnnounce(message, seconds(nowNanos()))) {
         masterChanged();
     }

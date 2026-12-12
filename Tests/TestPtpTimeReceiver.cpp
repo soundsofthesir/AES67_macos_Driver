@@ -361,6 +361,79 @@ void testForgedAnnounceDoesNotMoveTheMastersAddress() {
     CHECK(!addresses.selectedAddress(), "no master, no address");
 }
 
+// #313: a forger copies the selected master's identity into an Announce with
+// a short announce interval. If BestMaster took it, the real master (once a
+// second) would time out, and the forger's next two Announces would select
+// the master again at the forger's address. MasterAddresses drops them, so
+// the master stays selected at its own address. A master that really moves
+// is dropped once silent at the old address, and selected again at the new one
+struct AnnounceFeed {
+    MasterAddresses addresses;
+    BestMaster bestMaster;
+    uint16_t sequence{0};
+
+    // As TimeReceiver::onAnnounce and its tick do
+    void announce(const PortIdentity& sender, uint32_t address, int8_t logInterval, double now) {
+        AnnounceBody body;
+        body.grandmasterIdentity = sender.clock;
+        const auto bytes = buildAnnounce(sender, 0, sequence++, logInterval, body);
+        const auto message = parse(bytes.data(), bytes.size());
+        if (!message || !addresses.onAnnounce(sender, address)) return;
+        if (bestMaster.onAnnounce(*message, now)) selectionChanged();
+    }
+    void tick(double now) {
+        if (bestMaster.tick(now)) selectionChanged();
+    }
+    void selectionChanged() {
+        const auto selected = bestMaster.selected();
+        addresses.select(selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt);
+    }
+    bool selects(const PortIdentity& master) const {
+        const auto selected = bestMaster.selected();
+        return selected && selected->sender == master;
+    }
+};
+
+void testForgedAnnounceCannotReselectTheMaster() {
+    std::cout << "A forged Announce cannot time the master out and pin it to the forger's address" << std::endl;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t forgerAddress = inet_addr("192.168.1.66");
+    const uint32_t movedAddress = inet_addr("192.168.1.11");
+    AnnounceFeed feed;
+    feed.announce(master, masterAddress, 0, 0.0);
+    feed.announce(master, masterAddress, 0, 1.0);
+    CHECK(feed.selects(master) && feed.addresses.selectedAddress() == masterAddress,
+          "the master is selected at its address");
+
+    // One forged Announce at 1/8 s, then silence until the real master's
+    // timeout under that interval (3 x 1/8 s) has passed, then two more
+    feed.announce(master, forgerAddress, -3, 1.1);
+    for (double t = 1.2; t < 1.9; t += 0.02) feed.tick(t);
+    feed.announce(master, forgerAddress, -3, 1.9);
+    feed.announce(master, forgerAddress, -3, 1.95);
+    feed.tick(1.96);
+    CHECK(feed.selects(master), "the master is still selected");
+    CHECK(feed.addresses.selectedAddress() == masterAddress,
+          "and still held to its own address, not the forger's");
+
+    // The master moves: silent at the old address, announcing from the new one
+    double t = 2.0;
+    for (int step = 0; step < 400 && feed.selects(master); ++step) {
+        t = 2.0 + step * 0.02;
+        if (step % 50 == 0) feed.announce(master, movedAddress, 0, t);
+        feed.tick(t);
+    }
+    CHECK(!feed.selects(master), "a master silent at its address is dropped");
+    for (int i = 0; i < 3 && !feed.selects(master); ++i) {
+        t += 1.0;
+        feed.announce(master, movedAddress, 0, t);
+        feed.tick(t);
+    }
+    CHECK(feed.selects(master) && feed.addresses.selectedAddress() == movedAddress,
+          "and selected again at its new address");
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -376,6 +449,7 @@ int main(int argc, char** argv) {
         {"dscp", testMarksPacketsWithDscp},
         {"delayRespAddress", testDelayRespOnlyFromTheMastersAddress},
         {"forgedAnnounce", testForgedAnnounceDoesNotMoveTheMastersAddress},
+        {"forgedReselect", testForgedAnnounceCannotReselectTheMaster},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

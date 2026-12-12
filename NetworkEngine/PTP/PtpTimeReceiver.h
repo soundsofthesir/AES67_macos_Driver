@@ -24,13 +24,21 @@ namespace Ptp {
 /// Delay_Resps must come from. That one is fixed when the master is selected:
 /// anyone can copy a master's identity into an Announce, so a later Announce
 /// with it from another address does not move it. Only selecting a master
-/// again does (#149). A filter, not authentication: it does not stop a host
-/// that sends from the master's own address.
+/// again does (#149). Such an Announce is dropped before it reaches
+/// BestMaster too: a short announce interval in it would otherwise time the
+/// real master out, and the forger's next Announces would select it again at
+/// the forger's address (#313). A master that really moves stops announcing
+/// from its old address, times out and is selected again at the new one.
+/// A filter, not authentication: it does not stop a host that sends from the
+/// master's own address.
 class MasterAddresses {
 public:
-    void onAnnounce(const PortIdentity& sender, uint32_t address) {
-        if (selected_ && *selected_ == sender) return;  // held at its address
+    /// @return false if the Announce must be dropped: the selected master's
+    /// identity from an address other than the one it is held to.
+    bool onAnnounce(const PortIdentity& sender, uint32_t address) {
+        if (selected_ && *selected_ == sender) return !address_ || *address_ == address;
         latest_[sender] = address;
+        return true;
     }
     /// Call on every change of the selected master; the same master again changes nothing.
     void select(const std::optional<PortIdentity>& master) {
