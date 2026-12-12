@@ -45,6 +45,7 @@ void Servo::startTimeline() {
     intercept_ = 0.0;
     pathDelayNs_ = 0.0;
     pathDelayFloorNs_.reset();
+    lonePullNs_ = 0.0;
     transitionTo(State::Acquiring);
 }
 
@@ -392,15 +393,23 @@ bool Servo::updatePathDelay(bool newExchange) {
         return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
     };
     // Skip each lowest exchange that is alone: far below the next and below
-    // the current path delay
+    // the current path delay. The path delay is taken as it would be without
+    // a lone exchange's pull: against the lowered one, a forged reply that
+    // was skipped could pass and be used outright, moving it further
     size_t used = 0;
     if (twice.size() >= config_.delayIsolationHistory) {
-        while (used + 1 < twice.size() && far(twice[used], twice[used + 1]) &&
-               far(twice[used], 2.0 * pathDelayNs_)) {
+        const double unpulled = 2.0 * (pathDelayNs_ + lonePullNs_);
+        while (used + 1 < twice.size() && far(twice[used], twice[used + 1]) && far(twice[used], unpulled)) {
             ++used;
         }
     }
-    const double measured = twice[used] / 2.0;
+    // A skipped exchange may still lower the path delay by delayLonePullNs
+    // from the one used (#314), so on a path where every queued exchange is
+    // held at least Q, a lone unqueued one leaves it at most
+    // Q / 2 - delayLonePullNs high, not Q / 2. That still grows with Q. A
+    // forged one far below moves it by delayLonePullNs and no more
+    const double measured = std::max(twice.front(), twice[used] - 2.0 * config_.delayLonePullNs) / 2.0;
+    lonePullNs_ = twice[used] / 2.0 - measured;
 
     if (pathDelayFloorNs_) {
         // A new timeline of the same master: no lower than the last one's

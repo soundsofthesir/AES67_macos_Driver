@@ -8,6 +8,7 @@
 //   - locked: the share of time the servo reports Locked
 //   - wrong while locked: how long it reports Locked while its phase is
 //     off by more than the servo's lock threshold (100 us)
+//   - worst while locked: the furthest its phase is off while it reports Locked
 //   - final phase and rate error
 // A change to the servo that helps one scenario must not break another, so
 // every servo change runs all of them.
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -37,6 +39,7 @@ constexpr double kEventSeconds = 120.0;  // when a scenario's event (a jump, a n
 constexpr double kEndSeconds = 360.0;
 constexpr double kSampleSeconds = 0.125;
 constexpr uint32_t kSeeds[] = {11, 12, 13};
+const double kLonePullUs = Servo::Config{}.delayLonePullNs / 1000.0;
 // A jump is confirmed by stepConfirmSamples Syncs, 0.375 s at 8 Sync/s and
 // 3 s at 1 Sync/s: the servo can't know sooner, so it may stay Locked on the
 // old time that long, plus one measurement
@@ -52,6 +55,7 @@ struct Limits {
     uint32_t maxRestarts{0};
     double minLockedFraction{0.9};
     double maxWrongWhileLockedSeconds{0.0};
+    double maxWorstWhileLockedUs{std::numeric_limits<double>::infinity()};  // most bound only the time over 100 us
     double maxFinalPhaseUs{30.0};
     double maxFinalRatePpm{1.0};
 };
@@ -166,6 +170,11 @@ std::vector<std::string> failures(const Result& r, const Limits& l) {
     if (r.wrongWhileLockedSeconds > l.maxWrongWhileLockedSeconds) {
         std::snprintf(buf, sizeof buf, "Locked but over 100 us off for %.3f s (worst %.0f us), limit %.3f s",
                       r.wrongWhileLockedSeconds, r.worstWhileLockedUs, l.maxWrongWhileLockedSeconds);
+        f.emplace_back(buf);
+    }
+    if (r.worstWhileLockedUs > l.maxWorstWhileLockedUs) {
+        std::snprintf(buf, sizeof buf, "Locked but off by up to %.1f us, limit %.0f us", r.worstWhileLockedUs,
+                      l.maxWorstWhileLockedUs);
         f.emplace_back(buf);
     }
     if (r.finalPhaseUs > l.maxFinalPhaseUs) {
@@ -375,11 +384,21 @@ std::vector<Scenario> scenarios() {
     {
         // #149: a host copying the master's identity answers one Delay_Req
         // in 100 first, claiming a 30 us path delay. The path delay comes from
-        // the last 64 exchanges, so each forged one is alone among them.
-        // Nothing changed, so the phase must stay as on a quiet network
+        // the last 64 exchanges, so each forged one is alone among them. One
+        // forged reply moves the path delay by at most the larger of
+        // delayLonePullNs (50 us) and half the isolation margin (35 us at
+        // 300 us) while it is in the history (#314): 50 us here, plus 15 us
         Scenario s;
         s.name = "every 100th Delay_Resp forged with a 30 us path delay";
         s.forgery.every = 100;
+        s.limits.maxWorstWhileLockedUs = kLonePullUs + 15.0;
+        s.limits.maxFinalPhaseUs = kLonePullUs + 15.0;
+        all.push_back(s);
+        // The worst claim: just below the isolation margin once the path
+        // delay is 50 us lower, which could pass that check and be used
+        // outright (77.5 us)
+        s.name = "every 100th Delay_Resp forged with a 222.5 us path delay";
+        s.forgery.oneWayNs = 222500.0;
         all.push_back(s);
     }
 
@@ -394,6 +413,29 @@ std::vector<Scenario> scenarios() {
         s.network.delayReqCleanFraction = 0.05;
         s.network.delayReqQueueFloorNs = 150000.0;
         s.limits.maxFinalPhaseUs = 80.0;
+        // With no unqueued exchange in the history nothing can do better than
+        // half the floor (75 us), so the bound is that plus 20 us
+        s.limits.maxWorstWhileLockedUs = 95.0;
+        all.push_back(s);
+    }
+
+    {
+        // #314: a busier path still, every queued Delay_Req held 240 us or
+        // more. The first unqueued one comes at the 40th exchange (40 s, after
+        // lock but inside the 60 s warmup, so the path delay half the floor
+        // high before it is not measured); then one every 60, so from then on
+        // the history always holds one. Alone among them, it may lower the
+        // path delay to delayLonePullNs (50 us) below the least-queued of the
+        // rest, so the phase stays within half the floor less that (70 us),
+        // plus 20 us. That bound grows with the floor, and passes the 100 us
+        // lock threshold for floors over 300 us
+        Scenario s;
+        s.name = "Delay_Reqs 1 in 60 unqueued, the rest held 240-500 us";
+        s.network.delayReqQueueFloorNs = 240000.0;
+        s.network.delayReqCleanFirst = 40;
+        s.network.delayReqCleanEvery = 60;
+        s.limits.maxWorstWhileLockedUs = 240.0 / 2 - kLonePullUs + 20.0;
+        s.limits.maxFinalPhaseUs = s.limits.maxWorstWhileLockedUs;
         all.push_back(s);
     }
 
