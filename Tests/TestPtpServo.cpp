@@ -847,9 +847,10 @@ void testForgedDelayRespCannotPinThePathDelay() {
 // path delay may fall holds them back. Shows how long they take to move it
 // 100 us (the lock threshold), so a change that makes it quicker fails
 // Seconds of forged replies, from 120 s, until the path delay is 100 us below
-// where it stood; 0 if it never gets there by 240 s
+// where it stood; 0 if it never gets there by 240 s. Each forged reply claims
+// 9% less per second than the one before, at any Delay_Req rate
 int secondsToForge100us(Simulation& sim) {
-    sim.forgery = Forgery{1, 120.0, 0.91 * 300000.0, 0.91};
+    sim.forgery = Forgery{1, 120.0, 0.91 * 300000.0, std::pow(0.91, 1.0 / sim.delayReqHz)};
     sim.runUntil(120);
     const double steady = sim.servo.pathDelayNs();
     for (int t = 121; t <= 240; ++t) {
@@ -870,7 +871,8 @@ void testForgedRampIsSlowed() {
 
 // #313: the master sets the Delay_Req rate, up to 128 per second, and a
 // forger can ask for that too. The cap is per second, so the same forged ramp
-// takes as long at that rate as at one per second
+// takes as long at that rate as at one per second. A cap per exchange let it
+// follow the forged claims, 9% a second
 void testForgedRampIsSlowedAtAHighDelayReqRate() {
     std::cout << "At 128 Delay_Req per second, a forged ramp is no faster" << std::endl;
     Simulation sim(Master{}, Network{}, 8.0, 6);
