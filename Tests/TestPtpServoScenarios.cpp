@@ -440,6 +440,29 @@ std::vector<Scenario> scenarios() {
     }
 
     {
+        // #331: the same with every queued Delay_Req held 320 us or more. Half
+        // the floor less delayLonePullNs is 110 us, over the 100 us lock
+        // threshold. From the first unqueued exchange (40 s) to the second
+        // (100 s) the phase stays within that, plus 20 us, and is wrong while
+        // Locked for that stretch after the warmup (40 s) and the capped fall
+        // that follows, 5 s at most. Once unqueued exchanges recur in the
+        // history it is under the threshold. A genuine lone exchange can't be
+        // told from a forged reply, so doing better needs authenticated
+        // Delay_Resps (#312)
+        Scenario s;
+        s.name = "Delay_Reqs 1 in 60 unqueued, the rest held 320-500 us";
+        s.network.delayReqQueueFloorNs = 320000.0;
+        s.network.delayReqCleanFirst = 40;
+        s.network.delayReqCleanEvery = 60;
+        s.limits.maxWorstWhileLockedUs = 320.0 / 2 - kLonePullUs + 20.0;
+        s.limits.maxWrongWhileLockedSeconds = 100.0 - kWarmupSeconds + 5.0;
+        Limits target = s.limits;
+        target.maxWrongWhileLockedSeconds = 0.0;
+        s.gap = KnownGap{"#312", target};
+        all.push_back(s);
+    }
+
+    {
         Scenario s;
         s.name = "a different grandmaster takes over";
         s.event = [](Master& m) {

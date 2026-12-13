@@ -96,11 +96,19 @@ public:
         // least a queueing floor Q, waiting for a second would leave the path
         // delay, and so the phase, Q / 2 high. With this it is at most
         // Q / 2 - delayLonePullNs high: 70 us for Q = 240 us, but still over
-        // the 100 us lock threshold once Q is over 300 us. One forged reply
-        // moves the path delay by at most the larger of this and half the
-        // isolation margin above (0.1 x the path delay plus 5 us, 35 us at
-        // 300 us): far below the rest it is skipped and pulls by this, and
-        // nearer it is used, as before #314. Half the lock threshold
+        // the 100 us lock threshold once Q is over 300 us. That excess comes
+        // only from a lone exchange that arrives while the path delay is
+        // still high (the first on such a path, or the first after a whole
+        // history without one). Once the path delay is down at it, the next
+        // lone one is near it and used outright. The servo cannot do better:
+        // a genuine lone exchange looks the same as one forged reply, and
+        // pulling further would let a forged one move the path delay further.
+        // Only authenticated Delay_Resps would tell them apart (#312, #331).
+        // One forged reply moves the path delay by at most the larger of this
+        // and half the isolation margin above (0.1 x the path delay plus
+        // 5 us, 35 us at 300 us): far below the rest it is skipped and pulls
+        // by this, and nearer it is used, as before #314. Half the lock
+        // threshold
         double delayLonePullNs{50000};
         // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
