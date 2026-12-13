@@ -82,10 +82,14 @@ private:
 /// address the master announced from when it was selected (MasterAddresses).
 ///
 /// Receive times are kernel timestamps. macOS has no transmit timestamps, so
-/// t3 is the kernel stamp on our own multicast Delay_Req looped back, when it
-/// was taken during sendto(), or else the time read just before sendto()
-/// (DelayReqTimes). An early t3 only makes a delay look longer, which the
-/// servo's minimum filter discards.
+/// t3 is the time read just before sendto(). An early t3 only makes a delay
+/// look longer, which the servo's minimum filter discards. With
+/// Config::kernelSendTimes on, t3 is instead the kernel receive stamp on our
+/// own multicast Delay_Req looped back from our own address, when it falls
+/// within the sendto() call (DelayReqTimes). That stamp is taken on the
+/// kernel's input thread, so it may be later than the real send time: a
+/// late t3 makes the delay look shorter, and the minimum filter keeps such
+/// values. It stays off by default until it is measured on hardware (#143).
 ///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
@@ -97,6 +101,7 @@ public:
         uint16_t eventPort{319};
         uint16_t generalPort{320};
         bool unicastDelayRequests{false};  // hybrid mode
+        bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
@@ -113,7 +118,7 @@ public:
         uint64_t syncs{0};
         uint64_t followUps{0};
         uint64_t delayRequests{0};
-        uint64_t kernelSendTimes{0};  // Delay_Reqs whose t3 came from their looped-back kernel stamp
+        uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
     };
@@ -153,6 +158,7 @@ public:
 private:
     void run();
     void drain(Socket& socket);
+    void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void onAnnounce(const Message& message, uint32_t sourceAddress);
     void onSync(const Message& message, uint64_t hostReceiveNs);
@@ -168,8 +174,11 @@ private:
 
     static ClockIdentity identityFor(const std::string& interfaceName);
 
+    friend struct TimeReceiverTestAccess;  // Tests/TestPtpTimeReceiver.cpp
+
     const Config config_;
     PortIdentity self_;
+    uint32_t selfAddress_{0};  // our interface's IPv4 address (network byte order), 0 if it has none
     Socket event_;
     Socket general_;
     std::string startFailure_;  // set by start() on the calling thread

@@ -20,13 +20,16 @@ namespace Ptp {
 ///   { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46 }
 /// "interface" is a name, an address, or "" for the primary interface;
 /// "hybrid" sends Delay_Req unicast to the master; "dscp" (optional, 0 to
-/// 63) marks every PTP packet sent.
+/// 63) marks every PTP packet sent; "kernelSendTime" (optional, default
+/// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which
+/// is not yet measured on hardware (#122, #143).
 struct Settings {
     bool enabled{false};
     std::string networkInterface;
     uint8_t domain{0};
     bool unicastDelayRequests{false};
     uint8_t dscp{kDscpPtp};
+    bool kernelSendTime{false};
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);

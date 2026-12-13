@@ -42,6 +42,7 @@ void testDefaults() {
     CHECK(!none.enabled && none.networkInterface.empty() && none.domain == 0 && !none.unicastDelayRequests,
           "an empty object is all defaults, PTP off");
     CHECK(none.dscp == 46, "PTP packets are marked EF (46) by default, got " << int(none.dscp));
+    CHECK(!none.kernelSendTime, "t3 is the user-space time by default (#122)");
     const Settings on = Settings::parse(R"({"enabled":true})");
     CHECK(on.enabled && on.networkInterface.empty() && on.domain == 0 && !on.unicastDelayRequests,
           "enabled alone: the primary interface, domain 0, multicast Delay_Req");
@@ -63,6 +64,7 @@ void testRejectsBadFiles() {
         R"({"enabled": true, "dscp": 64})",          // DSCP is 6 bits
         R"({"enabled": true, "dscp": -1})",
         R"({"enabled": true, "dscp": "46"})",
+        R"({"enabled": true, "kernelSendTime": 1})",
         R"({"enabled": true, "domain": 0)",          // unterminated
     };
     for (const char* json : bad) {
@@ -78,6 +80,8 @@ void testRejectsBadFiles() {
     const Settings edges = Settings::parse(R"({"enabled": true, "dscp": 63})", &error);
     CHECK(error.empty() && edges.dscp == 63, "DSCP 63 is fine (" << error << ")");
     CHECK(Settings::parse(R"({"enabled": true, "dscp": 0})").dscp == 0, "DSCP 0 is fine");
+    CHECK(Settings::parse(R"({"enabled": true, "kernelSendTime": true})").kernelSendTime,
+          "kernelSendTime true turns the kernel t3 on");
 }
 
 void testLoadsFromTheOverridePath() {

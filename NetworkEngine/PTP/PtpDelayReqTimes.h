@@ -10,24 +10,28 @@ namespace AES67 {
 namespace Ptp {
 
 /// macOS has no transmit timestamps. A Delay_Req sent to the multicast group
-/// comes back on our own event socket (IP_MULTICAST_LOOP), and the copy can
-/// carry a kernel receive stamp taken while sendto() was still running. That
-/// stamp is closer to the wire than a time read before sendto() (#122).
+/// comes back on our own event socket (IP_MULTICAST_LOOP) with a kernel
+/// receive stamp (#122). That stamp is taken when the lo0 copy is received
+/// on the kernel's input thread, not inside sendto(), so it is not a
+/// transmit time. It can be earlier or later than the moment the packet
+/// leaves the interface, by an amount nobody has measured yet (#143).
 ///
-/// The stamp is used only when it falls between the times read just before
-/// and just after sendto(). The looped copy is made before the packet goes
-/// to the driver, so such a stamp is never later than the wire time and the
-/// path delay can only get closer to the truth. A stamp taken after sendto()
-/// returned may have waited for another thread, so it is not used. Without
+/// The risk is one-sided. A t3 later than the real send time makes the path
+/// delay look shorter, and the servo's minimum filter keeps exactly those
+/// values, so a late stamp would bias the offset. That is why the
+/// TimeReceiver uses this stamp only when ptp.json turns it on
+/// ("kernelSendTime"), off by default.
+///
+/// A stamp is used only when it falls between the times read just before
+/// and just after sendto(); anything outside that window is ignored. Without
 /// a usable loopback (hybrid mode sends unicast, which does not loop back)
 /// t3 is the time read before sendto(), as before.
 ///
-/// A usable loopback is queued on the event socket before sendto() returns,
-/// and the receive loop drains the event socket before the general socket,
-/// so it is normally seen before the Delay_Resp. If the Delay_Resp is seen
-/// first, it is answered with the time before sendto(), and the loopback
-/// that follows finds nothing outstanding. A loopback for any other
-/// sequenceId is ignored. Not thread-safe.
+/// The receive loop drains the event socket before the general socket, so a
+/// loopback stamped before sendto() returned is normally seen before the
+/// Delay_Resp. If the Delay_Resp is seen first, it is answered with the time
+/// before sendto(), and the loopback that follows finds nothing outstanding.
+/// A loopback for any other sequenceId is ignored. Not thread-safe.
 class DelayReqTimes {
 public:
     /// A Delay_Req went out. Replaces any request still outstanding.

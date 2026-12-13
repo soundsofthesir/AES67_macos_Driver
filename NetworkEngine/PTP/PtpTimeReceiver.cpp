@@ -62,6 +62,11 @@ bool TimeReceiver::start() {
         interfaceName = state->name;
     }
     self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
+    selfAddress_ = 0;
+    if (const auto address = NetworkInterfaceDetection::getInterfaceIPAddress(interfaceName); !address.empty()) {
+        in_addr parsed{};
+        if (::inet_pton(AF_INET, address.c_str(), &parsed) == 1) selfAddress_ = parsed.s_addr;
+    }
 
     std::string failure;
     if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp}, &failure) ||
@@ -172,16 +177,23 @@ void TimeReceiver::drain(Socket& socket) {
     uint32_t source = 0;
     long received;
     while ((received = socket.receive(buffer, sizeof(buffer), ticks, source)) > 0) {
-        const auto message = parse(buffer, static_cast<size_t>(received));
-        if (!message) continue;
-        if (message->header.type == MessageType::DelayReq && message->header.source == self_) {
-            // Our own Delay_Req looped back: its kernel stamp may give t3 (#122)
-            if (ticks != 0) onOwnDelayReq(*message, HostTimebase::current().ticksToNanos(ticks));
-            continue;
-        }
-        const uint64_t receiveNs = ticks != 0 ? HostTimebase::current().ticksToNanos(ticks) : nowNanos();
-        handle(*message, receiveNs, source);
+        receive(buffer, static_cast<size_t>(received), ticks, source);
     }
+}
+
+void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {
+    const auto message = parse(data, size);
+    if (!message) return;
+    if (message->header.type == MessageType::DelayReq && message->header.source == self_) {
+        // Our own Delay_Req looped back: its kernel stamp may give t3 (#122).
+        // Only from our own address: another host could copy our identity.
+        if (hostTicks != 0 && sourceAddress != 0 && sourceAddress == selfAddress_) {
+            onOwnDelayReq(*message, HostTimebase::current().ticksToNanos(hostTicks));
+        }
+        return;
+    }
+    const uint64_t receiveNs = hostTicks != 0 ? HostTimebase::current().ticksToNanos(hostTicks) : nowNanos();
+    handle(*message, receiveNs, sourceAddress);
 }
 
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
@@ -269,8 +281,8 @@ TimeReceiver::DelayRespCheck TimeReceiver::checkDelayResp(const Message& message
 }
 
 void TimeReceiver::onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs) {
-    if (message.header.domain != config_.domain) return;
-    if (delayTimes_.onLoopback(message.header.sequenceId, kernelReceiveNs)) ++counters_.kernelSendTimes;
+    if (!config_.kernelSendTimes || message.header.domain != config_.domain) return;
+    delayTimes_.onLoopback(message.header.sequenceId, kernelReceiveNs);
 }
 
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
@@ -284,6 +296,7 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
         return;
     }
     ++counters_.delayResponses;
+    if (delayTimes_.fromKernel()) ++counters_.kernelSendTimes;
     if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds())) {
         ignoreDelayResp("implausible path delay");
     }

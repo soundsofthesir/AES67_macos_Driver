@@ -118,5 +118,6 @@ PTP is off unless `ptp.json` turns it on:
 - `domain` is 0 to 127.
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
+- `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. It has no effect with `hybrid`.
 
 A file that can't be read leaves PTP off. With PTP on, the driver sends about one Delay_Req packet a second onto the network.

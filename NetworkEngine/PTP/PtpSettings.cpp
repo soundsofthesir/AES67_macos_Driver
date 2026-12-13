@@ -157,6 +157,9 @@ Settings Settings::parse(const std::string& json, std::string* error) {
             const long long dscp = std::get<long long>(value);
             if (dscp < 0 || dscp > 63) return fail("\"dscp\" must be 0 to 63");
             s.dscp = static_cast<uint8_t>(dscp);
+        } else if (key == "kernelSendTime") {
+            if (!std::holds_alternative<bool>(value)) return fail("\"kernelSendTime\" must be true or false");
+            s.kernelSendTime = std::get<bool>(value);
         }
         // Other keys are ignored, so a newer file still works here
     }
