@@ -90,7 +90,7 @@ bool TimeReceiver::start() {
     servoMaster_.reset();
     addresses_.clear();
     pairer_.reset();
-    delaySentNs_.reset();
+    delayTimes_.clear();
     logDelayInterval_ = 0;
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = 0;
@@ -174,6 +174,11 @@ void TimeReceiver::drain(Socket& socket) {
     while ((received = socket.receive(buffer, sizeof(buffer), ticks, source)) > 0) {
         const auto message = parse(buffer, static_cast<size_t>(received));
         if (!message) continue;
+        if (message->header.type == MessageType::DelayReq && message->header.source == self_) {
+            // Our own Delay_Req looped back: its kernel stamp may give t3 (#122)
+            if (ticks != 0) onOwnDelayReq(*message, HostTimebase::current().ticksToNanos(ticks));
+            continue;
+        }
         const uint64_t receiveNs = ticks != 0 ? HostTimebase::current().ticksToNanos(ticks) : nowNanos();
         handle(*message, receiveNs, source);
     }
@@ -181,7 +186,7 @@ void TimeReceiver::drain(Socket& socket) {
 
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
     if (message.header.domain != config_.domain || message.header.source.clock == self_.clock) {
-        return;  // another domain, or our own Delay_Req looped back
+        return;  // another domain, or a message from our own clock
     }
     switch (message.header.type) {
         case MessageType::Announce: onAnnounce(message, sourceAddress); break;
@@ -207,7 +212,7 @@ void TimeReceiver::masterChanged() {
     master_ = selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt;
     addresses_.select(master_);
     pairer_.reset();
-    delaySentNs_.reset();
+    delayTimes_.clear();
     if (!master_) {
         servo_->holdover(nowNanos());  // keep the line until a master returns
         return;
@@ -263,20 +268,26 @@ TimeReceiver::DelayRespCheck TimeReceiver::checkDelayResp(const Message& message
     return masterAddress && *masterAddress == sourceAddress ? DelayRespCheck::Answers : DelayRespCheck::WrongAddress;
 }
 
+void TimeReceiver::onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs) {
+    if (message.header.domain != config_.domain) return;
+    if (delayTimes_.onLoopback(message.header.sequenceId, kernelReceiveNs)) ++counters_.kernelSendTimes;
+}
+
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
-    if (!master_ || !delaySentNs_) return;
+    const auto sequenceId = delayTimes_.sequenceId();
+    if (!master_ || !sequenceId) return;
     const auto check = checkDelayResp(message, sourceAddress, *master_, addresses_.selectedAddress(), self_,
-                                      static_cast<uint16_t>(delaySequence_ - 1));
+                                      *sequenceId);
     if (check == DelayRespCheck::NotOurs) return;
     if (check == DelayRespCheck::WrongAddress) {
         ignoreDelayResp("not from the master's address");  // the real answer may still come
         return;
     }
     ++counters_.delayResponses;
-    if (!servo_->onDelay(*delaySentNs_, message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds())) {
+    if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds())) {
         ignoreDelayResp("implausible path delay");
     }
-    delaySentNs_.reset();
+    delayTimes_.clear();
     // The master says how often it wants Delay_Req (logMinDelayReqInterval)
     const int8_t log = message.header.logMessageInterval;
     if (log != kUnspecifiedLogInterval) {
@@ -307,13 +318,18 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     const auto masterAddress = addresses_.selectedAddress();
     const bool unicast = config_.unicastDelayRequests && masterAddress.has_value();
     const auto request = buildDelayReq(self_, config_.domain, delaySequence_, unicast);
-    const uint64_t t3 = nowNanos();
+    const uint64_t beforeNs = nowNanos();
     const bool sent = unicast
         ? event_.sendTo(*masterAddress, config_.eventPort, request.data(), request.size())
         : event_.sendTo(config_.group, config_.eventPort, request.data(), request.size());
+    const uint64_t afterNs = nowNanos();
+    if (sent) {
+        delayTimes_.sent(delaySequence_, beforeNs, afterNs);
+        ++counters_.delayRequests;
+    } else {
+        delayTimes_.clear();
+    }
     ++delaySequence_;
-    delaySentNs_ = sent ? std::optional<uint64_t>(t3) : std::nullopt;
-    if (sent) ++counters_.delayRequests;
     scheduleDelayRequest(nowNs);
 }
 

@@ -104,7 +104,8 @@ void testFollowsATwoStepMaster() {
     CHECK(receiver.start(), "the receiver should start");
     const Result r = waitForLock(receiver, master, 20);
     std::cout << "  phase " << r.phaseErrorNs / 1000 << " us, rate " << r.rateErrorPpm << " ppm, path delay "
-              << r.status.pathDelayNs / 1000 << " us" << std::endl;
+              << r.status.pathDelayNs / 1000 << " us, t3 from the kernel for "
+              << r.status.kernelSendTimes << " of " << r.status.delayRequests << " Delay_Req" << std::endl;
     CHECK(r.locked, "locks to the master");
     CHECK(std::fabs(r.phaseErrorNs) < kPhaseLimitNs, "knows the master's time within " << kPhaseLimitNs / 1000 << " us (" << r.phaseErrorNs << " ns)");
     CHECK(std::fabs(r.rateErrorPpm) < 20, "and its rate (+100 ppm) within 20 ppm (" << r.rateErrorPpm << ")");

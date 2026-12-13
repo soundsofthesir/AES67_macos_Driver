@@ -4,6 +4,7 @@
 #pragma once
 
 #include "PtpBestMaster.h"
+#include "PtpDelayReqTimes.h"
 #include "PtpMessages.h"
 #include "PtpServo.h"
 #include "PtpSocket.h"
@@ -80,9 +81,11 @@ private:
 /// master's own address in hybrid mode. A Delay_Resp counts only from the
 /// address the master announced from when it was selected (MasterAddresses).
 ///
-/// Receive times are kernel timestamps. Send times (t3) are taken just
-/// before the send: macOS has no transmit timestamps, and an early t3 only
-/// makes a delay look longer, which the servo's minimum filter discards.
+/// Receive times are kernel timestamps. macOS has no transmit timestamps, so
+/// t3 is the kernel stamp on our own multicast Delay_Req looped back, when it
+/// was taken during sendto(), or else the time read just before sendto()
+/// (DelayReqTimes). An early t3 only makes a delay look longer, which the
+/// servo's minimum filter discards.
 ///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
@@ -110,6 +113,7 @@ public:
         uint64_t syncs{0};
         uint64_t followUps{0};
         uint64_t delayRequests{0};
+        uint64_t kernelSendTimes{0};  // Delay_Reqs whose t3 came from their looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
     };
@@ -154,6 +158,7 @@ private:
     void onSync(const Message& message, uint64_t hostReceiveNs);
     void onFollowUp(const Message& message);
     void onDelayResp(const Message& message, uint32_t sourceAddress);
+    void onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs);
     void ignoreDelayResp(const char* reason);
     void masterChanged();
     void sendDelayRequestIfDue(uint64_t nowNs);
@@ -182,14 +187,14 @@ private:
     //   one, which resets the servo). No Delay_Req goes out until its first Sync.
     // - following: master_ == servoMaster_. With master_ set, servoMaster_ is
     //   never a different port.
-    // delaySentNs_ is set only while a Delay_Req awaits its Delay_Resp; a
-    // master change clears it.
+    // delayTimes_ holds a request only while a Delay_Req awaits its
+    // Delay_Resp; a master change clears it.
     std::optional<PortIdentity> master_;       // the selected master
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
     MasterAddresses addresses_;
     SyncPairer pairer_;
     uint16_t delaySequence_{0};
-    std::optional<uint64_t> delaySentNs_;  // t3 of the outstanding Delay_Req
+    DelayReqTimes delayTimes_;             // t3 of the outstanding Delay_Req
     uint64_t ignoredDelayResps_{0};        // since the last log line about them
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
     int8_t logDelayInterval_{0};
