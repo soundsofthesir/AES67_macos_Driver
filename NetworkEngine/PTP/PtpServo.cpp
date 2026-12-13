@@ -27,7 +27,10 @@ uint64_t Servo::Estimate::masterAt(uint64_t hostNs) const {
     return masterAnchorNs + static_cast<uint64_t>(std::llround(rate * elapsed));
 }
 
-Servo::Servo(Config config) : config_(config) {}
+Servo::Servo(Config config) : config_(config) {
+    // delays_ holds at most delaySamples, so updatePathDelay never grows this
+    twiceDelays_.reserve(config_.delaySamples + 1);
+}
 
 void Servo::startTimeline() {
     samples_.clear();
@@ -379,8 +382,8 @@ bool Servo::updatePathDelay(bool newExchange) {
     // Queueing only adds delay, so genuine unqueued exchanges come in
     // company; a real fall in the path delay shows in the next exchange too
     const bool fix = lockedOnce_;
-    std::vector<double> twice;
-    twice.reserve(delays_.size());
+    std::vector<double>& twice = twiceDelays_;  // sized once, so no allocation per packet
+    twice.clear();
     double newest = 0.0;
     for (auto& d : delays_) {
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
