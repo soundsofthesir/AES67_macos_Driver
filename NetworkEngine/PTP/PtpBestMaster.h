@@ -54,6 +54,9 @@ public:
     /// How many masters are being tracked (at most maxForeignMasters).
     std::size_t masterCount() const { return masters_.size(); }
 
+    /// Whether `master` is one of the masters being tracked.
+    bool tracks(const PortIdentity& master) const { return masters_.count(master) != 0; }
+
     /// Dataset comparison (clause 9.3.4): negative if `a` is the better master.
     static int compare(const Candidate& a, const Candidate& b);
 
