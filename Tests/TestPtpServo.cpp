@@ -920,6 +920,120 @@ void testOneForgedReplyMovesThePathDelayALittle() {
     }
 }
 
+// #331: a busy path toward the master, every exchange held 320-396 us
+// except the ones fed as unqueued or forged. Feeds Delay_Reqs 1 s apart
+struct BusyPath {
+    Simulation sim{Master{}, Network{}, 8.0, 5};
+    uint64_t t3{0};
+    int n{0};
+
+    BusyPath() {
+        sim.runUntil(120);
+        t3 = sim.nowNs();
+    }
+    void queued() {
+        t3 += 1000000000;
+        const uint64_t queueing = 320000 + static_cast<uint64_t>(n++ % 20) * 4000;
+        sim.servo.onDelay(t3, sim.master().at(t3 + 300000 + queueing), 0.0);
+    }
+    // A reply claiming oneWayNs: 300 us is a genuine unqueued one
+    void claiming(double oneWayNs) {
+        t3 += 1000000000;
+        sim.servo.onDelay(t3, sim.master().at(t3) - 300000 + static_cast<uint64_t>(2.0 * oneWayNs), 0.0);
+    }
+};
+
+// #331: an unqueued exchange that pairs with another near it stays used once
+// that one leaves the history, and stops counting once it leaves itself. Here
+// a forged reply 20 us low pairs with a genuine one 4 exchanges before the
+// genuine one leaves, while the path delay is still high: it keeps the path
+// delay coming down, to no more than half the isolation margin below 300 us,
+// and once it leaves the history the path delay goes back up
+void testConfirmedExchangeCountsOnlyWhileInTheHistory() {
+    std::cout << "A confirmed exchange counts until it leaves the history, and no longer" << std::endl;
+    const Servo::Config config;
+    BusyPath path;
+    CHECK(path.sim.servo.state() == Servo::State::Locked, "locked");
+    for (size_t i = 0; i < config.delaySamples; ++i) path.queued();
+    CHECK(path.sim.servo.pathDelayNs() > 450000,
+          "with only queued exchanges in the history the path delay is high (" << path.sim.servo.pathDelayNs() << ")");
+    path.claiming(300000);
+    for (size_t i = 0; i + 4 < config.delaySamples; ++i) path.queued();
+    path.claiming(280000);
+    for (int i = 0; i < 2; ++i) path.queued();
+    // The genuine one is still in the history: the oldest of the 64
+    const double paired = path.sim.servo.pathDelayNs();
+    CHECK(paired > 320000, "the path delay is still coming down at the capped rate (" << paired << ")");
+    path.queued();
+    const double alone = path.sim.servo.pathDelayNs();
+    CHECK(alone < paired, "once the genuine one has left, the confirmed forged one still counts and the path delay "
+                          "keeps falling (" << paired << " to " << alone << ")");
+    // The forged one leaves after delaySamples - 1 more exchanges after it;
+    // 3 have come so far
+    double lowest = alone;
+    for (size_t i = 3; i + 1 < config.delaySamples; ++i) {
+        path.queued();
+        lowest = std::min(lowest, path.sim.servo.pathDelayNs());
+    }
+    const double margin = (config.delayIsolationFraction * 600000 + config.delayIsolationNs) / 2.0;
+    CHECK(std::fabs(lowest - 280000) < 5000, "it comes down to the forged reply's 280 us (" << lowest << ")");
+    CHECK(lowest >= 300000 - margin - 5000,
+          "no more than half the isolation margin, " << margin << " ns, below the genuine one (" << lowest << ")");
+    path.queued();
+    CHECK(path.sim.servo.pathDelayNs() > 450000,
+          "once the confirmed reply leaves the history it no longer counts (" << path.sim.servo.pathDelayNs() << ")");
+}
+
+// #331: on a busy path where genuine unqueued exchanges come once in 40 and
+// confirm each other, one forged reply, wherever it claims to be and whether
+// it comes alone or right after a genuine one, moves the path delay by at
+// most the larger of delayLonePullNs and half the isolation margin over the
+// 64 exchanges it is in the history. It cannot confirm itself: only one used
+// with another near it is confirmed, and a skipped one never is
+double forgedMoveOnBusyPath(double oneWayNs, bool afterGenuine) {
+    BusyPath path;
+    const size_t history = Servo::Config{}.delaySamples;
+    int sinceGenuine = 0;
+    auto next = [&] {
+        if (++sinceGenuine == 40) {
+            path.claiming(300000);
+            sinceGenuine = 0;
+        } else {
+            path.queued();
+        }
+    };
+    for (size_t i = 0; i < 3 * history; ++i) next();
+    const double steady = path.sim.servo.pathDelayNs();
+    CHECK(std::fabs(steady - 300000) < 5000, "genuine unqueued exchanges once in 40 keep the path delay at 300 us ("
+                                                 << steady << ")");
+    while (sinceGenuine != (afterGenuine ? 0 : 20)) next();
+    path.claiming(oneWayNs);
+    ++sinceGenuine;
+    double lowest = path.sim.servo.pathDelayNs();
+    for (size_t i = 0; i + 1 < history; ++i) {
+        next();
+        lowest = std::min(lowest, path.sim.servo.pathDelayNs());
+    }
+    return steady - lowest;
+}
+
+void testForgedReplyCannotConfirmItself() {
+    std::cout << "On a busy path one forged Delay_Resp still moves the path delay by at most the stated bound"
+              << std::endl;
+    const Servo::Config config;
+    const double margin = (config.delayIsolationFraction * 600000 + config.delayIsolationNs) / 2.0;
+    const double bound = std::max(config.delayLonePullNs, margin);
+    for (bool afterGenuine : {false, true}) {
+        for (double claimUs : {30.0, 150.0, 200.0, 250.0, 260.0, 265.0, 270.0, 280.0, 290.0}) {
+            const double moved = forgedMoveOnBusyPath(claimUs * 1000.0, afterGenuine);
+            std::cout << "  claiming " << claimUs << " us" << (afterGenuine ? " right after a genuine one" : "")
+                      << " moves it " << moved / 1000 << " us" << std::endl;
+            CHECK(moved <= bound + 5000, "a forged " << claimUs << " us reply moves the path delay at most " << bound
+                                                     << " ns plus noise (" << moved << ")");
+        }
+    }
+}
+
 // #149: forged Delay_Resps that answer every Delay_Req, claiming 9% less each
 // second, never stand alone, so only the cap on how fast a locked path delay
 // may fall holds them back. Returns the seconds of forged replies, from 120 s,
@@ -1094,6 +1208,8 @@ int main() {
     testStaysLockedAndAccurate();
     testForgedDelayRespCannotPinThePathDelay();
     testOneForgedReplyMovesThePathDelayALittle();
+    testConfirmedExchangeCountsOnlyWhileInTheHistory();
+    testForgedReplyCannotConfirmItself();
     testForgedRampIsSlowed();
     testForgedRampIsSlowedAtAHighDelayReqRate();
     testBusyPathIsNotRaised();
