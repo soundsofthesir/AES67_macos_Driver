@@ -151,7 +151,9 @@ void TimeReceiver::run() {
             drain(event_);
             drain(general_);
             const uint64_t now = nowNanos();
-            if (bestMaster_->tick(seconds(now))) {
+            const bool changed = bestMaster_->tick(seconds(now));
+            addresses_.forgetUntracked(*bestMaster_);
+            if (changed) {
                 masterChanged();
             }
             servo_->tick(now);
@@ -193,7 +195,9 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
-    if (bestMaster_->onAnnounce(message, seconds(nowNanos()))) {
+    const bool changed = bestMaster_->onAnnounce(message, seconds(nowNanos()));
+    addresses_.forgetUntracked(*bestMaster_);
+    if (changed) {
         masterChanged();
     }
 }

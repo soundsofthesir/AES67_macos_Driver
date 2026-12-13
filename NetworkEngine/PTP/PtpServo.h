@@ -290,6 +290,7 @@ private:
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
+    std::vector<double> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
 
     State state_{State::Acquiring};
     uint32_t generation_{1};

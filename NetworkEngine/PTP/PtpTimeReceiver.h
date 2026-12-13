@@ -9,7 +9,9 @@
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -30,7 +32,9 @@ namespace Ptp {
 /// the forger's address (#313). A master that really moves stops announcing
 /// from its old address, times out and is selected again at the new one.
 /// A filter, not authentication: it does not stop a host that sends from the
-/// master's own address.
+/// master's own address. It keeps addresses only for masters BestMaster
+/// tracks (forgetUntracked), so it is bounded by maxForeignMasters: Announces
+/// with many new identities cannot grow it.
 class MasterAddresses {
 public:
     /// @return false if the Announce must be dropped: the selected master's
@@ -49,6 +53,16 @@ public:
         const auto found = latest_.find(*master);
         if (found != latest_.end()) address_ = found->second;
     }
+    /// Drop the addresses of masters BestMaster no longer tracks, or never
+    /// took. Call after every BestMaster onAnnounce and tick. The selected
+    /// master's pinned address is kept apart and is not affected.
+    void forgetUntracked(const BestMaster& bestMaster) {
+        for (auto it = latest_.begin(); it != latest_.end();) {
+            it = bestMaster.tracks(it->first) ? std::next(it) : latest_.erase(it);
+        }
+    }
+    /// How many masters' addresses are held
+    std::size_t size() const { return latest_.size(); }
     /// The selected master's address (network byte order), if it has one
     std::optional<uint32_t> selectedAddress() const { return address_; }
     void clear() { *this = MasterAddresses{}; }

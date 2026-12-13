@@ -200,7 +200,7 @@ private:
             return c.minNs + unit(rng_) * (c.maxNs - c.minNs);
         }
         if (within(atNs, network_.burstEverySeconds, network_.burstSeconds)) {
-            return network_.burstMinNs + unit(rng_) * (network_.jitterNs - network_.burstMinNs);
+            return network_.burstMinNs + unit(rng_) * heldAbove(network_.burstMinNs);
         }
         const double u = unit(rng_);
         const bool towardMaster = !towardHost;
@@ -210,12 +210,16 @@ private:
         if (scheduled) {
             const bool unqueued = n >= network_.delayReqCleanFirst &&
                                   (n - network_.delayReqCleanFirst) % network_.delayReqCleanEvery == 0;
-            return unqueued ? 0.0 : floor + u * (network_.jitterNs - floor);
+            return unqueued ? 0.0 : floor + u * heldAbove(floor);
         }
         if (u < network_.outlierFraction) return 50e6;
         if (u < network_.outlierFraction + clean) return 0.0;
-        return floor + unit(rng_) * (network_.jitterNs - floor);
+        return floor + unit(rng_) * heldAbove(floor);
     }
+
+    // How much longer than `floor` a held packet may wait: up to jitterNs, and
+    // never less than zero, so a floor above jitterNs holds every one at the floor
+    double heldAbove(double floor) const { return std::max(0.0, network_.jitterNs - floor); }
 
     Master master_;
     Network network_;

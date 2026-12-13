@@ -379,10 +379,14 @@ struct AnnounceFeed {
         const auto bytes = buildAnnounce(sender, 0, sequence++, logInterval, body);
         const auto message = parse(bytes.data(), bytes.size());
         if (!message || !addresses.onAnnounce(sender, address)) return;
-        if (bestMaster.onAnnounce(*message, now)) selectionChanged();
+        const bool changed = bestMaster.onAnnounce(*message, now);
+        addresses.forgetUntracked(bestMaster);
+        if (changed) selectionChanged();
     }
     void tick(double now) {
-        if (bestMaster.tick(now)) selectionChanged();
+        const bool changed = bestMaster.tick(now);
+        addresses.forgetUntracked(bestMaster);
+        if (changed) selectionChanged();
     }
     void selectionChanged() {
         const auto selected = bestMaster.selected();
@@ -434,6 +438,60 @@ void testForgedAnnounceCannotReselectTheMaster() {
           "and selected again at its new address");
 }
 
+// #329: Announces with many new identities must not grow MasterAddresses.
+// It keeps only the masters BestMaster tracks, so it stays within
+// maxForeignMasters, and the selected master keeps its pinned address
+void testAnnounceFloodKeepsMasterAddressesBounded() {
+    std::cout << "A flood of Announce identities cannot grow the master address table" << std::endl;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity self{ClockIdentity{{0x02, 0x00, 0x00, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t forgerAddress = inet_addr("192.168.1.66");
+    AnnounceFeed feed;
+    const std::size_t limit = BestMaster::Config{}.maxForeignMasters;
+    feed.announce(master, masterAddress, 0, 0.0);
+    feed.announce(master, masterAddress, 0, 1.0);
+    CHECK(feed.selects(master) && feed.addresses.selectedAddress() == masterAddress,
+          "the master is selected at its address");
+
+    // 5000 identities, each worse than the master (higher clock identity)
+    // and each sending one Announce, all within one second
+    double t = 1.0;
+    for (int i = 0; i < 5000; ++i) {
+        t = 1.0 + i * 0.0001;
+        const PortIdentity flooder{ClockIdentity{{0xEE, 0x00, 0x00, 0xFF, 0xFE, static_cast<uint8_t>(i >> 16),
+                                                  static_cast<uint8_t>(i >> 8), static_cast<uint8_t>(i)}},
+                                   1};
+        feed.announce(flooder, forgerAddress, 0, t);
+        if (feed.addresses.size() > limit) break;
+    }
+    CHECK(feed.addresses.size() <= limit, "the address table stays within maxForeignMasters");
+    CHECK(feed.addresses.size() == feed.bestMaster.masterCount(), "and holds only the masters BestMaster tracks");
+    CHECK(feed.selects(master) && feed.addresses.selectedAddress() == masterAddress,
+          "the master is still selected at its own address");
+
+    // The master keeps announcing; the flooders fall silent and are dropped
+    for (int s = 2; s <= 8; ++s) {
+        feed.announce(master, masterAddress, 0, s);
+        feed.tick(s + 0.5);
+    }
+    CHECK(feed.addresses.size() == 1, "once the flooders are dropped only the master's address is left");
+    feed.announce(master, forgerAddress, 0, 8.6);
+    CHECK(feed.selects(master) && feed.addresses.selectedAddress() == masterAddress,
+          "an Announce with the master's identity from elsewhere still does not move it");
+    const auto bytes = buildDelayResp(master, 0, 7, 0, Timestamp{100, 0}, self);
+    const auto resp = parse(bytes.data(), bytes.size());
+    CHECK(resp.has_value(), "the Delay_Resp parses");
+    if (!resp) return;
+    using Check = TimeReceiver::DelayRespCheck;
+    CHECK(TimeReceiver::checkDelayResp(*resp, masterAddress, master, feed.addresses.selectedAddress(), self, 7) ==
+              Check::Answers,
+          "the master's own Delay_Resp is used");
+    CHECK(TimeReceiver::checkDelayResp(*resp, forgerAddress, master, feed.addresses.selectedAddress(), self, 7) ==
+              Check::WrongAddress,
+          "a Delay_Resp from the flooder's address is not");
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -450,6 +508,7 @@ int main(int argc, char** argv) {
         {"delayRespAddress", testDelayRespOnlyFromTheMastersAddress},
         {"forgedAnnounce", testForgedAnnounceDoesNotMoveTheMastersAddress},
         {"forgedReselect", testForgedAnnounceCannotReselectTheMaster},
+        {"announceFlood", testAnnounceFloodKeepsMasterAddressesBounded},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

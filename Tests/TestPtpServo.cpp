@@ -13,9 +13,26 @@
 #include "PtpServoSimulation.h"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <random>
+
+// Counts every allocation in this program, so a test can check that a code
+// path makes none
+namespace {
+std::size_t allocations = 0;
+}
+
+void* operator new(std::size_t size) {
+    ++allocations;
+    if (void* p = std::malloc(size != 0 ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace AES67::Ptp;
 
@@ -306,7 +323,7 @@ void testQueueRecoveryAfterStartupBurstIsNotAStep() {
 void testStepDownWithoutDelayResponsesIsFollowed() {
     std::cout << "master jumps -20 ms, no Delay_Resp: followed on the Syncs alone" << std::endl;
     Simulation sim(Master{}, Network{}, 8.0, 5);
-    sim.delayReqHz = 1e-9;
+    sim.delayReqHz = 0;  // none at all, not even the first
     sim.runUntil(60);
     const uint32_t before = sim.measure().generation;
     sim.master().stepNs = -20000000;
@@ -314,10 +331,11 @@ void testStepDownWithoutDelayResponsesIsFollowed() {
     const Run r = sim.measure();
     CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
     CHECK(r.state == Servo::State::Locked, "locked on the new time");
-    // The new timeline measures no path delay of its own: it keeps the one
-    // the old timeline had (#149), so the phase is off by that one's error
-    CHECK(std::fabs(r.phaseErrorNs - (r.pathDelayNs - 300000)) < 20000,
-          "phase off by the path delay's error only (" << r.phaseErrorNs << " ns, path delay " << r.pathDelayNs << ")");
+    // No Delay_Resp ever came, so neither timeline has a path delay, and the
+    // phase is off by the whole 300 us
+    CHECK(r.pathDelayNs == 0.0, "no path delay without a Delay_Resp (" << r.pathDelayNs << ")");
+    CHECK(std::fabs(r.phaseErrorNs + 300000) < 20000,
+          "phase off by the missing path delay only (" << r.phaseErrorNs << " ns)");
 }
 
 // #145: the master answered Delay_Reqs, then stopped, then jumped down. No
@@ -354,7 +372,9 @@ void testStepDownAfterDelayResponsesStopIsFollowed() {
     CHECK(r.generation == before + 1, "one new timeline (" << r.generation - before << ")");
     CHECK(r.state == Servo::State::Locked, "locked on the new time");
     // The new timeline measures no path delay of its own: it keeps the one
-    // the old timeline had (#149), so the phase is off by that one's error
+    // the old timeline measured (#149), near 300 us, so the phase is near too
+    CHECK(std::fabs(r.pathDelayNs - 300000) < 10000,
+          "the path delay from before the jump is kept (" << r.pathDelayNs << ")");
     CHECK(std::fabs(r.phaseErrorNs - (r.pathDelayNs - 300000)) < 20000,
           "phase off by the path delay's error only (" << r.phaseErrorNs << " ns, path delay " << r.pathDelayNs << ")");
 }
@@ -900,13 +920,12 @@ void testOneForgedReplyMovesThePathDelayALittle() {
     }
 }
 
-// #149: forged Delay_Resps that answer every Delay_Req, each claiming 9% less
-// than the one before, never stand alone, so only the cap on how fast a locked
-// path delay may fall holds them back. Shows how long they take to move it
-// 100 us (the lock threshold), so a change that makes it quicker fails
-// Seconds of forged replies, from 120 s, until the path delay is 100 us below
-// where it stood; 0 if it never gets there by 240 s. Each forged reply claims
-// 9% less per second than the one before, at any Delay_Req rate
+// #149: forged Delay_Resps that answer every Delay_Req, claiming 9% less each
+// second, never stand alone, so only the cap on how fast a locked path delay
+// may fall holds them back. Returns the seconds of forged replies, from 120 s,
+// until the path delay is 100 us (the lock threshold) below where it stood; 0
+// if it never gets there by 240 s. A change that makes it quicker fails the
+// tests that use it
 int secondsToForge100us(Simulation& sim) {
     sim.forgery = Forgery{1, 120.0, 0.91 * 300000.0, std::pow(0.91, 1.0 / sim.delayReqHz)};
     sim.runUntil(120);
@@ -992,12 +1011,54 @@ void testRestartKeepsThePathDelay() {
     CHECK(sim.servo.pathDelayNs() >= steady - 5000,
           "the new timeline starts no lower than the path delay (" << sim.servo.pathDelayNs() << ")");
     const uint64_t t3 = sim.nowNs() + 100000000;
-    sim.servo.onDelay(t3, sim.master().at(t3) - 300000 + 60000, 0.0);
+    const bool counted = sim.servo.onDelay(t3, sim.master().at(t3) - 300000 + 60000, 0.0);
+    // Too few exchanges yet to call it alone, so it counts: only the path
+    // delay kept from the old timeline holds it off
+    CHECK(counted, "the new timeline has too few exchanges to set a forged reply aside");
     CHECK(sim.servo.pathDelayNs() >= steady - 5000,
           "a forged 30 us reply early in the new timeline does not lower it (" << sim.servo.pathDelayNs() << ")");
     sim.runUntil(240);
     CHECK(sim.servo.state() == Servo::State::Locked && std::fabs(sim.servo.pathDelayNs() - 300000) < 10000,
           "locked again with the path delay near 300 us (" << sim.servo.pathDelayNs() << ")");
+}
+
+// #329: the path delay is worked out on every Sync and Delay_Resp, on the PTP
+// thread, at up to 128 Delay_Reqs a second. It must not allocate each time.
+// The deque of exchanges allocates a block now and then, so a few are allowed
+void testPathDelayDoesNotAllocatePerExchange() {
+    std::cout << "Working out the path delay does not allocate per exchange" << std::endl;
+    Simulation sim(Master{}, Network{}, 8.0, 5);
+    sim.runUntil(120);
+    CHECK(sim.servo.state() == Servo::State::Locked, "locked, with a full history of exchanges");
+    Master& master = sim.master();
+    uint64_t t3 = sim.nowNs();
+    constexpr int kExchanges = 2000;
+    const std::size_t before = allocations;
+    for (int i = 0; i < kExchanges; ++i) {
+        t3 += 7812500;  // 128 a second
+        sim.servo.onDelay(t3, master.at(t3 + 300000), 0.0);
+    }
+    const std::size_t made = allocations - before;
+    std::cout << "  " << made << " allocations in " << kExchanges << " exchanges" << std::endl;
+    CHECK(made < kExchanges / 4, "far fewer allocations than exchanges (" << made << ")");
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 300000) < 10000,
+          "and the path delay is still near 300 us (" << sim.servo.pathDelayNs() << ")");
+}
+
+// #329: the simulation's Delay_Reqs held at least delayReqQueueFloorNs, with
+// the floor above jitterNs, are held at the floor: never less, and the extra
+// over it is never negative. The path delay is then half the round trip
+// with the floor added: (300 + 300 + 200) / 2 = 400 us
+void testSimulationHoldsAtTheFloorAboveJitter() {
+    std::cout << "Simulation: a Delay_Req queue floor above the jitter holds every Delay_Req at the floor" << std::endl;
+    Network network;
+    network.jitterNs = 100000.0;
+    network.delayReqCleanFraction = 0.0;
+    network.delayReqQueueFloorNs = 200000.0;
+    Simulation sim(Master{}, network, 8.0, 5);
+    sim.runUntil(120);
+    CHECK(std::fabs(sim.servo.pathDelayNs() - 400000) < 10000,
+          "the path delay includes the whole floor (" << sim.servo.pathDelayNs() << ")");
 }
 
 } // namespace
@@ -1037,6 +1098,8 @@ int main() {
     testForgedRampIsSlowedAtAHighDelayReqRate();
     testBusyPathIsNotRaised();
     testRestartKeepsThePathDelay();
+    testPathDelayDoesNotAllocatePerExchange();
+    testSimulationHoldsAtTheFloorAboveJitter();
 
     std::cout << "\nPTP servo: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
