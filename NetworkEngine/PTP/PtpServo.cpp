@@ -393,7 +393,9 @@ bool Servo::updatePathDelay(bool newExchange) {
     }
     if (twice.empty()) return false;
     std::sort(twice.begin(), twice.end(),
-              [](const TwiceDelay& a, const TwiceDelay& b) { return a.value < b.value; });
+              [](const TwiceDelay& a, const TwiceDelay& b) {
+                  return a.value < b.value || (a.value == b.value && a.index < b.index);
+              });
     const auto far = [this](double below, double above) {
         return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
     };
@@ -413,8 +415,11 @@ bool Servo::updatePathDelay(bool newExchange) {
         // above it, when there is one. On a busy path the next unqueued
         // exchange pairs with the last for only a few exchanges, while the
         // path delay is still falling at the capped rate: confirmed, it stays
-        // used once the last leaves (#331). A skipped one is never confirmed
-        for (size_t j = used + 1; j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
+        // used once the last leaves (#331). A skipped one is never confirmed.
+        // Only once the delays are fixed (from the first lock): before that
+        // each is re-measured against the newest line, so a pair then may
+        // not be one against the line the servo locks on
+        for (size_t j = used + 1; fix && j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
             delays_[twice[used].index].confirmed = true;
             delays_[twice[j].index].confirmed = true;
         }

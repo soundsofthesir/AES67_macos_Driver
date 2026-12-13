@@ -106,13 +106,18 @@ public:
         // it is still high when the older one leaves; without this the newer
         // one was then judged alone and the path delay went back up to
         // Q / 2 - delayLonePullNs high, every time. So when unqueued
-        // exchanges come at least once per delaySamples exchanges, the path
-        // delay comes down to them and stays there, for any Q.
+        // exchanges come more often than once per delaySamples exchanges
+        // (delaySamples - 1 or fewer apart, so that two share the history),
+        // the path delay comes down to them and stays there, for any Q. Only
+        // fixed path delays are confirmed: from the first lock, when each
+        // exchange's delay is fixed against the line as it arrived. Before
+        // that they are re-measured against each new line, and a pair then
+        // need not be a pair later.
         //
-        // What is left: the first lone exchange on such a path, or one after
-        // a whole history without any, still leaves the path delay up to
-        // Q / 2 - delayLonePullNs high (over the 100 us lock threshold once Q
-        // is over 300 us) until a second one comes. A genuine lone exchange
+        // What is left: the first lone exchange on such a path, or one
+        // delaySamples or more exchanges after the last, still leaves the
+        // path delay up to Q / 2 - delayLonePullNs high (over the 100 us lock
+        // threshold once Q is over 300 us) until a second one comes. A genuine lone exchange
         // looks the same as one forged reply, and pulling further would let a
         // forged one move the path delay further. Only authenticated
         // Delay_Resps would tell them apart (#312).
@@ -125,9 +130,11 @@ public:
         // another lies within the margin of it, and a skipped one never is.
         // Two forged replies near each other are used outright, as they were
         // before; confirmation keeps the later one used after the earlier
-        // leaves, and only the capped fall holds them back (#312).
-        // Half the lock threshold
-        double delayLonePullNs{50000};
+        // leaves, and only the capped fall holds them back. A chain of forged
+        // replies, each within the margin of the one before while that one is
+        // still in the history, walks the path delay down at the capped rate,
+        // as it did before #331 (#312).
+        double delayLonePullNs{50000};  // half the lock threshold
         // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
         // down faster. It rises at once, as queueing never lowers a delay.

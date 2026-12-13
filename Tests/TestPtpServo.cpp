@@ -963,9 +963,11 @@ void testConfirmedExchangeCountsOnlyWhileInTheHistory() {
     for (int i = 0; i < 2; ++i) path.queued();
     // The genuine one is still in the history: the oldest of the 64
     const double paired = path.sim.servo.pathDelayNs();
+    CHECK(path.sim.servo.state() == Servo::State::Locked, "still locked with the pair in the history");
     CHECK(paired > 320000, "the path delay is still coming down at the capped rate (" << paired << ")");
     path.queued();
     const double alone = path.sim.servo.pathDelayNs();
+    CHECK(path.sim.servo.state() == Servo::State::Locked, "still locked once the genuine one has left");
     CHECK(alone < paired, "once the genuine one has left, the confirmed forged one still counts and the path delay "
                           "keeps falling (" << paired << " to " << alone << ")");
     // The forged one leaves after delaySamples - 1 more exchanges after it;
@@ -980,6 +982,7 @@ void testConfirmedExchangeCountsOnlyWhileInTheHistory() {
     CHECK(lowest >= 300000 - margin - 5000,
           "no more than half the isolation margin, " << margin << " ns, below the genuine one (" << lowest << ")");
     path.queued();
+    CHECK(path.sim.servo.state() == Servo::State::Locked, "still locked once the forged one has left");
     CHECK(path.sim.servo.pathDelayNs() > 450000,
           "once the confirmed reply leaves the history it no longer counts (" << path.sim.servo.pathDelayNs() << ")");
 }
