@@ -58,6 +58,9 @@ struct Limits {
     double maxWorstWhileLockedUs{std::numeric_limits<double>::infinity()};  // most bound only the time over 100 us
     double maxFinalPhaseUs{30.0};
     double maxFinalRatePpm{1.0};
+    // From this time on (0: off), the furthest the phase may be off while Locked
+    double settledFromSeconds{0.0};
+    double maxWorstSettledUs{std::numeric_limits<double>::infinity()};
 };
 
 struct KnownGap {
@@ -81,6 +84,7 @@ struct Result {
     uint32_t restarts{0};
     double lockedFraction{0.0};
     double worstWhileLockedUs{0.0};
+    double worstSettledUs{0.0};  // the furthest off while Locked from the limits' settledFromSeconds
     double wrongWhileLockedSeconds{0.0};
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
@@ -141,6 +145,9 @@ Result run(const Scenario& s, uint32_t seed) {
             ++locked;
             const double offUs = std::fabs(m.phaseErrorNs / 1000.0 - s.expectedPhaseBiasUs);
             r.worstWhileLockedUs = std::max(r.worstWhileLockedUs, offUs);
+            if (s.limits.settledFromSeconds > 0 && t >= s.limits.settledFromSeconds) {
+                r.worstSettledUs = std::max(r.worstSettledUs, offUs);
+            }
             if (offUs > lockThresholdUs) r.wrongWhileLockedSeconds += kSampleSeconds;
         }
     }
@@ -175,6 +182,11 @@ std::vector<std::string> failures(const Result& r, const Limits& l) {
     if (r.worstWhileLockedUs > l.maxWorstWhileLockedUs) {
         std::snprintf(buf, sizeof buf, "Locked but off by up to %.1f us, limit %.0f us", r.worstWhileLockedUs,
                       l.maxWorstWhileLockedUs);
+        f.emplace_back(buf);
+    }
+    if (l.settledFromSeconds > 0 && r.worstSettledUs > l.maxWorstSettledUs) {
+        std::snprintf(buf, sizeof buf, "Locked but off by up to %.1f us from %.0f s, limit %.0f us", r.worstSettledUs,
+                      l.settledFromSeconds, l.maxWorstSettledUs);
         f.emplace_back(buf);
     }
     if (r.finalPhaseUs > l.maxFinalPhaseUs) {
@@ -427,15 +439,49 @@ std::vector<Scenario> scenarios() {
         // the history always holds one. Alone among them, it may lower the
         // path delay to delayLonePullNs (50 us) below the least-queued of the
         // rest, so the phase stays within half the floor less that (70 us),
-        // plus 20 us. That bound grows with the floor, and passes the 100 us
-        // lock threshold for floors over 300 us
+        // plus 20 us, until the second comes at the 100th exchange. The two
+        // share the history for 4 exchanges; the path delay comes down at the
+        // capped rate, about 10 us a second, and here is within the isolation
+        // margin of them by the time the older leaves, so it stays down even
+        // without #331. Settled by 120 s, within 30 us
         Scenario s;
         s.name = "Delay_Reqs 1 in 60 unqueued, the rest held 240-500 us";
         s.network.delayReqQueueFloorNs = 240000.0;
         s.network.delayReqCleanFirst = 40;
         s.network.delayReqCleanEvery = 60;
         s.limits.maxWorstWhileLockedUs = 240.0 / 2 - kLonePullUs + 20.0;
-        s.limits.maxFinalPhaseUs = s.limits.maxWorstWhileLockedUs;
+        s.limits.settledFromSeconds = 120.0;
+        s.limits.maxWorstSettledUs = 30.0;
+        all.push_back(s);
+    }
+
+    {
+        // #331: the same with every queued Delay_Req held 320 us or more.
+        // Half the floor less delayLonePullNs is 110 us, over the 100 us lock
+        // threshold. From the first unqueued exchange (40 s) to the second
+        // (100 s) the phase stays within that, plus 20 us, and is wrong while
+        // Locked from the end of the 60 s warmup to the second (40 s) and
+        // 5 s at most of the capped fall that follows. 4 exchanges are too
+        // few for the path delay to come within the isolation margin before
+        // the older one leaves: before #331 the newer was then judged alone,
+        // the path delay went back up, and it was wrong while Locked to the
+        // end. The newer stays confirmed now, so it comes down and stays
+        // down. The
+        // stretch before the second unqueued exchange is left: a genuine lone
+        // exchange can't be told from a forged reply, so doing better there
+        // needs authenticated Delay_Resps (#312)
+        Scenario s;
+        s.name = "Delay_Reqs 1 in 60 unqueued, the rest held 320-500 us";
+        s.network.delayReqQueueFloorNs = 320000.0;
+        s.network.delayReqCleanFirst = 40;
+        s.network.delayReqCleanEvery = 60;
+        s.limits.maxWorstWhileLockedUs = 320.0 / 2 - kLonePullUs + 20.0;
+        s.limits.maxWrongWhileLockedSeconds = 100.0 - kWarmupSeconds + 5.0;
+        s.limits.settledFromSeconds = 120.0;
+        s.limits.maxWorstSettledUs = 30.0;
+        Limits target = s.limits;
+        target.maxWrongWhileLockedSeconds = 0.0;
+        s.gap = KnownGap{"#312", target};
         all.push_back(s);
     }
 
@@ -468,6 +514,10 @@ int main() {
                         "final %.1f us, %.3f ppm\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
                         r.finalPhaseUs, r.finalRatePpm);
+            if (s.limits.settledFromSeconds > 0) {
+                std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
+                            r.worstSettledUs);
+            }
             for (const std::string& f : failures(r, s.limits)) {
                 meetsLimits = false;
                 std::fprintf(stderr, "  FAIL: %s, seed %u: %s\n", s.name.c_str(), seed, f.c_str());

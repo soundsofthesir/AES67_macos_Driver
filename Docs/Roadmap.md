@@ -89,7 +89,7 @@ Before the driver is used on networks other people control.
 2. [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154): Socket setup and receive loop limits.
 3. [#160](https://github.com/soundsofthesir/AES67_macos_Driver/issues/160): Size limits for config files, SDP and SAP packets, and no writes through symlinks.
 4. [#150](https://github.com/soundsofthesir/AES67_macos_Driver/issues/150): A rogue grandmaster can take over the clock.
-5. [#312](https://github.com/soundsofthesir/AES67_macos_Driver/issues/312): Delay_Resp forgeries that need authentication to stop.
+5. [#312](https://github.com/soundsofthesir/AES67_macos_Driver/issues/312): Delay_Resp forgeries that need authentication to stop. Until then, on a path where every queued Delay_Req is held at least Q, a lone unqueued exchange that arrives while the path delay is still high leaves it up to Q / 2 - 50 µs high until a second one comes within 63 exchanges of it, because it looks the same as a forged reply ([#331](https://github.com/soundsofthesir/AES67_macos_Driver/issues/331)).
 6. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
 7. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
 8. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.

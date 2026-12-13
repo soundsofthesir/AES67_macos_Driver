@@ -28,7 +28,9 @@ namespace Ptp {
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
 /// least-queued of the rest, so one forged reply moves it by at most that or
-/// half the isolation margin, whichever is more. Once locked it
+/// half the isolation margin, whichever is more. An exchange once used with
+/// another near it stays used after that one leaves the history, until it
+/// leaves too (#331). Once locked it
 /// falls only a little per second, and a new timeline of the same master
 /// keeps it as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
@@ -95,13 +97,44 @@ public:
         // exchanges are the lone ones: with every queued Delay_Req held at
         // least a queueing floor Q, waiting for a second would leave the path
         // delay, and so the phase, Q / 2 high. With this it is at most
-        // Q / 2 - delayLonePullNs high: 70 us for Q = 240 us, but still over
-        // the 100 us lock threshold once Q is over 300 us. One forged reply
-        // moves the path delay by at most the larger of this and half the
-        // isolation margin above (0.1 x the path delay plus 5 us, 35 us at
-        // 300 us): far below the rest it is skipped and pulls by this, and
-        // nearer it is used, as before #314. Half the lock threshold
-        double delayLonePullNs{50000};
+        // Q / 2 - delayLonePullNs high.
+        //
+        // Once two low exchanges are in the history together, near each
+        // other, both are confirmed: each is used outright from then on, also
+        // after the other leaves the history, until it leaves itself (#331).
+        // The path delay falls at the capped rate, so after a short overlap
+        // it is still high when the older one leaves; without this the newer
+        // one was then judged alone and the path delay went back up to
+        // Q / 2 - delayLonePullNs high, every time. So when unqueued
+        // exchanges come more often than once per delaySamples exchanges
+        // (delaySamples - 1 or fewer apart, so that two share the history),
+        // the path delay comes down to them and stays there, for any Q. Only
+        // fixed path delays are confirmed: from the first lock, when each
+        // exchange's delay is fixed against the line as it arrived. Before
+        // that they are re-measured against each new line, and a pair then
+        // need not be a pair later.
+        //
+        // What is left: the first lone exchange on such a path, or one
+        // delaySamples or more exchanges after the last, still leaves the
+        // path delay up to Q / 2 - delayLonePullNs high (over the 100 us lock
+        // threshold once Q is over 300 us) until a second one comes. A genuine lone exchange
+        // looks the same as one forged reply, and pulling further would let a
+        // forged one move the path delay further. Only authenticated
+        // Delay_Resps would tell them apart (#312).
+        //
+        // One forged reply moves the path delay by at most the larger of this
+        // and half the isolation margin above (0.1 x the path delay plus
+        // 5 us, 35 us at 300 us): far below the rest it is skipped and pulls
+        // by this, and nearer it is used, as before #314. Confirmation does
+        // not add to that: an exchange is confirmed only when it is used and
+        // another lies within the margin of it, and a skipped one never is.
+        // Two forged replies near each other are used outright, as they were
+        // before; confirmation keeps the later one used after the earlier
+        // leaves, and only the capped fall holds them back. A chain of forged
+        // replies, each within the margin of the one before while that one is
+        // still in the history, walks the path delay down at the capped rate,
+        // as it did before #331 (#312).
+        double delayLonePullNs{50000};  // half the lock threshold
         // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
         // down faster. It rises at once, as queueing never lowers a delay.
@@ -185,7 +218,7 @@ public:
     /// @return false if the exchange does not count toward the path delay (yet):
     /// a delay of zero or less, or alone far below every other exchange (one
     /// alone may still lower the path delay, by at most delayLonePullNs below
-    /// the least-queued of the rest).
+    /// the least-queued of the rest; one confirmed is never alone).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     /// The master has gone: keep a locked line until it (or another) returns.
@@ -219,6 +252,13 @@ private:
         // arrived (accurate near its recent end); until the servo has
         // first locked, re-measured against each new line
         std::optional<double> twiceDelay;
+        // Used with another low exchange near it: never skipped as alone
+        // while it stays in the history (#331)
+        bool confirmed{false};
+    };
+    struct TwiceDelay {
+        double value;
+        size_t index;  // into delays_
     };
     struct LineSnapshot {
         uint64_t hostOrigin;
@@ -290,7 +330,7 @@ private:
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
-    std::vector<double> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
+    std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
 
     State state_{State::Acquiring};
     uint32_t generation_{1};

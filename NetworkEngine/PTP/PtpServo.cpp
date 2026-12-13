@@ -382,37 +382,55 @@ bool Servo::updatePathDelay(bool newExchange) {
     // Queueing only adds delay, so genuine unqueued exchanges come in
     // company; a real fall in the path delay shows in the next exchange too
     const bool fix = lockedOnce_;
-    std::vector<double>& twice = twiceDelays_;  // sized once, so no allocation per packet
+    std::vector<TwiceDelay>& twice = twiceDelays_;  // sized once, so no allocation per packet
     twice.clear();
     double newest = 0.0;
-    for (auto& d : delays_) {
+    for (size_t i = 0; i < delays_.size(); ++i) {
+        DelayPair& d = delays_[i];
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
         if (fix && !d.twiceDelay) d.twiceDelay = newest;
-        if (newest > 0.0) twice.push_back(newest);
+        if (newest > 0.0) twice.push_back(TwiceDelay{newest, i});
     }
     if (twice.empty()) return false;
-    std::sort(twice.begin(), twice.end());
+    std::sort(twice.begin(), twice.end(),
+              [](const TwiceDelay& a, const TwiceDelay& b) {
+                  return a.value < b.value || (a.value == b.value && a.index < b.index);
+              });
     const auto far = [this](double below, double above) {
         return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
     };
     // Skip each lowest exchange that is alone: far below the next and below
-    // the current path delay. The path delay is taken as it would be without
-    // a lone exchange's pull: against the lowered one, a forged reply that
-    // was skipped could pass and be used outright, moving it further
+    // the current path delay, and not confirmed. The path delay is taken as
+    // it would be without a lone exchange's pull: against the lowered one, a
+    // forged reply that was skipped could pass and be used outright, moving
+    // it further
     size_t used = 0;
     if (twice.size() >= config_.delayIsolationHistory) {
         const double unpulled = 2.0 * (pathDelayNs_ + lonePullNs_);
-        while (used + 1 < twice.size() && far(twice[used], twice[used + 1]) && far(twice[used], unpulled)) {
+        while (used + 1 < twice.size() && !delays_[twice[used].index].confirmed &&
+               far(twice[used].value, twice[used + 1].value) && far(twice[used].value, unpulled)) {
             ++used;
+        }
+        // The one used is confirmed with each exchange within the margin
+        // above it, when there is one. On a busy path the next unqueued
+        // exchange pairs with the last for only a few exchanges, while the
+        // path delay is still falling at the capped rate: confirmed, it stays
+        // used once the last leaves (#331). A skipped one is never confirmed.
+        // Only once the delays are fixed (from the first lock): before that
+        // each is re-measured against the newest line, so a pair then may
+        // not be one against the line the servo locks on
+        for (size_t j = used + 1; fix && j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
+            delays_[twice[used].index].confirmed = true;
+            delays_[twice[j].index].confirmed = true;
         }
     }
     // A skipped exchange may still lower the path delay by delayLonePullNs
     // from the one used (#314), so on a path where every queued exchange is
     // held at least Q, a lone unqueued one leaves it at most
-    // Q / 2 - delayLonePullNs high, not Q / 2. That still grows with Q. A
+    // Q / 2 - delayLonePullNs high, not Q / 2, until a second one comes. A
     // forged one far below moves it by delayLonePullNs and no more
-    const double measured = std::max(twice.front(), twice[used] - 2.0 * config_.delayLonePullNs) / 2.0;
-    lonePullNs_ = twice[used] / 2.0 - measured;
+    const double measured = std::max(twice.front().value, twice[used].value - 2.0 * config_.delayLonePullNs) / 2.0;
+    lonePullNs_ = twice[used].value / 2.0 - measured;
 
     if (pathDelayFloorNs_) {
         // A new timeline of the same master: no lower than the last one's
@@ -426,7 +444,7 @@ bool Servo::updatePathDelay(bool newExchange) {
                                secondsSincePreviousExchange();
         pathDelayNs_ = std::max(measured, pathDelayNs_ - maxFall);
     }
-    return newest > 0.0 && newest >= twice[used];
+    return newest > 0.0 && newest >= twice[used].value;
 }
 
 double Servo::secondsSincePreviousExchange() const {
