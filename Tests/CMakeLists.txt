@@ -467,6 +467,17 @@ target_include_directories(TestPtpSyncPairer PRIVATE
 
 target_compile_features(TestPtpSyncPairer PRIVATE cxx_std_17)
 
+# Test: the Delay_Req send time (t3), from its looped-back kernel stamp
+add_executable(TestPtpDelayReqTimes
+    TestPtpDelayReqTimes.cpp
+)
+
+target_include_directories(TestPtpDelayReqTimes PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpDelayReqTimes PRIVATE cxx_std_17)
+
 # Test: the PTP servo, in simulation
 add_executable(TestPtpServo
     TestPtpServo.cpp
@@ -592,6 +603,7 @@ add_test(NAME NetworkMonitor COMMAND TestNetworkMonitor)
 add_test(NAME PtpMessages COMMAND TestPtpMessages)
 add_test(NAME PtpBestMaster COMMAND TestPtpBestMaster)
 add_test(NAME PtpSyncPairer COMMAND TestPtpSyncPairer)
+add_test(NAME PtpDelayReqTimes COMMAND TestPtpDelayReqTimes)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoScenarios COMMAND TestPtpServoScenarios)
 add_test(NAME PtpTimeReceiver COMMAND TestPtpTimeReceiver)

@@ -405,6 +405,7 @@ void AES67Device::StartPtp() {
     config.receiver.domain = settings.domain;
     config.receiver.unicastDelayRequests = settings.unicastDelayRequests;
     config.receiver.dscp = settings.dscp;
+    config.receiver.kernelSendTimes = settings.kernelSendTime;
     if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
         // Tests only: a master on lo0 that stays off the real PTP ports (#132)
         config.receiver.eventPort = *eventPort;
@@ -426,10 +427,10 @@ void AES67Device::StartPtp() {
     }
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
-    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u", path.c_str(),
+    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u, t3 from %s", path.c_str(),
                settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),
                static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast",
-               static_cast<unsigned>(settings.dscp));
+               static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space");
 }
 
 void AES67Device::ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick) {

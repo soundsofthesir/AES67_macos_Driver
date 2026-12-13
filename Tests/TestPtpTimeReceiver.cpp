@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <net/if.h>
@@ -28,6 +29,40 @@
 using namespace AES67;
 using namespace AES67::Ptp;
 using namespace AES67::PtpTest;
+
+namespace AES67 {
+namespace Ptp {
+
+/// Drives one TimeReceiver's packet handling without sockets or a thread,
+/// so the Delay_Req loopback wiring (#122) can be checked exactly
+struct TimeReceiverTestAccess {
+    /// Following `master` at `masterAddress`, with no Delay_Req outstanding
+    static void follow(TimeReceiver& r, const PortIdentity& self, uint32_t selfAddress, const PortIdentity& master,
+                       uint32_t masterAddress) {
+        r.self_ = self;
+        r.selfAddress_ = selfAddress;
+        r.servo_.emplace(r.config_.servo);
+        r.master_ = master;
+        r.servoMaster_ = master;
+        r.addresses_.onAnnounce(master, masterAddress);
+        r.addresses_.select(master);
+        r.delayTimes_.clear();
+    }
+    /// As if sendDelayRequestIfDue() had sent `sequenceId` between the two times
+    static void sent(TimeReceiver& r, uint16_t sequenceId, uint64_t beforeNs, uint64_t afterNs) {
+        r.delayTimes_.sent(sequenceId, beforeNs, afterNs);
+        r.delaySequence_ = static_cast<uint16_t>(sequenceId + 1);
+    }
+    /// One packet as drain() hands it on
+    static void receive(TimeReceiver& r, const std::vector<uint8_t>& bytes, uint64_t hostTicks, uint32_t source) {
+        r.receive(bytes.data(), bytes.size(), hostTicks, source);
+    }
+    static std::optional<uint64_t> pendingT3(const TimeReceiver& r) { return r.delayTimes_.t3(); }
+    static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
+};
+
+} // namespace Ptp
+} // namespace AES67
 
 namespace {
 
@@ -298,6 +333,65 @@ void testMarksPacketsWithDscp() {
     custom.stop();
 }
 
+// #122: with kernelSendTimes on, our own Delay_Req looped back from our own
+// address in our domain gives t3, and the Delay_Resp is answered with it.
+// Off (the default), or from another address or domain, t3 stays the time
+// read before sendto()
+struct LoopbackCase {
+    const char* name;
+    bool kernelSendTimes;
+    uint8_t domain;           // of the looped-back Delay_Req
+    bool fromSelf;            // from our own address
+    bool stamped;             // carries a kernel stamp
+    bool expectKernel;
+};
+
+void runLoopbackCase(const LoopbackCase& c) {
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity self{ClockIdentity{{0x02, 0x00, 0x00, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t selfAddress = inet_addr("192.168.1.20");
+    const uint32_t otherAddress = inet_addr("192.168.1.66");
+    constexpr uint16_t kSequence = 7;
+
+    TimeReceiver::Config config;
+    config.kernelSendTimes = c.kernelSendTimes;
+    TimeReceiver receiver(config);
+    TimeReceiverTestAccess::follow(receiver, self, selfAddress, master, masterAddress);
+
+    // The loopback's kernel stamp falls inside the sendto() window
+    const uint64_t ticks = hostTimeNow();
+    const uint64_t kernelNs = HostTimebase::current().ticksToNanos(ticks);
+    const uint64_t beforeNs = kernelNs - 20000;
+    TimeReceiverTestAccess::sent(receiver, kSequence, beforeNs, kernelNs + 20000);
+
+    TimeReceiverTestAccess::receive(receiver, buildDelayReq(self, c.domain, kSequence, false), c.stamped ? ticks : 0,
+                                    c.fromSelf ? selfAddress : otherAddress);
+    const uint64_t expected = c.expectKernel ? kernelNs : beforeNs;
+    CHECK(TimeReceiverTestAccess::pendingT3(receiver) == expected,
+          c.name << ": t3 is the " << (c.expectKernel ? "kernel stamp" : "time before sendto()"));
+
+    TimeReceiverTestAccess::receive(receiver, buildDelayResp(master, 0, kSequence, 0, Timestamp{100, 0}, self), 0,
+                                    masterAddress);
+    const auto& counters = TimeReceiverTestAccess::counters(receiver);
+    CHECK(counters.delayResponses == 1, c.name << ": the Delay_Resp is answered");
+    CHECK(counters.kernelSendTimes == (c.expectKernel ? 1u : 0u),
+          c.name << ": " << (c.expectKernel ? "with" : "without") << " the kernel t3");
+    CHECK(!TimeReceiverTestAccess::pendingT3(receiver), c.name << ": nothing is outstanding afterwards");
+}
+
+void testLoopedBackDelayReqGivesT3() {
+    std::cout << "Our own looped-back Delay_Req gives t3 only when turned on" << std::endl;
+    const LoopbackCase cases[] = {
+        {"setting on", true, 0, true, true, true},
+        {"setting off", false, 0, true, true, false},
+        {"another domain", true, 1, true, true, false},
+        {"another address", true, 0, false, true, false},
+        {"no kernel stamp", true, 0, true, false, false},
+    };
+    for (const auto& c : cases) runLoopbackCase(c);
+}
+
 // #149: a Delay_Resp counts only from the address the master announces
 // from. A host copying the master's identity, our port and the sequence
 // number still can't answer for it. The servo never sees such a reply, so
@@ -505,6 +599,7 @@ int main(int argc, char** argv) {
         {"syncsStop", testHoldoverWhenSyncsStop},
         {"kernelTime", testKernelReceiveTimeIsHostTime},
         {"dscp", testMarksPacketsWithDscp},
+        {"loopbackT3", testLoopedBackDelayReqGivesT3},
         {"delayRespAddress", testDelayRespOnlyFromTheMastersAddress},
         {"forgedAnnounce", testForgedAnnounceDoesNotMoveTheMastersAddress},
         {"forgedReselect", testForgedAnnounceCannotReselectTheMaster},
