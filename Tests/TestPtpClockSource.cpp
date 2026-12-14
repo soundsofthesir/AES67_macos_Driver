@@ -370,6 +370,12 @@ void testClockDomainRule() {
           "a different grandmaster selected: its domain");
     CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, std::nullopt), false, 0, a) == 0,
           "no master and holdover expired: no domain");
+    // #139: one Announce naming another grandmaster behind the same sender
+    // does not move the domain; the confirmed grandmaster does
+    auto pending = status(State::Locked, 0x0B);
+    pending.grandmaster = Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0A}};
+    CHECK(PtpClockSource::nextClockDomain(pending, true, 0, a) == a,
+          "another grandmaster named once: the confirmed grandmaster's domain stays");
 }
 
 void testKeepsTheDomainWhenAnnouncesStop() {

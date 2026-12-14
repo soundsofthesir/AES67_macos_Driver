@@ -48,7 +48,11 @@ uint32_t PtpClockSource::clockDomainFor(const Ptp::ClockIdentity& grandmaster, u
 uint32_t PtpClockSource::nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
                                          uint32_t current) {
     if (received.master) {
-        const uint32_t selected = clockDomainFor(received.master->announce.grandmasterIdentity, domain);
+        // The confirmed grandmaster, not the latest Announce's: a new one
+        // behind the same sender is advertised when the servo resets for it
+        const Ptp::ClockIdentity& grandmaster =
+            received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
+        const uint32_t selected = clockDomainFor(grandmaster, domain);
         // The first domain comes with the first lock; after that it follows
         // the selected grandmaster, locked or not (#110)
         return locked || current != 0 ? selected : 0;
