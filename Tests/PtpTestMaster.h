@@ -77,6 +77,7 @@ public:
         int8_t logSyncInterval{-4};       // 16 per second
         int8_t logAnnounceInterval{-2};   // 4 per second
         int8_t logDelayReqInterval{-3};   // tells the receiver: 8 Delay_Req per second
+        bool answerUnicast{true};         // false: unicast Delay_Req is counted, never answered
         uint16_t eventPort{testEventPort()};
         uint16_t generalPort{testGeneralPort()};
     };
@@ -267,6 +268,7 @@ private:
             if (m && m->header.source.clock == identity_.clock) onSyncCopy(*m, ticks, true);
             if (!m || m->header.type != MessageType::DelayReq || m->header.source.clock == identity_.clock) continue;
             (unicast ? unicastRequests_ : multicastRequests_).fetch_add(1);
+            if (unicast && !s_.answerUnicast) continue;  // as if the answer went to another process
             const uint64_t t4 = clockAt(HostTimebase::current().ticksToNanos(ticks));
             // The correction field carries part of t4: t4 = receive - correction
             const int64_t c = s_.delayRespCorrectionNs;

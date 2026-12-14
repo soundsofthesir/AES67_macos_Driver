@@ -9,6 +9,7 @@
 #include "PtpServo.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -74,12 +75,49 @@ private:
     std::optional<uint32_t> address_;
 };
 
+/// Where hybrid mode sends Delay_Req. Unicast to the master until that
+/// many in a row go unanswered, then multicast until the master changes.
+/// With another PTP stack on the same port (both sockets bind 319/320 with
+/// SO_REUSEPORT), the kernel hands a unicast Delay_Resp to only one of them,
+/// so it may never reach us; a multicast one reaches every socket.
+class DelayReqRoute {
+public:
+    /// @param unansweredLimit 0 never falls back.
+    explicit DelayReqRoute(std::size_t unansweredLimit) : limit_(unansweredLimit) {}
+    bool fallenBack() const { return fallenBack_; }
+    /// A unicast Delay_Req went unanswered. @return true if this one makes the fallback.
+    bool unanswered() {
+        if (fallenBack_ || limit_ == 0 || ++unanswered_ < limit_) return false;
+        fallenBack_ = true;
+        return true;
+    }
+    void answered() { unanswered_ = 0; }
+    /// A new master: try unicast again
+    void reset() {
+        unanswered_ = 0;
+        fallenBack_ = false;
+    }
+
+private:
+    std::size_t limit_;
+    std::size_t unanswered_{0};
+    bool fallenBack_{false};
+};
+
 /// Listens for a PTP master on one interface and models its clock in host
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
 /// Servo turns them into a line. Delay_Req goes to the PTP group, or to the
 /// master's own address in hybrid mode. A Delay_Resp counts only from the
 /// address the master announced from when it was selected (MasterAddresses).
+///
+/// The servo's timeline belongs to a grandmaster, not to the sender of the
+/// Syncs. A new grandmaster identity, from the same sender or another,
+/// resets the servo and starts a new generation. Another sender of the same
+/// grandmaster (a redundant boundary clock) keeps a locked line if the line
+/// predicts that sender's first kPathCheckSyncs Syncs within the lock
+/// threshold (the least queued of them decides); otherwise it resets as for
+/// a new grandmaster. Either way the Delay_Req history of the old path goes.
 ///
 /// Receive times are kernel timestamps. macOS has no transmit timestamps, so
 /// t3 is the time read just before sendto(). An early t3 only makes a delay
@@ -101,6 +139,7 @@ public:
         uint16_t eventPort{319};
         uint16_t generalPort{320};
         bool unicastDelayRequests{false};  // hybrid mode
+        std::size_t unicastFallbackAfter{4};  // unanswered unicast Delay_Reqs before multicast; 0 never
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
@@ -121,6 +160,7 @@ public:
         uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
+        bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
     };
 
     explicit TimeReceiver(Config config);
@@ -132,6 +172,12 @@ public:
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
     void stop();
+
+    /// Open the sockets again on the interface as it is now (a new index or
+    /// address), keeping the servo, which holds over meanwhile, and the
+    /// master. Starts afresh if not running.
+    /// @return false, stopped, if the sockets cannot be opened.
+    bool reopen();
 
     /// Why the last start() failed, e.g. "bind port 319: Address already in use"; empty if none
     const std::string& startFailure() const { return startFailure_; }
@@ -155,7 +201,12 @@ public:
     int eventDscp() const { return event_.isOpen() ? dscpOf(event_.fd()) : -1; }
     int generalDscp() const { return general_.isOpen() ? dscpOf(general_.fd()) : -1; }
 
+    /// Syncs of another sender of the same grandmaster judged before its line is kept
+    static constexpr std::size_t kPathCheckSyncs = 4;
+
 private:
+    bool openSockets();
+    bool startThread();
     void run();
     void drain(Socket& socket);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
@@ -167,6 +218,10 @@ private:
     void onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs);
     void ignoreDelayResp(const char* reason);
     void masterChanged();
+    void grandmasterChanged();
+    void newTimeline();
+    void useSync(const SyncSample& sample);
+    void checkPath(const SyncSample& sample);
     void sendDelayRequestIfDue(uint64_t nowNs);
     void scheduleDelayRequest(uint64_t fromNs);
     bool fromSelectedMaster(const Message& message) const;
@@ -195,11 +250,25 @@ private:
     // - waiting: master_ set, servoMaster_ empty (first master, or a different
     //   one, which resets the servo). No Delay_Req goes out until its first Sync.
     // - following: master_ == servoMaster_. With master_ set, servoMaster_ is
-    //   never a different port.
+    //   a different port only while checking.
+    // - checking: master_ is another sender of servoGrandmaster_ and
+    //   pathCheck_ is set; servoMaster_ still names the old sender. The
+    //   servo takes no Syncs and no Delay_Req goes out until the check
+    //   decides: keep the line (changePath) or reset it.
     // delayTimes_ holds a request only while a Delay_Req awaits its
     // Delay_Resp; a master change clears it.
     std::optional<PortIdentity> master_;       // the selected master
+    std::optional<ClockIdentity> grandmaster_;  // its grandmaster, from its latest Announce
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
+    std::optional<ClockIdentity> servoGrandmaster_;  // and whose grandmaster's time
+    struct PathCheck {
+        std::array<SyncSample, kPathCheckSyncs> samples{};
+        std::size_t count{0};
+        double leastQueuedError{0.0};  // the highest against the line
+    };
+    std::optional<PathCheck> pathCheck_;
+    DelayReqRoute route_{config_.unicastFallbackAfter};
+    bool lastRequestUnicast_{false};
     MasterAddresses addresses_;
     SyncPairer pairer_;
     uint16_t delaySequence_{0};

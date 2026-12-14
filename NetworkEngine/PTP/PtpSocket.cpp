@@ -51,6 +51,12 @@ bool Socket::open(const Options& options, std::string* failure) {
         ::setsockopt(fd_, IPPROTO_IP, IP_MULTICAST_IFINDEX, &options.interfaceIndex, sizeof(options.interfaceIndex)) < 0) {
         return fail("set multicast interface");
     }
+#ifdef IP_BOUND_IF
+    if (options.boundToInterface && options.interfaceIndex != 0 &&
+        ::setsockopt(fd_, IPPROTO_IP, IP_BOUND_IF, &options.interfaceIndex, sizeof(options.interfaceIndex)) < 0) {
+        return fail("bind to interface");
+    }
+#endif
 
     if (options.port != 0) {
         sockaddr_in local{};

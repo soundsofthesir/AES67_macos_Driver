@@ -57,6 +57,18 @@ struct TimeReceiverTestAccess {
     static void receive(TimeReceiver& r, const std::vector<uint8_t>& bytes, uint64_t hostTicks, uint32_t source) {
         r.receive(bytes.data(), bytes.size(), hostTicks, source);
     }
+    /// As start() leaves it, without sockets or a thread
+    static void begin(TimeReceiver& r, const PortIdentity& self, uint32_t selfAddress) {
+        r.self_ = self;
+        r.selfAddress_ = selfAddress;
+        BestMaster::Config bestMaster = r.config_.bestMaster;
+        bestMaster.domain = r.config_.domain;
+        bestMaster.self = self.clock;
+        r.bestMaster_.emplace(bestMaster);
+        r.servo_.emplace(r.config_.servo);
+    }
+    static const Servo& servo(const TimeReceiver& r) { return *r.servo_; }
+    static std::optional<PortIdentity> master(const TimeReceiver& r) { return r.master_; }
     static std::optional<uint64_t> pendingT3(const TimeReceiver& r) { return r.delayTimes_.t3(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
 };
@@ -586,6 +598,180 @@ void testAnnounceFloodKeepsMasterAddressesBounded() {
           "a Delay_Resp from the flooder's address is not");
 }
 
+// #139: masters and Syncs fed straight into a receiver with no sockets or
+// thread. Host times are synthetic; one-step Syncs at 8 per second
+struct SyncFeed {
+    TimeReceiver receiver;
+    uint64_t hostNs{1000000000ULL};  // receive time of the next Sync
+    uint16_t sequence{0};
+    static constexpr uint64_t kIntervalNs = 125000000;
+    static constexpr uint64_t kEpochNs = 1790000000ULL * 1000000000ULL;
+
+    SyncFeed() : receiver(TimeReceiver::Config{}) {
+        TimeReceiverTestAccess::begin(receiver, PortIdentity{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1},
+                                      inet_addr("192.168.1.20"));
+    }
+    static PortIdentity sender(uint8_t byte) { return PortIdentity{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0, 0, byte}}, 1}; }
+    static ClockIdentity grandmaster(uint8_t byte) { return ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0, 0xAA, byte}}; }
+
+    void announce(const PortIdentity& from, const ClockIdentity& gm, uint16_t stepsRemoved) {
+        AnnounceBody body;
+        body.grandmasterIdentity = gm;
+        body.stepsRemoved = stepsRemoved;
+        TimeReceiverTestAccess::receive(receiver, buildAnnounce(from, 0, sequence++, 0, body), 0,
+                                        inet_addr("192.168.1.10") + (static_cast<uint32_t>(from.clock.bytes[7]) << 24));
+    }
+    // Syncs for `seconds`: the grandmaster's time is epoch + host + offset,
+    // and each Sync takes pathNs to arrive
+    void syncs(const PortIdentity& from, double seconds, int64_t offsetNs, uint64_t pathNs) {
+        const uint64_t end = hostNs + static_cast<uint64_t>(seconds * 1e9);
+        for (; hostNs < end; hostNs += kIntervalNs) {
+            const uint64_t t1 = kEpochNs + hostNs - pathNs + static_cast<uint64_t>(offsetNs);
+            const auto bytes = buildSync(from, 0, sequence++, -3, false, Timestamp{t1 / 1000000000ULL, static_cast<uint32_t>(t1 % 1000000000ULL)});
+            TimeReceiverTestAccess::receive(receiver, bytes, HostTimebase::current().nanosToTicks(hostNs), 0);
+        }
+    }
+    const Servo& servo() const { return TimeReceiverTestAccess::servo(receiver); }
+    bool follows(const PortIdentity& s) const { return TimeReceiverTestAccess::master(receiver) == s; }
+    // How far the servo's time is from the grandmaster's at the latest Sync
+    double phaseErrorNs(int64_t offsetNs) const {
+        const auto estimate = servo().estimate();
+        if (!estimate) return 1e18;
+        const uint64_t at = hostNs - kIntervalNs;
+        return static_cast<double>(static_cast<int64_t>(estimate->masterAt(at) - (kEpochNs + at + static_cast<uint64_t>(offsetNs))));
+    }
+};
+
+// A boundary clock keeps sending but now forwards another grandmaster, 200 us
+// apart: too little for the servo to see as a step. BestMaster keys on the
+// sender, so before #139 nothing reset and the new time was blended in
+void testGrandmasterChangeBehindTheSameSender() {
+    std::cout << "#139: a new grandmaster behind the same sender starts a new timeline" << std::endl;
+    SyncFeed feed;
+    const PortIdentity boundary = SyncFeed::sender(0x01);
+    feed.announce(boundary, SyncFeed::grandmaster(1), 1);
+    feed.announce(boundary, SyncFeed::grandmaster(1), 1);
+    CHECK(feed.follows(boundary), "the boundary clock is selected");
+    feed.syncs(boundary, 12, 0, 50000);
+    CHECK(feed.servo().state() == Servo::State::Locked, "locked to the first grandmaster");
+    const uint32_t generation = feed.servo().generation();
+
+    feed.announce(boundary, SyncFeed::grandmaster(2), 1);
+    CHECK(feed.follows(boundary), "the same sender stays selected");
+    CHECK(feed.servo().generation() == generation + 1 && feed.servo().state() == Servo::State::Acquiring,
+          "its Announce naming another grandmaster starts a new timeline (generation "
+              << feed.servo().generation() << " after " << generation << ")");
+    feed.syncs(boundary, 12, 200000, 50000);
+    CHECK(feed.servo().state() == Servo::State::Locked && feed.servo().generation() == generation + 1,
+          "and locks to the new grandmaster on it");
+    CHECK(std::fabs(feed.phaseErrorNs(200000) + 50000) < 2000,
+          "on its time (" << feed.phaseErrorNs(200000) << " ns, the path delay is not measured here)");
+    feed.announce(boundary, SyncFeed::grandmaster(2), 1);
+    CHECK(feed.servo().generation() == generation + 1, "the same grandmaster again changes nothing");
+}
+
+// Two boundary clocks forward the same grandmaster. When the selected one
+// gives way to the other, the line is kept if it predicts the other's Syncs
+// within the lock threshold, and reset otherwise
+void runSameGrandmasterCase(const char* name, int64_t offsetNs, bool keeps) {
+    SyncFeed feed;
+    const PortIdentity first = SyncFeed::sender(0x01), second = SyncFeed::sender(0x02);
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.syncs(first, 12, 0, 60000);
+    CHECK(feed.servo().state() == Servo::State::Locked, name << ": locked via the first");
+    const uint32_t generation = feed.servo().generation();
+
+    // One step nearer the grandmaster: better, so selected
+    feed.announce(second, SyncFeed::grandmaster(1), 1);
+    feed.announce(second, SyncFeed::grandmaster(1), 1);
+    CHECK(feed.follows(second), name << ": the second is selected");
+    feed.syncs(second, 0.25, offsetNs, 20000);  // fewer than the check needs
+    CHECK(feed.servo().generation() == generation && feed.servo().state() == Servo::State::Locked,
+          name << ": nothing decided before " << TimeReceiver::kPathCheckSyncs << " Syncs");
+    feed.syncs(second, 3, offsetNs, 20000);
+    if (keeps) {
+        CHECK(feed.servo().generation() == generation && feed.servo().state() == Servo::State::Locked,
+              name << ": the line is kept, still locked (generation " << feed.servo().generation() << ", state "
+                   << int(feed.servo().state()) << ")");
+    } else {
+        CHECK(feed.servo().generation() == generation + 1 && feed.servo().state() == Servo::State::Acquiring,
+              name << ": a new timeline (generation " << feed.servo().generation() << ")");
+    }
+}
+
+void testSameGrandmasterByAnotherSender() {
+    std::cout << "#139: another sender of the same grandmaster keeps the line only if it still predicts" << std::endl;
+    runSameGrandmasterCase("in phase, a 40 us shorter path", 0, true);
+    runSameGrandmasterCase("300 us out of phase", 300000, false);
+}
+
+void testDelayReqRoute() {
+    std::cout << "#139: hybrid mode falls back to multicast after unanswered unicast Delay_Req" << std::endl;
+    DelayReqRoute route(4);
+    CHECK(!route.unanswered() && !route.unanswered() && !route.unanswered(), "three unanswered: still unicast");
+    route.answered();
+    CHECK(!route.unanswered() && !route.unanswered() && !route.unanswered() && !route.fallenBack(),
+          "an answer starts the count again");
+    CHECK(route.unanswered() && route.fallenBack(), "the fourth in a row: multicast");
+    CHECK(!route.unanswered() && route.fallenBack(), "reported once, and it stays");
+    route.answered();
+    CHECK(route.fallenBack(), "a multicast answer does not bring unicast back");
+    route.reset();
+    CHECK(!route.fallenBack(), "a new master: unicast again");
+    DelayReqRoute never(0);
+    for (int i = 0; i < 100; ++i) never.unanswered();
+    CHECK(!never.fallenBack(), "a limit of 0 never falls back");
+}
+
+// The master's unicast Delay_Resp goes elsewhere (another PTP stack on the
+// same port takes it): after 4 unanswered the receiver asks by multicast
+void testHybridModeFallsBackToMulticast() {
+    std::cout << "#139: hybrid mode with unicast Delay_Req never answered: multicast, and the delay is measured"
+              << std::endl;
+    ScriptedMaster::Settings s;
+    s.answerUnicast = false;
+    ScriptedMaster master(s);
+    TimeReceiver receiver(receiverConfig(true));
+    CHECK(receiver.start(), "the receiver should start");
+    TimeReceiver::Status status;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  status = receiver.status();
+                  return status.delayResponses > 0;
+              },
+              std::chrono::seconds(30)),
+          "Delay_Resps come back");
+    CHECK(status.multicastFallback, "having fallen back to multicast");
+    CHECK(master.unicastDelayRequests() >= 4 && master.multicastDelayRequests() > 0,
+          "after unicast ones went unanswered (unicast " << master.unicastDelayRequests() << ", multicast "
+                                                         << master.multicastDelayRequests() << ")");
+    receiver.stop();
+}
+
+// The interface changes (a new address, a link flap): only the sockets are
+// opened again. The servo holds over and keeps its timeline
+void testReopenKeepsLock() {
+    std::cout << "#139: opening the sockets again keeps the servo, its lock and its timeline" << std::endl;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    TimeReceiver receiver(receiverConfig());
+    CHECK(receiver.start(), "the receiver should start");
+    const Result before = waitForLock(receiver, master, 20);
+    CHECK(before.locked, "locks");
+    CHECK(receiver.reopen(), "opens its sockets again");
+    const TimeReceiver::Status at = receiver.status();
+    CHECK(at.state != Servo::State::Acquiring && at.generation == before.status.generation && at.estimate,
+          "holding the line meanwhile (state " << int(at.state) << ", generation " << at.generation << ")");
+    const uint64_t syncs = at.syncs;
+    CHECK(TestWait::waitUntil([&] { return receiver.status().syncs > syncs + 16; }, kStateTimeout),
+          "hears the master on the new sockets");
+    const Result after = waitForLock(receiver, master, 20);
+    CHECK(after.locked && after.status.generation == before.status.generation,
+          "locked on the same timeline (generation " << after.status.generation << ")");
+    CHECK(std::fabs(after.phaseErrorNs) < kPhaseLimitNs, "in phase (" << after.phaseErrorNs << " ns)");
+    receiver.stop();
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -604,6 +790,11 @@ int main(int argc, char** argv) {
         {"forgedAnnounce", testForgedAnnounceDoesNotMoveTheMastersAddress},
         {"forgedReselect", testForgedAnnounceCannotReselectTheMaster},
         {"announceFlood", testAnnounceFloodKeepsMasterAddressesBounded},
+        {"grandmasterChange", testGrandmasterChangeBehindTheSameSender},
+        {"sameGrandmaster", testSameGrandmasterByAnotherSender},
+        {"delayReqRoute", testDelayReqRoute},
+        {"hybridFallback", testHybridModeFallsBackToMulticast},
+        {"reopen", testReopenKeepsLock},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();
