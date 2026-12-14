@@ -439,7 +439,8 @@ void testSyncsBelowTheLineDoNotPullItDown() {
 }
 
 // #337 review: at 1 Sync/s, one Sync in 64 unqueued and the rest held
-// 220-300 us. The window holds one unqueued Sync, alone above the others.
+// 220-300 us, starting with an unqueued one. The window always holds one
+// unqueued Sync, alone above the others.
 // It is the line, so it must not be left out: a line on the queued Syncs is
 // about 250 us late. Whenever the servo reports Locked, it is within 100 us
 void testALoneUnqueuedSyncOnASparsePathIsKept() {
@@ -452,7 +453,7 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
     double worstLocked = 0.0;
     for (int i = 1; i <= 900; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
-        const auto queued = i % 64 == 0 ? 0 : static_cast<uint64_t>(held(rng));
+        const auto queued = i % 64 == 1 ? 0 : static_cast<uint64_t>(held(rng));
         servo.onSync(at + kDelay + queued, m.at(at), 0.0);
         const auto e = servo.estimate();
         if (e && servo.state() == Servo::State::Locked) {
