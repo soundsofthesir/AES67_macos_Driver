@@ -794,10 +794,19 @@ void testKeptPathDelay() {
     CHECK(!TimeReceiver::keptPathDelay(100000, 200000, 120000, kT),
           "in phase, but a held path delay of 120 us: the new one may be 0, so reset");
     CHECK(!TimeReceiver::keptPathDelay(80000, 40000, 60000, kT), "an exchange below a Sync is not genuine: reset");
+    // The servo's time moves with the carried path delay. Held 100 us, the
+    // new sender 90 us ahead on a 10 us path: Sync +180, exchange +200.
+    // Carrying 10 us would leave the time 190 us behind the new sender
+    CHECK(!TimeReceiver::keptPathDelay(180000, 200000, 100000, kT),
+          "90 us ahead on a 10 us path, held 100 us: the time after the change is 190 us off, reset");
+    CHECK(!TimeReceiver::keptPathDelay(200000, 200000, 100000, kT),
+          "100 us ahead on a 0 us path, held 100 us: the time after the change is 200 us off, reset");
 }
 
 // The Sync timeout follows the interval the Syncs carry (1/8 s here), not
-// the window's average, which a gap in the Syncs inflates
+// the window's average, which a gap in the Syncs inflates. A behaviour check
+// at the receiver level: the regression test for the servo's timeout is
+// testSyncTimeoutUsesTheAdvertisedInterval in TestPtpServo
 void testSyncTimeoutFromTheSyncs() {
     std::cout << "#139: the receiver times Syncs out by the interval they carry" << std::endl;
     SyncFeed feed;

@@ -141,7 +141,10 @@ bool TimeReceiver::reopen() {
     lastRequestUnicast_ = false;
     // The master may now be reached at another address (another subnet
     // after a replug): its next Announce pins the address again, and
-    // hybrid mode tries unicast to it afresh
+    // hybrid mode tries unicast to it afresh. The first Announce with the
+    // master's identity pins it from whatever source address it comes;
+    // Announces are not authenticated, so a forger on the link can win
+    // that race once per interface change
     addresses_.forgetAddresses();
     route_.reset();
     servo_->holdover(nowNanos());
@@ -191,6 +194,7 @@ void TimeReceiver::publish() {
     if (bestMaster_) {
         s.master = bestMaster_->selected();
     }
+    s.grandmaster = grandmaster_;
     s.multicastFallback = route_.fallenBack();
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_ = s;
@@ -383,11 +387,20 @@ std::optional<double> TimeReceiver::keptPathDelay(double syncError, double delay
     }
     // pathB lies in [0, (delayResidual - syncError) / 2]: within the
     // threshold of the held path delay at both ends
+    // held > threshold: a pathB of 0 is always possible, and the steady
+    // state on the new path would then be more than the threshold off
     const double pathBMax = (delayResidual - syncError) / 2.0;
     if (heldPathDelayNs > thresholdNs || pathBMax - heldPathDelayNs > thresholdNs) {
         return std::nullopt;
     }
-    return std::min(heldPathDelayNs, pathBMax);
+    // The servo's time moves by carried - held with the change, so the
+    // error just after it lies in [carried - delayResidual,
+    // carried - syncError]: that range must lie within the threshold too
+    const double carried = std::min(heldPathDelayNs, pathBMax);
+    if (carried - syncError > thresholdNs || carried - delayResidual < -thresholdNs) {
+        return std::nullopt;
+    }
+    return carried;
 }
 
 void TimeReceiver::checkPath(const SyncSample& sample) {
@@ -400,8 +413,10 @@ void TimeReceiver::checkPath(const SyncSample& sample) {
     PathCheck& check = *pathCheck_;
     check.onSync(*error);
     if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
-        decidePath(keptPathDelay(check.syncErrors[1], check.delayResiduals[1], servo_->pathDelayNs(),
-                                 servo_->lockThresholdNs()));
+        // Copied first: decidePath() resets pathCheck_
+        const double syncError = check.syncErrors[1];
+        const double delayResidual = check.delayResiduals[1];
+        decidePath(keptPathDelay(syncError, delayResidual, servo_->pathDelayNs(), servo_->lockThresholdNs()));
         useSync(sample);
     } else if (check.syncs >= kPathCheckMaxSyncs) {
         decidePath(std::nullopt);  // the new sender does not answer Delay_Req: no way to judge the line
@@ -419,8 +434,10 @@ void TimeReceiver::checkPathDelay(uint64_t t3, uint64_t t4, double correctionNs)
     PathCheck& check = *pathCheck_;
     check.onDelay(*residual);
     if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
-        decidePath(keptPathDelay(check.syncErrors[1], check.delayResiduals[1], servo_->pathDelayNs(),
-                                 servo_->lockThresholdNs()));
+        // Copied first: decidePath() resets pathCheck_
+        const double syncError = check.syncErrors[1];
+        const double delayResidual = check.delayResiduals[1];
+        decidePath(keptPathDelay(syncError, delayResidual, servo_->pathDelayNs(), servo_->lockThresholdNs()));
     }
 }
 
@@ -429,6 +446,9 @@ void TimeReceiver::decidePath(std::optional<double> carriedPathDelay) {
     if (carriedPathDelay) {
         AES67_LOGF("PTP: grandmaster %s via %s: the line still holds, kept (path delay %.1f us)",
                    grandmaster_->toString().c_str(), master_->clock.toString().c_str(), *carriedPathDelay / 1000.0);
+        // This can lower the path delay by up to held - carried (at most
+        // the lock threshold) at once, past the capped fall. Meant: it is
+        // another path, not the old one getting shorter
         servo_->changePath(*carriedPathDelay);
         servoMaster_ = master_;
         servoGrandmaster_ = grandmaster_;

@@ -177,6 +177,9 @@ public:
         uint32_t generation{0};
         std::optional<Servo::Estimate> estimate;
         std::optional<Candidate> master;
+        // The master's grandmaster once confirmed: a new one behind the same
+        // sender counts after two Announces in a row, when the servo resets
+        std::optional<ClockIdentity> grandmaster;
         double pathDelayNs{0.0};
         uint64_t syncs{0};
         uint64_t followUps{0};
@@ -244,7 +247,11 @@ public:
     /// syncError - heldPathDelay and delayResidual - heldPathDelay, and
     /// pathB between 0 and (delayResidual - syncError) / 2, whatever the
     /// queueing. Both ranges must lie within thresholdNs (pathB as a
-    /// difference from heldPathDelay), or the line is not kept.
+    /// difference from heldPathDelay), or the line is not kept. A held
+    /// path delay over thresholdNs is never kept, since pathB may be 0.
+    /// The servo's time moves with the carried path delay, so the error
+    /// just after the change, between carried - delayResidual and
+    /// carried - syncError, must also lie within thresholdNs.
     ///
     /// @param syncError The second highest Sync error, and
     /// @param delayResidual the second lowest exchange residual: the least
