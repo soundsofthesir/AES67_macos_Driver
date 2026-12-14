@@ -396,7 +396,7 @@ void testSmallRiseOfTheLineIsFollowed() {
 // unqueued genuine Syncs are alone at their height among their neighbours,
 // but they arrived on the line, and must not leave it. Whenever the servo
 // reports Locked, it is within 100 us. Returns the furthest off while Locked
-double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config config = {}) {
+double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config config = {}, uint64_t fromNs = 60000000000ULL) {
     Servo servo(config);
     Master m;
     std::mt19937 rng(seed);
@@ -413,7 +413,7 @@ double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config conf
                 const double queued = unit(rng) < 0.2 ? 0.0 : 500000.0 * unit(rng);
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(queued) + static_cast<uint64_t>(noise), m.at(sent),
                              0.0);
-            } else if (sent > 60000000000ULL) {
+            } else if (sent > fromNs) {
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(noise), m.at(sent) - 400000, 0.0);
             } else {
                 continue;
@@ -472,26 +472,29 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 }
 
 void compareWithFilterOff() {  // temporary
-    struct V { double outlierNs; int snapshot; bool readmit, newest, together; double tight; };
-    for (const V v : {V{40000, 0, false, false, false, 1.0}, V{40000, 0, false, false, false, 2.0},
-                      V{40000, 2, false, false, false, 0}, V{40000, 2, false, false, false, 1.0},
-                      V{40000, 2, true, true, false, 1.0}, V{40000, 1, false, false, false, 0},
-                      V{0, 0, false, false, false, 0}}) {
+    struct V { double outlierNs; int snapshot; bool readmit, newest, gate, resnap; double tight; };
+    for (const V v : {V{40000, 2, false, false, false, false, 0}, V{40000, 2, false, false, true, false, 0},
+                      V{40000, 2, false, false, true, true, 0}, V{40000, 2, true, true, true, true, 0},
+                      V{40000, 2, true, true, false, false, 0}, V{0, 0, false, false, false, false, 0}}) {
         Servo::Config c;
         c.hullOutlierNs = v.outlierNs;
         c.tSnapshot = v.snapshot;
         c.tReadmit = v.readmit;
         c.tNewest = v.newest;
-        c.tTogether = v.together;
+        c.tGate = v.gate;
+        c.tResnap = v.resnap;
         c.hullTightRatio = v.tight;
         const EarlySyncRun rise = runSmallEarlySyncs(0, 300000, c);
         const EarlySyncRun lone = runSmallEarlySyncs(300000, 0, c);
         std::cout << "COMPARE " << v.outlierNs << " s" << v.snapshot << " r" << v.readmit << " n" << v.newest << " t"
-                  << v.together << " tight " << v.tight << ": rise soon " << rise.phaseSoonAfterNs << " end "
+                  << v.gate << v.resnap << " tight " << v.tight << ": rise soon " << rise.phaseSoonAfterNs << " end "
                   << rise.phaseNs << "; lone end " << lone.phaseNs << "; sparse 16/32 " << worstSparse(c, 16) << " "
                   << worstSparse(c, 32) << "; low";
         for (const double hz : {1.0, 8.0}) {
             for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c);
+            std::cout << " (30 s:";
+            for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c, 30000000000ULL);
+            std::cout << ")";
         }
         std::cout << std::endl;
     }

@@ -117,6 +117,12 @@ bool Servo::transitionTo(State next) {
     if (next == State::Holdover && state_ != State::Locked) return false;
     if (gTraceOutliers) std::fprintf(stderr, "TRACE state %d -> %d at %.3f\n", int(state_), int(next), samples_.empty() ? 0.0 : samples_.back().host / 1e9);
     state_ = next;
+    if (next == State::Locked && !lockedOnce_ && config_.tResnap) {
+        const Fit line{slope_, intercept_};
+        for (size_t i = 0; i < samples_.size(); ++i) {
+            if (std::isinf(samples_[i].arrivalNs)) samples_[i].arrivalNs = residual(i, line);
+        }
+    }
     if (next == State::Locked) lockedOnce_ = true;
     return true;
 }
@@ -292,7 +298,7 @@ void Servo::refit() {
     const Fit fit = fitLine(samples_.size());
     slope_ = fit.slope;
     intercept_ = fit.intercept;
-    if (config_.hullOutlierNs > 0.0 && settled()) judgeOutliers();
+    if (config_.hullOutlierNs > 0.0 && (!config_.tGate || lockedOnce_) && settled()) judgeOutliers();
 }
 
 Servo::Fit Servo::fitLine(size_t skip) {
