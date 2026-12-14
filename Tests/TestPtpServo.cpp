@@ -276,6 +276,7 @@ struct EarlySyncRun {
     double phaseNs;
     Servo::State state;
     uint32_t generation;
+    double phaseSoonAfterNs{1e18};  // runSmallEarlySyncs: 5 s after the step
 };
 
 EarlySyncRun runEarlySync(int64_t earlyNs, int64_t stepNs, int64_t heldNs = 2000000) {
@@ -342,26 +343,28 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
 // and is not queued, so it lands that far above the line: less than
 // positiveStepThresholdNs and spikeThresholdNs, so neither a step candidate
 // nor held. From 30 s the master's time is stepNs later. Returns the phase
-// at the last Sync, 120 s in, once the Syncs from before the step have left
-// the 64 s window (a step in the middle of the window tilts the line)
+// 5 s after that, and at the last Sync, 120 s in, once the Syncs from before
+// the step have left the 64 s window
 EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
     Servo servo;
     Master m;
     constexpr uint64_t kInterval = 125000000ULL;
     constexpr uint64_t kDelay = 300000;
     constexpr int kLast = 960;
+    auto phaseAt = [&](uint64_t at) {
+        const auto e = servo.estimate();
+        return e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
+    };
+    double soonAfter = 1e18;
     for (int i = 1; i <= kLast; ++i) {
         if (i == 240) m.stepNs = stepNs;
         const uint64_t at = static_cast<uint64_t>(i) * kInterval;
         const uint64_t queued = i % 3 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
         const bool early = i > 80 && i % 40 == 0;
         servo.onSync(at + kDelay + (early ? 0 : queued) - (early ? static_cast<uint64_t>(earlyNs) : 0), m.at(at), 0.0);
+        if (i == 280) soonAfter = phaseAt(at);
     }
-    const uint64_t at = kLast * kInterval;
-    EarlySyncRun r{1e18, servo.state(), servo.generation()};
-    if (const auto e = servo.estimate()) {
-        r.phaseNs = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
-    }
+    EarlySyncRun r{phaseAt(kLast * kInterval), servo.state(), servo.generation(), soonAfter};
     return r;
 }
 
@@ -376,9 +379,69 @@ void testSmallEarlySyncsDoNotLiftTheLine() {
 void testSmallRiseOfTheLineIsFollowed() {
     std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
     const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
+    CHECK(std::fabs(r.phaseSoonAfterNs) < 20000,
+          "phase within 20 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
     CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
     CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
     CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
+}
+
+// #337 review: Syncs that sit below the line are never evidence against a
+// Sync on it. From 30 s, after the servo has locked on unqueued Syncs (1 per
+// second, 300 us path), 16 Syncs a second claim a time 400 us behind the
+// line: forged, or queued by the same amount. Less than downStepThresholdNs,
+// so no step down is suspected. The genuine Sync between them is alone at
+// its height among its neighbours, but it arrived on the line, and must not
+// leave it. Whenever the servo reports Locked, it is within 100 us
+void testSyncsBelowTheLineDoNotPullItDown() {
+    std::cout << "16 Syncs a second 400 us below the line do not pull it down onto them" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kDelay = 300000;
+    double worstLocked = 0.0;
+    for (int second = 1; second <= 180; ++second) {
+        for (int k = 0; k < 17; ++k) {
+            const uint64_t at = static_cast<uint64_t>(second) * 1000000000ULL + static_cast<uint64_t>(k) * 58000000ULL;
+            if (k == 0) {
+                servo.onSync(at + kDelay, m.at(at), 0.0);
+            } else if (second > 30) {
+                servo.onSync(at + kDelay, m.at(at) - 400000, 0.0);
+            } else {
+                continue;
+            }
+            const auto e = servo.estimate();
+            if (e && servo.state() == Servo::State::Locked) {
+                const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
+                worstLocked = std::max(worstLocked, std::fabs(phase));
+            }
+        }
+    }
+    CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
+}
+
+// #337 review: at 1 Sync/s, one Sync in 64 unqueued and the rest held
+// 220-300 us. The window holds one unqueued Sync, alone above the others.
+// It is the line, so it must not be left out: a line on the queued Syncs is
+// about 250 us late. Whenever the servo reports Locked, it is within 100 us
+void testALoneUnqueuedSyncOnASparsePathIsKept() {
+    std::cout << "1 Sync/s, 1 in 64 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
+    Servo servo;
+    Master m;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> held(220000.0, 300000.0);
+    constexpr uint64_t kDelay = 300000;
+    double worstLocked = 0.0;
+    for (int i = 1; i <= 900; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
+        const auto queued = i % 64 == 0 ? 0 : static_cast<uint64_t>(held(rng));
+        servo.onSync(at + kDelay + queued, m.at(at), 0.0);
+        const auto e = servo.estimate();
+        if (e && servo.state() == Servo::State::Locked) {
+            const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
+            worstLocked = std::max(worstLocked, std::fabs(phase));
+        }
+    }
+    CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
 }
 
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
@@ -1431,6 +1494,8 @@ int main() {
     testLoneEarlySyncOnAYoungLineIsDropped();
     testSmallEarlySyncsDoNotLiftTheLine();
     testSmallRiseOfTheLineIsFollowed();
+    testSyncsBelowTheLineDoNotPullItDown();
+    testALoneUnqueuedSyncOnASparsePathIsKept();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();

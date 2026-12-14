@@ -253,6 +253,16 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
     return s;
 }
 
+// A step up under positiveStepThresholdNs starts no new timeline: the line
+// moves up to it. Locked on the old time until it does
+Scenario smallUpJump(double stepMs, double syncHz = 8.0) {
+    Scenario s = jump(stepMs, syncHz);
+    s.limits.minRestarts = 0;
+    s.limits.maxRestarts = 0;
+    s.limits.maxWrongWhileLockedSeconds = 1e9;  // temporary: measured first
+    return s;
+}
+
 std::vector<Scenario> scenarios() {
     std::vector<Scenario> all;
 
@@ -352,6 +362,18 @@ std::vector<Scenario> scenarios() {
     all.push_back(jump(-20));
     for (double ms : {+1.0, +3.0}) all.push_back(jump(ms));
     for (double ms : {-1.0, -3.0}) all.push_back(smallDownJump(ms));
+    // #337 review: a step up smaller than positiveStepThresholdNs is not a
+    // step candidate. The line follows it: its unqueued Syncs land above the
+    // line together, so none of them is left out alone
+    for (double hz : {8.0, 1.0}) {
+        for (double ms : {+0.1, +0.3}) all.push_back(smallUpJump(ms, hz));
+    }
+    {
+        Scenario s = smallUpJump(+0.3);
+        s.name += ", 5% of Syncs unqueued";
+        s.network.cleanFraction = 0.05;
+        all.push_back(s);
+    }
     // #229: at 1 Sync/s the new timeline has few Syncs when it could first
     // lock, so its line is still moving
     for (double ms : {+20.0, -20.0, +1.0}) all.push_back(jump(ms, 1.0));
