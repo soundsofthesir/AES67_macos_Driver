@@ -49,6 +49,8 @@ void Servo::startTimeline() {
     congestionRecoveryCooldown_ = 0;
     rejected_.clear();
     stepCandidates_.clear();
+    heldSpike_.reset();
+    filteredError_.reset();
     haveLine_ = false;
     slope_ = 1.0;
     intercept_ = 0.0;
@@ -91,6 +93,7 @@ void Servo::changePath(double pathDelayNs) {
     recent_.clear();
     downStep_.reset();
     stepCandidates_.clear();
+    heldSpike_.reset();
     congestionRecoveryCooldown_ = 0;
 }
 
@@ -183,6 +186,12 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         const bool farBelow = error < -config_.stepThresholdNs && (!settled() || downStepConfirmed || syncsAlone);
         const bool candidate = farAbove || farBelow || (settled() && (stepUp || stepDown));
         if (candidate) {
+            // A held Sync is used only when the next one is far above the
+            // line too; a step candidate starts its own count
+            if (heldSpike_) {
+                heldSpike_.reset();
+                markRejected();
+            }
             // A step in the master's time, or a stray: only consecutive Syncs
             // that agree with each other confirm a step. After a step they
             // still differ by their queueing, so they agree to within the
@@ -196,8 +205,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
                           nanosBetween(sample.host, stepCandidates_.back().host)) < tolerance;
             if (!agrees) stepCandidates_.clear();
             stepCandidates_.push_back(sample);
-            rejected_.push_back(true);
-            if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
+            markRejected();
             if (stepCandidates_.size() >= config_.stepConfirmSamples) {
                 const std::vector<Sample> confirmed = stepCandidates_;
                 restart();
@@ -212,9 +220,44 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
             return;
         }
         stepCandidates_.clear();
-        predictionErrors_.push_back(error);
+        if (heldSpike_) {
+            // This Sync decides the held one: far above the line as well, the
+            // two are a run (the line catching up, or a step) and both are
+            // used; otherwise the held one was alone and is dropped
+            const HeldSync held = *heldSpike_;
+            heldSpike_.reset();
+            if (error > config_.spikeThresholdNs) accept(held.sample, held.error);
+            else markRejected();
+        } else if (spike(error)) {
+            heldSpike_ = HeldSync{sample, error};
+            return;
+        }
+        accept(sample, error);
+        return;
+    }
+    accept(sample, std::nullopt);
+}
+
+bool Servo::spike(double error) const {
+    return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs && settled();
+}
+
+void Servo::markRejected() {
+    rejected_.push_back(true);
+    if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
+}
+
+void Servo::accept(Sample sample, std::optional<double> error) {
+    if (error) {
+        predictionErrors_.push_back(*error);
         if (predictionErrors_.size() > std::max(config_.lockHistory, config_.holdHistory)) {
             predictionErrors_.pop_front();
+        }
+        if (config_.offsetFilterGain > 0.0) {
+            const double filtered =
+                filteredError_ ? *filteredError_ + config_.offsetFilterGain * (*error - *filteredError_) : *error;
+            filteredError_ = filtered;
+            sample.master += static_cast<uint64_t>(std::llround(filtered - *error));
         }
     }
     rejected_.push_back(false);

@@ -188,6 +188,17 @@ public:
         size_t stepBiasSamples{8};
         double negativeStepBiasNs{1e6};
         size_t stepConfirmSamples{3};    // consecutive agreeing candidates confirm a step
+        // A Sync this far above a settled line, and not a step candidate, is
+        // held until the next Sync (#192). Queueing never puts a Sync above
+        // the line, so one there is a broken timestamp or the line catching
+        // up after congestion, when a step up is not judged. Catching up
+        // repeats: if the next Sync is this far above too, both are used. If
+        // not, the held one was alone and is dropped: on the hull it would
+        // lift the line for a whole window. 0: off
+        double spikeThresholdNs{1e6};
+        // Experiment (#192): a first-order filter on each accepted Sync's
+        // distance from the line, with this gain. 0: off
+        double offsetFilterGain{0.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -301,6 +312,10 @@ private:
         double error;       // against the line before it
         LineSnapshot line;  // the line before it
     };
+    struct HeldSync {
+        Sample sample;
+        double error;  // against the line before it
+    };
     struct DownStep {
         LineSnapshot line;      // fitted before the first Sync below it
         uint64_t cutoffHostNs;  // the last Sync on the line: Delay_Reqs sent before are the baseline
@@ -317,6 +332,10 @@ private:
     bool recoveringFromCongestion() const { return congestionRecoveryCooldown_ > 0; }
 
     void startTimeline();
+    // An accepted Sync, with how far it was from the line (none before the first line)
+    void accept(Sample sample, std::optional<double> error);
+    void markRejected();
+    bool spike(double error) const;  // far enough above a settled line to be held
     void addSample(const Sample& sample);
     void refit();
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
@@ -346,6 +365,8 @@ private:
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
+    std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
+    std::optional<double> filteredError_;  // offsetFilterGain's state
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
     // host h, less the path delay
