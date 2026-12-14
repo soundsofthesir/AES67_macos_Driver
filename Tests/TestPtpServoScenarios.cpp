@@ -587,22 +587,22 @@ std::vector<Scenario> scenarios() {
 int runAll();
 
 int main() {
-    struct Variant { double outlierNs; bool snapshot, readmit, newest, together; };
+    struct Variant { double outlierNs; int snapshot; bool readmit, newest, together; double tight; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, false, false, false, false}, Variant{40000, true, false, false, false},
-                            Variant{40000, false, true, false, false}, Variant{40000, true, true, true, false},
-                            Variant{40000, true, true, true, true}, Variant{0, false, false, false, false}}) {
+    for (const Variant v : {Variant{40000, 0, false, false, false, 1.0}, Variant{40000, 0, false, false, false, 2.0},
+                            Variant{40000, 2, false, false, false, 0}, Variant{40000, 2, false, false, false, 1.0},
+                            Variant{40000, 2, true, true, false, 1.0}, Variant{0, 0, false, false, false, 0}}) {
         ++gVariant;
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
-        gConfig.hullTightRatio = 0.0;
+        gConfig.hullTightRatio = v.tight;
         gConfig.tSnapshot = v.snapshot;
         gConfig.tReadmit = v.readmit;
         gConfig.tNewest = v.newest;
         gConfig.tTogether = v.together;
-        std::printf("\n=== VARIANT outlier %g us, snapshot %d readmit %d newest %d together %d\n", v.outlierNs / 1000,
-                    v.snapshot, v.readmit, v.newest, v.together);
+        std::printf("\n=== VARIANT outlier %g us, snapshot %d readmit %d newest %d together %d tight %g\n",
+                    v.outlierNs / 1000, v.snapshot, v.readmit, v.newest, v.together, v.tight);
         const int r = runAll();
         if (first) status = r;
         first = false;

@@ -232,7 +232,8 @@ public:
         size_t hullLineSyncs{6};
         double hullTightNs{20000};
         double hullTightRatio{1.0};
-        bool tSnapshot{true}, tReadmit{true}, tNewest{true}, tTogether{true};  // temporary
+        int tSnapshot{2};
+        bool tReadmit{true}, tNewest{true}, tTogether{false};  // temporary
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock

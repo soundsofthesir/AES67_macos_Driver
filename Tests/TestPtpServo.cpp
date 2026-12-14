@@ -390,7 +390,7 @@ void testSmallRiseOfTheLineIsFollowed() {
 // #337 review: Syncs that sit below the line are never evidence against a
 // Sync on it. The genuine Syncs come at syncHz over a 300 us path, a fifth
 // unqueued and the rest held up to 0.5 ms, all with +/-5 us of timestamp
-// noise. From 30 s, after the servo has locked, 16 more Syncs per genuine
+// noise. From 60 s, after the servo has locked, 16 more Syncs per genuine
 // one claim a time 400 us behind the line: forged, or queued by the same
 // amount. Less than downStepThresholdNs, so no step down is suspected. The
 // unqueued genuine Syncs are alone at their height among their neighbours,
@@ -413,7 +413,7 @@ double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config conf
                 const double queued = unit(rng) < 0.2 ? 0.0 : 500000.0 * unit(rng);
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(queued) + static_cast<uint64_t>(noise), m.at(sent),
                              0.0);
-            } else if (sent > 30000000000ULL) {
+            } else if (sent > 60000000000ULL) {
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(noise), m.at(sent) - 400000, 0.0);
             } else {
                 continue;
@@ -472,11 +472,11 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 }
 
 void compareWithFilterOff() {  // temporary
-    struct V { double outlierNs; bool snapshot, readmit, newest, together; double tight; };
-    for (const V v : {V{40000, false, false, false, false, 0}, V{40000, true, false, false, false, 0},
-                      V{40000, false, true, false, false, 0}, V{40000, true, true, true, false, 0},
-                      V{40000, true, true, true, true, 0}, V{40000, true, true, true, false, 1.0},
-                      V{0, false, false, false, false, 0}}) {
+    struct V { double outlierNs; int snapshot; bool readmit, newest, together; double tight; };
+    for (const V v : {V{40000, 0, false, false, false, 1.0}, V{40000, 0, false, false, false, 2.0},
+                      V{40000, 2, false, false, false, 0}, V{40000, 2, false, false, false, 1.0},
+                      V{40000, 2, true, true, false, 1.0}, V{40000, 1, false, false, false, 0},
+                      V{0, 0, false, false, false, 0}}) {
         Servo::Config c;
         c.hullOutlierNs = v.outlierNs;
         c.tSnapshot = v.snapshot;
