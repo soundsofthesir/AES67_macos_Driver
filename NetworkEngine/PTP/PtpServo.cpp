@@ -327,7 +327,9 @@ bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correc
 }
 
 double Servo::recentSyncGapNs() const {
-    std::array<double, 15> gaps{};  // odd, so the median is one of them
+    // Up to the latest 15 gaps; with an even count the upper middle one is taken
+    std::array<double, 15> gaps{};
+    if (samples_.size() < 2) return 0.0;
     size_t count = 0;
     for (size_t i = samples_.size() - 1; i > 0 && count < gaps.size(); --i) {
         gaps[count++] = nanosBetween(samples_[i].host, samples_[i - 1].host);
