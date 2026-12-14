@@ -50,7 +50,6 @@ void Servo::startTimeline() {
     rejected_.clear();
     stepCandidates_.clear();
     heldSpike_.reset();
-    filteredError_.reset();
     haveLine_ = false;
     slope_ = 1.0;
     intercept_ = 0.0;
@@ -239,7 +238,8 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
 }
 
 bool Servo::spike(double error) const {
-    return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs && settled();
+    return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs &&
+           (settled() || (config_.spikeBeforeSettled && samples_.size() >= 2));
 }
 
 void Servo::markRejected() {
@@ -247,17 +247,11 @@ void Servo::markRejected() {
     if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
 }
 
-void Servo::accept(Sample sample, std::optional<double> error) {
+void Servo::accept(const Sample& sample, std::optional<double> error) {
     if (error) {
         predictionErrors_.push_back(*error);
         if (predictionErrors_.size() > std::max(config_.lockHistory, config_.holdHistory)) {
             predictionErrors_.pop_front();
-        }
-        if (config_.offsetFilterGain > 0.0) {
-            const double filtered =
-                filteredError_ ? *filteredError_ + config_.offsetFilterGain * (*error - *filteredError_) : *error;
-            filteredError_ = filtered;
-            sample.master += static_cast<uint64_t>(std::llround(filtered - *error));
         }
     }
     rejected_.push_back(false);

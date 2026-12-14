@@ -196,9 +196,8 @@ public:
         // not, the held one was alone and is dropped: on the hull it would
         // lift the line for a whole window. 0: off
         double spikeThresholdNs{1e6};
-        // Experiment (#192): a first-order filter on each accepted Sync's
-        // distance from the line, with this gain. 0: off
-        double offsetFilterGain{0.0};
+        // Experiment (#192): also on a line not yet settled, once it has two Syncs
+        bool spikeBeforeSettled{false};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -333,7 +332,7 @@ private:
 
     void startTimeline();
     // An accepted Sync, with how far it was from the line (none before the first line)
-    void accept(Sample sample, std::optional<double> error);
+    void accept(const Sample& sample, std::optional<double> error);
     void markRejected();
     bool spike(double error) const;  // far enough above a settled line to be held
     void addSample(const Sample& sample);
@@ -366,7 +365,6 @@ private:
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
     std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
-    std::optional<double> filteredError_;  // offsetFilterGain's state
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
     // host h, less the path delay
