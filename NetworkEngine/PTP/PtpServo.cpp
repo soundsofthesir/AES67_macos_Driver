@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include <cstdio>
 
@@ -368,6 +369,14 @@ double Servo::residual(size_t index, const Fit& fit) const {
     return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
 }
 
+double Servo::aboveTheRest(size_t index, const Fit& fit) const {
+    double highest = -std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (i != index && !samples_[i].outlier) highest = std::max(highest, residual(i, fit));
+    }
+    return residual(index, fit) - highest;
+}
+
 size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
     // Syncs either side, outliers too, within hullOutlierNs of its height:
     // a run of Syncs above the line, each alone when it came, supports the
@@ -405,6 +414,11 @@ void Servo::dropOutliers() {
         bool dropped = false;
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
+            // Above the rest at the current slope, and above the line fitted
+            // without it. On a sparse hull (1 Sync/s) a refit without one
+            // vertex can tilt the line by a ppm or two, which alone puts a
+            // genuine Sync 16 s away tens of us above it
+            if (aboveTheRest(candidate.index, current) <= config_.hullOutlierNs) continue;
             const Fit without = fitLine(candidate.index);  // replaces hull_
             if (residual(candidate.index, without) <= config_.hullOutlierNs) continue;
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;

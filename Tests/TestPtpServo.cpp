@@ -343,13 +343,14 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
 // and is not queued, so it lands that far above the line: less than
 // positiveStepThresholdNs and spikeThresholdNs, so neither a step candidate
 // nor held. From 30 s the master's time is stepNs later. Returns the phase
-// at the last Sync, 60 s in
+// at the last Sync, 120 s in, once the Syncs from before the step have left
+// the 64 s window (a step in the middle of the window tilts the line)
 EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
     Servo servo;
     Master m;
     constexpr uint64_t kInterval = 125000000ULL;
     constexpr uint64_t kDelay = 300000;
-    constexpr int kLast = 480;
+    constexpr int kLast = 960;
     for (int i = 1; i <= kLast; ++i) {
         if (i == 240) m.stepNs = stepNs;
         const uint64_t at = static_cast<uint64_t>(i) * kInterval;

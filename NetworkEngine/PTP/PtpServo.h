@@ -206,7 +206,8 @@ public:
         // and the line rests on it for a whole window (#337). So each hull
         // vertex is judged against the Syncs around it, once the line has
         // settled. One more than hullOutlierNs above the line fitted
-        // without it leaves the hull, when fewer than hullSupportSyncs of
+        // without it, and above every other Sync at the current slope,
+        // leaves the hull, when fewer than hullSupportSyncs of
         // the hullNeighbourSyncs Syncs either side lie within hullOutlierNs
         // of its height and the line without it rests on at least
         // hullLineSyncs Syncs (within hullOutlierNs of it). Unqueued Syncs
@@ -379,6 +380,7 @@ private:
     Fit fitLine(size_t skip);
     void dropOutliers();  // hull vertices alone above the line leave the hull
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
+    double aboveTheRest(size_t index, const Fit& fit) const;  // above every other hull Sync, at fit's slope
     size_t agreeingNeighbours(size_t index, const Fit& fit) const;
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
     // newExchange: called for a new Delay_Req exchange, the only time the
