@@ -466,21 +466,30 @@ double worstSparse(Servo::Config config = {}, int period = 32) {
 
 void testALoneUnqueuedSyncOnASparsePathIsKept() {
     std::cout << "1 Sync/s, 1 in 32 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
-    gTraceOutliers = true;
     const double worstLocked = worstSparse();
     gTraceOutliers = false;
     CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
 }
 
 void compareWithFilterOff() {  // temporary
-    Servo::Config off;
-    off.hullOutlierNs = 0.0;
-    for (const Servo::Config& c : {Servo::Config{}, off}) {
+    struct V { double outlierNs; bool snapshot, readmit, newest, together; double tight; };
+    for (const V v : {V{40000, false, false, false, false, 0}, V{40000, true, false, false, false, 0},
+                      V{40000, false, true, false, false, 0}, V{40000, true, true, true, false, 0},
+                      V{40000, true, true, true, true, 0}, V{40000, true, true, true, false, 1.0},
+                      V{0, false, false, false, false, 0}}) {
+        Servo::Config c;
+        c.hullOutlierNs = v.outlierNs;
+        c.tSnapshot = v.snapshot;
+        c.tReadmit = v.readmit;
+        c.tNewest = v.newest;
+        c.tTogether = v.together;
+        c.hullTightRatio = v.tight;
         const EarlySyncRun rise = runSmallEarlySyncs(0, 300000, c);
         const EarlySyncRun lone = runSmallEarlySyncs(300000, 0, c);
-        std::cout << "COMPARE outlier " << c.hullOutlierNs << ": rise soon " << rise.phaseSoonAfterNs << " end "
-                  << rise.phaseNs << " state " << int(rise.state) << "; lone end " << lone.phaseNs << "; sparse 16/32/64 "
-                  << worstSparse(c, 16) << " " << worstSparse(c, 32) << " " << worstSparse(c, 64) << "; low";
+        std::cout << "COMPARE " << v.outlierNs << " s" << v.snapshot << " r" << v.readmit << " n" << v.newest << " t"
+                  << v.together << " tight " << v.tight << ": rise soon " << rise.phaseSoonAfterNs << " end "
+                  << rise.phaseNs << "; lone end " << lone.phaseNs << "; sparse 16/32 " << worstSparse(c, 16) << " "
+                  << worstSparse(c, 32) << "; low";
         for (const double hz : {1.0, 8.0}) {
             for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c);
         }

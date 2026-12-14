@@ -449,7 +449,7 @@ void Servo::judgeOutliers() {
     bool readmitted = false;
     const Fit before{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
-        if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
+        if (config_.tReadmit && samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
             if (gTraceOutliers) std::fprintf(stderr, "TRACE back t=%.3f r=%.1f\n", samples_[i].host / 1e9, residual(i, before) / 1e3);
             samples_[i].outlier = false;
             readmitted = true;
@@ -475,7 +475,7 @@ void Servo::judgeOutliers() {
         for (const HullPoint& v : hull_) {
             // Only a Sync that arrived above the line as it stood: one that
             // came on the line is never left out, however many sit below it
-            if (samples_[v.index].arrivalNs > config_.hullOutlierNs &&
+            if ((!config_.tSnapshot || samples_[v.index].arrivalNs > config_.hullOutlierNs) &&
                 agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
             }
@@ -497,7 +497,7 @@ void Servo::judgeOutliers() {
         // The newest first: a Sync is judged when it arrives, however many
         // older candidates were kept before it
         std::sort(outlierCandidates_.begin(), outlierCandidates_.end(),
-                  [](const Outlier& a, const Outlier& b) { return a.index > b.index; });
+                  [this](const Outlier& a, const Outlier& b) { return config_.tNewest ? a.index > b.index : a.residual > b.residual; });
         bool dropped = false;
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
@@ -532,7 +532,7 @@ void Servo::judgeOutliers() {
             dropped = true;
             break;  // hull_ is the hull without it: judge the new line's vertices
         }
-        if (!dropped && outlierCandidates_.size() >= 2) dropped = dropTogether();
+        if (config_.tTogether && !dropped && outlierCandidates_.size() >= 2) dropped = dropTogether();
         if (!dropped) return;
     }
 }

@@ -122,7 +122,7 @@ namespace {
 
 Result run(const Scenario& s, uint32_t seed) {
     Result r;
-    const bool trace = (gVariant == 1 || gVariant == 3) && seed == 12 && (s.name == "1 Sync in 40 timestamped 0.2-1 ms early" ||
+    const bool trace = false && seed == 12 && (s.name == "1 Sync in 40 timestamped 0.2-1 ms early" ||
                        s.name == "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early");
     if (trace) std::fprintf(stderr, "TRACE run %s variant %d\n", s.name.c_str(), gVariant);
     AES67::Ptp::gTraceOutliers = trace;
@@ -587,19 +587,22 @@ std::vector<Scenario> scenarios() {
 int runAll();
 
 int main() {
-    struct Variant { double outlierNs, syncs, tightNs, tightRatio; };
+    struct Variant { double outlierNs; bool snapshot, readmit, newest, together; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, 16, 20000, 1.0}, Variant{40000, 16, 20000, 2.0},
-                            Variant{40000, 16, 20000, 0.0}, Variant{40000, 16, 10000, 1.0}, Variant{0, 16, 0, 0}}) {
+    for (const Variant v : {Variant{40000, false, false, false, false}, Variant{40000, true, false, false, false},
+                            Variant{40000, false, true, false, false}, Variant{40000, true, true, true, false},
+                            Variant{40000, true, true, true, true}, Variant{0, false, false, false, false}}) {
         ++gVariant;
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
-        gConfig.hullNeighbourSyncs = v.syncs;
-        gConfig.hullTightNs = v.tightNs;
-        gConfig.hullTightRatio = v.tightRatio;
-        std::printf("\n=== VARIANT outlier %g us, neighbours %g Syncs, tight %g us %g\n", v.outlierNs / 1000, v.syncs,
-                    v.tightNs / 1000, v.tightRatio);
+        gConfig.hullTightRatio = 0.0;
+        gConfig.tSnapshot = v.snapshot;
+        gConfig.tReadmit = v.readmit;
+        gConfig.tNewest = v.newest;
+        gConfig.tTogether = v.together;
+        std::printf("\n=== VARIANT outlier %g us, snapshot %d readmit %d newest %d together %d\n", v.outlierNs / 1000,
+                    v.snapshot, v.readmit, v.newest, v.together);
         const int r = runAll();
         if (first) status = r;
         first = false;
