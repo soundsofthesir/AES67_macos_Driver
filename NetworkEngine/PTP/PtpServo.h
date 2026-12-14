@@ -192,7 +192,8 @@ public:
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
         // interval is the one the master's Syncs carry (setSyncInterval), or
-        // the average over the window when they carry none
+        // the median of the latest gaps between them if that is longer; the
+        // average over the window when they carry none
         size_t syncReceiptTimeout{3};
         double minSyncReceiptTimeoutSeconds{1.0};
         double holdoverLimitSeconds{60.0};  // then the line is dropped and a new timeline begins
@@ -235,16 +236,23 @@ public:
     void setSyncInterval(int8_t logInterval);
 
     /// How far a Sync is from the line, as onSync would judge it, without
-    /// using it: zero when unqueued, negative by its queueing. Empty when
-    /// there is no line, or the line was never locked on this timeline.
+    /// using it: t1 - E(t2), zero when unqueued, negative by its queueing.
+    /// Empty unless the line is Locked or held over.
     std::optional<double> lockedLineError(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) const;
+
+    /// A Delay_Req exchange against the same line, without using it:
+    /// t4 - E(t3), twice the path delay plus its queueing. Empty unless the
+    /// line is Locked or held over.
+    std::optional<double> lockedLineDelayResidual(uint64_t hostSendNs, uint64_t masterReceiveNs,
+                                                  double correctionNs) const;
 
     /// The same grandmaster by another path (another sender): keep the line,
     /// lock and generation, but forget the Delay_Req history, which measured
-    /// the old path. The old path delay is kept as a floor, as on restart(),
-    /// until the new path has its own history. Only for a line that predicts
-    /// the new path's Syncs within lockThresholdNs (lockedLineError).
-    void changePath();
+    /// the old path, and the step detection, which compared the old path's
+    /// Syncs. pathDelayNs is carried over as the path delay and as its floor
+    /// until the new path has a history of its own, as on restart(). The
+    /// caller decides whether the line may be kept (TimeReceiver::keptPathDelay).
+    void changePath(double pathDelayNs);
 
     /// Apply the Sync receipt timeout and the holdover limit. Call regularly.
     void tick(uint64_t hostNowNs);
@@ -316,6 +324,7 @@ private:
     // path delay may fall once locked. False if the newest exchange is not used
     bool updatePathDelay(bool newExchange);
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
+    double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up

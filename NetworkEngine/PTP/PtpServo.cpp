@@ -2,6 +2,7 @@
 
 #include "PtpServo.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace AES67 {
@@ -74,25 +75,23 @@ std::optional<double> Servo::lockedLineError(uint64_t hostReceiveNs, uint64_t ma
     return nanosBetween(master, p0_) - envelopeOffsetAt(hostReceiveNs);
 }
 
-void Servo::changePath() {
-    const std::optional<double> kept = pathDelayNs_ > 0.0 ? std::optional<double>(pathDelayNs_) : pathDelayFloorNs_;
+std::optional<double> Servo::lockedLineDelayResidual(uint64_t hostSendNs, uint64_t masterReceiveNs,
+                                                     double correctionNs) const {
+    if (!haveLine_ || !lockedOnce_ || state_ == State::Acquiring) return std::nullopt;
+    const uint64_t master = masterReceiveNs - static_cast<uint64_t>(std::llround(correctionNs));
+    return nanosBetween(master, p0_) - envelopeOffsetAt(hostSendNs);
+}
+
+void Servo::changePath(double pathDelayNs) {
     delays_.clear();
     lonePullNs_ = 0.0;
-    pathDelayFloorNs_ = kept;
+    pathDelayNs_ = pathDelayNs;
+    pathDelayFloorNs_ = pathDelayNs;
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
     stepCandidates_.clear();
     congestionRecoveryCooldown_ = 0;
-}
-
-void Servo::restart() {
-    // A path delay measured on a locked line, or itself kept from one
-    const std::optional<double> kept = lockedOnce_ && pathDelayNs_ > 0.0 ? std::optional<double>(pathDelayNs_)
-                                                                          : pathDelayFloorNs_;
-    reset();
-    pathDelayFloorNs_ = kept;
-    if (kept) pathDelayNs_ = *kept;
 }
 
 bool Servo::transitionTo(State next) {
@@ -108,11 +107,14 @@ void Servo::holdover(uint64_t hostNowNs) {
 }
 
 void Servo::tick(uint64_t hostNowNs) {
-    if (state_ == State::Locked && (syncIntervalNs_ || samples_.size() >= 2)) {
-        // The interval the master says it sends at. The window's average is
-        // only a fallback: a gap in the window inflates it, and a master that
-        // goes silent after one is noticed late
-        const double intervalNs = syncIntervalNs_ ? *syncIntervalNs_
+    if (state_ == State::Locked && samples_.size() >= 2) {
+        // The interval the master says it sends at, or the gaps its Syncs
+        // really come at if those are longer (the median, so one gap does not
+        // count): a master that understates its interval would otherwise drop
+        // to holdover between Syncs. The window's average is only for Syncs
+        // that carry no interval: a gap in the window inflates it, and a
+        // master that goes silent after one is noticed late
+        const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs())
             : nanosBetween(samples_.back().host, samples_.front().host) / static_cast<double>(samples_.size() - 1);
         const double timeoutNs = std::max(static_cast<double>(config_.syncReceiptTimeout) * intervalNs,
                                           config_.minSyncReceiptTimeoutSeconds * 1e9);
@@ -313,6 +315,18 @@ bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correc
     // stop reporting Locked on the old time now, not at the next Sync
     if (state_ == State::Locked && downStepEvidence()) transitionTo(State::Acquiring);
     return used;
+}
+
+double Servo::recentSyncGapNs() const {
+    std::array<double, 15> gaps{};  // odd, so the median is one of them
+    size_t count = 0;
+    for (size_t i = samples_.size() - 1; i > 0 && count < gaps.size(); --i) {
+        gaps[count++] = nanosBetween(samples_[i].host, samples_[i - 1].host);
+    }
+    if (count == 0) return 0.0;
+    const auto middle = gaps.begin() + static_cast<std::ptrdiff_t>(count / 2);
+    std::nth_element(gaps.begin(), middle, gaps.begin() + static_cast<std::ptrdiff_t>(count));
+    return *middle;
 }
 
 bool Servo::settled() const {

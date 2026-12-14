@@ -629,9 +629,10 @@ void testSyncTimeout() {
 
 // #139: the Sync receipt timeout comes from the interval the master's Syncs
 // carry. The window's average interval grows after a gap in the Syncs: here
-// 10 s at 8 per second, 45 s of silence, then a few seconds more put it
-// near 0.8 s, so 3 intervals were 2.4 s and a master that stopped again was
-// noticed that late. With the advertised 1/8 s the 1 s floor applies
+// 10 s at 8 per second, 45 s of silence, then 3 s more put it near 0.56 s
+// (58 s over 103 gaps), so 3 intervals were about 1.7 s and a master that
+// stopped again was noticed that late. With the advertised 1/8 s the 1 s
+// floor applies
 void testSyncTimeoutUsesTheAdvertisedInterval() {
     std::cout << "#139: the Sync timeout follows the Syncs' own interval, not the window's average" << std::endl;
     constexpr uint64_t kInterval = 125000000;  // 8 Sync/s, no queueing, no noise
@@ -672,6 +673,22 @@ void testSyncTimeoutUsesTheAdvertisedInterval() {
     CHECK(servo.state() == Servo::State::Locked, "47 s without Syncs at a clamped 16 s interval: still locked");
     servo.tick(host + 49000000000ULL);
     CHECK(servo.state() == Servo::State::Holdover, "49 s: holdover");
+
+    // A master that understates its interval: it says 1/8 s and sends once a
+    // second. The gaps it really sends at set the timeout, 3 s, or it would
+    // drop to holdover between every two Syncs
+    Servo slow;
+    host = 0;
+    for (int i = 0; i < 40; ++i) {
+        host += 1000000000ULL;
+        slow.setSyncInterval(-3);
+        slow.onSync(host, kTaiEpochNs + host, 0.0);
+    }
+    CHECK(slow.state() == Servo::State::Locked, "1 Sync/s advertised as 8: locked");
+    slow.tick(host + 1500000000ULL);
+    CHECK(slow.state() == Servo::State::Locked, "1.5 s after a Sync: still locked");
+    slow.tick(host + 3500000000ULL);
+    CHECK(slow.state() == Servo::State::Holdover, "3.5 s after it: holdover");
 }
 
 // #139: the same grandmaster by another sender. The locked line judges the
@@ -704,19 +721,30 @@ void testChangePathKeepsTheLine() {
     host += kInterval;
     const auto error = servo.lockedLineError(host + kPathDelay - 40000, kTaiEpochNs + host, 0.0);
     CHECK(error && std::fabs(*error - 40000) < 1000, "its Sync lands 40 us above the line");
-    CHECK(servo.state() == Servo::State::Locked, "judging it changes nothing");
-    servo.changePath();
+    const auto residual = servo.lockedLineDelayResidual(host + kPathDelay - 40000,
+                                                        kTaiEpochNs + host + 2 * (kPathDelay - 40000), 0.0);
+    CHECK(residual && std::fabs(*residual - 2 * (kPathDelay - 40000) - 40000) < 1000,
+          "its exchange lands twice the new path delay above the line, plus the 40 us");
+    CHECK(servo.state() == Servo::State::Locked, "judging them changes nothing");
+    servo.changePath(pathDelay);
     CHECK(servo.state() == Servo::State::Locked && servo.generation() == generation,
           "the line, lock and generation are kept");
-    CHECK(servo.pathDelayNs() == pathDelay, "the old path delay stands until the new path has its own");
-    for (int i = 0; i < 40; ++i) {
+    CHECK(servo.pathDelayNs() == pathDelay, "the carried path delay stands until the new path has its own");
+    // 70 s: the old path's Syncs leave the 64 s window
+    for (int i = 0; i < 560; ++i) {
         host += kInterval;
         servo.onSync(host + kPathDelay - 40000, kTaiEpochNs + host, 0.0);
         servo.onDelay(host + kPathDelay - 40000, kTaiEpochNs + host + 2 * (kPathDelay - 40000), 0.0);
     }
     CHECK(servo.state() == Servo::State::Locked && servo.generation() == generation,
           "still locked on the same timeline");
-    CHECK(servo.pathDelayNs() <= pathDelay, "a floor: the path delay does not rise on the shorter path");
+    CHECK(std::fabs(servo.pathDelayNs() - (kPathDelay - 40000)) < 2000,
+          "the path delay comes down to the new path's 260 us once its floor is released (" << servo.pathDelayNs()
+                                                                                             << ")");
+    const auto estimate = servo.estimate();
+    CHECK(estimate && std::fabs(static_cast<double>(static_cast<int64_t>(estimate->masterAt(host) -
+                                                                         (kTaiEpochNs + host)))) < 2000,
+          "and the estimate is the master's time");
 }
 
 // #54: holdover does not last for ever
