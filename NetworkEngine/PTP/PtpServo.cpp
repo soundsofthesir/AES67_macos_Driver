@@ -13,6 +13,11 @@ double nanosBetween(uint64_t later, uint64_t earlier) {
     return static_cast<double>(static_cast<int64_t>(later - earlier));
 }
 
+// Sync intervals we time out by: 1/128 s to 16 s
+constexpr int8_t kMinLogSyncInterval = -7;
+constexpr int8_t kMaxLogSyncInterval = 4;
+constexpr int8_t kUnspecifiedLogInterval = 0x7F;
+
 double medianOf(const std::deque<double>& values) {
     std::vector<double> sorted(values.begin(), values.end());
     std::sort(sorted.begin(), sorted.end());
@@ -54,7 +59,31 @@ void Servo::startTimeline() {
 
 void Servo::reset() {
     startTimeline();
+    syncIntervalNs_.reset();  // a different master may send at another rate
     ++generation_;
+}
+
+void Servo::setSyncInterval(int8_t logInterval) {
+    if (logInterval == kUnspecifiedLogInterval) return;
+    syncIntervalNs_ = std::ldexp(1e9, std::clamp(logInterval, kMinLogSyncInterval, kMaxLogSyncInterval));
+}
+
+std::optional<double> Servo::lockedLineError(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) const {
+    if (!haveLine_ || !lockedOnce_ || state_ == State::Acquiring) return std::nullopt;
+    const uint64_t master = masterSendNs + static_cast<uint64_t>(std::llround(correctionNs));
+    return nanosBetween(master, p0_) - envelopeOffsetAt(hostReceiveNs);
+}
+
+void Servo::changePath() {
+    const std::optional<double> kept = pathDelayNs_ > 0.0 ? std::optional<double>(pathDelayNs_) : pathDelayFloorNs_;
+    delays_.clear();
+    lonePullNs_ = 0.0;
+    pathDelayFloorNs_ = kept;
+    // Step detection compared Syncs and Delay_Reqs of the old path
+    recent_.clear();
+    downStep_.reset();
+    stepCandidates_.clear();
+    congestionRecoveryCooldown_ = 0;
 }
 
 void Servo::restart() {
@@ -79,9 +108,12 @@ void Servo::holdover(uint64_t hostNowNs) {
 }
 
 void Servo::tick(uint64_t hostNowNs) {
-    if (state_ == State::Locked && samples_.size() >= 2) {
-        const double intervalNs =
-            nanosBetween(samples_.back().host, samples_.front().host) / static_cast<double>(samples_.size() - 1);
+    if (state_ == State::Locked && (syncIntervalNs_ || samples_.size() >= 2)) {
+        // The interval the master says it sends at. The window's average is
+        // only a fallback: a gap in the window inflates it, and a master that
+        // goes silent after one is noticed late
+        const double intervalNs = syncIntervalNs_ ? *syncIntervalNs_
+            : nanosBetween(samples_.back().host, samples_.front().host) / static_cast<double>(samples_.size() - 1);
         const double timeoutNs = std::max(static_cast<double>(config_.syncReceiptTimeout) * intervalNs,
                                           config_.minSyncReceiptTimeoutSeconds * 1e9);
         if (nanosBetween(hostNowNs, lastSyncNs_) > timeoutNs) {

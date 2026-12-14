@@ -19,6 +19,7 @@
 #include <iostream>
 #include <new>
 #include <random>
+#include <utility>
 
 // Counts every allocation in this program, so a test can check that a code
 // path makes none
@@ -626,6 +627,98 @@ void testSyncTimeout() {
           "Syncs returning resume the same timeline");
 }
 
+// #139: the Sync receipt timeout comes from the interval the master's Syncs
+// carry. The window's average interval grows after a gap in the Syncs: here
+// 10 s at 8 per second, 45 s of silence, then a few seconds more put it
+// near 0.8 s, so 3 intervals were 2.4 s and a master that stopped again was
+// noticed that late. With the advertised 1/8 s the 1 s floor applies
+void testSyncTimeoutUsesTheAdvertisedInterval() {
+    std::cout << "#139: the Sync timeout follows the Syncs' own interval, not the window's average" << std::endl;
+    constexpr uint64_t kInterval = 125000000;  // 8 Sync/s, no queueing, no noise
+    auto run = [](bool advertised) {
+        Servo servo;
+        uint64_t host = 0;
+        auto sync = [&servo, &host, advertised] {
+            host += kInterval;
+            if (advertised) servo.setSyncInterval(-3);
+            servo.onSync(host, kTaiEpochNs + host, 0.0);
+        };
+        for (int i = 0; i < 80; ++i) sync();  // 10 s
+        servo.holdover(host + kInterval);
+        host += 45ULL * 1000000000ULL;  // silent, then back within the holdover limit
+        for (int i = 0; i < 24; ++i) sync();  // 3 s
+        const Servo::State before = servo.state();
+        servo.tick(host + 1500000000ULL);  // 1.5 s after the last Sync
+        return std::make_pair(before, servo.state());
+    };
+    const auto withInterval = run(true);
+    CHECK(withInterval.first == Servo::State::Locked, "locked again after the gap");
+    CHECK(withInterval.second == Servo::State::Holdover,
+          "1.5 s without Syncs at 8 per second: holdover (state " << int(withInterval.second) << ")");
+    const auto withoutInterval = run(false);
+    CHECK(withoutInterval.first == Servo::State::Locked && withoutInterval.second == Servo::State::Locked,
+          "Syncs that carry no interval still use the window's average");
+
+    // The unspecified value is ignored, and an interval out of range is clamped
+    Servo servo;
+    uint64_t host = 0;
+    for (int i = 0; i < 160; ++i) {
+        host += kInterval;
+        servo.setSyncInterval(i < 80 ? 0x7F : 6);  // 64 s, clamped to 16 s
+        servo.onSync(host, kTaiEpochNs + host, 0.0);
+    }
+    CHECK(servo.state() == Servo::State::Locked, "locked");
+    servo.tick(host + 47000000000ULL);
+    CHECK(servo.state() == Servo::State::Locked, "47 s without Syncs at a clamped 16 s interval: still locked");
+    servo.tick(host + 49000000000ULL);
+    CHECK(servo.state() == Servo::State::Holdover, "49 s: holdover");
+}
+
+// #139: the same grandmaster by another sender. The locked line judges the
+// new path's Syncs without taking them, and changePath() keeps the line,
+// lock and generation while the old path's Delay_Req history goes
+void testChangePathKeepsTheLine() {
+    std::cout << "#139: another path to the same grandmaster keeps a locked line" << std::endl;
+    constexpr uint64_t kInterval = 125000000;
+    constexpr uint64_t kPathDelay = 300000;
+    Servo servo;
+    uint64_t host = 0;
+    CHECK(!servo.lockedLineError(1, kTaiEpochNs, 0.0), "no line: nothing to judge by");
+    for (int i = 0; i < 40; ++i) {
+        host += kInterval;
+        servo.onSync(host + kPathDelay, kTaiEpochNs + host, 0.0);
+    }
+    CHECK(servo.state() == Servo::State::Acquiring && !servo.lockedLineError(host, kTaiEpochNs + host, 0.0),
+          "a line not yet locked: nothing to judge by");
+    for (int i = 0; i < 160; ++i) {
+        host += kInterval;
+        servo.onSync(host + kPathDelay, kTaiEpochNs + host, 0.0);
+        servo.onDelay(host + kPathDelay, kTaiEpochNs + host + 2 * kPathDelay, 0.0);
+    }
+    CHECK(servo.state() == Servo::State::Locked, "locked");
+    const double pathDelay = servo.pathDelayNs();
+    CHECK(std::fabs(pathDelay - kPathDelay) < 1000, "path delay 300 us (" << pathDelay << ")");
+    const uint32_t generation = servo.generation();
+
+    // The new path is 40 us shorter
+    host += kInterval;
+    const auto error = servo.lockedLineError(host + kPathDelay - 40000, kTaiEpochNs + host, 0.0);
+    CHECK(error && std::fabs(*error - 40000) < 1000, "its Sync lands 40 us above the line");
+    CHECK(servo.state() == Servo::State::Locked, "judging it changes nothing");
+    servo.changePath();
+    CHECK(servo.state() == Servo::State::Locked && servo.generation() == generation,
+          "the line, lock and generation are kept");
+    CHECK(servo.pathDelayNs() == pathDelay, "the old path delay stands until the new path has its own");
+    for (int i = 0; i < 40; ++i) {
+        host += kInterval;
+        servo.onSync(host + kPathDelay - 40000, kTaiEpochNs + host, 0.0);
+        servo.onDelay(host + kPathDelay - 40000, kTaiEpochNs + host + 2 * (kPathDelay - 40000), 0.0);
+    }
+    CHECK(servo.state() == Servo::State::Locked && servo.generation() == generation,
+          "still locked on the same timeline");
+    CHECK(servo.pathDelayNs() <= pathDelay, "a floor: the path delay does not rise on the shorter path");
+}
+
 // #54: holdover does not last for ever
 void testHoldoverEnds() {
     std::cout << "Holdover gives up after 60 s: acquiring, on a new timeline" << std::endl;
@@ -1204,6 +1297,8 @@ int main() {
     testNoHoldoverBeforeLock();
     testImplausibleRateNeverLocks();
     testSyncTimeout();
+    testSyncTimeoutUsesTheAdvertisedInterval();
+    testChangePathKeepsTheLine();
     testHoldoverEnds();
     testHoldoverReturnsToLockedOnFirstSync();
     testHoldoverFallsToAcquiringWhenLineNoLongerPredicts();
