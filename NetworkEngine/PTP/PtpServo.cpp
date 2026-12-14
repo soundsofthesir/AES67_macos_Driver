@@ -416,19 +416,25 @@ size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
 }
 
 bool Servo::restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const {
-    // Unqueued Syncs sit within a few microseconds of the line. The top of a
-    // cloud of queued Syncs is spread out: few of the Syncs near it are very
-    // near. A line on such a cloud is no reason to leave a Sync out
+    // Unqueued Syncs sit within a few microseconds of the line, and queued
+    // ones spread out far below it. The top of a cloud of queued Syncs has
+    // as many just below it as on it. A line on such a cloud is no reason
+    // to leave a Sync out
     size_t near = 0;
-    size_t tight = 0;
+    size_t onLine = 0;
+    size_t justBelow = 0;
     for (size_t i = 0; i < samples_.size(); ++i) {
         if (i == skip || samples_[i].outlier) continue;
         const double r = residual(i, fit);
         if (r >= -config_.hullOutlierNs) ++near;
-        if (r >= -config_.hullTightNs) ++tight;
+        if (r >= -config_.hullTightNs) {
+            ++onLine;
+        } else if (r >= -(config_.hullTightNs + config_.hullOutlierNs)) {
+            ++justBelow;
+        }
     }
     return near >= config_.hullLineSyncs &&
-           static_cast<double>(tight) >= config_.hullTightFraction * static_cast<double>(near);
+           static_cast<double>(onLine) >= config_.hullTightRatio * static_cast<double>(justBelow);
 }
 
 void Servo::judgeOutliers() {
@@ -474,9 +480,10 @@ void Servo::judgeOutliers() {
                 outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
             }
         }
-        // The highest above the line first
+        // The newest first: a Sync is judged when it arrives, however many
+        // older candidates were kept before it
         std::sort(outlierCandidates_.begin(), outlierCandidates_.end(),
-                  [](const Outlier& a, const Outlier& b) { return a.residual > b.residual; });
+                  [](const Outlier& a, const Outlier& b) { return a.index > b.index; });
         bool dropped = false;
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;

@@ -216,9 +216,11 @@ public:
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
         // - that line rests on at least hullLineSyncs Syncs within
         //   hullOutlierNs of it;
-        // - at least hullTightFraction of those are within hullTightNs. The
-        //   top of a cloud of queued Syncs is spread out, so a line on it is
-        //   no reason to leave out a Sync above it.
+        // - the Syncs within hullTightNs of that line are at least
+        //   hullTightRatio times as many as those from there to
+        //   hullOutlierNs further below. Queued Syncs spread out below the
+        //   line; the top of a cloud of them has as many just below it as
+        //   on it, so a line on it is no reason to leave out a Sync above.
         // A Sync that arrived on a locked line is never left out, however
         // many Syncs sit below it. Unqueued Syncs come in company. A Sync left out
         // comes back once enough Syncs at its height arrive near it, so the
@@ -229,7 +231,7 @@ public:
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
         double hullTightNs{20000};
-        double hullTightFraction{0.65};
+        double hullTightRatio{1.0};
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock

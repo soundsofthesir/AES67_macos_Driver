@@ -444,7 +444,7 @@ void testSyncsBelowTheLineDoNotPullItDown() {
 // unqueued Sync, alone above the others.
 // It is the line, so it must not be left out: a line on the queued Syncs is
 // about 250 us late. Whenever the servo reports Locked, it is within 100 us
-double worstSparse(Servo::Config config = {}) {
+double worstSparse(Servo::Config config = {}, int period = 64) {
     Servo servo(config);
     Master m;
     std::mt19937 rng(7);
@@ -453,7 +453,7 @@ double worstSparse(Servo::Config config = {}) {
     double worstLocked = 0.0;
     for (int i = 1; i <= 900; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
-        const auto queued = i % 64 == 1 ? 0 : static_cast<uint64_t>(held(rng));
+        const auto queued = i % period == 1 ? 0 : static_cast<uint64_t>(held(rng));
         servo.onSync(at + kDelay + queued, m.at(at), 0.0);
         const auto e = servo.estimate();
         if (e && servo.state() == Servo::State::Locked) {
@@ -479,8 +479,8 @@ void compareWithFilterOff() {  // temporary
         const EarlySyncRun rise = runSmallEarlySyncs(0, 300000, c);
         const EarlySyncRun lone = runSmallEarlySyncs(300000, 0, c);
         std::cout << "COMPARE outlier " << c.hullOutlierNs << ": rise soon " << rise.phaseSoonAfterNs << " end "
-                  << rise.phaseNs << " state " << int(rise.state) << "; lone end " << lone.phaseNs << "; sparse "
-                  << worstSparse(c) << "; low";
+                  << rise.phaseNs << " state " << int(rise.state) << "; lone end " << lone.phaseNs << "; sparse 16/32/64 "
+                  << worstSparse(c, 16) << " " << worstSparse(c, 32) << " " << worstSparse(c, 64) << "; low";
         for (const double hz : {1.0, 8.0}) {
             for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c);
         }
