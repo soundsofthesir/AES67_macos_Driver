@@ -42,15 +42,14 @@ Needed for several senders to stay sample-aligned. The measured path delay moved
 
 1. [#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197): PTP drops every few minutes when the interface is bridged by Internet Sharing. Rejoining the PTP group after a silence can be built and tested now; only confirming the fix on a bridged network needs hardware.
 2. [#196](https://github.com/soundsofthesir/AES67_macos_Driver/issues/196): Servo settings in `ptp.json`, so testers can tune it without a rebuild.
-3. [#192](https://github.com/soundsofthesir/AES67_macos_Driver/issues/192): Servo: filter raw offsets before the convex hull.
-4. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
-5. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
-6. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
-7. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
-8. [#311](https://github.com/soundsofthesir/AES67_macos_Driver/issues/311): SDP: ts-refclk forms other than IEEE1588-2008 aren't read, so their streams skip the grandmaster check.
-9. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
-10. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
-11. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
+3. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
+4. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
+5. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
+6. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
+7. [#311](https://github.com/soundsofthesir/AES67_macos_Driver/issues/311): SDP: ts-refclk forms other than IEEE1588-2008 aren't read, so their streams skip the grandmaster check.
+8. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
+9. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+10. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 
