@@ -337,7 +337,7 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
     CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
 }
 
-// #337: Syncs 8 per second over a 300 us path, every fifth unqueued and the
+// #337: Syncs 8 per second over a 300 us path, every third unqueued and the
 // rest held 100-400 us. From 10 s, every 40th is timestamped earlyNs early
 // and is not queued, so it lands that far above the line: less than
 // positiveStepThresholdNs and spikeThresholdNs, so neither a step candidate
@@ -352,7 +352,7 @@ EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
     for (int i = 1; i <= kLast; ++i) {
         if (i == 240) m.stepNs = stepNs;
         const uint64_t at = static_cast<uint64_t>(i) * kInterval;
-        const uint64_t queued = i % 5 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
+        const uint64_t queued = i % 3 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
         const bool early = i > 80 && i % 40 == 0;
         servo.onSync(at + kDelay + (early ? 0 : queued) - (early ? static_cast<uint64_t>(earlyNs) : 0), m.at(at), 0.0);
     }
