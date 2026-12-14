@@ -480,6 +480,20 @@ void Servo::judgeOutliers() {
                 outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
             }
         }
+        if (gTraceOutliers && refits == 0 && samples_.back().arrivalNs > 150000.0) {
+            const size_t n = samples_.size() - 1;
+            bool vertex = false;
+            for (const HullPoint& v : hull_) vertex = vertex || v.index == n;
+            std::fprintf(stderr, "TRACE new t=%.3f arr=%.1f r=%.1f vertex=%d agree=%zu cands=%zu\n", samples_[n].host / 1e9,
+                         samples_[n].arrivalNs / 1e3, residual(n, current) / 1e3, int(vertex), agreeingNeighbours(n, current),
+                         outlierCandidates_.size());
+            if (vertex) {
+                const Fit w = fitLine(n);
+                std::fprintf(stderr, "TRACE   without r'=%.1f tol=%.1f agree'=%zu rests=%d\n", residual(n, w) / 1e3,
+                             outlierToleranceNs(n) / 1e3, agreeingNeighbours(n, w), int(restsOnUnqueuedSyncs(n, w)));
+                fitLine(samples_.size());
+            }
+        }
         // The newest first: a Sync is judged when it arrives, however many
         // older candidates were kept before it
         std::sort(outlierCandidates_.begin(), outlierCandidates_.end(),
