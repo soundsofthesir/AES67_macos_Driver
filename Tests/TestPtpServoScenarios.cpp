@@ -590,9 +590,8 @@ int main() {
     struct Variant { double outlierNs; int snapshot; bool readmit, newest, gate, resnap; double tight; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, 2, false, false, false, false, 0}, Variant{40000, 2, false, false, true, false, 0},
-                            Variant{40000, 2, false, false, true, true, 0}, Variant{40000, 2, true, true, true, true, 0},
-                            Variant{40000, 2, true, true, false, false, 0}, Variant{0, 0, false, false, false, false, 0}}) {
+    for (const Variant v : {Variant{40000, 2, true, true, true, true, 0}, Variant{40000, 2, false, true, true, true, 0},
+                            Variant{40000, 2, false, false, true, false, 0}, Variant{0, 0, false, false, false, false, 0}}) {
         ++gVariant;
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;

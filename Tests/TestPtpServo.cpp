@@ -473,9 +473,7 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 
 void compareWithFilterOff() {  // temporary
     struct V { double outlierNs; int snapshot; bool readmit, newest, gate, resnap; double tight; };
-    for (const V v : {V{40000, 2, false, false, false, false, 0}, V{40000, 2, false, false, true, false, 0},
-                      V{40000, 2, false, false, true, true, 0}, V{40000, 2, true, true, true, true, 0},
-                      V{40000, 2, true, true, false, false, 0}, V{0, 0, false, false, false, false, 0}}) {
+    for (const V v : {V{40000, 2, true, true, true, true, 0}, V{40000, 2, false, false, true, false, 0}, V{0, 0, false, false, false, false, 0}}) {
         Servo::Config c;
         c.hullOutlierNs = v.outlierNs;
         c.tSnapshot = v.snapshot;

@@ -394,6 +394,8 @@ private:
     Fit fitLine(size_t skip);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     bool dropTogether();   // judgeOutliers' candidates, refitted without all of them at once
+    void updateNeighbourReach();
+    void markOnTheLockedLine();
     // Whether a line fitted without a Sync rests on enough Syncs, and those
     // close together the way unqueued Syncs are
     bool restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const;

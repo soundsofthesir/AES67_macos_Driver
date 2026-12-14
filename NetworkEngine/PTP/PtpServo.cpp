@@ -117,12 +117,7 @@ bool Servo::transitionTo(State next) {
     if (next == State::Holdover && state_ != State::Locked) return false;
     if (gTraceOutliers) std::fprintf(stderr, "TRACE state %d -> %d at %.3f\n", int(state_), int(next), samples_.empty() ? 0.0 : samples_.back().host / 1e9);
     state_ = next;
-    if (next == State::Locked && !lockedOnce_ && config_.tResnap) {
-        const Fit line{slope_, intercept_};
-        for (size_t i = 0; i < samples_.size(); ++i) {
-            if (std::isinf(samples_[i].arrivalNs)) samples_[i].arrivalNs = residual(i, line);
-        }
-    }
+    if (next == State::Locked && !lockedOnce_ && config_.tResnap) markOnTheLockedLine();
     if (next == State::Locked) lockedOnce_ = true;
     return true;
 }
@@ -443,12 +438,33 @@ bool Servo::restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const {
            static_cast<double>(onLine) >= config_.hullTightRatio * static_cast<double>(justBelow);
 }
 
-void Servo::judgeOutliers() {
+void Servo::updateNeighbourReach() {
     // Neighbours are those within a span of time, not a count of Syncs. When
     // the master's Syncs carry their interval, extra Syncs, forged or not, do
     // not narrow it
     const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs()) : recentSyncGapNs();
     neighbourReachNs_ = config_.hullNeighbourSyncs * intervalNs;
+}
+
+void Servo::markOnTheLockedLine() {
+    // The line has just been checked by locking on it. Syncs that came before
+    // and lie on it count as having arrived on it, except a hull vertex alone
+    // at its height: that may be an early timestamp holding the line up
+    updateNeighbourReach();
+    const Fit line{slope_, intercept_};
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        Sample& s = samples_[i];
+        if (!std::isinf(s.arrivalNs)) continue;
+        const double r = residual(i, line);
+        if (std::fabs(r) > config_.hullOutlierNs) continue;
+        const bool vertex = std::any_of(hull_.begin(), hull_.end(), [i](const HullPoint& h) { return h.index == i; });
+        if (vertex && agreeingNeighbours(i, line) < config_.hullSupportSyncs) continue;
+        s.arrivalNs = r;
+    }
+}
+
+void Servo::judgeOutliers() {
+    updateNeighbourReach();
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are
