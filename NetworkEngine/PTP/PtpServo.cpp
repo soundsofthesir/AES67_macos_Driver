@@ -532,8 +532,38 @@ void Servo::judgeOutliers() {
             dropped = true;
             break;  // hull_ is the hull without it: judge the new line's vertices
         }
+        if (!dropped && outlierCandidates_.size() >= 2) dropped = dropTogether();
         if (!dropped) return;
     }
+}
+
+bool Servo::dropTogether() {
+    // Two lone Syncs above the line can hold it up for each other: without
+    // either one, the line rests on the other. Refit without all of them;
+    // each that is well above that line and still alone leaves the hull
+    for (const Outlier& candidate : outlierCandidates_) samples_[candidate.index].outlier = true;
+    const Fit without = fitLine(samples_.size());
+    for (const Outlier& candidate : outlierCandidates_) samples_[candidate.index].outlier = false;
+    if (!restsOnUnqueuedSyncs(samples_.size(), without)) return false;
+    bool dropped = false;
+    for (const Outlier& candidate : outlierCandidates_) {
+        if (residual(candidate.index, without) > outlierToleranceNs(candidate.index) &&
+            agreeingNeighbours(candidate.index, without) < config_.hullSupportSyncs) {
+            if (gTraceOutliers) {
+                std::fprintf(stderr, "TRACE together t=%.3f now=%.3f r'=%.1f arr=%.1f state=%d slope'=%.3f\n",
+                             samples_[candidate.index].host / 1e9, samples_.back().host / 1e9,
+                             residual(candidate.index, without) / 1e3, samples_[candidate.index].arrivalNs / 1e3,
+                             int(state_), (without.slope - 1) * 1e6);
+            }
+            samples_[candidate.index].outlier = true;
+            dropped = true;
+        }
+    }
+    if (!dropped) return false;
+    const Fit fit = fitLine(samples_.size());
+    slope_ = fit.slope;
+    intercept_ = fit.intercept;
+    return true;
 }
 
 bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {

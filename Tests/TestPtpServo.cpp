@@ -439,12 +439,12 @@ void testSyncsBelowTheLineDoNotPullItDown() {
     }
 }
 
-// #337 review: at 1 Sync/s, one Sync in 64 unqueued and the rest held
-// 220-300 us, starting with an unqueued one. The window always holds one
-// unqueued Sync, alone above the others.
-// It is the line, so it must not be left out: a line on the queued Syncs is
-// about 250 us late. Whenever the servo reports Locked, it is within 100 us
-double worstSparse(Servo::Config config = {}, int period = 64) {
+// #337 review: at 1 Sync/s, one Sync in 32 unqueued and the rest held
+// 220-300 us, starting with an unqueued one. The window holds two unqueued
+// Syncs, each alone above the others among its neighbours. They are the
+// line, so they must not be left out: a line on the queued Syncs is about
+// 250 us late. Whenever the servo reports Locked, it is within 100 us
+double worstSparse(Servo::Config config = {}, int period = 32) {
     Servo servo(config);
     Master m;
     std::mt19937 rng(7);
@@ -465,7 +465,7 @@ double worstSparse(Servo::Config config = {}, int period = 64) {
 }
 
 void testALoneUnqueuedSyncOnASparsePathIsKept() {
-    std::cout << "1 Sync/s, 1 in 64 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
+    std::cout << "1 Sync/s, 1 in 32 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
     gTraceOutliers = true;
     const double worstLocked = worstSparse();
     gTraceOutliers = false;
