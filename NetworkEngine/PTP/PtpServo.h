@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace AES67 {
@@ -202,25 +203,26 @@ public:
         // positiveStepThresholdNs, the most a settled line is ever below an
         // unqueued Sync without that being a step candidate. 0: off
         double spikeThresholdNs{0.5e6};
-        // Nearer the line than that, a broken timestamp goes onto the hull,
-        // and the line rests on it for a whole window (#337). So each hull
-        // vertex is judged against the Syncs around it, once the line has
-        // settled. One more than hullOutlierNs above the line fitted
-        // without it (plus hullSlopeErrorPpm over the time its neighbours
-        // span: a refit of a sparse hull can tilt by a ppm or two) leaves
-        // the hull, when fewer than hullSupportSyncs of
-        // the hullNeighbourSyncs Syncs either side lie within hullOutlierNs
-        // of its height and the line without it rests on at least
-        // hullLineSyncs Syncs (within hullOutlierNs of it). Unqueued Syncs
-        // come in company on the line; a run of them above it (the line
-        // catching up) supports itself, also through Syncs already left
-        // out. A young line at 1 Sync/s holds only a few unqueued Syncs, so
-        // with fewer than hullLineSyncs a line without one of them may rest
-        // on queued Syncs: then nothing leaves. 40 us, not less: at 1 Sync/s
-        // the neighbours span 32 s, and a slightly tilted line spreads them
-        // by more than 25 us. 0: off
+        // Nearer the line than that, a broken timestamp goes onto the hull.
+        // The line would rest on it for a whole window (#337). So, once the
+        // timeline has locked, a Sync that arrived more than hullOutlierNs
+        // above the line as it stood is judged against the Syncs around it.
+        // It leaves the hull when all of these hold:
+        // - fewer than hullSupportSyncs Syncs within hullNeighbourSeconds of
+        //   it lie within hullOutlierNs of its height;
+        // - it is more than hullOutlierNs above the line fitted without it,
+        //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
+        //   either side (a refit of a sparse hull can tilt by a ppm or two);
+        // - that line rests on at least hullLineSyncs Syncs.
+        // A Sync that arrived on the line is never left out, however many
+        // Syncs sit below it. Unqueued Syncs come in company. A Sync left out
+        // comes back once enough Syncs at its height arrive near it, so the
+        // line still follows a small step up, also on a sparse path. Before
+        // the first lock nothing is left out: there is no settled line to
+        // judge against. 0: off
         double hullOutlierNs{40000};
-        size_t hullNeighbourSyncs{16};
+        double hullNeighbourSeconds{8.0};
+        size_t hullMaxNeighbourSyncs{64};  // either side, so a high Sync rate costs no more
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
         double hullSlopeErrorPpm{2.0};
@@ -311,6 +313,7 @@ private:
         uint64_t host;
         uint64_t master;
         bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
+        double arrivalNs{0.0};  // above the line as it stood when the Sync came (0: no line yet)
     };
     struct HullPoint {
         double x;      // host - h0
@@ -380,10 +383,14 @@ private:
     // The line through samples_ other than outliers and skip, resting on
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
-    void dropOutliers();  // hull vertices alone above the line leave the hull
+    void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
+    // The neighbours of a Sync: within hullNeighbourSeconds, at most
+    // hullMaxNeighbourSyncs either side. Indices into samples_, [from, to]
+    std::pair<size_t, size_t> neighbourRange(size_t index) const;
     // How far above the line without it a Sync must be to leave the hull:
-    // hullOutlierNs, plus hullSlopeErrorPpm over the time its neighbours span
+    // hullOutlierNs, plus hullSlopeErrorPpm of the time to its furthest
+    // neighbour on either side
     double outlierToleranceNs(size_t index) const;
     size_t agreeingNeighbours(size_t index, const Fit& fit) const;
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
@@ -431,7 +438,9 @@ private:
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
     std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
-    std::vector<HullPoint> hull_;          // fitLine's working list
+    // fitLine's working list: the hull of its last fit, which may be a
+    // trial fit without one Sync. Scratch space, not part of the state
+    std::vector<HullPoint> hull_;
     std::vector<Outlier> outlierCandidates_;  // dropOutliers' working list
 
     State state_{State::Acquiring};

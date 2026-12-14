@@ -88,6 +88,9 @@ void Servo::changePath(double pathDelayNs) {
     lonePullNs_ = 0.0;
     pathDelayNs_ = pathDelayNs;
     pathDelayFloorNs_ = pathDelayNs;
+    // The line and its Syncs are kept, so which of them are left out of the
+    // hull (#337) is kept too: they were judged against this line, which
+    // the path does not change
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
@@ -257,7 +260,9 @@ void Servo::accept(const Sample& sample, std::optional<double> error) {
     }
     rejected_.push_back(false);
     if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
-    addSample(sample);
+    Sample arrived = sample;
+    arrived.arrivalNs = error.value_or(0.0);
+    addSample(arrived);
 }
 
 void Servo::addSample(const Sample& sample) {
@@ -280,7 +285,7 @@ void Servo::refit() {
     const Fit fit = fitLine(samples_.size());
     slope_ = fit.slope;
     intercept_ = fit.intercept;
-    if (config_.hullOutlierNs > 0.0 && settled()) dropOutliers();
+    if (config_.hullOutlierNs > 0.0 && lockedOnce_ && settled()) judgeOutliers();
 }
 
 Servo::Fit Servo::fitLine(size_t skip) {
@@ -364,27 +369,38 @@ double Servo::residual(size_t index, const Fit& fit) const {
     return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
 }
 
+std::pair<size_t, size_t> Servo::neighbourRange(size_t index) const {
+    const double reachNs = config_.hullNeighbourSeconds * 1e9;
+    const uint64_t host = samples_[index].host;
+    size_t from = index;
+    while (from > 0 && index - from < config_.hullMaxNeighbourSyncs &&
+           nanosBetween(host, samples_[from - 1].host) <= reachNs) {
+        --from;
+    }
+    size_t to = index;
+    while (to + 1 < samples_.size() && to - index < config_.hullMaxNeighbourSyncs &&
+           nanosBetween(samples_[to + 1].host, host) <= reachNs) {
+        ++to;
+    }
+    return {from, to};
+}
+
 double Servo::outlierToleranceNs(size_t index) const {
     // A candidate has no company at its height among its neighbours, so the
     // unqueued Syncs that pin the line without it are at least as far away
-    // as they reach: 2 s at 8 Sync/s, 16 s at 1 Sync/s. A small error in
-    // that line's slope moves it at this Sync by that much more. A sparse
-    // hull (1 Sync/s) can tilt a refit by a ppm or two, which alone put a
-    // genuine Sync 16 s from the nearest other unqueued one 50 us above it
-    const size_t from = index - std::min(index, config_.hullNeighbourSyncs);
-    const size_t to = std::min(samples_.size() - 1, index + config_.hullNeighbourSyncs);
+    // as the furthest of them. A small error in that line's slope moves it
+    // at this Sync by that much more
+    const auto [from, to] = neighbourRange(index);
     const double reachNs = std::max(nanosBetween(samples_[index].host, samples_[from].host),
                                     nanosBetween(samples_[to].host, samples_[index].host));
     return config_.hullOutlierNs + config_.hullSlopeErrorPpm * 1e-6 * reachNs;
 }
 
 size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
-    // Syncs either side, outliers too, within hullOutlierNs of its height:
-    // a run of Syncs above the line, each alone when it came, supports the
-    // next one at the same height
+    // Neighbours, those left out too, within hullOutlierNs of its height: a
+    // run of Syncs above the line, each alone when it came, supports itself
     const double height = residual(index, fit);
-    const size_t from = index - std::min(index, config_.hullNeighbourSyncs);
-    const size_t to = std::min(samples_.size() - 1, index + config_.hullNeighbourSyncs);
+    const auto [from, to] = neighbourRange(index);
     size_t agreeing = 0;
     for (size_t j = from; j <= to; ++j) {
         if (j != index && std::fabs(residual(j, fit) - height) <= config_.hullOutlierNs) ++agreeing;
@@ -392,20 +408,40 @@ size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
     return agreeing;
 }
 
-void Servo::dropOutliers() {
+void Servo::judgeOutliers() {
+    // Syncs left out that now have company at their height come back: the
+    // line follows a small step up once its unqueued Syncs gather, however
+    // sparse they are
+    bool readmitted = false;
+    const Fit before{slope_, intercept_};
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
+            samples_[i].outlier = false;
+            readmitted = true;
+        }
+    }
+    if (readmitted) {
+        const Fit fit = fitLine(samples_.size());
+        slope_ = fit.slope;
+        intercept_ = fit.intercept;
+    }
     // Unqueued Syncs lie on the line, and so near each other. A broken
     // timestamp early by less than spikeThresholdNs lands above it alone: as
     // a hull vertex it lifts the line, or tilts it at an end of the chord.
-    // Each vertex with no company at its height is refitted without, and
-    // leaves the hull if it is well above that line and the line rests on
-    // enough Syncs. A few refits per Sync at most
+    // Each vertex that arrived above the line and has no company at its
+    // height is refitted without. It leaves the hull if it is well above
+    // that line and the line rests on enough Syncs. A few refits per Sync
+    // at most
     constexpr size_t kMaxRefits = 4;
     size_t refits = 0;
     while (refits < kMaxRefits) {
         const Fit current{slope_, intercept_};
         outlierCandidates_.clear();
         for (const HullPoint& v : hull_) {
-            if (agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
+            // Only a Sync that arrived above the line as it stood: one that
+            // came on the line is never left out, however many sit below it
+            if (samples_[v.index].arrivalNs > config_.hullOutlierNs &&
+                agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
             }
         }
