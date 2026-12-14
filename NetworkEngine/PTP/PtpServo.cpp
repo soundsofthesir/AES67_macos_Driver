@@ -285,7 +285,7 @@ void Servo::refit() {
     const Fit fit = fitLine(samples_.size());
     slope_ = fit.slope;
     intercept_ = fit.intercept;
-    if (config_.hullOutlierNs > 0.0 && lockedOnce_ && settled()) judgeOutliers();
+    if (config_.hullOutlierNs > 0.0 && settled()) judgeOutliers();
 }
 
 Servo::Fit Servo::fitLine(size_t skip) {
@@ -408,6 +408,22 @@ size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
     return agreeing;
 }
 
+bool Servo::restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const {
+    // Unqueued Syncs sit within a few microseconds of the line. The top of a
+    // cloud of queued Syncs is spread out: few of the Syncs near it are very
+    // near. A line on such a cloud is no reason to leave a Sync out
+    size_t near = 0;
+    size_t tight = 0;
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (i == skip || samples_[i].outlier) continue;
+        const double r = residual(i, fit);
+        if (r >= -config_.hullOutlierNs) ++near;
+        if (r >= -config_.hullTightNs) ++tight;
+    }
+    return near >= config_.hullLineSyncs &&
+           static_cast<double>(tight) >= config_.hullTightFraction * static_cast<double>(near);
+}
+
 void Servo::judgeOutliers() {
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
@@ -454,13 +470,7 @@ void Servo::judgeOutliers() {
             const Fit without = fitLine(candidate.index);  // replaces hull_
             if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) continue;
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
-            size_t onLine = 0;
-            for (size_t i = 0; i < samples_.size() && onLine < config_.hullLineSyncs; ++i) {
-                if (i != candidate.index && !samples_[i].outlier && residual(i, without) >= -config_.hullOutlierNs) {
-                    ++onLine;
-                }
-            }
-            if (onLine < config_.hullLineSyncs) continue;
+            if (!restsOnUnqueuedSyncs(candidate.index, without)) continue;
             samples_[candidate.index].outlier = true;
             slope_ = without.slope;
             intercept_ = without.intercept;

@@ -577,17 +577,17 @@ std::vector<Scenario> scenarios() {
 int runAll();
 
 int main() {
-    struct Variant { double outlierNs, seconds; size_t support; };
+    struct Variant { double outlierNs, seconds, tightFraction; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, 8, 2}, Variant{40000, 4, 2}, Variant{40000, 16, 2}, Variant{40000, 8, 1},
-                            Variant{0, 8, 2}}) {
+    for (const Variant v : {Variant{40000, 8, 0.5}, Variant{40000, 4, 0.5}, Variant{40000, 8, 0.35},
+                            Variant{40000, 8, 0.0}, Variant{0, 8, 0.5}}) {
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
         gConfig.hullNeighbourSeconds = v.seconds;
-        gConfig.hullSupportSyncs = v.support;
-        std::printf("\n=== VARIANT outlier %g us, neighbours %g s, support %zu\n", v.outlierNs / 1000, v.seconds,
-                    v.support);
+        gConfig.hullTightFraction = v.tightFraction;
+        std::printf("\n=== VARIANT outlier %g us, neighbours %g s, tight %g\n", v.outlierNs / 1000, v.seconds,
+                    v.tightFraction);
         const int r = runAll();
         if (first) status = r;
         first = false;

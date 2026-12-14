@@ -205,7 +205,7 @@ public:
         double spikeThresholdNs{0.5e6};
         // Nearer the line than that, a broken timestamp goes onto the hull.
         // The line would rest on it for a whole window (#337). So, once the
-        // timeline has locked, a Sync that arrived more than hullOutlierNs
+        // line has settled, a Sync that arrived more than hullOutlierNs
         // above the line as it stood is judged against the Syncs around it.
         // It leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSeconds of
@@ -213,18 +213,22 @@ public:
         // - it is more than hullOutlierNs above the line fitted without it,
         //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
-        // - that line rests on at least hullLineSyncs Syncs.
+        // - that line rests on at least hullLineSyncs Syncs within
+        //   hullOutlierNs of it;
+        // - at least hullTightFraction of those are within hullTightNs. The
+        //   top of a cloud of queued Syncs is spread out, so a line on it is
+        //   no reason to leave out a Sync above it.
         // A Sync that arrived on the line is never left out, however many
         // Syncs sit below it. Unqueued Syncs come in company. A Sync left out
         // comes back once enough Syncs at its height arrive near it, so the
-        // line still follows a small step up, also on a sparse path. Before
-        // the first lock nothing is left out: there is no settled line to
-        // judge against. 0: off
+        // line still follows a small step up, also on a sparse path. 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSeconds{8.0};
         size_t hullMaxNeighbourSyncs{64};  // either side, so a high Sync rate costs no more
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
+        double hullTightNs{10000};
+        double hullTightFraction{0.5};
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
@@ -383,7 +387,10 @@ private:
     // The line through samples_ other than outliers and skip, resting on
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
-    void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
+    void judgeOutliers();
+    // Whether a line fitted without a Sync rests on enough Syncs, and those
+    // close together the way unqueued Syncs are
+    bool restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const;  // Syncs alone above the line leave the hull, and come back with company
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
     // The neighbours of a Sync: within hullNeighbourSeconds, at most
     // hullMaxNeighbourSyncs either side. Indices into samples_, [from, to]
