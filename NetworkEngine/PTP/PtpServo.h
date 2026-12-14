@@ -233,6 +233,7 @@ public:
         double hullTightNs{20000};
         double hullTightRatio{1.0};
         int tSnapshot{2};
+        double hullOnLineNs{40000};
         bool tReadmit{true}, tNewest{true}, tTogether{false}, tGate{true}, tResnap{true};  // temporary
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};

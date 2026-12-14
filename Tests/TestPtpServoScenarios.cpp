@@ -122,7 +122,7 @@ namespace {
 
 Result run(const Scenario& s, uint32_t seed) {
     Result r;
-    const bool trace = gVariant == 1 && seed == 12 && (false ||
+    const bool trace = false && seed == 12 && (false ||
                        s.name == "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early");
     if (trace) std::fprintf(stderr, "TRACE run %s variant %d\n", s.name.c_str(), gVariant);
     AES67::Ptp::gTraceOutliers = trace;
@@ -587,10 +587,10 @@ std::vector<Scenario> scenarios() {
 int runAll();
 
 int main() {
-    struct Variant { double outlierNs; int snapshot; bool readmit, newest, gate, resnap; double tight; };
+    struct Variant { double outlierNs, onLine; int snapshot; bool readmit, newest, gate, resnap; double tight; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, 2, true, true, true, true, 0}, Variant{0, 0, false, false, false, false, 0}}) {
+    for (const Variant v : {Variant{40000, 40000, 2, true, true, true, true, 0}, Variant{40000, 20000, 2, true, true, true, true, 0}, Variant{40000, 10000, 2, true, true, true, true, 0}, Variant{0, 0, 0, false, false, false, false, 0}}) {
         ++gVariant;
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
@@ -599,9 +599,10 @@ int main() {
         gConfig.tReadmit = v.readmit;
         gConfig.tNewest = v.newest;
         gConfig.tGate = v.gate;
+        gConfig.hullOnLineNs = v.onLine;
         gConfig.tResnap = v.resnap;
-        std::printf("\n=== VARIANT outlier %g us, snapshot %d readmit %d newest %d gate %d resnap %d tight %g\n",
-                    v.outlierNs / 1000, v.snapshot, v.readmit, v.newest, v.gate, v.resnap, v.tight);
+        std::printf("\n=== VARIANT outlier %g us, on line %g, snapshot %d readmit %d newest %d gate %d resnap %d tight %g\n",
+                    v.outlierNs / 1000, v.onLine / 1000, v.snapshot, v.readmit, v.newest, v.gate, v.resnap, v.tight);
         const int r = runAll();
         if (first) status = r;
         first = false;

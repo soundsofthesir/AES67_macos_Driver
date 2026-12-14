@@ -472,19 +472,20 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 }
 
 void compareWithFilterOff() {  // temporary
-    struct V { double outlierNs; int snapshot; bool readmit, newest, gate, resnap; double tight; };
-    for (const V v : {V{40000, 2, true, true, true, true, 0}, V{0, 0, false, false, false, false, 0}}) {
+    struct V { double outlierNs, onLine; int snapshot; bool readmit, newest, gate, resnap; double tight; };
+    for (const V v : {V{40000, 40000, 2, true, true, true, true, 0}, V{40000, 20000, 2, true, true, true, true, 0}, V{40000, 10000, 2, true, true, true, true, 0}, V{0, 0, 0, false, false, false, false, 0}}) {
         Servo::Config c;
         c.hullOutlierNs = v.outlierNs;
         c.tSnapshot = v.snapshot;
         c.tReadmit = v.readmit;
         c.tNewest = v.newest;
         c.tGate = v.gate;
+        c.hullOnLineNs = v.onLine;
         c.tResnap = v.resnap;
         c.hullTightRatio = v.tight;
         const EarlySyncRun rise = runSmallEarlySyncs(0, 300000, c);
         const EarlySyncRun lone = runSmallEarlySyncs(300000, 0, c);
-        std::cout << "COMPARE " << v.outlierNs << " s" << v.snapshot << " r" << v.readmit << " n" << v.newest << " t"
+        std::cout << "COMPARE " << v.outlierNs << " on " << v.onLine << " s" << v.snapshot << " r" << v.readmit << " n" << v.newest << " t"
                   << v.gate << v.resnap << " tight " << v.tight << ": rise soon " << rise.phaseSoonAfterNs << " end "
                   << rise.phaseNs << "; lone end " << lone.phaseNs << "; sparse 16/32 " << worstSparse(c, 16) << " "
                   << worstSparse(c, 32) << "; low";

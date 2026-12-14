@@ -456,7 +456,7 @@ void Servo::markOnTheLockedLine() {
         Sample& s = samples_[i];
         if (!std::isinf(s.arrivalNs)) continue;
         const double r = residual(i, line);
-        if (std::fabs(r) > config_.hullOutlierNs) continue;
+        if (std::fabs(r) > config_.hullOnLineNs) continue;
         const bool vertex = std::any_of(hull_.begin(), hull_.end(), [i](const HullPoint& h) { return h.index == i; });
         if (vertex && agreeingNeighbours(i, line) < config_.hullSupportSyncs) continue;
         s.arrivalNs = r;
@@ -497,7 +497,7 @@ void Servo::judgeOutliers() {
         for (const HullPoint& v : hull_) {
             // Only a Sync that arrived above the line as it stood: one that
             // came on the line is never left out, however many sit below it
-            if ((config_.tSnapshot == 0 || (config_.tSnapshot == 1 ? samples_[v.index].arrivalNs > config_.hullOutlierNs : std::fabs(samples_[v.index].arrivalNs) > config_.hullOutlierNs)) &&
+            if ((config_.tSnapshot == 0 || (config_.tSnapshot == 1 ? samples_[v.index].arrivalNs > config_.hullOutlierNs : std::fabs(samples_[v.index].arrivalNs) > config_.hullOnLineNs)) &&
                 agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
             }
