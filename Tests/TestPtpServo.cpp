@@ -36,7 +36,6 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace AES67::Ptp;
-namespace AES67 { namespace Ptp { extern bool gTraceOutliers; } }
 
 namespace {
 
@@ -376,9 +375,7 @@ void testSmallEarlySyncsDoNotLiftTheLine() {
 
 void testSmallRiseOfTheLineIsFollowed() {
     std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
-    gTraceOutliers = true;
     const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
-    gTraceOutliers = false;
     CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
     CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
     CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
@@ -991,21 +988,15 @@ void testStaysLockedAndAccurate() {
             Simulation sim(Master{}, Network{}, hz, seed);
             int locked = 0;
             int total = 0;
-            std::cerr << "TRACE run hz=" << hz << " seed=" << seed << std::endl;
-            gTraceOutliers = true;
             for (int t = 121; t <= 600; ++t) {
                 sim.runUntil(t);
                 const Run r = sim.measure();
                 ++total;
-                if (r.state == Servo::State::Locked && std::fabs(r.phaseErrorNs) > 30000) {
-                    std::cerr << "TRACE far t=" << t << " phase=" << r.phaseErrorNs / 1000 << std::endl;
-                }
                 if (r.state == Servo::State::Locked) {
                     ++locked;
                     worstLocked = std::max(worstLocked, std::fabs(r.phaseErrorNs));
                 }
             }
-            gTraceOutliers = false;
             leastLocked = std::min(leastLocked, 100.0 * locked / total);
         }
     }

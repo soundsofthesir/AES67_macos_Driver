@@ -6,12 +6,8 @@
 #include <cmath>
 #include <limits>
 
-#include <cstdio>
-
 namespace AES67 {
 namespace Ptp {
-
-bool gTraceOutliers = false;  // temporary
 
 namespace {
 
@@ -430,13 +426,6 @@ void Servo::dropOutliers() {
                 }
             }
             if (onLine < config_.hullLineSyncs) continue;
-            if (gTraceOutliers) {
-                std::fprintf(stderr, "TRACE out t=%.3f idx=%zu/%zu r=%.1f r'=%.1f agreeL=%zu agreeL'=%zu slope=%.3fppm slope'=%.3fppm hull=%zu\n",
-                             static_cast<double>(samples_[candidate.index].host) / 1e9, candidate.index, samples_.size(),
-                             candidate.residual / 1e3, residual(candidate.index, without) / 1e3,
-                             agreeingNeighbours(candidate.index, current), agreeingNeighbours(candidate.index, without),
-                             (current.slope - 1) * 1e6, (without.slope - 1) * 1e6, hull_.size());
-            }
             samples_[candidate.index].outlier = true;
             slope_ = without.slope;
             intercept_ = without.intercept;
