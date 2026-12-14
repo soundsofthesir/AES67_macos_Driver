@@ -212,11 +212,15 @@ public:
         // hullLineSyncs Syncs (within hullOutlierNs of it). Unqueued Syncs
         // come in company on the line; a run of them above it (the line
         // catching up) supports itself, also through Syncs already left
-        // out. Timestamp noise is a few us. 0: off
-        double hullOutlierNs{25000};
+        // out. A young line at 1 Sync/s holds only a few unqueued Syncs, so
+        // with fewer than hullLineSyncs a line without one of them may rest
+        // on queued Syncs: then nothing leaves. 40 us, not less: at 1 Sync/s
+        // the neighbours span 32 s, and a slightly tilted line spreads them
+        // by more than 25 us. 0: off
+        double hullOutlierNs{40000};
         size_t hullNeighbourSyncs{16};
         size_t hullSupportSyncs{2};
-        size_t hullLineSyncs{3};
+        size_t hullLineSyncs{6};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The

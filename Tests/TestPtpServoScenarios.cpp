@@ -297,15 +297,12 @@ std::vector<Scenario> scenarios() {
         // early Sync then went onto the hull and lifted the line for a whole
         // window (locked 14% of the time, 10 restarts). Held until the next
         // Sync, it is dropped. An early Sync that lands less than 0.5 ms above
-        // the line (on a queued one) still goes onto the hull: the limits
-        // are what that leaves
+        // the line (on a queued one) went onto the hull and left the servo
+        // Locked over 100 us off for 5.3 s; since #337 it leaves the hull
         Scenario s;
         s.name = "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 1-5 ms early";
         s.network = congested(1.5, 3.0, 2, false);
         s.network.spikeFraction = 1.0 / 40;
-        s.limits.maxWrongWhileLockedSeconds = 6.0;
-        s.limits.maxWorstWhileLockedUs = 120.0;
-        s.limits.maxFinalPhaseUs = 80.0;
         all.push_back(s);
     }
 
