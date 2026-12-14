@@ -273,7 +273,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     std::this_thread::sleep_for(std::chrono::seconds(1));
     watching = false;
     watcher.join();
-    CHECK(!lostLock, "stays locked throughout");
+    CHECK(!lostLock, "Core Audio never sees the lock drop (Locked or holding over throughout)");
     CHECK(source.status().receiver.state == Ptp::Servo::State::Locked, "locked, not holding over, once Syncs return");
     CHECK(source.status().receiver.generation == generation,
           "on the same timeline (" << source.status().receiver.generation << " after " << generation << ")");
