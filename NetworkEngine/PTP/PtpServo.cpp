@@ -238,8 +238,9 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
 }
 
 bool Servo::spike(double error) const {
-    return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs &&
-           (settled() || (config_.spikeBeforeSettled && samples_.size() >= 2));
+    // A line through one Sync has no slope yet: the next Sync may be far
+    // above it just from the master's rate
+    return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs && samples_.size() >= 2;
 }
 
 void Servo::markRejected() {

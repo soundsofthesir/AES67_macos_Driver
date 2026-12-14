@@ -317,6 +317,26 @@ void testStepUpDuringCongestionIsFollowed() {
     CHECK(r.state == Servo::State::Locked, "locked on it (state " << int(r.state) << ")");
 }
 
+// #192: before the line has settled a step up is not judged either. A lone
+// early Sync 2.5 s in used to lift the young line for a whole window
+void testLoneEarlySyncOnAYoungLineIsDropped() {
+    std::cout << "A lone Sync 3 ms above a young line does not lift it" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    for (int i = 1; i <= 320; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        const uint64_t early = i == 20 ? 3000000 : 0;
+        servo.onSync(at + kDelay - early, m.at(at), 0.0);
+    }
+    const uint64_t at = 320 * kInterval;
+    const auto e = servo.estimate();
+    const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
+    CHECK(std::fabs(phase) < 20000, "phase within 20 us (" << phase << " ns)");
+    CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
+}
+
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
 // move the reciprocal Delay_Req measurements down like a master-time step.
 void testSustainedQueueBurstsAreNotSteps() {
@@ -1364,6 +1384,7 @@ int main() {
     testIsolatedPositiveExcursionIsNotAStep();
     testLoneEarlySyncWhileCongestedIsDropped();
     testStepUpDuringCongestionIsFollowed();
+    testLoneEarlySyncOnAYoungLineIsDropped();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
