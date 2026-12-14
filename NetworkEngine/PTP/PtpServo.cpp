@@ -94,6 +94,15 @@ void Servo::changePath(double pathDelayNs) {
     congestionRecoveryCooldown_ = 0;
 }
 
+void Servo::restart() {
+    // A path delay measured on a locked line, or itself kept from one
+    const std::optional<double> kept = lockedOnce_ && pathDelayNs_ > 0.0 ? std::optional<double>(pathDelayNs_)
+                                                                          : pathDelayFloorNs_;
+    reset();
+    pathDelayFloorNs_ = kept;
+    if (kept) pathDelayNs_ = *kept;
+}
+
 bool Servo::transitionTo(State next) {
     // Only a locked line is held over: an unlocked one was never checked
     if (next == State::Holdover && state_ != State::Locked) return false;
