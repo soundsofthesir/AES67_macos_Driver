@@ -387,36 +387,55 @@ void testSmallRiseOfTheLineIsFollowed() {
 }
 
 // #337 review: Syncs that sit below the line are never evidence against a
-// Sync on it. From 30 s, after the servo has locked on unqueued Syncs (1 per
-// second, 300 us path), 16 Syncs a second claim a time 400 us behind the
-// line: forged, or queued by the same amount. Less than downStepThresholdNs,
-// so no step down is suspected. The genuine Sync between them is alone at
-// its height among its neighbours, but it arrived on the line, and must not
-// leave it. Whenever the servo reports Locked, it is within 100 us
-void testSyncsBelowTheLineDoNotPullItDown() {
-    std::cout << "16 Syncs a second 400 us below the line do not pull it down onto them" << std::endl;
+// Sync on it. The genuine Syncs come at syncHz over a 300 us path, a fifth
+// unqueued and the rest held up to 0.5 ms, all with +/-5 us of timestamp
+// noise. From 30 s, after the servo has locked, 16 more Syncs per genuine
+// one claim a time 400 us behind the line: forged, or queued by the same
+// amount. Less than downStepThresholdNs, so no step down is suspected. The
+// unqueued genuine Syncs are alone at their height among their neighbours,
+// but they arrived on the line, and must not leave it. Whenever the servo
+// reports Locked, it is within 100 us. Returns the furthest off while Locked
+double worstLockedAmongLowSyncs(double syncHz, uint32_t seed) {
     Servo servo;
     Master m;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
     constexpr uint64_t kDelay = 300000;
+    const auto interval = static_cast<uint64_t>(1e9 / syncHz);
+    const uint64_t gap = interval / 17;
     double worstLocked = 0.0;
-    for (int second = 1; second <= 180; ++second) {
-        for (int k = 0; k < 17; ++k) {
-            const uint64_t at = static_cast<uint64_t>(second) * 1000000000ULL + static_cast<uint64_t>(k) * 58000000ULL;
+    for (uint64_t at = interval; at <= 120000000000ULL; at += interval) {
+        for (uint64_t k = 0; k < 17; ++k) {
+            const uint64_t sent = at + k * gap;
+            const auto noise = static_cast<int64_t>(std::llround(10000.0 * unit(rng) - 5000.0));
             if (k == 0) {
-                servo.onSync(at + kDelay, m.at(at), 0.0);
-            } else if (second > 30) {
-                servo.onSync(at + kDelay, m.at(at) - 400000, 0.0);
+                const double queued = unit(rng) < 0.2 ? 0.0 : 500000.0 * unit(rng);
+                servo.onSync(sent + kDelay + static_cast<uint64_t>(queued) + static_cast<uint64_t>(noise), m.at(sent),
+                             0.0);
+            } else if (sent > 30000000000ULL) {
+                servo.onSync(sent + kDelay + static_cast<uint64_t>(noise), m.at(sent) - 400000, 0.0);
             } else {
                 continue;
             }
             const auto e = servo.estimate();
             if (e && servo.state() == Servo::State::Locked) {
-                const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
+                const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(sent + kDelay) - m.at(sent)));
                 worstLocked = std::max(worstLocked, std::fabs(phase));
             }
         }
     }
-    CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
+    return worstLocked;
+}
+
+void testSyncsBelowTheLineDoNotPullItDown() {
+    std::cout << "16 Syncs per genuine one, 400 us below the line, do not pull it down onto them" << std::endl;
+    for (const double hz : {1.0, 8.0}) {
+        for (uint32_t seed = 1; seed <= 3; ++seed) {
+            const double worst = worstLockedAmongLowSyncs(hz, seed);
+            CHECK(worst <= 100000, hz << " Sync/s, seed " << seed << ": never Locked more than 100 us off (" << worst
+                                      << " ns)");
+        }
+    }
 }
 
 // #337 review: at 1 Sync/s, one Sync in 64 unqueued and the rest held
