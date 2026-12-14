@@ -204,37 +204,29 @@ public:
         // unqueued Sync without that being a step candidate. 0: off
         double spikeThresholdNs{0.5e6};
         // Nearer the line than that, a broken timestamp goes onto the hull.
-        // The line would rest on it for a whole window (#337). So, once the
-        // line has settled, a Sync is judged against the Syncs around it if
-        // it arrived more than hullOutlierNs above the line while Locked, or
-        // arrived while not Locked.
-        // It leaves the hull when all of these hold:
+        // The line would rest on it for a whole window (#337). So Syncs are
+        // judged against the Syncs around them, from the first lock of a
+        // timeline on. Before it there is no checked line to judge against.
+        // A Sync is judged if it arrived more than hullOutlierNs from the
+        // line as it stood then. When the timeline first locks, the Syncs
+        // already within hullOutlierNs of the line count as arrived on it,
+        // unless one is a hull vertex alone at its height.
+        // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
         // - it is more than hullOutlierNs above the line fitted without it,
         //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
-        // - that line rests on at least hullLineSyncs Syncs within
-        //   hullOutlierNs of it;
-        // - the Syncs within hullTightNs of that line are at least
-        //   hullTightRatio times as many as those from there to
-        //   hullOutlierNs further below. Queued Syncs spread out below the
-        //   line; the top of a cloud of them has as many just below it as
-        //   on it, so a line on it is no reason to leave out a Sync above.
-        // A Sync that arrived on a locked line is never left out, however
-        // many Syncs sit below it. Unqueued Syncs come in company. A Sync left out
-        // comes back once enough Syncs at its height arrive near it, so the
-        // line still follows a small step up, also on a sparse path. 0: off
+        // - that line has at least hullLineSyncs Syncs within hullOutlierNs
+        //   of it.
+        // So a Sync that arrived on the line is never left out, however many
+        // Syncs come in below it. A Sync left out comes back once enough
+        // Syncs at its height arrive near it. 0: off
         double hullOutlierNs{40000};
-        double hullNeighbourSyncs{16.0};    // in Sync intervals: time, not a count of Syncs
-        size_t hullMaxNeighbourSyncs{256};  // either side, so a flood costs no more than this
+        double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
+        size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
-        double hullTightNs{20000};
-        double hullTightRatio{1.0};
-        int tSnapshot{2};
-        double hullOnLineNs{40000};
-        bool tReadmit{true}, tNewest{true}, tTogether{false}, tGate{true}, tResnap{true};  // temporary
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
@@ -323,7 +315,7 @@ private:
         uint64_t host;
         uint64_t master;
         bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
-        double arrivalNs{0.0};  // above the locked line when the Sync came (infinity: not Locked then)
+        double arrivalNs{0.0};  // above the line when the Sync came (infinity: before the first lock)
     };
     struct HullPoint {
         double x;      // host - h0
@@ -333,10 +325,6 @@ private:
     struct Fit {
         double slope;
         double intercept;
-    };
-    struct Outlier {
-        double residual;  // above the line
-        size_t index;     // into samples_
     };
     struct DelayPair {
         uint64_t hostSend;
@@ -394,12 +382,11 @@ private:
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
-    bool dropTogether();   // judgeOutliers' candidates, refitted without all of them at once
-    void updateNeighbourReach();
-    void markOnTheLockedLine();
-    // Whether a line fitted without a Sync rests on enough Syncs, and those
-    // close together the way unqueued Syncs are
-    bool restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const;
+    void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
+    void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
+    // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
+    // within hullOutlierNs of it
+    bool restsOnEnoughSyncs(size_t skip, const Fit& fit) const;
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
     // The neighbours of a Sync: within hullNeighbourSyncs Sync intervals, at most
     // hullMaxNeighbourSyncs either side. Indices into samples_, [from, to]
@@ -454,11 +441,12 @@ private:
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
     std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
-    // fitLine's working list: the hull of its last fit, which may be a
-    // trial fit without one Sync. Scratch space, not part of the state
+    // fitLine's working list: the hull of its last fit. After refit, the
+    // line's hull; judgeOutliers' trial fits without one Sync overwrite it.
+    // Not kept between Syncs: each refit builds it anew
     std::vector<HullPoint> hull_;
-    std::vector<Outlier> outlierCandidates_;  // judgeOutliers' working list
-    double neighbourReachNs_{0.0};            // set by judgeOutliers for neighbourRange
+    std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
+    double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 
     State state_{State::Acquiring};
     uint32_t generation_{1};

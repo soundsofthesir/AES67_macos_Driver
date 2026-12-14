@@ -36,7 +36,6 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace AES67::Ptp;
-namespace AES67 { namespace Ptp { extern bool gTraceOutliers; } }
 
 namespace {
 
@@ -346,8 +345,8 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
 // nor held. From 30 s the master's time is stepNs later. Returns the phase
 // 5 s after that, and at the last Sync, 120 s in, once the Syncs from before
 // the step have left the 64 s window
-EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs, Servo::Config config = {}) {
-    Servo servo(config);
+EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
+    Servo servo;
     Master m;
     constexpr uint64_t kInterval = 125000000ULL;
     constexpr uint64_t kDelay = 300000;
@@ -380,8 +379,12 @@ void testSmallEarlySyncsDoNotLiftTheLine() {
 void testSmallRiseOfTheLineIsFollowed() {
     std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
     const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
-    CHECK(std::fabs(r.phaseSoonAfterNs) < 20000,
-          "phase within 20 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
+    // 5 s after the step the line has moved most of the way. The step sits
+    // inside the window and tilts the chord the slope comes from, so the
+    // line is then about 50 us short, the same with Syncs left out (#337)
+    // as without
+    CHECK(std::fabs(r.phaseSoonAfterNs) < 60000,
+          "phase within 60 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
     CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
     CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
     CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
@@ -390,14 +393,15 @@ void testSmallRiseOfTheLineIsFollowed() {
 // #337 review: Syncs that sit below the line are never evidence against a
 // Sync on it. The genuine Syncs come at syncHz over a 300 us path, a fifth
 // unqueued and the rest held up to 0.5 ms, all with +/-5 us of timestamp
-// noise. From 60 s, after the servo has locked, 16 more Syncs per genuine
-// one claim a time 400 us behind the line: forged, or queued by the same
-// amount. Less than downStepThresholdNs, so no step down is suspected. The
-// unqueued genuine Syncs are alone at their height among their neighbours,
-// but they arrived on the line, and must not leave it. Whenever the servo
-// reports Locked, it is within 100 us. Returns the furthest off while Locked
-double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config config = {}, uint64_t fromNs = 60000000000ULL) {
-    Servo servo(config);
+// noise. From 30 s, about when the servo first locks at 1 Sync/s, 16 more
+// Syncs per genuine one claim a time 400 us behind the line: forged, or
+// queued by the same amount. Less than downStepThresholdNs, so no step down
+// is suspected. The unqueued genuine Syncs are alone at their height among
+// their neighbours, but they lie on the line, and must not leave it.
+// Whenever the servo reports Locked, it is within 100 us. Returns the
+// furthest off while Locked
+double worstLockedAmongLowSyncs(double syncHz, uint32_t seed) {
+    Servo servo;
     Master m;
     std::mt19937 rng(seed);
     std::uniform_real_distribution<double> unit(0.0, 1.0);
@@ -413,7 +417,7 @@ double worstLockedAmongLowSyncs(double syncHz, uint32_t seed, Servo::Config conf
                 const double queued = unit(rng) < 0.2 ? 0.0 : 500000.0 * unit(rng);
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(queued) + static_cast<uint64_t>(noise), m.at(sent),
                              0.0);
-            } else if (sent > fromNs) {
+            } else if (sent > 30000000000ULL) {
                 servo.onSync(sent + kDelay + static_cast<uint64_t>(noise), m.at(sent) - 400000, 0.0);
             } else {
                 continue;
@@ -444,8 +448,9 @@ void testSyncsBelowTheLineDoNotPullItDown() {
 // Syncs, each alone above the others among its neighbours. They are the
 // line, so they must not be left out: a line on the queued Syncs is about
 // 250 us late. Whenever the servo reports Locked, it is within 100 us
-double worstSparse(Servo::Config config = {}, int period = 32) {
-    Servo servo(config);
+void testALoneUnqueuedSyncOnASparsePathIsKept() {
+    std::cout << "1 Sync/s, 1 in 32 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
+    Servo servo;
     Master m;
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> held(220000.0, 300000.0);
@@ -453,7 +458,7 @@ double worstSparse(Servo::Config config = {}, int period = 32) {
     double worstLocked = 0.0;
     for (int i = 1; i <= 900; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
-        const auto queued = i % period == 1 ? 0 : static_cast<uint64_t>(held(rng));
+        const auto queued = i % 32 == 1 ? 0 : static_cast<uint64_t>(held(rng));
         servo.onSync(at + kDelay + queued, m.at(at), 0.0);
         const auto e = servo.estimate();
         if (e && servo.state() == Servo::State::Locked) {
@@ -461,42 +466,7 @@ double worstSparse(Servo::Config config = {}, int period = 32) {
             worstLocked = std::max(worstLocked, std::fabs(phase));
         }
     }
-    return worstLocked;
-}
-
-void testALoneUnqueuedSyncOnASparsePathIsKept() {
-    std::cout << "1 Sync/s, 1 in 32 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
-    const double worstLocked = worstSparse();
-    gTraceOutliers = false;
     CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
-}
-
-void compareWithFilterOff() {  // temporary
-    struct V { double outlierNs, onLine; int snapshot; bool readmit, newest, gate, resnap; double tight; };
-    for (const V v : {V{40000, 40000, 2, true, true, true, true, 0}, V{40000, 20000, 2, true, true, true, true, 0}, V{40000, 10000, 2, true, true, true, true, 0}, V{0, 0, 0, false, false, false, false, 0}}) {
-        Servo::Config c;
-        c.hullOutlierNs = v.outlierNs;
-        c.tSnapshot = v.snapshot;
-        c.tReadmit = v.readmit;
-        c.tNewest = v.newest;
-        c.tGate = v.gate;
-        c.hullOnLineNs = v.onLine;
-        c.tResnap = v.resnap;
-        c.hullTightRatio = v.tight;
-        const EarlySyncRun rise = runSmallEarlySyncs(0, 300000, c);
-        const EarlySyncRun lone = runSmallEarlySyncs(300000, 0, c);
-        std::cout << "COMPARE " << v.outlierNs << " on " << v.onLine << " s" << v.snapshot << " r" << v.readmit << " n" << v.newest << " t"
-                  << v.gate << v.resnap << " tight " << v.tight << ": rise soon " << rise.phaseSoonAfterNs << " end "
-                  << rise.phaseNs << "; lone end " << lone.phaseNs << "; sparse 16/32 " << worstSparse(c, 16) << " "
-                  << worstSparse(c, 32) << "; low";
-        for (const double hz : {1.0, 8.0}) {
-            for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c);
-            std::cout << " (30 s:";
-            for (uint32_t seed = 1; seed <= 3; ++seed) std::cout << " " << worstLockedAmongLowSyncs(hz, seed, c, 30000000000ULL);
-            std::cout << ")";
-        }
-        std::cout << std::endl;
-    }
 }
 
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
@@ -1534,7 +1504,6 @@ void testSimulationHoldsAtTheFloorAboveJitter() {
 } // namespace
 
 int main() {
-    compareWithFilterOff();
     testLocksAtOneSyncPerSecond();
     testFasterSyncLocksSooner();
     testEpochsAndSkews();

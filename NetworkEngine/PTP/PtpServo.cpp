@@ -5,12 +5,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <cstdio>
 
 namespace AES67 {
 namespace Ptp {
-
-bool gTraceOutliers = false;  // temporary
 
 namespace {
 
@@ -115,9 +112,8 @@ void Servo::restart() {
 bool Servo::transitionTo(State next) {
     // Only a locked line is held over: an unlocked one was never checked
     if (next == State::Holdover && state_ != State::Locked) return false;
-    if (gTraceOutliers) std::fprintf(stderr, "TRACE state %d -> %d at %.3f\n", int(state_), int(next), samples_.empty() ? 0.0 : samples_.back().host / 1e9);
     state_ = next;
-    if (next == State::Locked && !lockedOnce_ && config_.tResnap) markOnTheLockedLine();
+    if (next == State::Locked && !lockedOnce_) markOnTheLockedLine();
     if (next == State::Locked) lockedOnce_ = true;
     return true;
 }
@@ -293,7 +289,10 @@ void Servo::refit() {
     const Fit fit = fitLine(samples_.size());
     slope_ = fit.slope;
     intercept_ = fit.intercept;
-    if (config_.hullOutlierNs > 0.0 && (!config_.tGate || lockedOnce_) && settled()) judgeOutliers();
+    // Before the first lock there is no checked line to judge a Sync against:
+    // a lone unqueued Sync above a cloud of queued ones is as alone as an
+    // early timestamp above a clean line
+    if (config_.hullOutlierNs > 0.0 && lockedOnce_ && settled()) judgeOutliers();
 }
 
 Servo::Fit Servo::fitLine(size_t skip) {
@@ -416,26 +415,12 @@ size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
     return agreeing;
 }
 
-bool Servo::restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const {
-    // Unqueued Syncs sit within a few microseconds of the line, and queued
-    // ones spread out far below it. The top of a cloud of queued Syncs has
-    // as many just below it as on it. A line on such a cloud is no reason
-    // to leave a Sync out
+bool Servo::restsOnEnoughSyncs(size_t skip, const Fit& fit) const {
     size_t near = 0;
-    size_t onLine = 0;
-    size_t justBelow = 0;
-    for (size_t i = 0; i < samples_.size(); ++i) {
-        if (i == skip || samples_[i].outlier) continue;
-        const double r = residual(i, fit);
-        if (r >= -config_.hullOutlierNs) ++near;
-        if (r >= -config_.hullTightNs) {
-            ++onLine;
-        } else if (r >= -(config_.hullTightNs + config_.hullOutlierNs)) {
-            ++justBelow;
-        }
+    for (size_t i = 0; i < samples_.size() && near < config_.hullLineSyncs; ++i) {
+        if (i != skip && !samples_[i].outlier && residual(i, fit) >= -config_.hullOutlierNs) ++near;
     }
-    return near >= config_.hullLineSyncs &&
-           static_cast<double>(onLine) >= config_.hullTightRatio * static_cast<double>(justBelow);
+    return near >= config_.hullLineSyncs;
 }
 
 void Servo::updateNeighbourReach() {
@@ -449,14 +434,15 @@ void Servo::updateNeighbourReach() {
 void Servo::markOnTheLockedLine() {
     // The line has just been checked by locking on it. Syncs that came before
     // and lie on it count as having arrived on it, except a hull vertex alone
-    // at its height: that may be an early timestamp holding the line up
+    // at its height: that may be an early timestamp holding the line up.
+    // Nothing is judged before the first lock, so hull_ is still this line's
     updateNeighbourReach();
     const Fit line{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
         Sample& s = samples_[i];
         if (!std::isinf(s.arrivalNs)) continue;
         const double r = residual(i, line);
-        if (std::fabs(r) > config_.hullOnLineNs) continue;
+        if (std::fabs(r) > config_.hullOutlierNs) continue;
         const bool vertex = std::any_of(hull_.begin(), hull_.end(), [i](const HullPoint& h) { return h.index == i; });
         if (vertex && agreeingNeighbours(i, line) < config_.hullSupportSyncs) continue;
         s.arrivalNs = r;
@@ -471,8 +457,7 @@ void Servo::judgeOutliers() {
     bool readmitted = false;
     const Fit before{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
-        if (config_.tReadmit && samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
-            if (gTraceOutliers) std::fprintf(stderr, "TRACE back t=%.3f r=%.1f\n", samples_[i].host / 1e9, residual(i, before) / 1e3);
+        if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
             samples_[i].outlier = false;
             readmitted = true;
         }
@@ -485,7 +470,7 @@ void Servo::judgeOutliers() {
     // Unqueued Syncs lie on the line, and so near each other. A broken
     // timestamp early by less than spikeThresholdNs lands above it alone: as
     // a hull vertex it lifts the line, or tilts it at an end of the chord.
-    // Each vertex that arrived above the line and has no company at its
+    // Each vertex that arrived away from the line and has no company at its
     // height is refitted without. It leaves the hull if it is well above
     // that line and the line rests on enough Syncs. A few refits per Sync
     // at most
@@ -494,98 +479,31 @@ void Servo::judgeOutliers() {
     while (refits < kMaxRefits) {
         const Fit current{slope_, intercept_};
         outlierCandidates_.clear();
-        for (const HullPoint& v : hull_) {
-            // Only a Sync that arrived above the line as it stood: one that
-            // came on the line is never left out, however many sit below it
-            if ((config_.tSnapshot == 0 || (config_.tSnapshot == 1 ? samples_[v.index].arrivalNs > config_.hullOutlierNs : std::fabs(samples_[v.index].arrivalNs) > config_.hullOnLineNs)) &&
-                agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
-                outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
+        // hull_ runs oldest to newest; the newest is judged first, so a Sync
+        // is judged when it arrives, however many older ones were kept
+        for (auto v = hull_.rbegin(); v != hull_.rend(); ++v) {
+            // A Sync that came on the line is never left out, however many
+            // sit below it
+            if (std::fabs(samples_[v->index].arrivalNs) > config_.hullOutlierNs &&
+                agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
+                outlierCandidates_.push_back(v->index);
             }
         }
-        if (gTraceOutliers && refits == 0 && samples_.back().arrivalNs > 150000.0) {
-            const size_t n = samples_.size() - 1;
-            bool vertex = false;
-            for (const HullPoint& v : hull_) vertex = vertex || v.index == n;
-            std::fprintf(stderr, "TRACE new t=%.3f arr=%.1f r=%.1f vertex=%d agree=%zu cands=%zu\n", samples_[n].host / 1e9,
-                         samples_[n].arrivalNs / 1e3, residual(n, current) / 1e3, int(vertex), agreeingNeighbours(n, current),
-                         outlierCandidates_.size());
-            if (vertex) {
-                const Fit w = fitLine(n);
-                std::fprintf(stderr, "TRACE   without r'=%.1f tol=%.1f agree'=%zu rests=%d\n", residual(n, w) / 1e3,
-                             outlierToleranceNs(n) / 1e3, agreeingNeighbours(n, w), int(restsOnUnqueuedSyncs(n, w)));
-                fitLine(samples_.size());
-            }
-        }
-        // The newest first: a Sync is judged when it arrives, however many
-        // older candidates were kept before it
-        std::sort(outlierCandidates_.begin(), outlierCandidates_.end(),
-                  [this](const Outlier& a, const Outlier& b) { return config_.tNewest ? a.index > b.index : a.residual > b.residual; });
         bool dropped = false;
-        for (const Outlier& candidate : outlierCandidates_) {
+        for (const size_t candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
-            const Fit without = fitLine(candidate.index);  // replaces hull_
-            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) {
-                if (gTraceOutliers && nanosBetween(samples_[candidate.index].master, p0_) -
-                                              (slope_ * nanosBetween(samples_[candidate.index].host, h0_)) > -1e18 &&
-                    samples_[candidate.index].arrivalNs > 150000.0) {
-                    std::fprintf(stderr, "TRACE kept t=%.3f now=%.3f arr=%.1f r'=%.1f; rests on:", samples_[candidate.index].host / 1e9,
-                                 samples_.back().host / 1e9, samples_[candidate.index].arrivalNs / 1e3,
-                                 residual(candidate.index, without) / 1e3);
-                    for (const HullPoint& h : hull_) {
-                        if (residual(h.index, without) > -5000.0) {
-                            std::fprintf(stderr, " [t=%.3f arr=%.1f]", samples_[h.index].host / 1e9, samples_[h.index].arrivalNs / 1e3);
-                        }
-                    }
-                    std::fprintf(stderr, "\n");
-                }
-                continue;
-            }
-            if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
-            if (!restsOnUnqueuedSyncs(candidate.index, without)) continue;
-            if (gTraceOutliers) {
-                std::fprintf(stderr, "TRACE out t=%.3f now=%.3f r=%.1f r'=%.1f arr=%.1f state=%d slope=%.3f slope'=%.3f\n",
-                             samples_[candidate.index].host / 1e9, samples_.back().host / 1e9, candidate.residual / 1e3,
-                             residual(candidate.index, without) / 1e3, samples_[candidate.index].arrivalNs / 1e3,
-                             int(state_), (current.slope - 1) * 1e6, (without.slope - 1) * 1e6);
-            }
-            samples_[candidate.index].outlier = true;
+            const Fit without = fitLine(candidate);  // replaces hull_
+            if (residual(candidate, without) <= outlierToleranceNs(candidate)) continue;
+            if (agreeingNeighbours(candidate, without) >= config_.hullSupportSyncs) continue;
+            if (!restsOnEnoughSyncs(candidate, without)) continue;
+            samples_[candidate].outlier = true;
             slope_ = without.slope;
             intercept_ = without.intercept;
             dropped = true;
             break;  // hull_ is the hull without it: judge the new line's vertices
         }
-        if (config_.tTogether && !dropped && outlierCandidates_.size() >= 2) dropped = dropTogether();
         if (!dropped) return;
     }
-}
-
-bool Servo::dropTogether() {
-    // Two lone Syncs above the line can hold it up for each other: without
-    // either one, the line rests on the other. Refit without all of them;
-    // each that is well above that line and still alone leaves the hull
-    for (const Outlier& candidate : outlierCandidates_) samples_[candidate.index].outlier = true;
-    const Fit without = fitLine(samples_.size());
-    for (const Outlier& candidate : outlierCandidates_) samples_[candidate.index].outlier = false;
-    if (!restsOnUnqueuedSyncs(samples_.size(), without)) return false;
-    bool dropped = false;
-    for (const Outlier& candidate : outlierCandidates_) {
-        if (residual(candidate.index, without) > outlierToleranceNs(candidate.index) &&
-            agreeingNeighbours(candidate.index, without) < config_.hullSupportSyncs) {
-            if (gTraceOutliers) {
-                std::fprintf(stderr, "TRACE together t=%.3f now=%.3f r'=%.1f arr=%.1f state=%d slope'=%.3f\n",
-                             samples_[candidate.index].host / 1e9, samples_.back().host / 1e9,
-                             residual(candidate.index, without) / 1e3, samples_[candidate.index].arrivalNs / 1e3,
-                             int(state_), (without.slope - 1) * 1e6);
-            }
-            samples_[candidate.index].outlier = true;
-            dropped = true;
-        }
-    }
-    if (!dropped) return false;
-    const Fit fit = fitLine(samples_.size());
-    slope_ = fit.slope;
-    intercept_ = fit.intercept;
-    return true;
 }
 
 bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
