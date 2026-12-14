@@ -49,7 +49,8 @@ namespace Ptp {
 /// Holding lock is judged more leniently than acquiring it. A jump in the
 /// master's time (a new grandmaster epoch) is confirmed by consecutive
 /// agreeing Syncs, then starts a new timeline (generation). Syncs above the
-/// line can only be a jump up. Syncs below it, by however much, may be
+/// line can only be a jump up; one alone, too small to be a step candidate,
+/// is a broken timestamp and is dropped (spikeThresholdNs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
 /// below the line confirm a jump down on their own, once they have stayed
@@ -188,6 +189,17 @@ public:
         size_t stepBiasSamples{8};
         double negativeStepBiasNs{1e6};
         size_t stepConfirmSamples{3};    // consecutive agreeing candidates confirm a step
+        // A Sync this far above the line, once the line has two Syncs, and
+        // not a step candidate, is held until the next Sync (#192). Queueing
+        // never puts a Sync above the line, so one there is a broken
+        // timestamp or the line catching up: a young line still being
+        // corrected, or one that rested on queued Syncs, when a step up is
+        // not judged. Catching up repeats: if the next Sync is this far above
+        // too, both are used. If not, the held one was alone and is dropped:
+        // on the hull it would lift the line for a whole window. The same as
+        // positiveStepThresholdNs, the most a settled line is ever below an
+        // unqueued Sync without that being a step candidate. 0: off
+        double spikeThresholdNs{0.5e6};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -301,6 +313,10 @@ private:
         double error;       // against the line before it
         LineSnapshot line;  // the line before it
     };
+    struct HeldSync {
+        Sample sample;
+        double error;  // against the line before it
+    };
     struct DownStep {
         LineSnapshot line;      // fitted before the first Sync below it
         uint64_t cutoffHostNs;  // the last Sync on the line: Delay_Reqs sent before are the baseline
@@ -317,6 +333,10 @@ private:
     bool recoveringFromCongestion() const { return congestionRecoveryCooldown_ > 0; }
 
     void startTimeline();
+    // An accepted Sync, with how far it was from the line (none before the first line)
+    void accept(const Sample& sample, std::optional<double> error);
+    void markRejected();
+    bool spike(double error) const;  // far enough above the line to be held
     void addSample(const Sample& sample);
     void refit();
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
@@ -346,6 +366,7 @@ private:
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
+    std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
     // host h, less the path delay

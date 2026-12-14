@@ -281,6 +281,27 @@ std::vector<Scenario> scenarios() {
         all.push_back(s);
     }
 
+    {
+        // #192: a Sync can only land above the line by a broken timestamp,
+        // or by the line catching up. One in 40 here is timestamped 1-5 ms
+        // early. On a settled line one more than 0.5 ms above is a step
+        // candidate and rejected. While the line is young, or catching up
+        // after congestion, a step up is not judged, and before #192 a lone
+        // early Sync then went onto the hull and lifted the line for a whole
+        // window (locked 14% of the time, 10 restarts). Held until the next
+        // Sync, it is dropped. An early Sync that lands less than 0.5 ms above
+        // the line (on a queued one) still goes onto the hull: the limits
+        // are what that leaves
+        Scenario s;
+        s.name = "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 1-5 ms early";
+        s.network = congested(1.5, 3.0, 2, false);
+        s.network.spikeFraction = 1.0 / 40;
+        s.limits.maxWrongWhileLockedSeconds = 6.0;
+        s.limits.maxWorstWhileLockedUs = 120.0;
+        s.limits.maxFinalPhaseUs = 80.0;
+        all.push_back(s);
+    }
+
     for (double loss : {0.05, 0.3}) {
         Scenario s;
         s.name = std::to_string(static_cast<int>(loss * 100)) + "% of packets lost";

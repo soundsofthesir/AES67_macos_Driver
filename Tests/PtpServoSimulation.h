@@ -60,6 +60,11 @@ struct Network {
     Congestion congestion;
     double asymmetryNs{0.0};   // extra delay on the master-to-host path only
     double lossFraction{0.0};  // Syncs and Delay_Reqs that never arrive
+    // Syncs whose receive timestamp is early by spikeMinNs to spikeMaxNs (a
+    // broken timestamp): the only way a Sync lands above the line
+    double spikeFraction{0.0};
+    double spikeMinNs{1e6};
+    double spikeMaxNs{5e6};
     // A spell in which nothing arrives either way (the master goes quiet)
     double outageStartSeconds{0.0};
     double outageSeconds{0.0};  // 0: no outage
@@ -114,7 +119,8 @@ public:
                 if (!out(nextSync) && !lost()) {
                     const uint64_t t1 = master_.at(nextSync);
                     const uint64_t t2 = nextSync + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs +
-                                                                         queueing(nextSync, true) + noise());
+                                                                         queueing(nextSync, true) + noise()) -
+                                        static_cast<uint64_t>(early(nextSync));
                     servo.onSync(t2, t1, 0.0);
                 }
                 nextSyncNs_ += syncInterval;
@@ -181,6 +187,16 @@ private:
         if (network_.lossFraction <= 0) return false;
         std::uniform_real_distribution<double> unit(0.0, 1.0);
         return unit(rng_) < network_.lossFraction;
+    }
+
+    // How early a Sync's receive timestamp is. Draws from the generator only
+    // when spikes are on, so runs without them see the same packets as before
+    // From 1 s on, so a timestamp never goes below zero
+    double early(uint64_t atNs) {
+        if (network_.spikeFraction <= 0 || atNs < 1000000000ULL) return 0.0;
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        if (unit(rng_) >= network_.spikeFraction) return 0.0;
+        return network_.spikeMinNs + unit(rng_) * (network_.spikeMaxNs - network_.spikeMinNs);
     }
 
     // In a period that starts every `everySeconds` from `startSeconds` and lasts `seconds`

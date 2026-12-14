@@ -267,6 +267,76 @@ void testIsolatedPositiveExcursionIsNotAStep() {
     CHECK(servo.state() == Servo::State::Locked, "still locked after them (state " << int(servo.state()) << ")");
 }
 
+// #192: while the line catches up after congestion a step up is not judged,
+// so a Sync above the line used to go straight onto the hull. One broken
+// timestamp then lifted the line for a whole window. Syncs here arrive 8 per
+// second over a 300 us path; heldNs is queueing, negative for an early
+// timestamp. Returns the phase at the last Sync
+struct EarlySyncRun {
+    double phaseNs;
+    Servo::State state;
+    uint32_t generation;
+};
+
+EarlySyncRun runEarlySync(int64_t earlyNs, int64_t stepNs, int64_t heldNs = 2000000) {
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    auto send = [&](int i, int64_t queuedNs) {
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        servo.onSync(at + kDelay + static_cast<uint64_t>(queuedNs), m.at(at), 0.0);
+    };
+    int i = 1;
+    for (; i <= 240; ++i) send(i, 0);       // 30 s on the line: locked
+    for (; i <= 256; ++i) send(i, heldNs);  // 2 s held: congested
+    m.stepNs = stepNs;
+    send(i++, heldNs - earlyNs);
+    for (; i <= 280; ++i) send(i, heldNs);
+    for (; i <= 400; ++i) send(i, 0);  // 15 s on the line again
+    const uint64_t at = 400 * kInterval;
+    EarlySyncRun r{1e18, servo.state(), servo.generation()};
+    if (const auto e = servo.estimate()) {
+        r.phaseNs = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
+    }
+    return r;
+}
+
+void testLoneEarlySyncWhileCongestedIsDropped() {
+    std::cout << "A lone Sync 3 ms above the line during congestion does not lift the line" << std::endl;
+    const EarlySyncRun r = runEarlySync(5000000, 0);  // 2 ms held, 5 ms early: 3 ms above
+    CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us (" << r.phaseNs << " ns)");
+    CHECK(r.state == Servo::State::Locked, "still locked (state " << int(r.state) << ")");
+    CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
+}
+
+void testStepUpDuringCongestionIsFollowed() {
+    std::cout << "A 5 ms step up during congestion is still followed" << std::endl;
+    const EarlySyncRun r = runEarlySync(0, 5000000);
+    CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
+    CHECK(r.state == Servo::State::Locked, "locked on it (state " << int(r.state) << ")");
+}
+
+// #192: before the line has settled a step up is not judged either. A lone
+// early Sync 2.5 s in used to lift the young line for a whole window
+void testLoneEarlySyncOnAYoungLineIsDropped() {
+    std::cout << "A lone Sync 3 ms above a young line does not lift it" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    for (int i = 1; i <= 320; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        const uint64_t early = i == 20 ? 3000000 : 0;
+        servo.onSync(at + kDelay - early, m.at(at), 0.0);
+    }
+    const uint64_t at = 320 * kInterval;
+    const auto e = servo.estimate();
+    const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
+    CHECK(std::fabs(phase) < 20000, "phase within 20 us (" << phase << " ns)");
+    CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
+}
+
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
 // move the reciprocal Delay_Req measurements down like a master-time step.
 void testSustainedQueueBurstsAreNotSteps() {
@@ -1312,6 +1382,9 @@ int main() {
     testSmallGrandmasterStepIsFollowed();
     testDownStepDropsLockByNextDelayReq();
     testIsolatedPositiveExcursionIsNotAStep();
+    testLoneEarlySyncWhileCongestedIsDropped();
+    testStepUpDuringCongestionIsFollowed();
+    testLoneEarlySyncOnAYoungLineIsDropped();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
