@@ -190,7 +190,11 @@ public:
         size_t stepConfirmSamples{3};    // consecutive agreeing candidates confirm a step
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
-        size_t syncReceiptTimeout{3};      // Sync intervals without a Sync before Locked drops to Holdover
+        // Sync intervals without a Sync before Locked drops to Holdover. The
+        // interval is the one the master's Syncs carry (setSyncInterval), or
+        // the median of the latest gaps between them if that is longer; the
+        // average over the window when they carry none
+        size_t syncReceiptTimeout{3};
         double minSyncReceiptTimeoutSeconds{1.0};
         double holdoverLimitSeconds{60.0};  // then the line is dropped and a new timeline begins
     };
@@ -221,8 +225,34 @@ public:
     /// the least-queued of the rest; one confirmed is never alone).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
+    double lockThresholdNs() const { return config_.lockThresholdNs; }
+
     /// The master has gone: keep a locked line until it (or another) returns.
     void holdover(uint64_t hostNowNs);
+
+    /// The Sync interval the master's Syncs carry (logMessageInterval), which
+    /// times out a silent master in place of the window's average interval.
+    /// Clamped to 1/128 s to 16 s; the unspecified value (127) is ignored.
+    void setSyncInterval(int8_t logInterval);
+
+    /// How far a Sync is from the line, as onSync would judge it, without
+    /// using it: t1 - E(t2), zero when unqueued, negative by its queueing.
+    /// Empty unless the line is Locked or held over.
+    std::optional<double> lockedLineError(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) const;
+
+    /// A Delay_Req exchange against the same line, without using it:
+    /// t4 - E(t3), twice the path delay plus its queueing. Empty unless the
+    /// line is Locked or held over.
+    std::optional<double> lockedLineDelayResidual(uint64_t hostSendNs, uint64_t masterReceiveNs,
+                                                  double correctionNs) const;
+
+    /// The same grandmaster by another path (another sender): keep the line,
+    /// lock and generation, but forget the Delay_Req history, which measured
+    /// the old path, and the step detection, which compared the old path's
+    /// Syncs. pathDelayNs is carried over as the path delay and as its floor
+    /// until the new path has a history of its own, as on restart(). The
+    /// caller decides whether the line may be kept (TimeReceiver::keptPathDelay).
+    void changePath(double pathDelayNs);
 
     /// Apply the Sync receipt timeout and the holdover limit. Call regularly.
     void tick(uint64_t hostNowNs);
@@ -294,6 +324,7 @@ private:
     // path delay may fall once locked. False if the newest exchange is not used
     bool updatePathDelay(bool newExchange);
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
+    double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up
@@ -326,6 +357,7 @@ private:
     double pathDelayNs_{0.0};
 
     uint64_t lastSyncNs_{0};       // host receive time of the latest Sync
+    std::optional<double> syncIntervalNs_;  // from the master's Syncs, when they carry one
     uint64_t holdoverSinceNs_{0};
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own

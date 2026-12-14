@@ -48,7 +48,11 @@ uint32_t PtpClockSource::clockDomainFor(const Ptp::ClockIdentity& grandmaster, u
 uint32_t PtpClockSource::nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
                                          uint32_t current) {
     if (received.master) {
-        const uint32_t selected = clockDomainFor(received.master->announce.grandmasterIdentity, domain);
+        // The confirmed grandmaster, not the latest Announce's: a new one
+        // behind the same sender is advertised when the servo resets for it
+        const Ptp::ClockIdentity& grandmaster =
+            received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
+        const uint32_t selected = clockDomainFor(grandmaster, domain);
         // The first domain comes with the first lock; after that it follows
         // the selected grandmaster, locked or not (#110)
         return locked || current != 0 ? selected : 0;
@@ -159,13 +163,21 @@ void PtpClockSource::restartReceiver() {
     if (!receiving_.load(std::memory_order_relaxed)) {
         return;  // not started yet: the next attempt uses the interface as it is
     }
-    // Its sockets joined the interface as it was. Until it locks again the
-    // clock keeps its rate unless a received stream steers it, and Core
-    // Audio is told it is not locked.
-    AES67_LOGF("PTP: interface '%s' changed: starting the receiver again", interfaceName().c_str());
+    receiverRestarts_.fetch_add(1, std::memory_order_acq_rel);
+    // Its sockets joined the interface as it was: open them again. The
+    // servo is kept and holds over, so a link flap or a new address keeps
+    // the timeline and the clock (#139)
+    if (interfaceExists() && receiver_.reopen()) {
+        AES67_LOGF("PTP: interface '%s' changed: listening again, the servo holds over", interfaceName().c_str());
+        return;
+    }
+    // Gone, or the sockets cannot be opened: until it locks again the clock
+    // keeps its rate unless a received stream steers it, and Core Audio is
+    // told it is not locked.
+    AES67_LOGF("PTP: interface '%s' changed and cannot be listened on: stopping the receiver",
+               interfaceName().c_str());
     receiver_.stop();
     receiving_.store(false, std::memory_order_release);
-    receiverRestarts_.fetch_add(1, std::memory_order_acq_rel);
     // Let go of the clock, as on holdover expiry: the receiver comes back on
     // a new servo timeline, and if the interface is gone for good a received
     // stream steers the clock meanwhile (#153)

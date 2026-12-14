@@ -48,10 +48,7 @@ ClockIdentity TimeReceiver::identityFor(const std::string& interfaceName) {
     return identity;
 }
 
-bool TimeReceiver::start() {
-    if (running_) {
-        return true;
-    }
+bool TimeReceiver::openSockets() {
     unsigned index = 0;
     std::string description;
     if (!NetworkInterfaceDetection::socketInterfaceIndex(config_.networkInterface, index, description)) {
@@ -68,9 +65,14 @@ bool TimeReceiver::start() {
         if (::inet_pton(AF_INET, address.c_str(), &parsed) == 1) selfAddress_ = parsed.s_addr;
     }
 
+    // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
+    // cannot leave by another route on a multi-homed Mac
+    Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
+    event.boundToInterface = config_.unicastDelayRequests;
+    Socket::Options general = event;
+    general.port = config_.generalPort;
     std::string failure;
-    if (!event_.open(Socket::Options{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp}, &failure) ||
-        !general_.open(Socket::Options{config_.generalPort, "", config_.group, index, config_.ttl, config_.dscp}, &failure)) {
+    if (!event_.open(event, &failure) || !general_.open(general, &failure)) {
         event_.close();
         general_.close();
         startFailure_ = failure;
@@ -82,6 +84,16 @@ bool TimeReceiver::start() {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
                    markFailure.c_str());
     }
+    return true;
+}
+
+bool TimeReceiver::start() {
+    if (running_) {
+        return true;
+    }
+    if (!openSockets()) {
+        return false;
+    }
 
     BestMaster::Config bestMaster = config_.bestMaster;
     bestMaster.domain = config_.domain;
@@ -92,7 +104,13 @@ bool TimeReceiver::start() {
     }
     servo_.emplace(config_.servo);
     master_.reset();
+    grandmaster_.reset();
+    pendingGrandmaster_.reset();
     servoMaster_.reset();
+    servoGrandmaster_.reset();
+    pathCheck_.reset();
+    route_.reset();
+    lastRequestUnicast_ = false;
     addresses_.clear();
     pairer_.reset();
     delayTimes_.clear();
@@ -101,7 +119,41 @@ bool TimeReceiver::start() {
     ignoredDelayRespLogNs_ = 0;
     counters_ = Status{};
     publish();
+    return startThread();
+}
 
+bool TimeReceiver::reopen() {
+    if (!running_ || !servo_ || !bestMaster_) {
+        stop();
+        return start();
+    }
+    stop();
+    if (!openSockets()) {
+        return false;
+    }
+    // Called only from the thread that calls start() and stop(), never from
+    // the receive thread (stop() would join itself). Messages in flight on
+    // the old sockets are gone: nothing half-paired,
+    // nothing outstanding. The master and the servo's line stay; the servo
+    // holds over (if locked) until Syncs come in on the new sockets
+    pairer_.reset();
+    delayTimes_.clear();
+    lastRequestUnicast_ = false;
+    // The master may now be reached at another address (another subnet
+    // after a replug): its next Announce pins the address again, and
+    // hybrid mode tries unicast to it afresh. The first Announce with the
+    // master's identity pins it from whatever source address it comes;
+    // Announces are not authenticated, so a forger on the link can win
+    // that race once per interface change
+    addresses_.forgetAddresses();
+    route_.reset();
+    servo_->holdover(nowNanos());
+    scheduleDelayRequest(nowNanos());
+    publish();
+    return startThread();
+}
+
+bool TimeReceiver::startThread() {
     // run() exits at once unless running_ is already set. If the thread
     // cannot be created, nothing is left claiming to run (#113).
     running_ = true;
@@ -142,6 +194,8 @@ void TimeReceiver::publish() {
     if (bestMaster_) {
         s.master = bestMaster_->selected();
     }
+    s.grandmaster = grandmaster_;
+    s.multicastFallback = route_.fallenBack();
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_ = s;
 }
@@ -216,25 +270,193 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     addresses_.forgetUntracked(*bestMaster_);
     if (changed) {
         masterChanged();
+    } else if (master_ && message.header.source == *master_) {
+        grandmasterChanged();
     }
 }
 
 void TimeReceiver::masterChanged() {
     const auto selected = bestMaster_->selected();
     master_ = selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt;
+    grandmaster_ = selected ? std::optional<ClockIdentity>(selected->announce.grandmasterIdentity) : std::nullopt;
+    pendingGrandmaster_.reset();
     addresses_.select(master_);
     pairer_.reset();
     delayTimes_.clear();
+    pathCheck_.reset();
+    route_.reset();
     if (!master_) {
         servo_->holdover(nowNanos());  // keep the line until a master returns
         return;
     }
-    if (servoMaster_ && *servoMaster_ != *master_) {
-        servo_->reset();  // a different master's time: a new timeline
-        servoMaster_.reset();
+    if (servoMaster_ && servoGrandmaster_ != grandmaster_) {
+        AES67_LOGF("PTP: new grandmaster %s: new timeline", grandmaster_->toString().c_str());
+        newTimeline();  // a different grandmaster's time
+    } else if (servoMaster_ && *servoMaster_ != *master_) {
+        // The same grandmaster by another sender: two boundary clocks are
+        // separate clocks, so the line is kept only if this sender's Syncs
+        // and Delay_Req exchanges show it is close enough (keptPathDelay).
+        // Only a locked line is worth keeping
+        if (servo_->state() != Servo::State::Acquiring) {
+            pathCheck_.emplace();
+        } else {
+            newTimeline();
+        }
     }
     logDelayInterval_ = 0;
     scheduleDelayRequest(nowNanos());
+}
+
+void TimeReceiver::grandmasterChanged() {
+    // The selected sender's Announces name another grandmaster: a boundary
+    // clock that now forwards another grandmaster's time. BestMaster sees
+    // no change, as it keys on the sender. Two Announces in a row must name
+    // it, as two qualify a new master, so one stray or forged Announce does
+    // not throw the timeline away. A forger sending from the master's own
+    // address can still keep doing so: Announces are not authenticated
+    const auto selected = bestMaster_->selected();
+    if (!selected) return;
+    const ClockIdentity named = selected->announce.grandmasterIdentity;
+    if (named == grandmaster_) {
+        pendingGrandmaster_.reset();
+        return;
+    }
+    if (pendingGrandmaster_ != named) {
+        pendingGrandmaster_ = named;
+        return;
+    }
+    pendingGrandmaster_.reset();
+    grandmaster_ = named;
+    pairer_.reset();
+    delayTimes_.clear();
+    pathCheck_.reset();
+    route_.reset();
+    if (servoMaster_) {
+        AES67_LOGF("PTP: %s now forwards grandmaster %s: new timeline", master_->clock.toString().c_str(),
+                   grandmaster_->toString().c_str());
+        newTimeline();
+    }
+    logDelayInterval_ = 0;
+    scheduleDelayRequest(nowNanos());
+}
+
+void TimeReceiver::newTimeline() {
+    servo_->reset();
+    servoMaster_.reset();
+    servoGrandmaster_.reset();
+}
+
+void TimeReceiver::useSync(const SyncSample& sample) {
+    if (pathCheck_) {
+        checkPath(sample);
+        return;
+    }
+    servo_->onSync(sample.hostReceiveNs, sample.preciseOriginNs, sample.correctionNs);
+    servoMaster_ = master_;
+    servoGrandmaster_ = grandmaster_;
+}
+
+void TimeReceiver::PathCheck::onSync(double error) {
+    if (syncs == 0 || error > syncErrors[0]) {
+        syncErrors[1] = syncs == 0 ? error : syncErrors[0];
+        syncErrors[0] = error;
+    } else if (syncs == 1 || error > syncErrors[1]) {
+        syncErrors[1] = error;
+    }
+    ++syncs;
+}
+
+void TimeReceiver::PathCheck::onDelay(double residual) {
+    if (delays == 0 || residual < delayResiduals[0]) {
+        delayResiduals[1] = delays == 0 ? residual : delayResiduals[0];
+        delayResiduals[0] = residual;
+    } else if (delays == 1 || residual < delayResiduals[1]) {
+        delayResiduals[1] = residual;
+    }
+    ++delays;
+}
+
+std::optional<double> TimeReceiver::keptPathDelay(double syncError, double delayResidual, double heldPathDelayNs,
+                                                  double thresholdNs) {
+    // An exchange below a Sync is impossible for genuine messages (it would
+    // need a negative path delay): forged or broken, so keep nothing
+    if (!(delayResidual >= syncError)) return std::nullopt;
+    // phase lies in [syncError - held, delayResidual - held]
+    if (syncError - heldPathDelayNs < -thresholdNs || delayResidual - heldPathDelayNs > thresholdNs) {
+        return std::nullopt;
+    }
+    // pathB lies in [0, (delayResidual - syncError) / 2]: within the
+    // threshold of the held path delay at both ends
+    // held > threshold: a pathB of 0 is always possible, and the steady
+    // state on the new path would then be more than the threshold off
+    const double pathBMax = (delayResidual - syncError) / 2.0;
+    if (heldPathDelayNs > thresholdNs || pathBMax - heldPathDelayNs > thresholdNs) {
+        return std::nullopt;
+    }
+    // The servo's time moves by carried - held with the change, so the
+    // error just after it lies in [carried - delayResidual,
+    // carried - syncError]: that range must lie within the threshold too
+    const double carried = std::min(heldPathDelayNs, pathBMax);
+    if (carried - syncError > thresholdNs || carried - delayResidual < -thresholdNs) {
+        return std::nullopt;
+    }
+    return carried;
+}
+
+void TimeReceiver::checkPath(const SyncSample& sample) {
+    const auto error = servo_->lockedLineError(sample.hostReceiveNs, sample.preciseOriginNs, sample.correctionNs);
+    if (!error) {
+        decidePath(std::nullopt);  // the line was lost meanwhile (holdover ran out): nothing to keep
+        useSync(sample);
+        return;
+    }
+    PathCheck& check = *pathCheck_;
+    check.onSync(*error);
+    if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
+        // Copied first: decidePath() resets pathCheck_
+        const double syncError = check.syncErrors[1];
+        const double delayResidual = check.delayResiduals[1];
+        decidePath(keptPathDelay(syncError, delayResidual, servo_->pathDelayNs(), servo_->lockThresholdNs()));
+        useSync(sample);
+    } else if (check.syncs >= kPathCheckMaxSyncs) {
+        decidePath(std::nullopt);  // the new sender does not answer Delay_Req: no way to judge the line
+        useSync(sample);
+    }
+    // Otherwise the Sync is judged only: the servo does not take it
+}
+
+void TimeReceiver::checkPathDelay(uint64_t t3, uint64_t t4, double correctionNs) {
+    const auto residual = servo_->lockedLineDelayResidual(t3, t4, correctionNs);
+    if (!residual) {
+        decidePath(std::nullopt);
+        return;
+    }
+    PathCheck& check = *pathCheck_;
+    check.onDelay(*residual);
+    if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
+        // Copied first: decidePath() resets pathCheck_
+        const double syncError = check.syncErrors[1];
+        const double delayResidual = check.delayResiduals[1];
+        decidePath(keptPathDelay(syncError, delayResidual, servo_->pathDelayNs(), servo_->lockThresholdNs()));
+    }
+}
+
+void TimeReceiver::decidePath(std::optional<double> carriedPathDelay) {
+    pathCheck_.reset();
+    if (carriedPathDelay) {
+        AES67_LOGF("PTP: grandmaster %s via %s: the line still holds, kept (path delay %.1f us)",
+                   grandmaster_->toString().c_str(), master_->clock.toString().c_str(), *carriedPathDelay / 1000.0);
+        // This can lower the path delay by up to held - carried (at most
+        // the lock threshold) at once, past the capped fall. Meant: it is
+        // another path, not the old one getting shorter
+        servo_->changePath(*carriedPathDelay);
+        servoMaster_ = master_;
+        servoGrandmaster_ = grandmaster_;
+    } else {
+        AES67_LOGF("PTP: grandmaster %s via %s: the line cannot be kept, new timeline",
+                   grandmaster_->toString().c_str(), master_->clock.toString().c_str());
+        newTimeline();
+    }
 }
 
 bool TimeReceiver::fromSelectedMaster(const Message& message) const {
@@ -244,15 +466,14 @@ bool TimeReceiver::fromSelectedMaster(const Message& message) const {
 void TimeReceiver::onSync(const Message& message, uint64_t hostReceiveNs) {
     if (!fromSelectedMaster(message)) return;
     ++counters_.syncs;
+    servo_->setSyncInterval(message.header.logMessageInterval);
     const double correction = message.header.correctionNanoseconds();
     if (!message.header.twoStep()) {
-        servo_->onSync(hostReceiveNs, message.timestamp.totalNanoseconds(), correction);
-        servoMaster_ = master_;
+        useSync(SyncSample{hostReceiveNs, message.timestamp.totalNanoseconds(), correction});
         return;
     }
     if (const auto sample = pairer_.onSync(message.header.sequenceId, hostReceiveNs, correction)) {
-        servo_->onSync(sample->hostReceiveNs, sample->preciseOriginNs, sample->correctionNs);
-        servoMaster_ = master_;
+        useSync(*sample);
     }
 }
 
@@ -262,8 +483,7 @@ void TimeReceiver::onFollowUp(const Message& message) {
     const uint64_t precise = message.timestamp.totalNanoseconds();
     const double correction = message.header.correctionNanoseconds();
     if (const auto sample = pairer_.onFollowUp(message.header.sequenceId, precise, correction)) {
-        servo_->onSync(sample->hostReceiveNs, sample->preciseOriginNs, sample->correctionNs);
-        servoMaster_ = master_;
+        useSync(*sample);
     }
 }
 
@@ -296,8 +516,12 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
         return;
     }
     ++counters_.delayResponses;
+    route_.answered();
     if (delayTimes_.fromKernel()) ++counters_.kernelSendTimes;
-    if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds())) {
+    if (pathCheck_) {
+        checkPathDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds());
+    } else if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(),
+                                message.header.correctionNanoseconds())) {
         ignoreDelayResp("implausible path delay");
     }
     delayTimes_.clear();
@@ -325,11 +549,18 @@ void TimeReceiver::scheduleDelayRequest(uint64_t fromNs) {
 }
 
 void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
-    if (!master_ || !servoMaster_ || nowNs < nextDelayNs_) {
-        return;  // no point measuring the delay before there is a line to measure it against
+    // No point measuring the delay before there is a line to measure it
+    // against: the servo follows this master, or is checking whether its
+    // line can be kept for it
+    if (!master_ || (servoMaster_ != master_ && !pathCheck_) || nowNs < nextDelayNs_) {
+        return;
+    }
+    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
+        AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered over %.0f s: sending them multicast",
+                      config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
     }
     const auto masterAddress = addresses_.selectedAddress();
-    const bool unicast = config_.unicastDelayRequests && masterAddress.has_value();
+    const bool unicast = config_.unicastDelayRequests && masterAddress.has_value() && !route_.fallenBack();
     const auto request = buildDelayReq(self_, config_.domain, delaySequence_, unicast);
     const uint64_t beforeNs = nowNanos();
     const bool sent = unicast
@@ -342,6 +573,7 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     } else {
         delayTimes_.clear();
     }
+    lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;
     scheduleDelayRequest(nowNs);
 }

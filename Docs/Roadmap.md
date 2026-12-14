@@ -46,12 +46,11 @@ Needed for several senders to stay sample-aligned. The measured path delay moved
 4. [#193](https://github.com/soundsofthesir/AES67_macos_Driver/issues/193): Servo: check the gaps between Sync messages.
 5. [#194](https://github.com/soundsofthesir/AES67_macos_Driver/issues/194): Servo: accept fewer path delay changes once deeply locked.
 6. [#195](https://github.com/soundsofthesir/AES67_macos_Driver/issues/195): Servo: smooth the rate it gives Core Audio.
-7. [#139](https://github.com/soundsofthesir/AES67_macos_Driver/issues/139): Follow grandmaster changes by grandmaster, not sender, and keep the servo when the interface changes.
-8. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
-9. [#311](https://github.com/soundsofthesir/AES67_macos_Driver/issues/311): SDP: ts-refclk forms other than IEEE1588-2008 aren't read, so their streams skip the grandmaster check.
-10. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
-11. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
-12. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
+7. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
+8. [#311](https://github.com/soundsofthesir/AES67_macos_Driver/issues/311): SDP: ts-refclk forms other than IEEE1588-2008 aren't read, so their streams skip the grandmaster check.
+9. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
+10. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+11. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 

@@ -25,6 +25,10 @@ public:
         unsigned interfaceIndex{0};   // 0 lets the routing table choose
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};
+        // Send and receive on interfaceIndex only (IP_BOUND_IF), so unicast
+        // to the master cannot leave by another route on a multi-homed Mac.
+        // macOS only: ignored where IP_BOUND_IF does not exist
+        bool boundToInterface{false};
     };
 
     Socket() = default;

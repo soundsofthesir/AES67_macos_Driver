@@ -221,10 +221,11 @@ void testADeviceTimelineRestart() {
 }
 
 // The interface changes under it (cable replugged, new address, link down
-// and up): the receiver starts again on the interface as it is now, its
-// timeline numbers keep rising, and it locks again
+// and up): the receiver opens its sockets again on the interface as it is
+// now and keeps its servo, so it stays locked on the same timeline (#139).
+// The interface going away still stops it and lets go of the clock
 void testRejoinsWhenItsInterfaceChanges() {
-    std::cout << "Its interface changes or goes: the receiver starts again, and locks again" << std::endl;
+    std::cout << "Its interface changes: it listens again and keeps lock; it goes: it lets go" << std::endl;
     std::mutex stateMutex;
     std::optional<NetworkInterfaceDetection::InterfaceState> state = NetworkInterfaceDetection::currentState("lo0");
     CHECK(state.has_value(), "lo0 has a state");
@@ -255,12 +256,28 @@ void testRejoinsWhenItsInterfaceChanges() {
         std::lock_guard<std::mutex> lock(stateMutex);
         state->ipv4 = "127.0.0.99";  // a new address, as after DHCP or a replug
     }
-    CHECK(waitFor([&] { return source.receiverRestarts() == 1; }, 2), "the receiver starts again");
-    CHECK(waitFor([&] { return !source.locked(); }, 1), "not locked meanwhile (Core Audio is told)");
-    CHECK(waitFor([&] { return source.locked(); }, 20), "locks again");
-    CHECK(source.status().receiver.generation > generation,
-          "on a new timeline number (" << source.status().receiver.generation << " after " << generation << ")");
-    CHECK(source.active(), "PTP has the clock again");
+    // #139: only the sockets are opened again; the servo holds over and
+    // keeps its timeline, so Core Audio never sees the lock drop
+    std::atomic<bool> lostLock{false};
+    std::atomic<bool> watching{true};
+    std::thread watcher([&] {
+        while (watching) {
+            if (!source.locked()) lostLock = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    CHECK(waitFor([&] { return source.receiverRestarts() == 1; }, 2), "the receiver listens again");
+    const uint64_t syncsBefore = source.status().receiver.syncs;
+    CHECK(waitFor([&] { return source.status().receiver.syncs > syncsBefore + 16; }, 5),
+          "and hears the master on the new sockets");
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    watching = false;
+    watcher.join();
+    CHECK(!lostLock, "Core Audio never sees the lock drop (Locked or holding over throughout)");
+    CHECK(source.status().receiver.state == Ptp::Servo::State::Locked, "locked, not holding over, once Syncs return");
+    CHECK(source.status().receiver.generation == generation,
+          "on the same timeline (" << source.status().receiver.generation << " after " << generation << ")");
+    CHECK(source.active(), "PTP keeps the clock");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
     {
@@ -353,6 +370,12 @@ void testClockDomainRule() {
           "a different grandmaster selected: its domain");
     CHECK(PtpClockSource::nextClockDomain(status(State::Acquiring, std::nullopt), false, 0, a) == 0,
           "no master and holdover expired: no domain");
+    // #139: one Announce naming another grandmaster behind the same sender
+    // does not move the domain; the confirmed grandmaster does
+    auto pending = status(State::Locked, 0x0B);
+    pending.grandmaster = Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0A}};
+    CHECK(PtpClockSource::nextClockDomain(pending, true, 0, a) == a,
+          "another grandmaster named once: the confirmed grandmaster's domain stays");
 }
 
 void testKeepsTheDomainWhenAnnouncesStop() {

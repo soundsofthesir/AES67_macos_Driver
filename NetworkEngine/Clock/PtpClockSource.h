@@ -67,7 +67,8 @@ public:
     void start();
     /// The receiver is running (its interface existed and its sockets opened).
     bool receiving() const { return receiving_.load(std::memory_order_acquire); }
-    /// Times the receiver was started again because its interface changed.
+    /// Times its interface changed while receiving: each reopens the
+    /// receiver's sockets, keeping its servo, or stops it if that fails.
     uint64_t receiverRestarts() const { return receiverRestarts_.load(std::memory_order_acquire); }
     void stop();
 
