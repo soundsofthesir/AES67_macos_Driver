@@ -373,7 +373,7 @@ double Servo::residual(size_t index, const Fit& fit) const {
 }
 
 std::pair<size_t, size_t> Servo::neighbourRange(size_t index) const {
-    const double reachNs = config_.hullNeighbourSeconds * 1e9;
+    const double reachNs = neighbourReachNs_;
     const uint64_t host = samples_[index].host;
     size_t from = index;
     while (from > 0 && index - from < config_.hullMaxNeighbourSyncs &&
@@ -428,6 +428,11 @@ bool Servo::restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const {
 }
 
 void Servo::judgeOutliers() {
+    // Neighbours are those within a span of time, not a count of Syncs. When
+    // the master's Syncs carry their interval, extra Syncs, forged or not, do
+    // not narrow it
+    const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs()) : recentSyncGapNs();
+    neighbourReachNs_ = config_.hullNeighbourSyncs * intervalNs;
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are

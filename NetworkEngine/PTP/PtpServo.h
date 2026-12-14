@@ -209,8 +209,8 @@ public:
         // it arrived more than hullOutlierNs above the line while Locked, or
         // arrived while not Locked.
         // It leaves the hull when all of these hold:
-        // - fewer than hullSupportSyncs Syncs within hullNeighbourSeconds of
-        //   it lie within hullOutlierNs of its height;
+        // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
+        //   intervals of it lie within hullOutlierNs of its height;
         // - it is more than hullOutlierNs above the line fitted without it,
         //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
@@ -224,12 +224,12 @@ public:
         // comes back once enough Syncs at its height arrive near it, so the
         // line still follows a small step up, also on a sparse path. 0: off
         double hullOutlierNs{40000};
-        double hullNeighbourSeconds{8.0};
-        size_t hullMaxNeighbourSyncs{64};  // either side, so a high Sync rate costs no more
+        double hullNeighbourSyncs{16.0};    // in Sync intervals: time, not a count of Syncs
+        size_t hullMaxNeighbourSyncs{256};  // either side, so a flood costs no more than this
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
-        double hullTightNs{10000};
-        double hullTightFraction{0.5};
+        double hullTightNs{20000};
+        double hullTightFraction{0.65};
         double hullSlopeErrorPpm{2.0};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
@@ -388,12 +388,12 @@ private:
     // The line through samples_ other than outliers and skip, resting on
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
-    void judgeOutliers();
+    void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Whether a line fitted without a Sync rests on enough Syncs, and those
     // close together the way unqueued Syncs are
-    bool restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const;  // Syncs alone above the line leave the hull, and come back with company
+    bool restsOnUnqueuedSyncs(size_t skip, const Fit& fit) const;
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
-    // The neighbours of a Sync: within hullNeighbourSeconds, at most
+    // The neighbours of a Sync: within hullNeighbourSyncs Sync intervals, at most
     // hullMaxNeighbourSyncs either side. Indices into samples_, [from, to]
     std::pair<size_t, size_t> neighbourRange(size_t index) const;
     // How far above the line without it a Sync must be to leave the hull:
@@ -449,7 +449,8 @@ private:
     // fitLine's working list: the hull of its last fit, which may be a
     // trial fit without one Sync. Scratch space, not part of the state
     std::vector<HullPoint> hull_;
-    std::vector<Outlier> outlierCandidates_;  // dropOutliers' working list
+    std::vector<Outlier> outlierCandidates_;  // judgeOutliers' working list
+    double neighbourReachNs_{0.0};            // set by judgeOutliers for neighbourRange
 
     State state_{State::Acquiring};
     uint32_t generation_{1};
