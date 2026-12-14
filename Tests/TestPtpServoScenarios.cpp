@@ -10,6 +10,7 @@
 //     off by more than the servo's lock threshold (100 us)
 //   - worst while locked: the furthest its phase is off while it reports Locked
 //   - final phase and rate error
+//   - the time of the first lock, if within the first minute
 // A change to the servo that helps one scenario must not break another, so
 // every servo change runs all of them.
 // A scenario in which the master goes quiet also records the servo's states
@@ -88,6 +89,7 @@ struct Result {
     double wrongWhileLockedSeconds{0.0};
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
+    double firstLockSeconds{-1.0};  // -1: not within the warmup
     // With an outage: the states the servo went through from the outage
     // until it was Locked again after Holdover, each change once
     std::vector<Servo::State> outagePath;
@@ -113,13 +115,18 @@ std::string pathText(const std::vector<Servo::State>& path) {
 }
 
 Result run(const Scenario& s, uint32_t seed) {
+    Result r;
     Simulation sim(Master{}, s.network, s.syncHz, seed);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
+    // Stepped through, which exchanges the same packets as one call
+    for (double t = kSampleSeconds; t <= kWarmupSeconds; t += kSampleSeconds) {
+        sim.runUntil(t);
+        if (r.firstLockSeconds < 0 && sim.servo.state() == Servo::State::Locked) r.firstLockSeconds = t;
+    }
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
-    Result r;
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
@@ -299,6 +306,31 @@ std::vector<Scenario> scenarios() {
         s.limits.maxWrongWhileLockedSeconds = 6.0;
         s.limits.maxWorstWhileLockedUs = 120.0;
         s.limits.maxFinalPhaseUs = 80.0;
+        all.push_back(s);
+    }
+
+    // #337: early timestamps that land less than 0.5 ms above the line are
+    // neither step candidates nor held (#192), and went onto the hull. One
+    // in 40 here is 0.2-1 ms early, on a quiet network, during congestion
+    // and at 1 Sync/s. Judged against the Syncs around them, each alone at
+    // its height leaves the hull
+    for (const bool busy : {false, true}) {
+        Scenario s;
+        s.name = busy ? "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early"
+                      : "1 Sync in 40 timestamped 0.2-1 ms early";
+        if (busy) s.network = congested(1.5, 3.0, 2, false);
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
+        all.push_back(s);
+    }
+    {
+        Scenario s;
+        s.name = "1 Sync in 40 timestamped 0.2-1 ms early, 1 Sync/s";
+        s.syncHz = 1.0;
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
         all.push_back(s);
     }
 
@@ -532,9 +564,9 @@ int main() {
         for (uint32_t seed : kSeeds) {
             const Result r = run(s, seed);
             std::printf("  seed %u: %u restarts, locked %.0f%%, wrong while locked %.3f s (worst %.1f us), "
-                        "final %.1f us, %.3f ppm\n",
+                        "final %.1f us, %.3f ppm, first lock %.3f s\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
-                        r.finalPhaseUs, r.finalRatePpm);
+                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds);
             if (s.limits.settledFromSeconds > 0) {
                 std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
                             r.worstSettledUs);

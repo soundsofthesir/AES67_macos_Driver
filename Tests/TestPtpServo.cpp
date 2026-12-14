@@ -337,6 +337,49 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
     CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
 }
 
+// #337: Syncs 8 per second over a 300 us path, every fifth unqueued and the
+// rest held 100-400 us. From 10 s, every 40th is timestamped earlyNs early
+// and is not queued, so it lands that far above the line: less than
+// positiveStepThresholdNs and spikeThresholdNs, so neither a step candidate
+// nor held. From 30 s the master's time is stepNs later. Returns the phase
+// at the last Sync, 60 s in
+EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    constexpr int kLast = 480;
+    for (int i = 1; i <= kLast; ++i) {
+        if (i == 240) m.stepNs = stepNs;
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        const uint64_t queued = i % 5 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
+        const bool early = i > 80 && i % 40 == 0;
+        servo.onSync(at + kDelay + (early ? 0 : queued) - (early ? static_cast<uint64_t>(earlyNs) : 0), m.at(at), 0.0);
+    }
+    const uint64_t at = kLast * kInterval;
+    EarlySyncRun r{1e18, servo.state(), servo.generation()};
+    if (const auto e = servo.estimate()) {
+        r.phaseNs = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
+    }
+    return r;
+}
+
+void testSmallEarlySyncsDoNotLiftTheLine() {
+    std::cout << "Lone Syncs 0.3 ms above the line, 1 in 40, do not lift it" << std::endl;
+    const EarlySyncRun r = runSmallEarlySyncs(300000, 0);
+    CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us (" << r.phaseNs << " ns)");
+    CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
+    CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
+}
+
+void testSmallRiseOfTheLineIsFollowed() {
+    std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
+    const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
+    CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
+    CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
+    CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
+}
+
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
 // move the reciprocal Delay_Req measurements down like a master-time step.
 void testSustainedQueueBurstsAreNotSteps() {
@@ -1385,6 +1428,8 @@ int main() {
     testLoneEarlySyncWhileCongestedIsDropped();
     testStepUpDuringCongestionIsFollowed();
     testLoneEarlySyncOnAYoungLineIsDropped();
+    testSmallEarlySyncsDoNotLiftTheLine();
+    testSmallRiseOfTheLineIsFollowed();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
