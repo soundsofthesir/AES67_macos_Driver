@@ -267,9 +267,9 @@ void Servo::accept(const Sample& sample, std::optional<double> error) {
     rejected_.push_back(false);
     if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
     Sample arrived = sample;
-    // Only a locked line is trusted to say a Sync came on it. Before that,
-    // or after Locked is lost, every Sync may be judged
-    arrived.arrivalNs = state_ == State::Locked && error ? *error : std::numeric_limits<double>::infinity();
+    // Only a line this timeline has locked on is trusted to say a Sync came
+    // on it. Before that, every Sync may be judged
+    arrived.arrivalNs = lockedOnce_ && error ? *error : std::numeric_limits<double>::infinity();
     addSample(arrived);
 }
 
