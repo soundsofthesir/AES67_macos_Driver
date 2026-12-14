@@ -112,8 +112,8 @@ std::string pathText(const std::vector<Servo::State>& path) {
     return text.empty() ? "nothing" : text;
 }
 
-Result run(const Scenario& s, uint32_t seed) {
-    Simulation sim(Master{}, s.network, s.syncHz, seed);
+Result run(const Scenario& s, uint32_t seed, const Servo::Config& config = {}) {
+    Simulation sim(Master{}, s.network, s.syncHz, seed, config);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
     sim.runUntil(kWarmupSeconds);
@@ -278,6 +278,32 @@ std::vector<Scenario> scenarios() {
         Scenario s;
         s.name = "starts while all packets are held 1.5-3 ms for 5 s every 20 s";
         s.network = congested(1.5, 3.0, 5, false, 0.0);
+        all.push_back(s);
+    }
+
+    {
+        // #192: a Sync can only land above the line by a broken timestamp,
+        // or by the line catching up after congestion. One in 40 here is
+        // timestamped early. On a settled line one over 0.5 ms early is a
+        // step candidate and rejected; while the line is catching up after
+        // congestion a step up is not judged, and before the spike filter a
+        // lone early Sync then lifted the line for a whole window
+        Scenario s;
+        s.name = "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 1-5 ms early";
+        s.network = congested(1.5, 3.0, 2, false);
+        s.network.spikeFraction = 1.0 / 40;
+        all.push_back(s);
+        s.name = "1 Sync in 40 timestamped 0.2-1 ms early";
+        s.network = Network{};
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
+        all.push_back(s);
+        s.name = "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early";
+        s.network = congested(1.5, 3.0, 2, false);
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
         all.push_back(s);
     }
 
@@ -498,6 +524,54 @@ std::vector<Scenario> scenarios() {
     return all;
 }
 
+// Experiment (#192): every scenario under other servo settings. Per
+// setting: scenarios failing their limits, then per scenario the total time
+// wrong while Locked, the worst phase while Locked, the worst final phase and
+// rate, and the least time Locked, over the seeds
+void compare() {
+    struct Variant { const char* name; Servo::Config config; };
+    std::vector<Variant> variants;
+    auto add = [&variants](const char* name, double spikeNs, double gain) {
+        Servo::Config c;
+        c.spikeThresholdNs = spikeNs;
+        c.offsetFilterGain = gain;
+        variants.push_back(Variant{name, c});
+    };
+    add("no filter", 0.0, 0.0);
+    add("spike 1 ms", 1e6, 0.0);
+    add("spike 0.5 ms", 0.5e6, 0.0);
+    add("spike 0.2 ms", 0.2e6, 0.0);
+    add("IIR 0.1", 0.0, 0.1);
+    add("IIR 0.3", 0.0, 0.3);
+    std::printf("\nCOMPARE (#192)\n");
+    std::vector<int> failedBy(variants.size(), 0);
+    for (const Scenario& s : scenarios()) {
+        std::printf("COMPARE %s\n", s.name.c_str());
+        for (size_t v = 0; v < variants.size(); ++v) {
+            double wrong = 0, worst = 0, phase = 0, rate = 0, locked = 1;
+            uint32_t restarts = 0;
+            bool ok = true;
+            for (uint32_t seed : kSeeds) {
+                const Result r = run(s, seed, variants[v].config);
+                wrong += r.wrongWhileLockedSeconds;
+                worst = std::max(worst, r.worstWhileLockedUs);
+                phase = std::max(phase, r.finalPhaseUs);
+                rate = std::max(rate, r.finalRatePpm);
+                locked = std::min(locked, r.lockedFraction);
+                restarts += r.restarts;
+                if (!failures(r, s.limits).empty()) ok = false;
+            }
+            if (!ok) ++failedBy[v];
+            std::printf("COMPARE   %-13s %s wrong %7.3f s, worst %8.1f us, final %7.1f us %6.3f ppm, locked %3.0f%%, "
+                        "restarts %u\n",
+                        variants[v].name, ok ? "pass" : "FAIL", wrong, worst, phase, rate, 100 * locked, restarts);
+        }
+    }
+    for (size_t v = 0; v < variants.size(); ++v) {
+        std::printf("COMPARE total %-13s %d scenarios fail their limits\n", variants[v].name, failedBy[v]);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -535,5 +609,6 @@ int main() {
         }
     }
     std::printf("\nPTP servo scenarios: %d passed, %d failed, %d known gaps open\n", passed, failed, gapsOpen);
+    compare();
     return failed == 0 ? 0 : 1;
 }
