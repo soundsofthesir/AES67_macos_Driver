@@ -205,8 +205,9 @@ public:
         double spikeThresholdNs{0.5e6};
         // Nearer the line than that, a broken timestamp goes onto the hull.
         // The line would rest on it for a whole window (#337). So, once the
-        // line has settled, a Sync that arrived more than hullOutlierNs
-        // above the line as it stood is judged against the Syncs around it.
+        // line has settled, a Sync is judged against the Syncs around it if
+        // it arrived more than hullOutlierNs above the line while Locked, or
+        // arrived while not Locked.
         // It leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSeconds of
         //   it lie within hullOutlierNs of its height;
@@ -218,8 +219,8 @@ public:
         // - at least hullTightFraction of those are within hullTightNs. The
         //   top of a cloud of queued Syncs is spread out, so a line on it is
         //   no reason to leave out a Sync above it.
-        // A Sync that arrived on the line is never left out, however many
-        // Syncs sit below it. Unqueued Syncs come in company. A Sync left out
+        // A Sync that arrived on a locked line is never left out, however
+        // many Syncs sit below it. Unqueued Syncs come in company. A Sync left out
         // comes back once enough Syncs at its height arrive near it, so the
         // line still follows a small step up, also on a sparse path. 0: off
         double hullOutlierNs{40000};
@@ -317,7 +318,7 @@ private:
         uint64_t host;
         uint64_t master;
         bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
-        double arrivalNs{0.0};  // above the line as it stood when the Sync came (0: no line yet)
+        double arrivalNs{0.0};  // above the locked line when the Sync came (infinity: not Locked then)
     };
     struct HullPoint {
         double x;      // host - h0

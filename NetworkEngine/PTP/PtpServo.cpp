@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace AES67 {
 namespace Ptp {
@@ -261,7 +262,9 @@ void Servo::accept(const Sample& sample, std::optional<double> error) {
     rejected_.push_back(false);
     if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
     Sample arrived = sample;
-    arrived.arrivalNs = error.value_or(0.0);
+    // Only a locked line is trusted to say a Sync came on it. Before that,
+    // or after Locked is lost, every Sync may be judged
+    arrived.arrivalNs = state_ == State::Locked && error ? *error : std::numeric_limits<double>::infinity();
     addSample(arrived);
 }
 

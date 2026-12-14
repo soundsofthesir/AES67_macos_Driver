@@ -580,7 +580,7 @@ int main() {
     struct Variant { double outlierNs, seconds, tightFraction; };
     int status = 0;
     bool first = true;
-    for (const Variant v : {Variant{40000, 8, 0.5}, Variant{40000, 4, 0.5}, Variant{40000, 8, 0.35},
+    for (const Variant v : {Variant{40000, 8, 0.5}, Variant{40000, 4, 0.5}, Variant{40000, 16, 0.5},
                             Variant{40000, 8, 0.0}, Variant{0, 8, 0.5}}) {
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
