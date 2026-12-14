@@ -5,9 +5,12 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <cstdio>
 
 namespace AES67 {
 namespace Ptp {
+
+bool gTraceOutliers = false;  // temporary
 
 namespace {
 
@@ -112,6 +115,7 @@ void Servo::restart() {
 bool Servo::transitionTo(State next) {
     // Only a locked line is held over: an unlocked one was never checked
     if (next == State::Holdover && state_ != State::Locked) return false;
+    if (gTraceOutliers) std::fprintf(stderr, "TRACE state %d -> %d at %.3f\n", int(state_), int(next), samples_.empty() ? 0.0 : samples_.back().host / 1e9);
     state_ = next;
     if (next == State::Locked) lockedOnce_ = true;
     return true;
@@ -440,6 +444,7 @@ void Servo::judgeOutliers() {
     const Fit before{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
         if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
+            if (gTraceOutliers) std::fprintf(stderr, "TRACE back t=%.3f r=%.1f\n", samples_[i].host / 1e9, residual(i, before) / 1e3);
             samples_[i].outlier = false;
             readmitted = true;
         }
@@ -479,6 +484,12 @@ void Servo::judgeOutliers() {
             if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) continue;
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
             if (!restsOnUnqueuedSyncs(candidate.index, without)) continue;
+            if (gTraceOutliers) {
+                std::fprintf(stderr, "TRACE out t=%.3f now=%.3f r=%.1f r'=%.1f arr=%.1f state=%d slope=%.3f slope'=%.3f\n",
+                             samples_[candidate.index].host / 1e9, samples_.back().host / 1e9, candidate.residual / 1e3,
+                             residual(candidate.index, without) / 1e3, samples_[candidate.index].arrivalNs / 1e3,
+                             int(state_), (current.slope - 1) * 1e6, (without.slope - 1) * 1e6);
+            }
             samples_[candidate.index].outlier = true;
             slope_ = without.slope;
             intercept_ = without.intercept;

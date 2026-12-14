@@ -115,9 +115,17 @@ std::string pathText(const std::vector<Servo::State>& path) {
 }
 
 Servo::Config gConfig;  // temporary: compared settings
+int gVariant = 0;
+}  // namespace
+namespace AES67 { namespace Ptp { extern bool gTraceOutliers; } }
+namespace {
 
 Result run(const Scenario& s, uint32_t seed) {
     Result r;
+    const bool trace = (gVariant == 1 || gVariant == 3) && seed == 12 && (s.name == "1 Sync in 40 timestamped 0.2-1 ms early" ||
+                       s.name == "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early");
+    if (trace) std::fprintf(stderr, "TRACE run %s variant %d\n", s.name.c_str(), gVariant);
+    AES67::Ptp::gTraceOutliers = trace;
     Simulation sim(Master{}, s.network, s.syncHz, seed, gConfig);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
@@ -158,8 +166,10 @@ Result run(const Scenario& s, uint32_t seed) {
                 r.worstSettledUs = std::max(r.worstSettledUs, offUs);
             }
             if (offUs > lockThresholdUs) r.wrongWhileLockedSeconds += kSampleSeconds;
+            if (trace && offUs > lockThresholdUs) std::fprintf(stderr, "TRACE far t=%.3f off=%.1f\n", t, offUs);
         }
     }
+    AES67::Ptp::gTraceOutliers = false;
     const Run end = sim.measure();
     r.restarts = end.generation - startGeneration;
     r.lockedFraction = static_cast<double>(locked) / samples;
@@ -582,6 +592,7 @@ int main() {
     bool first = true;
     for (const Variant v : {Variant{40000, 16, 20000, 0.65}, Variant{40000, 16, 15000, 0.6},
                             Variant{40000, 16, 20000, 0.0}, Variant{40000, 8, 20000, 0.65}, Variant{0, 16, 0, 0}}) {
+        ++gVariant;
         gConfig = Servo::Config{};
         gConfig.hullOutlierNs = v.outlierNs;
         gConfig.hullNeighbourSyncs = v.syncs;
