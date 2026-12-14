@@ -369,12 +369,18 @@ double Servo::residual(size_t index, const Fit& fit) const {
     return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
 }
 
-double Servo::aboveTheRest(size_t index, const Fit& fit) const {
-    double highest = -std::numeric_limits<double>::infinity();
-    for (size_t i = 0; i < samples_.size(); ++i) {
-        if (i != index && !samples_[i].outlier) highest = std::max(highest, residual(i, fit));
+double Servo::outlierToleranceNs(size_t index, const Fit& fit) const {
+    // hull_ is the hull of fit. Its nearest vertex on the line in time: the
+    // further away, the more a small error in fit's slope moves the line at
+    // this Sync. A sparse hull (1 Sync/s) can tilt a refit by a ppm or two,
+    // which alone puts a genuine Sync 16 s away tens of us above it
+    const double host = nanosBetween(samples_[index].host, h0_);
+    double gapNs = std::numeric_limits<double>::infinity();
+    for (const HullPoint& p : hull_) {
+        if (residual(p.index, fit) >= -config_.hullOutlierNs) gapNs = std::min(gapNs, std::fabs(p.x - host));
     }
-    return residual(index, fit) - highest;
+    if (!std::isfinite(gapNs)) return std::numeric_limits<double>::infinity();
+    return config_.hullOutlierNs + config_.hullSlopeErrorPpm * 1e-6 * gapNs;
 }
 
 size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
@@ -414,13 +420,8 @@ void Servo::dropOutliers() {
         bool dropped = false;
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
-            // Above the rest at the current slope, and above the line fitted
-            // without it. On a sparse hull (1 Sync/s) a refit without one
-            // vertex can tilt the line by a ppm or two, which alone puts a
-            // genuine Sync 16 s away tens of us above it
-            if (aboveTheRest(candidate.index, current) <= config_.hullOutlierNs) continue;
             const Fit without = fitLine(candidate.index);  // replaces hull_
-            if (residual(candidate.index, without) <= config_.hullOutlierNs) continue;
+            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index, without)) continue;
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
             size_t onLine = 0;
             for (size_t i = 0; i < samples_.size() && onLine < config_.hullLineSyncs; ++i) {
