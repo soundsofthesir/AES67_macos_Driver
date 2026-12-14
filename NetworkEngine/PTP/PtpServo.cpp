@@ -481,7 +481,22 @@ void Servo::judgeOutliers() {
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
             const Fit without = fitLine(candidate.index);  // replaces hull_
-            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) continue;
+            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) {
+                if (gTraceOutliers && nanosBetween(samples_[candidate.index].master, p0_) -
+                                              (slope_ * nanosBetween(samples_[candidate.index].host, h0_)) > -1e18 &&
+                    samples_[candidate.index].arrivalNs > 150000.0) {
+                    std::fprintf(stderr, "TRACE kept t=%.3f now=%.3f arr=%.1f r'=%.1f; rests on:", samples_[candidate.index].host / 1e9,
+                                 samples_.back().host / 1e9, samples_[candidate.index].arrivalNs / 1e3,
+                                 residual(candidate.index, without) / 1e3);
+                    for (const HullPoint& h : hull_) {
+                        if (residual(h.index, without) > -5000.0) {
+                            std::fprintf(stderr, " [t=%.3f arr=%.1f]", samples_[h.index].host / 1e9, samples_[h.index].arrivalNs / 1e3);
+                        }
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+                continue;
+            }
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
             if (!restsOnUnqueuedSyncs(candidate.index, without)) continue;
             if (gTraceOutliers) {
