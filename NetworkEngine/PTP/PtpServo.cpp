@@ -369,18 +369,18 @@ double Servo::residual(size_t index, const Fit& fit) const {
     return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
 }
 
-double Servo::outlierToleranceNs(size_t index, const Fit& fit) const {
-    // hull_ is the hull of fit. Its nearest vertex on the line in time: the
-    // further away, the more a small error in fit's slope moves the line at
-    // this Sync. A sparse hull (1 Sync/s) can tilt a refit by a ppm or two,
-    // which alone puts a genuine Sync 16 s away tens of us above it
-    const double host = nanosBetween(samples_[index].host, h0_);
-    double gapNs = std::numeric_limits<double>::infinity();
-    for (const HullPoint& p : hull_) {
-        if (residual(p.index, fit) >= -config_.hullOutlierNs) gapNs = std::min(gapNs, std::fabs(p.x - host));
-    }
-    if (!std::isfinite(gapNs)) return std::numeric_limits<double>::infinity();
-    return config_.hullOutlierNs + config_.hullSlopeErrorPpm * 1e-6 * gapNs;
+double Servo::outlierToleranceNs(size_t index) const {
+    // A candidate has no company at its height among its neighbours, so the
+    // unqueued Syncs that pin the line without it are at least as far away
+    // as they reach: 2 s at 8 Sync/s, 16 s at 1 Sync/s. A small error in
+    // that line's slope moves it at this Sync by that much more. A sparse
+    // hull (1 Sync/s) can tilt a refit by a ppm or two, which alone put a
+    // genuine Sync 16 s from the nearest other unqueued one 50 us above it
+    const size_t from = index - std::min(index, config_.hullNeighbourSyncs);
+    const size_t to = std::min(samples_.size() - 1, index + config_.hullNeighbourSyncs);
+    const double reachNs = std::max(nanosBetween(samples_[index].host, samples_[from].host),
+                                    nanosBetween(samples_[to].host, samples_[index].host));
+    return config_.hullOutlierNs + config_.hullSlopeErrorPpm * 1e-6 * reachNs;
 }
 
 size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
@@ -421,7 +421,7 @@ void Servo::dropOutliers() {
         for (const Outlier& candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
             const Fit without = fitLine(candidate.index);  // replaces hull_
-            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index, without)) continue;
+            if (residual(candidate.index, without) <= outlierToleranceNs(candidate.index)) continue;
             if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
             size_t onLine = 0;
             for (size_t i = 0; i < samples_.size() && onLine < config_.hullLineSyncs; ++i) {

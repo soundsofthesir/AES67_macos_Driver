@@ -206,9 +206,9 @@ public:
         // and the line rests on it for a whole window (#337). So each hull
         // vertex is judged against the Syncs around it, once the line has
         // settled. One more than hullOutlierNs above the line fitted
-        // without it (plus hullSlopeErrorPpm over the time to the nearest
-        // hull vertex on that line: a refit of a sparse hull can tilt by a
-        // ppm or two) leaves the hull, when fewer than hullSupportSyncs of
+        // without it (plus hullSlopeErrorPpm over the time its neighbours
+        // span: a refit of a sparse hull can tilt by a ppm or two) leaves
+        // the hull, when fewer than hullSupportSyncs of
         // the hullNeighbourSyncs Syncs either side lie within hullOutlierNs
         // of its height and the line without it rests on at least
         // hullLineSyncs Syncs (within hullOutlierNs of it). Unqueued Syncs
@@ -382,9 +382,9 @@ private:
     Fit fitLine(size_t skip);
     void dropOutliers();  // hull vertices alone above the line leave the hull
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
-    // How far above fit a Sync must be to leave the hull: hullOutlierNs, plus
-    // hullSlopeErrorPpm over the time to fit's nearest hull vertex on it
-    double outlierToleranceNs(size_t index, const Fit& fit) const;
+    // How far above the line without it a Sync must be to leave the hull:
+    // hullOutlierNs, plus hullSlopeErrorPpm over the time its neighbours span
+    double outlierToleranceNs(size_t index) const;
     size_t agreeingNeighbours(size_t index, const Fit& fit) const;
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
     // newExchange: called for a new Delay_Req exchange, the only time the
