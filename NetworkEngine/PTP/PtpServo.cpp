@@ -143,7 +143,7 @@ double Servo::envelopeOffsetAt(uint64_t hostNs) const {
 }
 
 void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) {
-    const Sample sample{hostReceiveNs, masterSendNs + static_cast<uint64_t>(std::llround(correctionNs))};
+    const Sample sample{hostReceiveNs, masterSendNs + static_cast<uint64_t>(std::llround(correctionNs)), false};
     lastSyncNs_ = hostReceiveNs;
 
     if (haveLine_) {
@@ -277,22 +277,26 @@ void Servo::refit() {
     h0_ = samples_.front().host;
     p0_ = samples_.front().master;
     haveLine_ = true;
-    if (samples_.size() == 1) {
-        slope_ = 1.0;
-        intercept_ = 0.0;
-        return;
-    }
+    const Fit fit = fitLine(samples_.size());
+    slope_ = fit.slope;
+    intercept_ = fit.intercept;
+    if (config_.hullOutlierNs > 0.0 && settled()) dropOutliers();
+}
 
+Servo::Fit Servo::fitLine(size_t skip) {
     // Upper convex hull of (x, y) = (host - h0, master - p0), x increasing
-    struct Point { double x, y; };
-    std::vector<Point> hull;
+    std::vector<HullPoint>& hull = hull_;
+    hull.clear();
     double meanX = 0.0;
-    for (const auto& s : samples_) {
-        const Point p{nanosBetween(s.host, h0_), nanosBetween(s.master, p0_)};
+    size_t count = 0;
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (i == skip || samples_[i].outlier) continue;
+        const HullPoint p{nanosBetween(samples_[i].host, h0_), nanosBetween(samples_[i].master, p0_), i};
         meanX += p.x;
+        ++count;
         while (hull.size() >= 2) {
-            const Point& o = hull[hull.size() - 2];
-            const Point& a = hull.back();
+            const HullPoint& o = hull[hull.size() - 2];
+            const HullPoint& a = hull.back();
             // Drop `a` unless it lies strictly above the segment o -> p
             const long double cross = static_cast<long double>(a.x - o.x) * (p.y - o.y) -
                                       static_cast<long double>(a.y - o.y) * (p.x - o.x);
@@ -301,23 +305,23 @@ void Servo::refit() {
         }
         hull.push_back(p);
     }
-    meanX /= static_cast<double>(samples_.size());
+    if (count == 0) return Fit{1.0, 0.0};
+    meanX /= static_cast<double>(count);
 
     // The hull edge spanning the mean time is the line closest to the
     // samples on average while above all of them
     size_t edge = 0;
     while (edge + 2 < hull.size() && hull[edge + 1].x <= meanX) ++edge;
     if (hull.size() < 2 || hull[edge + 1].x == hull[edge].x) {
-        slope_ = 1.0;
-        intercept_ = hull.empty() ? 0.0 : hull.back().y - hull.back().x;
-        return;
+        return Fit{1.0, hull.back().y - hull.back().x};
     }
-    slope_ = (hull[edge + 1].y - hull[edge].y) / (hull[edge + 1].x - hull[edge].x);
+    double slope = (hull[edge + 1].y - hull[edge].y) / (hull[edge + 1].x - hull[edge].x);
 
     // A longer baseline where the hull allows: the chord between the
     // vertices nearest a quarter and three quarters of the way across (the
     // ends of the hull are the oldest and newest Syncs, queued or not)
-    const double span = hull.back().x;
+    const double first = hull.front().x;
+    const double span = hull.back().x - first;
     auto nearest = [&hull](double x) {
         size_t best = 0;
         for (size_t i = 1; i < hull.size(); ++i) {
@@ -325,7 +329,7 @@ void Servo::refit() {
         }
         return best;
     };
-    size_t a = nearest(span / 4), b = nearest(3 * span / 4);
+    size_t a = nearest(first + span / 4), b = nearest(first + 3 * span / 4);
     // When the window starts or ends in a long queueing episode, the hull
     // bends down to the queued end, and the vertices on the bend are queued
     // Syncs. A chord to one of them cuts under the hull: move that end in to
@@ -346,12 +350,75 @@ void Servo::refit() {
         else b = top;
     }
     if (a + 1 < b && a > 0 && b + 1 < hull.size() && hull[b].x > hull[a].x) {
-        slope_ = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
+        slope = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
     }
 
     // At that slope, the line resting on the hull
-    intercept_ = hull.front().y - slope_ * hull.front().x;
-    for (const auto& p : hull) intercept_ = std::max(intercept_, p.y - slope_ * p.x);
+    double intercept = hull.front().y - slope * hull.front().x;
+    for (const auto& p : hull) intercept = std::max(intercept, p.y - slope * p.x);
+    return Fit{slope, intercept};
+}
+
+double Servo::residual(size_t index, const Fit& fit) const {
+    const Sample& s = samples_[index];
+    return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
+}
+
+size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
+    // Syncs either side, outliers too, within hullOutlierNs of its height:
+    // a run of Syncs above the line, each alone when it came, supports the
+    // next one at the same height
+    const double height = residual(index, fit);
+    const size_t from = index - std::min(index, config_.hullNeighbourSyncs);
+    const size_t to = std::min(samples_.size() - 1, index + config_.hullNeighbourSyncs);
+    size_t agreeing = 0;
+    for (size_t j = from; j <= to; ++j) {
+        if (j != index && std::fabs(residual(j, fit) - height) <= config_.hullOutlierNs) ++agreeing;
+    }
+    return agreeing;
+}
+
+void Servo::dropOutliers() {
+    // Unqueued Syncs lie on the line, and so near each other. A broken
+    // timestamp early by less than spikeThresholdNs lands above it alone: as
+    // a hull vertex it lifts the line, or tilts it at an end of the chord.
+    // Each vertex with no company at its height is refitted without, and
+    // leaves the hull if it is well above that line and the line rests on
+    // enough Syncs. A few refits per Sync at most
+    constexpr size_t kMaxRefits = 4;
+    size_t refits = 0;
+    while (refits < kMaxRefits) {
+        const Fit current{slope_, intercept_};
+        outlierCandidates_.clear();
+        for (const HullPoint& v : hull_) {
+            if (agreeingNeighbours(v.index, current) < config_.hullSupportSyncs) {
+                outlierCandidates_.push_back(Outlier{residual(v.index, current), v.index});
+            }
+        }
+        // The highest above the line first
+        std::sort(outlierCandidates_.begin(), outlierCandidates_.end(),
+                  [](const Outlier& a, const Outlier& b) { return a.residual > b.residual; });
+        bool dropped = false;
+        for (const Outlier& candidate : outlierCandidates_) {
+            if (refits++ == kMaxRefits) break;
+            const Fit without = fitLine(candidate.index);  // replaces hull_
+            if (residual(candidate.index, without) <= config_.hullOutlierNs) continue;
+            if (agreeingNeighbours(candidate.index, without) >= config_.hullSupportSyncs) continue;
+            size_t onLine = 0;
+            for (size_t i = 0; i < samples_.size() && onLine < config_.hullLineSyncs; ++i) {
+                if (i != candidate.index && !samples_[i].outlier && residual(i, without) >= -config_.hullOutlierNs) {
+                    ++onLine;
+                }
+            }
+            if (onLine < config_.hullLineSyncs) continue;
+            samples_[candidate.index].outlier = true;
+            slope_ = without.slope;
+            intercept_ = without.intercept;
+            dropped = true;
+            break;  // hull_ is the hull without it: judge the new line's vertices
+        }
+        if (!dropped) return;
+    }
 }
 
 bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {

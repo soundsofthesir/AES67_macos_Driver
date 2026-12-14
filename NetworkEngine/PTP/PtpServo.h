@@ -50,7 +50,9 @@ namespace Ptp {
 /// master's time (a new grandmaster epoch) is confirmed by consecutive
 /// agreeing Syncs, then starts a new timeline (generation). Syncs above the
 /// line can only be a jump up; one alone, too small to be a step candidate,
-/// is a broken timestamp and is dropped (spikeThresholdNs). Syncs below it, by however much, may be
+/// is a broken timestamp and is dropped (spikeThresholdNs). One nearer the
+/// line that sits alone above the Syncs around it leaves the hull
+/// (hullOutlierNs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
 /// below the line confirm a jump down on their own, once they have stayed
@@ -200,6 +202,21 @@ public:
         // positiveStepThresholdNs, the most a settled line is ever below an
         // unqueued Sync without that being a step candidate. 0: off
         double spikeThresholdNs{0.5e6};
+        // Nearer the line than that, a broken timestamp goes onto the hull,
+        // and the line rests on it for a whole window (#337). So each hull
+        // vertex is judged against the Syncs around it, once the line has
+        // settled. One more than hullOutlierNs above the line fitted
+        // without it leaves the hull, when fewer than hullSupportSyncs of
+        // the hullNeighbourSyncs Syncs either side lie within hullOutlierNs
+        // of its height and the line without it rests on at least
+        // hullLineSyncs Syncs (within hullOutlierNs of it). Unqueued Syncs
+        // come in company on the line; a run of them above it (the line
+        // catching up) supports itself, also through Syncs already left
+        // out. Timestamp noise is a few us. 0: off
+        double hullOutlierNs{25000};
+        size_t hullNeighbourSyncs{16};
+        size_t hullSupportSyncs{2};
+        size_t hullLineSyncs{3};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -286,6 +303,20 @@ private:
     struct Sample {
         uint64_t host;
         uint64_t master;
+        bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
+    };
+    struct HullPoint {
+        double x;      // host - h0
+        double y;      // master - p0
+        size_t index;  // into samples_
+    };
+    struct Fit {
+        double slope;
+        double intercept;
+    };
+    struct Outlier {
+        double residual;  // above the line
+        size_t index;     // into samples_
     };
     struct DelayPair {
         uint64_t hostSend;
@@ -339,6 +370,12 @@ private:
     bool spike(double error) const;  // far enough above the line to be held
     void addSample(const Sample& sample);
     void refit();
+    // The line through samples_ other than outliers and skip, resting on
+    // their upper convex hull, which is left in hull_
+    Fit fitLine(size_t skip);
+    void dropOutliers();  // hull vertices alone above the line leave the hull
+    double residual(size_t index, const Fit& fit) const;  // above the line, in ns
+    size_t agreeingNeighbours(size_t index, const Fit& fit) const;
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
     // newExchange: called for a new Delay_Req exchange, the only time the
     // path delay may fall once locked. False if the newest exchange is not used
@@ -384,6 +421,8 @@ private:
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
     std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
+    std::vector<HullPoint> hull_;          // fitLine's working list
+    std::vector<Outlier> outlierCandidates_;  // dropOutliers' working list
 
     State state_{State::Acquiring};
     uint32_t generation_{1};
