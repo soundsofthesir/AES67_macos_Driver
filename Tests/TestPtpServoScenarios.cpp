@@ -114,9 +114,11 @@ std::string pathText(const std::vector<Servo::State>& path) {
     return text.empty() ? "nothing" : text;
 }
 
+Servo::Config gConfig;  // temporary: compared settings
+
 Result run(const Scenario& s, uint32_t seed) {
     Result r;
-    Simulation sim(Master{}, s.network, s.syncHz, seed);
+    Simulation sim(Master{}, s.network, s.syncHz, seed, gConfig);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
     // Stepped through, which exchanges the same packets as one call
@@ -553,7 +555,30 @@ std::vector<Scenario> scenarios() {
 
 }  // namespace
 
+int runAll();
+
 int main() {
+    struct Variant { double outlierNs; size_t neighbours, support, line; };
+    int status = 0;
+    bool first = true;
+    for (const Variant v : {Variant{25000, 16, 2, 3}, Variant{0, 16, 2, 3}, Variant{25000, 16, 2, 6},
+                            Variant{25000, 16, 2, 8}, Variant{25000, 16, 1, 6}, Variant{25000, 8, 1, 6},
+                            Variant{40000, 16, 2, 6}, Variant{25000, 16, 1, 8}}) {
+        gConfig = Servo::Config{};
+        gConfig.hullOutlierNs = v.outlierNs;
+        gConfig.hullNeighbourSyncs = v.neighbours;
+        gConfig.hullSupportSyncs = v.support;
+        gConfig.hullLineSyncs = v.line;
+        std::printf("\n=== VARIANT outlier %g us, neighbours %zu, support %zu, line %zu\n", v.outlierNs / 1000,
+                    v.neighbours, v.support, v.line);
+        const int r = runAll();
+        if (first) status = r;
+        first = false;
+    }
+    return status;
+}
+
+int runAll() {
     int passed = 0;
     int failed = 0;
     int gapsOpen = 0;
