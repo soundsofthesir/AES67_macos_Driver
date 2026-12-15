@@ -58,6 +58,45 @@ bool isIPv4Multicast(const SDPSession& session) {
     return octet && *octet >= 224 && *octet <= 239;
 }
 
+bool isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+}
+
+/// Whether `text` starts with `prefix`, ignoring ASCII case: RFC 5234 makes
+/// the literal strings of a grammar case-insensitive.
+bool startsWithIgnoringCase(const std::string& text, const std::string& prefix) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return text.size() >= prefix.size() &&
+           std::equal(prefix.begin(), prefix.end(), text.begin(),
+                      [&](char a, char b) { return lower(a) == lower(b); });
+}
+
+/// Takes a clock identity off the front of `text`: 8 bytes (an EUI-64) or 6
+/// (a MAC), as two-digit hex with '-' or ':' between. Returned with '-', as
+/// RFC 7273 writes it; empty if there is none, and `text` is then unchanged.
+std::string takeClockIdentity(std::string& text) {
+    constexpr size_t kPair = 3;  // two digits and a separator
+    const char separator = text.size() >= kPair ? text[2] : '\0';
+    if (separator != '-' && separator != ':') return {};
+    size_t bytes = 0;
+    while (bytes < 8) {
+        const size_t at = bytes * kPair;
+        if (at + 2 > text.size() || !isHexDigit(text[at]) || !isHexDigit(text[at + 1])) break;
+        // Two digits of a longer field (a domain number, say) are no byte
+        if (at + 2 < text.size() && text[at + 2] != '-' && text[at + 2] != ':') break;
+        ++bytes;
+        if (at + 2 < text.size() && text[at + 2] != separator) break;
+    }
+    // With ':' throughout, a MAC's two-digit domain looks like a 7th byte
+    if (bytes == 7 && separator == ':') bytes = 6;
+    if (bytes != 6 && bytes != 8) return {};
+    const size_t length = bytes * kPair - 1;
+    std::string identity = text.substr(0, length);
+    std::replace(identity.begin(), identity.end(), ':', '-');
+    text.erase(0, length);
+    return identity;
+}
+
 /// The first number of SDP's "<port>/<count>" and "<ttl>/<count>" forms.
 std::string beforeSlash(const std::string& text) {
     return text.substr(0, text.find('/'));
@@ -88,11 +127,15 @@ const char* fieldWithLineBreak(const SDPSession& session) {
         {"encoding", &session.encoding},
         {"sourceAddress", &session.sourceAddress},
         {"ptpMasterMAC", &session.ptpMasterMAC},
+        {"ptpVersion", &session.ptpVersion},
         {"mediaClockType", &session.mediaClockType},
         {"direction", &session.direction},
     };
     for (const auto& [name, text] : fields) {
         if (breaks(*text)) return name;
+    }
+    for (const auto& value : session.otherRefClocks) {
+        if (breaks(value)) return "otherRefClocks";
     }
     for (const auto& [key, value] : session.customAttributes) {
         if (breaks(key) || breaks(value)) return "customAttributes";
@@ -237,6 +280,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     bool seenAudio = false;
     // The session defaults are not a format: the rtpmap must be given
     bool seenRtpmap = false;
+    bool seenMediaRefClock = false;
     // RFC 4566 requires o=. Without it the origin address stays empty, and
     // the SDP generated from the session (for SAP) would not parse back.
     bool seenOrigin = false;
@@ -316,6 +360,15 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     }
                     seenRtpmap = seenRtpmap || forPayloadType;
                     break;
+                }
+                // RFC 7273 4.8: ts-refclk in the media section overrides the
+                // session's, rather than adding to it
+                if (section == Section::Audio && !seenMediaRefClock &&
+                    (value == "ts-refclk" || startsWith(value, "ts-refclk:"))) {
+                    seenMediaRefClock = true;
+                    session.ptpMasterMAC.clear();
+                    session.ptpVersion = SDPSession{}.ptpVersion;
+                    session.otherRefClocks.clear();
                 }
                 if (!parseAttributeLine(value, session)) {
                     return std::nullopt;
@@ -554,37 +607,75 @@ bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession&
     return false;
 }
 
-bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& session) {
-    // RFC 7273: ptp=IEEE1588-2008:<EUI-64 grandmaster>[:domain-nmbr=<n>].
-    // Riedel writes "domain-nmbr=0"; Dante devices (e.g. Behringer WING)
-    // write a bare ":0"; some senders omit the domain (it is then 0).
-    //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:domain-nmbr=0
+std::optional<PtpReference> SDPParser::parsePtpReference(const std::string& value) {
+    // RFC 7273 4.8 with erratum 4450: ptp=<version>:<grandmaster>[:<domain>].
     //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:0
-    // The identity is a dash-separated EUI-64 (some senders write a 6-byte
-    // MAC), so ':' only ever starts the domain.
-    static const std::regex ptpRegex(
-        R"(ptp=IEEE1588-2008:((?:[0-9A-Fa-f]{2}-){5,7}[0-9A-Fa-f]{2})(?::(?:domain-nmbr=)?(\d{1,3}))?\s*$)");
-    std::smatch match;
-
-    if (std::regex_search(value, match, ptpRegex)) {
-        // A PTP domain number is one byte
-        const auto domain = match[2].matched ? decimal(match[2], UINT8_MAX) : std::optional<uint64_t>(0);
-        if (!domain) {
-            return false;
+    //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:domain-nmbr=0
+    // The second is the form before the erratum, which Riedel writes. The
+    // RFC is older than IEEE1588-2019: that version is taken to be written
+    // like 2008, whose clock identities and domain numbers it shares.
+    //
+    // Not read, as neither can be compared with an IEEE 1588-2008 clock:
+    // IEEE1588-2002 (domains are names, and its messages are another
+    // protocol) and IEEE802.1AS (gPTP has its own domain 0 and elects its own
+    // grandmaster, so neither a different nor an equal one says anything).
+    std::string text = trim(value);
+    PtpReference reference;
+    for (const char* version : {"IEEE1588-2008", "IEEE1588-2019"}) {
+        const std::string prefix = std::string("ptp=") + version + ":";
+        if (startsWithIgnoringCase(text, prefix)) {
+            reference.version = version;
+            text.erase(0, prefix.size());
+            break;
         }
-        session.ptpMasterMAC = match[1];
-        session.ptpDomain = static_cast<int>(*domain);
+    }
+    if (reference.version.empty()) return std::nullopt;
+
+    reference.identity = takeClockIdentity(text);
+    if (reference.identity.empty()) return std::nullopt;
+    if (text.empty()) return reference;  // no domain given: taken as 0
+
+    if (text[0] != ':') return std::nullopt;
+    text.erase(0, 1);
+    const std::string domainName = "domain-nmbr=";
+    if (startsWithIgnoringCase(text, domainName)) text.erase(0, domainName.size());
+    // A PTP domain number is one byte
+    const auto domain = text.size() <= 3 ? decimal(text, UINT8_MAX) : std::nullopt;
+    if (!domain) return std::nullopt;
+    reference.domain = static_cast<int>(*domain);
+    return reference;
+}
+
+bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& session) {
+    const auto reference = parsePtpReference(value);
+    if (reference && session.ptpMasterMAC.empty()) {
+        session.ptpVersion = reference->version;
+        session.ptpMasterMAC = reference->identity;
+        session.ptpDomain = reference->domain;
         return true;
     }
 
-    // Any other reference (localmac=, ptp=...:traceable, vendor forms) leaves
-    // the stream receivable: unless a PTP reference was already found (RFC
-    // 7273 allows several), record that there is none rather than rejecting
-    // the whole description over one attribute
+    if (!reference) {
+        // A 2008 domain of 256 to 999 refuses the description (#73). Nothing
+        // else here does: a stream isn't lost over its clock reference
+        static const std::regex domainPastRange(
+            R"(ptp=IEEE1588-2008:(?:[0-9A-Fa-f]{2}-){5,7}[0-9A-Fa-f]{2}:(?:domain-nmbr=)?(\d{3})\s*$)");
+        std::smatch match;
+        if (std::regex_search(value, match, domainPastRange) && !decimal(match[1], UINT8_MAX)) {
+            return false;
+        }
+    }
+
+    // A further reference at this level (RFC 7273 allows several, all
+    // equivalent), or one that can't be read
     if (session.ptpMasterMAC.empty()) {
         session.ptpDomain = -1;
     }
-    session.customAttributes["ts-refclk"] = value;
+    const std::string text = trim(value);
+    auto& others = session.otherRefClocks;
+    if (others.size() < kMaxOtherRefClocks && std::find(others.begin(), others.end(), text) == others.end()) {
+        others.push_back(text);
+    }
     return true;
 }
 
@@ -715,10 +806,13 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
         std::ostringstream ptpRefclk;
         // AES67's form (as Dante and RAVENNA write it): the domain number
         // after the grandmaster, not RFC 7273's domain-nmbr=
-        ptpRefclk << "a=ts-refclk:ptp=IEEE1588-2008:"
+        ptpRefclk << "a=ts-refclk:ptp=" << session.ptpVersion << ":"
                   << session.ptpMasterMAC
                   << ":" << session.ptpDomain;
         attributes.push_back(ptpRefclk.str());
+    }
+    for (const auto& value : session.otherRefClocks) {
+        attributes.push_back("a=ts-refclk:" + value);
     }
 
     // Media clock

@@ -67,6 +67,11 @@ struct SDPSession {
     // PTP timing (a=ts-refclk, a=mediaclk)
     int ptpDomain{0};               // -1 = no PTP
     std::string ptpMasterMAC;       // PTP grandmaster MAC address
+    std::string ptpVersion{"IEEE1588-2008"};  // which IEEE 1588 edition names it ("IEEE1588-2019" too)
+    // The other a=ts-refclk values of the same level, as written: further
+    // grandmasters, and references SDPParser::parsePtpReference() can't
+    // read. At most kMaxOtherRefClocks; the parser drops the rest.
+    std::vector<std::string> otherRefClocks;
     std::string mediaClockType{"direct=0"};  // Media clock reference
 
     // Additional attributes
@@ -76,6 +81,17 @@ struct SDPSession {
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;
+};
+
+/// The most a=ts-refclk values kept besides the first grandmaster. A full
+/// list may be missing some.
+constexpr size_t kMaxOtherRefClocks = 16;
+
+/// A grandmaster named by a=ts-refclk:ptp=.
+struct PtpReference {
+    std::string version;   // "IEEE1588-2008" or "IEEE1588-2019"
+    std::string identity;  // dash-separated EUI-64, or the 6-byte MAC some senders write
+    int domain{0};
 };
 
 /// The first SDP field of `session` holding CR, LF or NUL, or nullptr if
@@ -164,6 +180,14 @@ public:
     // Validate SDP session
     //
     static bool validate(const SDPSession& session, std::vector<std::string>* errors = nullptr);
+
+    //
+    // The grandmaster an a=ts-refclk value names, if it can be compared with
+    // the one an IEEE 1588-2008 or 2019 clock follows. nullopt for every
+    // other form: IEEE1588-2002, IEEE802.1AS, traceable, localmac=, ntp= and
+    // anything malformed
+    //
+    static std::optional<PtpReference> parsePtpReference(const std::string& value);
 
     //
     // Create default SDP session for transmit
