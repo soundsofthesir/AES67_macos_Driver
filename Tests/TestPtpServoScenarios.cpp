@@ -255,8 +255,8 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
 
 // #339: a step up under positiveStepThresholdNs starts no new timeline. The
 // line moves up to it, but slowly, and the servo stays Locked on the old
-// time meanwhile. The limits are what it does today (lockedSeconds at the
-// worst seed, rounded up); the target is a new timeline's
+// time meanwhile. The limits are what the servo did before Syncs were left
+// out (#337), at the worst seed; the target is a new timeline's
 Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     Scenario s = jump(stepMs, syncHz);
     s.limits.minRestarts = 0;
@@ -333,14 +333,6 @@ std::vector<Scenario> scenarios() {
         s.network.spikeFraction = 1.0 / 40;
         s.network.spikeMinNs = 0.2e6;
         s.network.spikeMaxNs = 1e6;
-        if (busy) {
-            // Since the #337 review changes (only Syncs that arrived away
-            // from a line the servo has locked on are judged), seed 12 is
-            // Locked 102 us off for 1 s and ends 39 us off; before them, 69 us
-            // at worst and 0.4 us at the end. Why is not known yet
-            s.limits.maxWrongWhileLockedSeconds = 1.0;
-            s.limits.maxFinalPhaseUs = 45.0;
-        }
         all.push_back(s);
     }
     {
@@ -375,14 +367,15 @@ std::vector<Scenario> scenarios() {
     for (double ms : {+1.0, +3.0}) all.push_back(jump(ms));
     for (double ms : {-1.0, -3.0}) all.push_back(smallDownJump(ms));
     // #337 review: a step up under positiveStepThresholdNs, on a busy and a
-    // sparse path. Its unqueued Syncs land above the line together, so they
-    // are not left out alone (#337); how slowly the line follows is #339
-    all.push_back(smallUpJump(+0.1, 8.0, 2.0));
-    all.push_back(smallUpJump(+0.3, 8.0, 70.0));
-    all.push_back(smallUpJump(+0.1, 1.0, 6.0));
-    all.push_back(smallUpJump(+0.3, 1.0, 85.0));
+    // sparse path. Its first unqueued Sync lands alone above the line and is
+    // left out (#337) until a second one lands at its height; how slowly the
+    // line follows after that is #339
+    all.push_back(smallUpJump(+0.1, 8.0, 0.0));
+    all.push_back(smallUpJump(+0.3, 8.0, 63.625));
+    all.push_back(smallUpJump(+0.1, 1.0, 0.125));
+    all.push_back(smallUpJump(+0.3, 1.0, 74.0));
     {
-        Scenario s = smallUpJump(+0.3, 8.0, 75.0);
+        Scenario s = smallUpJump(+0.3, 8.0, 69.125);
         s.name += ", 5% of Syncs unqueued";
         s.network.cleanFraction = 0.05;
         all.push_back(s);
