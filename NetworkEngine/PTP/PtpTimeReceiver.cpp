@@ -93,7 +93,10 @@ bool TimeReceiver::openSockets() {
         return false;
     }
     startFailure_.clear();
-    joinDueNs_.reset();  // opening them joined the group
+    // Opening them joined the group: nothing is left of an earlier rejoin
+    joinDueNs_.reset();
+    leftGroup_ = false;
+    rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
@@ -107,6 +110,7 @@ bool TimeReceiver::start() {
     if (running_) {
         return true;
     }
+    silence_.reset();
     if (!openSockets()) {
         return false;
     }
@@ -316,7 +320,8 @@ void TimeReceiver::leaveGroup(uint64_t nowNs) {
                       interfaceName_.c_str());
     }
     // Both leave before either joins: the kernel reports nothing while one of
-    // them is in the group. They join on a later pass (Socket::leaveGroup)
+    // them is in the group. joinGroupAgain() follows on a later pass, not
+    // here: a join straight after a leave can cancel it (Socket::joinGroup)
     joinDueNs_ = nowNs + nanos(config_.rejoinGapSeconds);
     std::string failure;
     const bool eventLeft = event_.leaveGroup(&failure);

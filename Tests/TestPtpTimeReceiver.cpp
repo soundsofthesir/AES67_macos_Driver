@@ -114,6 +114,7 @@ struct TimeReceiverTestAccess {
     static Socket& general(TimeReceiver& r) { return r.general_; }
     static void rejoinAfterSilence(TimeReceiver& r, uint64_t nowNs) { r.rejoinAfterSilence(nowNs); }
     static bool failureLogged(const TimeReceiver& r) { return r.rejoinFailureLogged_; }
+    static bool joinPending(const TimeReceiver& r) { return r.joinDueNs_.has_value(); }
     /// Whether a packet counts as heard from the network
     static bool hears(TimeReceiver& r, const std::vector<uint8_t>& bytes, uint32_t source) {
         r.silence_.begin(1);
@@ -1352,6 +1353,40 @@ void testALeaveThatFails() {
     CHECK(event.inGroup() && general.inGroup() && Access::counters(receiver).rejoins == 1, "the next one works");
 }
 
+// #197: an interface that goes away and returns stops and starts the same
+// receiver (PtpClockSource). The second run owes nothing to the first
+void testStartForgetsTheLastSilence() {
+    std::cout << "#197: stop and start: the silence starts from nothing" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = receiverConfig();
+    config.rejoinAfterSeconds = 0.5;
+    config.rejoinEverySeconds = 300.0;  // carried over, it would hold the second rejoin back
+    config.rejoinGapSeconds = 0.1;
+    TimeReceiver receiver(config);
+    for (const char* run : {"first", "second"}) {
+        CHECK(receiver.start(), "the receiver should start");
+        CHECK(TestWait::waitUntil([&] { return receiver.status().rejoins == 1; }, kStateTimeout),
+              "a rejoin in the " << run << " run");
+        receiver.stop();
+    }
+
+    // Stopped between leaving and joining, with a failure logged
+    TimeReceiver failing(receiverConfig());
+    const uint64_t start = 1000 * kOneSecond;
+    if (!Access::open(failing, start)) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    Access::rejoinAfterSilence(failing, start + 10 * kOneSecond);
+    SocketTestAccess::options(Access::event(failing)).groupInterfaceIndex = 0x7FFFFFFF;
+    Access::rejoinAfterSilence(failing, start + 11 * kOneSecond);
+    CHECK(Access::failureLogged(failing) && Access::joinPending(failing), "a join failed and is to be tried again");
+    failing.stop();
+    CHECK(failing.start(), "the receiver should start");
+    failing.stop();
+    CHECK(!Access::failureLogged(failing) && !Access::joinPending(failing), "neither is left after a start");
+}
+
 // #197: with no interface named, the group is left and joined on the one the
 // kernel chose for the first join
 void testRejoinsOnTheRoutedInterface() {
@@ -1444,6 +1479,7 @@ int main(int argc, char** argv) {
         {"rejoinHeard", testWhatCountsAsHeard},
         {"rejoinLeaveJoin", testLeavesThenJoins},
         {"rejoinLeaveFails", testALeaveThatFails},
+        {"rejoinStart", testStartForgetsTheLastSilence},
         {"rejoinRouted", testRejoinsOnTheRoutedInterface},
     };
     for (const auto& [name, test] : tests) {

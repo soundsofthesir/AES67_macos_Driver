@@ -19,9 +19,9 @@ namespace Ptp {
 ///
 /// A silence is afterNs with nothing heard, or three times the shortest
 /// Announce or Sync interval heard lately if that is longer: a master may send
-/// only every 16 s. Rejoins are at least everyNs apart, also from one silence
-/// to the next, so neither a network without PTP nor a host that sends now and
-/// then can cause more.
+/// only every 16 s. The group is left at least everyNs after it was last
+/// joined again, also from one silence to the next, so neither a network
+/// without PTP nor a host that sends now and then can cause more.
 ///
 /// A silence is logged once. The next one is logged only if the selected
 /// master was heard in between. Other traffic is not enough: a host that sends
@@ -32,9 +32,17 @@ class SilenceWatch {
 public:
     SilenceWatch(uint64_t afterNs, uint64_t everyNs) : afterNs_(afterNs), everyNs_(everyNs) {}
 
-    /// The sockets were opened, and so joined the group, at nowNs. Keeps the
-    /// time of the last rejoin and whether the silence was logged.
-    void begin(uint64_t nowNs) { lastHeardNs_ = nowNs; }
+    /// The receiver starts afresh: forget everything
+    void reset() { *this = SilenceWatch(afterNs_, everyNs_); }
+
+    /// The sockets were opened, and so joined the group, at nowNs: the silence
+    /// starts again, with afterNs. When they are opened again after a change of
+    /// interface, the time of the last rejoin and whether the silence was
+    /// logged are kept, so an interface that flaps adds no rejoins or lines.
+    void begin(uint64_t nowNs) {
+        lastHeardNs_ = nowNs;
+        shortestLogInterval_.reset();
+    }
 
     /// Something came from the network.
     /// @param logInterval From an Announce or a Sync: log2 of the seconds to the sender's next one
@@ -81,7 +89,7 @@ private:
     uint64_t afterNs_;
     uint64_t everyNs_;
     uint64_t lastHeardNs_{0};
-    std::optional<int8_t> shortestLogInterval_;  // of those heard since the last rejoin
+    std::optional<int8_t> shortestLogInterval_;  // of those heard since the last rejoin or begin()
     std::optional<uint64_t> lastRejoinNs_;
     bool logged_{false};
 };

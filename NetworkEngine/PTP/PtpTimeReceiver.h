@@ -173,7 +173,7 @@ public:
         double unicastFallbackSeconds{4.0};   // and for at least this long
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
-        double rejoinEverySeconds{30.0};   // at least this long from one rejoin to the next
+        double rejoinEverySeconds{30.0};   // at least this long from joining again to the next leave
         double rejoinGapSeconds{1.0};      // from leaving to joining, and between tries while joining fails
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
@@ -374,7 +374,7 @@ private:
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
-    bool rejoinFailureLogged_{false};    // since the last rejoin that worked
+    bool rejoinFailureLogged_{false};    // since the last rejoin that worked, or the sockets were opened
     std::mt19937_64 random_;
     Status counters_;
 
