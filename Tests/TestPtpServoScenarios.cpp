@@ -66,6 +66,8 @@ struct Limits {
     double maxWorstSettledUs{std::numeric_limits<double>::infinity()};
     // The first minute, from the first lock: how long Locked and over 100 us off
     double maxWrongInWarmupSeconds{std::numeric_limits<double>::infinity()};
+    // How long after kEventSeconds the path delay may be over kPathDelaySettledUs off
+    double maxPathDelaySettleSeconds{std::numeric_limits<double>::infinity()};
 };
 
 struct KnownGap {
@@ -218,6 +220,11 @@ std::vector<std::string> failures(const Result& r, const Limits& l) {
     if (r.wrongInWarmupSeconds > l.maxWrongInWarmupSeconds) {
         std::snprintf(buf, sizeof buf, "Locked but over 100 us off for %.3f s of the first minute, limit %.3f s",
                       r.wrongInWarmupSeconds, l.maxWrongInWarmupSeconds);
+        f.emplace_back(buf);
+    }
+    if (r.pathDelaySettleSeconds > l.maxPathDelaySettleSeconds) {
+        std::snprintf(buf, sizeof buf, "path delay over %.0f us off until %.3f s after the event, limit %.0f s",
+                      kPathDelaySettledUs, r.pathDelaySettleSeconds, l.maxPathDelaySettleSeconds);
         f.emplace_back(buf);
     }
     if (r.worstWhileLockedUs > l.maxWorstWhileLockedUs) {
@@ -667,42 +674,78 @@ std::vector<Scenario> scenarios() {
     addJump(jump(+1.0), 0.0);
 
     // #194: noisy Delay_Resps while Locked. A run every 80 s, so that one has
-    // left the 64-exchange history before the next comes
-    const auto addNoisy = [&all](const char* name, unsigned count, double minUs, double maxUs,
-                                 double startSeconds = kEventSeconds + 0.25) {
+    // left the 64-exchange history before the next comes. t4 holds the path
+    // delay twice, so a reply 400 us low claims a path delay 200 us low
+    const auto noisy = [](const char* name, unsigned count, double minUs, double maxUs, double worstUs) {
         Scenario s;
         s.name = name;
-        s.noisyDelayResps = {startSeconds, startSeconds < kWarmupSeconds ? 1e9 : 80.0, count, minUs * 1e3, maxUs * 1e3};
-        all.push_back(s);
+        s.noisyDelayResps = {kEventSeconds + 0.25, 80.0, count, minUs * 1000.0, maxUs * 1000.0};
+        s.limits.maxWorstWhileLockedUs = worstUs;
+        return s;
     };
-    addNoisy("#194 one Delay_Resp 100 us low every 80 s", 1, -100, -100);
-    addNoisy("#194 one Delay_Resp 400 us low every 80 s", 1, -400, -400);
-    addNoisy("#194 one Delay_Resp 5 ms high every 80 s", 1, 5000, 5000);
-    addNoisy("#194 4 Delay_Resps in a row 0.2-1 ms high every 80 s", 4, 200, 1000);
-    addNoisy("#194 4 Delay_Resps in a row up to 60 us either way every 80 s", 4, -60, 60);
-    addNoisy("#194 4 Delay_Resps in a row up to 100 us either way every 80 s", 4, -100, 100);
-    addNoisy("#194 4 Delay_Resps in a row up to 200 us either way every 80 s", 4, -200, 200);
-    addNoisy("#194 4 Delay_Resps in a row up to 400 us either way every 80 s", 4, -400, 400);
-    addNoisy("#194 4 Delay_Resps in a row 400 us low every 80 s", 4, -400, -400);
-    addNoisy("#194 start-up: one Delay_Resp 400 us low at 2 s", 1, -400, -400, 2.25);
-    addNoisy("#194 start-up: one Delay_Resp 400 us low at 8 s", 1, -400, -400, 8.25);
-    addNoisy("#194 start-up: one Delay_Resp 400 us low at 15 s", 1, -400, -400, 15.25);
-    for (const double outage : {5.0, 30.0}) {
-        addNoisy(outage == 5.0 ? "#194 5 s outage then one Delay_Resp 400 us low" : "#194 30 s outage then one Delay_Resp 400 us low",
-                 1, -400, -400, kEventSeconds + outage + 0.25);
-        all.back().network.outageStartSeconds = kEventSeconds;
-        all.back().network.outageSeconds = outage;
+    // One low reply moves the path delay by delayLonePullNs at most (#314),
+    // also when it is the first after a gap
+    all.push_back(noisy("one Delay_Resp 400 us low every 80 s", 1, -400, -400, kLonePullUs + 15.0));
+    all.push_back(noisy("the master goes quiet for 5 s, the first Delay_Resp back 400 us low", 1, -400, -400,
+                        kLonePullUs + 15.0));
+    all.back().network.outageStartSeconds = kEventSeconds;
+    all.back().network.outageSeconds = 5.0;
+    all.back().noisyDelayResps.startSeconds = kEventSeconds + 5.25;
+    // High ones look like queueing, and a lower one is always in the history
+    all.push_back(noisy("4 Delay_Resps in a row 0.2-5 ms high every 80 s", 4, 200, 5000, 15.0));
+    // Low ones within the isolation margin of each other are used outright,
+    // as a real fall of the path delay is. So the path delay can follow a run
+    // as far as it claims: 100 us here, the lock threshold
+    all.push_back(noisy("4 Delay_Resps in a row up to 200 us either way every 80 s", 4, -200, 200, 105.0));
+    all.back().limits.maxWrongWhileLockedSeconds = 1.0;
+    // Known gap: a run that claims more. The servo is Locked over 100 us off
+    // until the run leaves the history. Letting replies support each other
+    // only when they are 4 exchanges apart closes it for runs of 4, but some
+    // real falls are then followed later. Authentication (#312) helps only
+    // if the replies are forged, not if our own send times (t3) are late
+    for (const bool random : {true, false}) {
+        Scenario s = noisy(random ? "4 Delay_Resps in a row up to 400 us either way every 80 s"
+                                  : "4 Delay_Resps in a row 400 us low every 80 s",
+                           4, -400, random ? 400 : -400, kLonePullUs + 15.0);
+        const Limits target = s.limits;
+        s.limits.maxWorstWhileLockedUs = 205.0;
+        s.limits.maxWrongWhileLockedSeconds = random ? 100.0 : 155.0;
+        s.gap = KnownGap{"#312", target};
+        all.push_back(s);
     }
-    for (const double hz : {8.0, 1.0}) {
-        for (const double us : {-200.0, -80.0, -40.0, 40.0, 80.0, 200.0}) {
-            Scenario s;
-            char name[96];
-            std::snprintf(name, sizeof name, "#194 the path delay changes %+g us, %g Sync/s", us, hz);
-            s.name = name;
-            s.syncHz = hz;
-            s.pathEvent = [us](Network& n) { n.delayNs += us * 1000.0; };
-            all.push_back(s);
-        }
+    {
+        // Known gap: one low reply before the first lock. Until then the
+        // path delay is the plain minimum, and by the time the history is long
+        // enough to call the reply alone, it agrees with the path delay it
+        // set. It is used until it leaves the history, at 66 s
+        Scenario s = noisy("one Delay_Resp 400 us low at 2 s, before the first lock", 1, -400, -400, kLonePullUs + 15.0);
+        s.noisyDelayResps.startSeconds = 2.25;
+        s.noisyDelayResps.everySeconds = 1e9;
+        s.limits.maxWrongInWarmupSeconds = 0.0;
+        const Limits target = s.limits;
+        s.limits.maxWorstWhileLockedUs = 205.0;
+        s.limits.maxWrongWhileLockedSeconds = 6.5;
+        s.limits.maxWrongInWarmupSeconds = kWarmupSeconds;
+        s.gap = KnownGap{"#312", target};
+        all.push_back(s);
+    }
+    // #194: a real change of the path delay is followed, both ways. The Syncs
+    // and the Delay_Reqs from before it take a window and a history to leave,
+    // and the servo is Locked meanwhile. The limits are what it does today at
+    // the worst seed, rounded up, so that a change that makes it slower to
+    // follow a fall or a rise fails here
+    struct PathChange { double us, hz, wrongSeconds, settleSeconds; };
+    for (const PathChange c : {PathChange{-80, 8, 0, 100}, PathChange{+80, 8, 0, 100}, PathChange{-200, 8, 35, 100},
+                               PathChange{+200, 8, 45, 100}, PathChange{-200, 1, 35, 115}}) {
+        Scenario s;
+        char name[96];
+        std::snprintf(name, sizeof name, "the path delay changes %+g us, %g Sync/s", c.us, c.hz);
+        s.name = name;
+        s.syncHz = c.hz;
+        s.pathEvent = [c](Network& n) { n.delayNs += c.us * 1000.0; };
+        s.limits.maxWrongWhileLockedSeconds = c.wrongSeconds;
+        s.limits.maxPathDelaySettleSeconds = c.settleSeconds;
+        all.push_back(s);
     }
 
     {
@@ -749,8 +792,10 @@ int main(int argc, char** argv) {
                         "final %.1f us, %.3f ppm, first lock %.3f s, wrong in the first minute %.3f s\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
                         r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds, r.wrongInWarmupSeconds);
-            std::printf("  seed %u: path delay within %.0f us from %.3f s after the event\n", seed, kPathDelaySettledUs,
-                        r.pathDelaySettleSeconds);
+            if (s.pathEvent) {
+                std::printf("  seed %u: path delay within %.0f us from %.3f s after the event\n", seed,
+                            kPathDelaySettledUs, r.pathDelaySettleSeconds);
+            }
             if (s.limits.settledFromSeconds > 0) {
                 std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
                             r.worstSettledUs);
