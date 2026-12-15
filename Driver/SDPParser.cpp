@@ -671,6 +671,13 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
     if (session.ptpMasterMAC.empty()) {
         session.ptpDomain = -1;
     }
+    const auto sameText = [](const std::string& a, const std::string& b) {
+        return a.size() == b.size() && startsWithIgnoringCase(a, b);
+    };
+    if (reference && reference->version == session.ptpVersion && reference->domain == session.ptpDomain &&
+        sameText(reference->identity, session.ptpMasterMAC)) {
+        return true;  // the first grandmaster again
+    }
     const std::string text = trim(value);
     auto& others = session.otherRefClocks;
     if (others.size() < kMaxOtherRefClocks && std::find(others.begin(), others.end(), text) == others.end()) {
@@ -805,7 +812,8 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
     if (session.ptpDomain >= 0 && !session.ptpMasterMAC.empty()) {
         std::ostringstream ptpRefclk;
         // AES67's form (as Dante and RAVENNA write it): the domain number
-        // after the grandmaster, not RFC 7273's domain-nmbr=
+        // alone after the grandmaster, which is also RFC 7273's form since
+        // erratum 4450
         ptpRefclk << "a=ts-refclk:ptp=" << session.ptpVersion << ":"
                   << session.ptpMasterMAC
                   << ":" << session.ptpDomain;

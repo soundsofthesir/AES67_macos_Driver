@@ -292,7 +292,7 @@ std::string sdpWithRefclk(const std::string& refclk) {
            "a=mediaclk:direct=0\n";
 }
 
-// RFC 7273 spells the domain "domain-nmbr=0" (Riedel does); Dante devices
+// RFC 7273 first spelled the domain "domain-nmbr=0" (Riedel does); Dante devices
 // write a bare ":0", and some senders give no domain or a non-PTP reference.
 // None of these may reject an otherwise valid stream.
 void testTsRefclkForms() {
@@ -551,7 +551,8 @@ void testTsRefclkLevelsAndRepeats() {
     const std::string b = "a=ts-refclk:ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0\n";
     const std::string mac = "a=ts-refclk:localmac=39-A7-94-07-CB-D0\n";
 
-    const auto two = SDPParser::parseString(sdpWithRefclk(mac + a + b + b));
+    const auto two = SDPParser::parseString(sdpWithRefclk(
+        mac + a + b + b + a + "a=ts-refclk:ptp=IEEE1588-2008:39-a7-94-ff-fe-07-cb-d0:domain-nmbr=0\n"));
     assert(two && two->ptpMasterMAC == "39-A7-94-FF-FE-07-CB-D0" && two->ptpDomain == 0);
     assert((two->otherRefClocks == std::vector<std::string>{"localmac=39-A7-94-07-CB-D0",
                                                             "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0"}));
