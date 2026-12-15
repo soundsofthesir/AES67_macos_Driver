@@ -322,7 +322,7 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
 }
 
 JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
-    return JsonValue::object()
+    JsonValue json = JsonValue::object()
         .add("sessionName", JsonValue::string(sdp.sessionName))
         .add("sessionInfo", JsonValue::string(sdp.sessionInfo))
         .add("sessionID", JsonValue::number(static_cast<uint64_t>(sdp.sessionID)))
@@ -343,6 +343,16 @@ JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
         .add("ptpMasterMAC", JsonValue::string(sdp.ptpMasterMAC))
         .add("mediaClockType", JsonValue::string(sdp.mediaClockType))
         .add("direction", JsonValue::string(sdp.direction));
+    // Only streams that have them: most files keep the fields they had
+    if (sdp.ptpVersion != SDPSession{}.ptpVersion) {
+        json.add("ptpVersion", JsonValue::string(sdp.ptpVersion));
+    }
+    if (!sdp.otherRefClocks.empty()) {
+        JsonValue values = JsonValue::array();
+        for (const auto& value : sdp.otherRefClocks) values.push(JsonValue::string(value));
+        json.add("otherRefClocks", std::move(values));
+    }
+    return json;
 }
 
 JsonValue StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
@@ -415,6 +425,19 @@ public:
         out = *s;
     }
 
+    void texts(const char* key, std::vector<std::string>& out) {
+        const JsonValue* value = object_.find(key);
+        if (!value) return;
+        if (!value->asArray()) return fail(key);
+        std::vector<std::string> read;
+        for (const JsonValue& item : *value->asArray()) {
+            const std::string* s = item.asString();
+            if (!s) return fail(key);
+            read.push_back(*s);
+        }
+        out = std::move(read);
+    }
+
     void flag(const char* key, bool& out) {
         const JsonValue* value = object_.find(key);
         if (!value) return;
@@ -462,6 +485,8 @@ bool readSdp(const JsonValue& json, SDPSession& sdp) {
     r.text("sourceAddress", sdp.sourceAddress);
     r.signedInt("ptpDomain", sdp.ptpDomain);
     r.text("ptpMasterMAC", sdp.ptpMasterMAC);
+    r.text("ptpVersion", sdp.ptpVersion);
+    r.texts("otherRefClocks", sdp.otherRefClocks);
     r.text("mediaClockType", sdp.mediaClockType);
     r.text("direction", sdp.direction);
     return r.ok();
