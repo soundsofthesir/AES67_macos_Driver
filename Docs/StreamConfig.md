@@ -179,14 +179,14 @@ With `hybrid`, unanswered requests make the driver change to multicast first, an
 
 ### When PTP goes quiet
 
-A switch with IGMP snooping sends PTP only to ports where a device has reported that it wants the PTP group, 224.0.1.129, and forgets a port that stops reporting. When nothing has come from the network on either PTP port for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. It does this at most every 30 seconds for as long as the silence lasts. The servo carries on meanwhile, so if it was locked and the same master comes back within the holdover limit, the driver keeps the same timeline.
+A switch with IGMP snooping sends PTP only to ports where a device has reported that it wants the PTP group, 224.0.1.129, and forgets a port that stops reporting. When nothing has come from the network on either PTP port for 10 seconds, or up to 48 seconds with a slow master (see below), the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. While the silence lasts it does this again 30 seconds after each join, so about every 31 seconds. The servo carries on meanwhile, so if it was locked and the same master comes back within the holdover limit, the driver keeps the same timeline.
 
 | The line says | What it means | What to check |
 |---|---|---|
-| `no PTP multicast from the network on 'en0' for 10 s: joining 224.0.1.129 again` | Nothing came for that long. | See the list below. |
-| `cannot join multicast group` or `cannot leave multicast group` | macOS refused, with the reason. The driver tries again: a join every second until it works, a leave 30 seconds later if PTP is still quiet. Logged once until a rejoin works. | That the interface is still there and has an IP address. |
+| `no PTP multicast from the network on 'en0' for 10 s: joining 224.0.1.129 again` | Nothing came for that long: 10 seconds, or up to 48 with a slow master. | See the list below. |
+| `cannot join multicast group` or `cannot leave multicast group` | macOS refused, with the reason. The driver tries again: a join every second until it works, a leave 30 seconds later if PTP is still quiet. Logged once until a rejoin works, or until the interface changes. | That the interface is still there and has an IP address. |
 
-Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
+Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows, or has started again because the interface went away and came back. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
 
 1. Internet Sharing. `aes67ctl doctor --interface en0` says whether the interface is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. `doctor` checks only the interface you name, so run it for each one that `ptp.json` and `streams.json` use.
 2. The switch's IGMP snooping and querier. With snooping on, one device on the network must be the querier. Without one, the Mac is never asked to report and the switch forgets its port. Turn the querier on, or turn snooping off.
@@ -194,13 +194,17 @@ Both lines start with `PTP:`. The first is logged once for a silence, however ma
 
 What counts as something from the network:
 
-- Any packet on UDP port 319 or 320 counts, in any PTP domain and even if it isn't PTP. A host that keeps sending to those ports hides a silence, and the driver then doesn't join again. Unless it poses as a PTP master it can't cause extra lines, and it can't make the driver join again more often than every 30 seconds.
+- Any packet on UDP port 319 or 320 counts, in any PTP domain and even if it isn't PTP. A host that keeps sending to those ports hides a silence, and the driver then doesn't join again. Unless it poses as a PTP master it can't cause extra lines, and it can't make the driver join again sooner than 30 seconds after the last time.
 - The driver's own packets don't count, nor do those of other programs on this Mac unless they act as a PTP master. With `hybrid`, the master's answers to the driver's unicast Delay_Req don't count either, because the switch forwards those without the group.
-- If the only Announces and Syncs come more than 3 seconds apart, the driver waits for three of the shorter interval instead of 10 seconds, at most 48 seconds. If the first packet takes more than 10 seconds to come after the driver starts, the driver joins again once and logs the line.
+- If the shortest interval the Announces and Syncs carry is over 10/3 seconds, the driver waits for three of it instead of 10 seconds, at most 48 seconds. It learns the interval afresh after a start, a change of interface and each rejoin. If the first packet after a start or a change of interface takes more than 10 seconds to come, the driver can join again once before it, and log the line.
+
+The driver misses whatever is sent in the second it is out of the group. If PTP returns just then, it waits for the master's next Announce and Sync, which can take longer than that second. On a switch port with fast leave, another device on the same port, for example behind a small unmanaged switch, also loses the group for about a second each time.
+
+With `interface` empty, the driver looks up which interface the Mac's routing table uses for 224.0.1.129 when it opens its sockets, and joins, leaves and joins again on that one, also if the route changes later. If it can't find one, it doesn't join again after a silence and doesn't log the line. Name the interface to be sure.
 
 Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
 
-Receive streams don't do this. They join their group again only when IO starts or the interface changes.
+Receive streams don't do this. They join their group again only when IO starts or the interface changes ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
 
 ### What `aes67ctl setup` does with the file
 

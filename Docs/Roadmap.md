@@ -90,6 +90,7 @@ Before the driver is used on networks other people control.
 6. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
 7. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
 8. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
+9. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Receive streams do not rejoin their multicast group after a silence, as PTP does. Also the check of the PTP rejoin on a bridged interface and on a switch with IGMP snooping, which needs hardware.
 
 ### Phase 6: Manager app and control channel
 
