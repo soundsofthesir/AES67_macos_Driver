@@ -45,7 +45,7 @@ The work is in phases that match the issue labels: multichannel transmit (phase 
 
 ## Known limitations
 
-- Don't bridge the AES67 interface, for example with Internet Sharing. While the interface is in a bridge, macOS doesn't answer the switch's IGMP queries, so a snooping switch stops forwarding PTP and audio groups about 4 minutes after the driver joins them. PTP lock is lost and receivers drop the Mac's audio ([#197](https://github.com/soundsofthesir/AES67_macos_Driver/issues/197)).
+- Don't bridge the AES67 interface, for example with Internet Sharing. While the interface is in a bridge, macOS doesn't answer the switch's IGMP queries, so a snooping switch stops forwarding PTP and audio groups about 4 minutes after the driver joins them. Receivers drop the Mac's audio and receive streams go silent. The driver joins the PTP group again when PTP goes quiet, which should bring PTP back, but that hasn't been tried on a bridged interface, and receive streams don't do it ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
 - Without PTP the driver follows one sender's clock, and a second sender on a different clock drifts and occasionally resyncs. With PTP the same goes for any sender that isn't on the grandmaster ([#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43)).
 - Received packets that arrive more than 8 ms late play as silence. So do packets that arrive on time but that the receive thread writes after Core Audio has read past them, which happens when the thread is held off the CPU. The driver counts these per stream but doesn't report the count anywhere yet.
 - The Manager app doesn't control the driver yet.
@@ -195,7 +195,7 @@ Receive streams join their multicast group only while an app is using the device
 
 The driver reads `streams.json` and `ptp.json` from `/Library/Application Support/AES67Driver/` when Core Audio loads it. [Docs/StreamConfig.md](Docs/StreamConfig.md) describes both files, for editing by hand.
 
-With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it later logs `PTP: not locked (no master)` every few minutes, the switch has stopped forwarding PTP to the Mac (see [Known limitations](#known-limitations)). Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [Docs/StreamConfig.md](Docs/StreamConfig.md#path-delay-messages) says what to check for each.
+With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it logs `PTP: no PTP multicast from the network`, nothing has come for 10 seconds or more and the driver is joining the PTP group again. If that line comes back every few minutes, something keeps stopping PTP on its way to the Mac, most likely the switch (see [Known limitations](#known-limitations)); [Docs/StreamConfig.md](Docs/StreamConfig.md#when-ptp-goes-quiet) says what to check. Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [Docs/StreamConfig.md](Docs/StreamConfig.md#path-delay-messages) says what to check for each.
 
 ## Testing tools
 

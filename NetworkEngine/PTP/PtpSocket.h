@@ -29,6 +29,9 @@ public:
         // to the master cannot leave by another route on a multi-homed Mac.
         // macOS only: ignored where IP_BOUND_IF does not exist
         bool boundToInterface{false};
+        // Join the group on this interface, 0 for interfaceIndex. Sending
+        // still goes by interfaceIndex
+        unsigned groupInterfaceIndex{0};
     };
 
     Socket() = default;
@@ -41,6 +44,21 @@ public:
     bool open(const Options& options, std::string* failure = nullptr);
     void close();
     bool isOpen() const { return fd_ >= 0; }
+
+    /// Leave Options::group on the open socket, or join it again. Does nothing
+    /// and succeeds if that is already so, or if there is no group.
+    ///
+    /// The kernel reports a group to the network when the first socket on this
+    /// Mac joins it on an interface and when the last one leaves it. Wait about
+    /// a second between the two: with IGMPv3 the kernel sends the leave from
+    /// another thread, and a join that gets in first cancels it, so that
+    /// nothing is sent at all.
+    /// @param failure As for open().
+    /// @return false if the socket is still in the group (leave) or still out of it (join).
+    bool leaveGroup(std::string* failure = nullptr);
+    bool joinGroup(std::string* failure = nullptr);
+    /// Whether the last open(), leaveGroup() or joinGroup() left it in the group
+    bool inGroup() const { return inGroup_; }
     int fd() const { return fd_; }
 
     /// Why the last open() could not set the DSCP mark (strerror), or empty.
@@ -58,7 +76,14 @@ public:
     bool sendTo(const std::string& address, uint16_t port, const uint8_t* data, size_t size);
 
 private:
+    friend struct SocketTestAccess;  // Tests/TestPtpTimeReceiver.cpp
+
+    /// One setsockopt() call. @return false, with errno set, if it failed.
+    bool changeGroup(bool join);
+
     int fd_{-1};
+    Options options_;  // of the last open()
+    bool inGroup_{false};
     std::string markFailure_;
 };
 
