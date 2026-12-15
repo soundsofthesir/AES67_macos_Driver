@@ -77,6 +77,7 @@ public:
         int8_t logSyncInterval{-4};       // 16 per second
         int8_t logAnnounceInterval{-2};   // 4 per second
         int8_t logDelayReqInterval{-3};   // tells the receiver: 8 Delay_Req per second
+        bool answerMulticast{true};       // false: never answers multicast Delay_Req
         bool answerUnicast{true};         // false: unicast Delay_Req is counted, never answered
         uint16_t eventPort{testEventPort()};
         uint16_t generalPort{testGeneralPort()};
@@ -102,6 +103,7 @@ public:
         return s_.epochNs + static_cast<uint64_t>(std::llround(static_cast<double>(hostNs) * (1.0 + s_.skewPpm * 1e-6)));
     }
     const PortIdentity& identity() const { return identity_; }
+    void setAnswering(bool answering) { answering_ = answering; }  // false: counts Delay_Req, answers none
     void stopSyncs() { sendingSyncs_ = false; }  // keeps announcing and answering Delay_Req
     uint64_t multicastDelayRequests() const { return multicastRequests_.load(); }
     uint64_t unicastDelayRequests() const { return unicastRequests_.load(); }
@@ -268,6 +270,7 @@ private:
             if (m && m->header.source.clock == identity_.clock) onSyncCopy(*m, ticks, true);
             if (!m || m->header.type != MessageType::DelayReq || m->header.source.clock == identity_.clock) continue;
             (unicast ? unicastRequests_ : multicastRequests_).fetch_add(1);
+            if (!answering_ || (!unicast && !s_.answerMulticast)) continue;
             if (unicast && !s_.answerUnicast) continue;  // as if the answer went to another process
             const uint64_t t4 = clockAt(HostTimebase::current().ticksToNanos(ticks));
             // The correction field carries part of t4: t4 = receive - correction
@@ -331,6 +334,7 @@ private:
     std::atomic<uint64_t> unicastRequests_{0};
     std::atomic<bool> running_{true};
     std::atomic<bool> sendingSyncs_{true};
+    std::atomic<bool> answering_{true};
     std::thread thread_;
 };
 

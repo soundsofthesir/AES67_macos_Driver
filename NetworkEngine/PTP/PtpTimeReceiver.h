@@ -6,6 +6,7 @@
 #include "PtpBestMaster.h"
 #include "PtpDelayReqTimes.h"
 #include "PtpMessages.h"
+#include "PtpPathDelayMonitor.h"
 #include "PtpServo.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
@@ -187,6 +188,7 @@ public:
         uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
+        PathDelayMonitor::Report pathDelayReport;  // since this master was selected, or a new timeline began
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
     };
 
@@ -274,6 +276,9 @@ private:
     void onDelayResp(const Message& message, uint32_t sourceAddress);
     void onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs);
     void ignoreDelayResp(const char* reason);
+    void noteRefusedDelayResp(const Message& message, uint32_t sourceAddress);
+    void judgeLastDelayReq(uint64_t nowNs);
+    void logPathDelay(uint64_t nowNs);
     void masterChanged();
     void grandmasterChanged();
     void newTimeline();
@@ -339,6 +344,7 @@ private:
     SyncPairer pairer_;
     uint16_t delaySequence_{0};
     DelayReqTimes delayTimes_;             // t3 of the outstanding Delay_Req
+    PathDelayMonitor pathDelayMonitor_;    // whether the path delay is being measured, for the log (#173)
     uint64_t ignoredDelayResps_{0};        // since the last log line about them
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
     int8_t logDelayInterval_{0};
