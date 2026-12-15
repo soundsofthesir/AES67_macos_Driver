@@ -54,7 +54,9 @@ namespace Ptp {
 /// line can only be a jump up; one alone, too small to be a step candidate,
 /// is a broken timestamp and is dropped (spikeThresholdNs). One nearer the
 /// line that sits alone above the Syncs around it leaves the hull
-/// (hullLiftNs). Syncs below it, by however much, may be
+/// (hullLiftNs). Several nearer the line are a small step up, if the line
+/// before them was sound: it is followed on the same timeline, at the same
+/// rate (upStepSyncs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
 /// below the line confirm a jump down on their own, once they have stayed
@@ -248,9 +250,10 @@ public:
         // So a Sync that arrived on the line is never left out, however many
         // Syncs come in below it. A Sync left out comes back once enough
         // Syncs at its height arrive near it. A step up under
-        // positiveStepThresholdNs starts no new timeline: the Syncs from
-        // before it tilt the line between the two heights until they leave
-        // the window (#339). 0: off
+        // positiveStepThresholdNs starts no new timeline. When it is not
+        // recognised as one (upStepSyncs), the Syncs from before it tilt the
+        // line between the two heights until they leave the window (#339).
+        // 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
         size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
@@ -267,34 +270,48 @@ public:
         // still within the threshold
         double hullMinLiftNs{100000};
         // A step up under positiveStepThresholdNs (#339). Queueing never puts a
-        // Sync above the line, so several above it in a short time mean the
-        // master's time moved up, or the line was wrong. The two are told
-        // apart by the line before the first of them: a line is trusted only
-        // if it rests on a pile of unqueued Syncs (trustedLine). A line that
-        // is tilted, or rests on queued Syncs, has no such pile.
+        // Sync above the line, so several above it in a short time mean that
+        // the master's time moved up, or that the line was too low. The line
+        // from before the first of them tells which: it is trusted only if it
+        // rests on a pile of unqueued Syncs (trustedLine). A line that is
+        // tilted, or rests on queued Syncs, has no such pile.
+        //
         // From the first Sync more than hullLiftNs above a trusted line, each
         // Sync is measured against that line. One more than upStepMinNs above
-        // it counts for a step, and one within hullLiftNs of it counts half
-        // as much against. With upStepSyncs of them, and one more for each
-        // that lately came alone, the servo is no longer Locked. Once
-        // upStepPileSyncs of them lie within hullOutlierNs of each other the
-        // step is followed: the Syncs from before it are dropped and the
-        // line's rate is kept until the new Syncs give a trusted line of
-        // their own (after slopeHoldFraction of the window at least).
-        // 0 upStepSyncs: off
+        // it counts for a step. One within hullLiftNs of it counts half as
+        // much against. The servo stops being Locked once those for it reach
+        // upStepSyncs, plus one for each Sync in the last window that was
+        // above the line without a step: where timestamps come early now and
+        // then, two close together are no step.
+        //
+        // The step is followed once upStepPileSyncs of them lie within
+        // hullOutlierNs of each other. The Syncs from before it are dropped,
+        // and the line keeps its rate from before the step until the new
+        // Syncs give a trusted line of their own, or fill the window. The
+        // servo is Locked again when it has passed the test to acquire lock.
+        //
+        // Not followed this way: a step under upStepMinNs, and one that comes
+        // while the line is not trusted. The Syncs from before it then tilt
+        // the line until they leave the window. 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
         double upStepMinNs{120000};
-        double upStepEarlyFraction{0.6};
-        size_t upStepClearSyncs{4};
-        double trustBandNs{20000};       // the pile: Syncs this close below the line
-        size_t trustSyncs{6};            // in the pile
-        size_t trustExcessSyncs{4};      // more than in the next band below
-        size_t trustNewestSyncs{2};
-        size_t trustEndSyncs{2};         // of the pile in the window's older half, and in its newest third
-        size_t trustPerLeftOut{1000};    // of the pile for each Sync left out of the hull
+        // A step is at its full height at once. After a change of rate the
+        // Syncs rise a little at a time. So one of the Syncs in the first half
+        // of the time since the first must be at least this fraction as high
+        // as the highest
+        double upStepEarlyFraction{0.8};
+        // The pile: this many Syncs at most trustBandNs below the line, and
+        // trustExcessSyncs more than in the band of the same width below
+        // that. Queued Syncs spread out, so they fill both bands alike
+        double trustBandNs{20000};
+        size_t trustSyncs{6};
+        size_t trustExcessSyncs{2};
+        size_t trustOlderSyncs{2};   // of them in the older half of the window, and
+        size_t trustNewestSyncs{1};  // in its newest third: a pile at one end lets the line tilt
+        // A gap longer than this fraction of the window leaves the line
+        // untrusted (#342)
         double trustMaxGapFraction{0.125};
-        double slopeHoldFraction{0.5};   // of the window
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -436,18 +453,18 @@ private:
         std::optional<double> baselineMinNs;
     };
 
-    // A step up that is suspected (#339)
+    // A step up that is suspected (#339), from the first Sync above the line
     struct UpStep {
         struct Counted {
             Sample sample;
             double aboveNs;  // above the line
             bool counts;     // false: in the same burst as the one before (#193)
         };
-        LineSnapshot line;  // before the first Sync above it
+        LineSnapshot line;  // before that Sync
         std::vector<Counted> syncs;
-        size_t above{0};
-        size_t onLine{0};
-        bool ramp{false};
+        size_t above{0};    // by more than upStepMinNs
+        size_t onLine{0};   // within hullLiftNs
+        bool rising{false}; // a little at a time, as after a change of rate
         std::optional<double> heightNs;  // where enough of them agree
     };
 
@@ -499,10 +516,11 @@ private:
     // window, so that it is neither tilted nor resting on queued ones
     bool trustedLine(const Fit& fit) const;
     void trackUpStep(const Sample& sample, double error);
+    void judgeUpStep();         // whether the Syncs above the line rise, and at what height they agree
     void endUpStepSuspicion();  // not a step: its Syncs above the line came alone
     bool upStepSuspected() const;
     bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
-    void followUpStep();
+    void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
     void releaseSlope();  // once the Syncs since a small step up give a trusted line
     double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
