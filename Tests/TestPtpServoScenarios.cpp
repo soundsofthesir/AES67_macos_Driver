@@ -634,20 +634,21 @@ std::vector<Scenario> scenarios() {
     // over 100 us off for a few seconds after the first lock
     const double kEarlyLockSeconds = 4.0;
     const auto sentFourTimes = [](double hz) { return SyncBursts{0, 1.0 / hz, 0.01, Cause::MasterStalled, 3}; };
-    addBursts("each Sync sent 4 times", 8, sentFourTimes(8), 0.9);
     addBursts("each Sync sent 4 times, 1 Sync/s", 1, sentFourTimes(1), 0.9, 0.0, kEarlyLockSeconds);
     // A jump then starts one new timeline, confirmed by three bursts. One
     // confirmed by three Syncs of the same burst has a line with a slope made
     // of timestamp noise, and the next bursts start more timelines
-    for (const double hz : {1.0, 8.0}) {
-        for (const double ms : {+20.0, -20.0, +1.0, -1.0}) {
-            Scenario s = ms == -1.0 ? smallDownJump(ms, hz) : jump(ms, hz);
-            s.name += ", each Sync sent 4 times";
-            s.network.bursts = sentFourTimes(hz);
-            s.limits.maxWrongInWarmupSeconds = hz == 1.0 ? kEarlyLockSeconds : 0.0;
-            all.push_back(s);
-        }
-    }
+    const auto addJump = [&](Scenario s, double wrongInWarmupSeconds) {
+        s.name += ", each Sync sent 4 times";
+        s.network.bursts = sentFourTimes(s.syncHz);
+        s.limits.maxWrongInWarmupSeconds = wrongInWarmupSeconds;
+        all.push_back(s);
+    };
+    for (const double ms : {+20.0, -20.0, +1.0}) addJump(jump(ms, 1.0), kEarlyLockSeconds);
+    addJump(smallDownJump(-1.0, 1.0), kEarlyLockSeconds);
+    // One at 8 Sync/s: 32 Syncs a second take most of a minute under the
+    // thread sanitizer
+    addJump(jump(+1.0), 0.0);
 
     {
         Scenario s;
