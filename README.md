@@ -176,7 +176,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started, then packets per second and peak level on each stream's group. It only listens. |
+| `aes67ctl status` | PTP lock since Core Audio started and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
 | `aes67ctl list` | The configured streams and their device channels. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
@@ -195,7 +195,7 @@ Receive streams join their multicast group only while an app is using the device
 
 The driver reads `streams.json` and `ptp.json` from `/Library/Application Support/AES67Driver/` when Core Audio loads it. [Docs/StreamConfig.md](Docs/StreamConfig.md) describes both files, for editing by hand.
 
-With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it later logs `PTP: not locked (no master)` every few minutes, the switch has stopped forwarding PTP to the Mac (see [Known limitations](#known-limitations)).
+With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it later logs `PTP: not locked (no master)` every few minutes, the switch has stopped forwarding PTP to the Mac (see [Known limitations](#known-limitations)). Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [Docs/StreamConfig.md](Docs/StreamConfig.md#path-delay-messages) says what to check for each.
 
 ## Testing tools
 
@@ -203,7 +203,7 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks and SwiftLint, and a separate job runs `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
 - `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`) with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each parser for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
-- `ctest` runs 36 tests, one of which checks the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
+- `ctest` runs 37 tests, one of which checks the driver bundle's signature. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.

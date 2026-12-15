@@ -45,10 +45,9 @@ Needed for several senders to stay sample-aligned. The measured path delay moved
 3. [#341](https://github.com/soundsofthesir/AES67_macos_Driver/issues/341): PTP: a master that repeats each Sync can cause an early lock, and perhaps restarts, at start-up.
 4. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: an early Sync timestamp under 0.5 ms can still lift the line at some seeds in simulation. [#338](https://github.com/soundsofthesir/AES67_macos_Driver/pull/338) fixed part of it.
 5. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: the servo can be Locked over 100 µs off when few Syncs are left after a gap.
-6. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
-7. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
-8. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
-9. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
+6. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
+7. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+8. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 
@@ -135,6 +134,7 @@ Example for a service or live show, with up to 8 channels per stream:
 4. [#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43): Resampling for senders on unrelated clocks that can't follow PTP.
 5. [#174](https://github.com/soundsofthesir/AES67_macos_Driver/issues/174): RTCP.
 6. [#177](https://github.com/soundsofthesir/AES67_macos_Driver/issues/177): SAP over IPv6.
+7. [#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349): PTP: peer-to-peer delay.
 
 Exploring: the Mac as the network clock. When no PTP grandmaster is present, the Mac provides the clock itself. That allows audio between computers with no console or other hardware in between: Mac to Mac, or Mac to Linux (PipeWire already supports AES67) and Windows. One use is two-computer streaming setups, for example game and voice audio sent as separate streams to a streaming machine.
 

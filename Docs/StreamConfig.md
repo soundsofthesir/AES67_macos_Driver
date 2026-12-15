@@ -151,6 +151,24 @@ When PTP is on, the driver logs the four values it uses, on the line that starts
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
 ```
 
+### Path delay messages
+
+The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. `aes67ctl status` shows the last one, with the time it was logged. That is the state then, so any delay value in it can be out of date.
+
+| The line says | What it means | What to check |
+|---|---|---|
+| `being measured` | The master answers and the driver uses the answers. The delay itself is on the `PTP: locked` line. | Nothing. |
+| `has not answered any of N Delay_Req` | Syncs arrive, but this master has not answered one Delay_Req since the driver selected it. | That `hybrid` matches what the master supports. That the master uses end-to-end delay: the driver doesn't do peer-to-peer ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). That nothing on the way blocks UDP port 319 from the Mac or port 320 to it. |
+| `stopped answering Delay_Req` | It answered before, and Syncs still arrive. | Whether the master, a switch or a firewall changed at that time. Whether the master limits how many devices it answers. |
+| `answers refused (not from the master's address)` | The answers name the master but come from another IP address than its Announces. | A master with two addresses, or another device using the master's identity. |
+| `answers refused (late, or the wrong sequence number)` | The answers don't match the latest Delay_Req. | An overloaded master or network that answers after the next Delay_Req has gone. Another PTP program on this Mac that uses the same clock identity also causes these. |
+| `answers refused (from a clock other than the master)` | Another clock, or another port of the same one, answers the driver's Delay_Req. | Two active masters in one domain, or a master that answers with a different port number from its Announces. |
+| `answers refused (the delay is zero or less, or far below the others)` | The times in the answers can't be right against the Syncs. | A master whose Sync and Delay_Resp times disagree, a step in its time, or forged answers. |
+
+Each of the last six also says what the driver does meanwhile. `carrying on with the last one` gives the delay it keeps using. `carrying on without one` means it has none, so its time is behind the master's by the real network delay. PTP can lock without a path delay, so the driver can be locked in any of these states. One refused answer far below the others can still lower the delay in use, by at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
+
+The first answer used gives `being measured`. After that a line needs four Delay_Req in a row with the same result over at least 4 seconds: about 5 seconds at one a second, and over 4 minutes at the slowest rate a master can ask for, one every 64 s. A master that answers only some requests keeps the state it had. With `hybrid`, unanswered requests make the driver change to multicast first, and it reports no answer only if those go unanswered too. If the Syncs stop as well there is no path delay line, because the master or the network has gone. For the same reason a master that sends Syncs more than 4 seconds apart is never reported as not answering.
+
 ### What `aes67ctl setup` does with the file
 
 `aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
