@@ -285,10 +285,12 @@ public:
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
         double upStepMinNs{120000};
-        size_t upStepDriftSyncs{3};
+        double upStepEarlyFraction{0.6};
+        size_t upStepClearSyncs{4};
         double trustBandNs{20000};       // the pile: Syncs this close below the line
         size_t trustSyncs{6};            // in the pile
         size_t trustExcessSyncs{4};      // more than in the next band below
+        size_t trustNewestSyncs{2};
         size_t trustEndSyncs{2};         // of the pile in the window's older half, and in its newest third
         size_t trustPerLeftOut{1000};    // of the pile for each Sync left out of the hull
         double trustMaxGapFraction{0.125};
@@ -445,7 +447,7 @@ private:
         std::vector<Counted> syncs;
         size_t above{0};
         size_t onLine{0};
-        size_t between{0};
+        bool ramp{false};
         std::optional<double> heightNs;  // where enough of them agree
     };
 

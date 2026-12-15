@@ -713,7 +713,7 @@ bool Servo::trustedLine(const Fit& fit) const {
         if (age <= span / 3.0) ++newest;
     }
     return pile >= config_.trustSyncs + config_.trustPerLeftOut * leftOut && pile >= next + config_.trustExcessSyncs &&
-           older >= config_.trustEndSyncs && newest >= config_.trustEndSyncs;
+           older >= config_.trustEndSyncs && newest >= config_.trustNewestSyncs;
 }
 
 void Servo::endUpStepSuspicion() {
@@ -739,7 +739,7 @@ void Servo::trackUpStep(const Sample& sample, double error) {
             !trustedLine(Fit{slope_, intercept_})) {
             return;
         }
-        upStep_ = UpStep{LineSnapshot{h0_, p0_, slope_, intercept_}, {}, 0, 0, 0, std::nullopt};
+        upStep_ = UpStep{LineSnapshot{h0_, p0_, slope_, intercept_}, {}, 0, 0, false, std::nullopt};
     }
     UpStep& step = *upStep_;
     const double above = nanosBetween(sample.master, step.line.masterOrigin) -
@@ -751,12 +751,7 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (!counts) return;
     if (above > config_.upStepMinNs) ++step.above;
     else if (std::fabs(above) <= config_.hullLiftNs) ++step.onLine;
-    else if (above > 0.0 && step.above == 0 && ++step.between >= config_.upStepDriftSyncs) {
-        // Rising a little at a time: a change of rate, not a step
-        upStep_.reset();
-        return;
-    }
-    if (step.onLine >= 2 * std::max<size_t>(step.above, 1)) {
+    if (step.onLine >= config_.upStepClearSyncs + 2 * (std::max<size_t>(step.above, 1) - 1)) {
         endUpStepSuspicion();
         return;
     }
@@ -767,6 +762,15 @@ void Servo::trackUpStep(const Sample& sample, double error) {
         if (s.counts && s.aboveNs > config_.upStepMinNs) heights.push_back(s.aboveNs);
     }
     std::sort(heights.begin(), heights.end(), std::greater<double>());
+    // A step is at its full height from the start. Where the rate changed,
+    // the Syncs rise a little at a time, and in the first half of the time
+    // none is over half as high as the highest
+    const uint64_t firstHost = step.syncs.front().sample.host;
+    const double halfNs = nanosBetween(sample.host, firstHost) / 2.0;
+    step.ramp = !heights.empty() && std::none_of(step.syncs.begin(), step.syncs.end(), [&](const auto& s) {
+        return nanosBetween(s.sample.host, firstHost) <= halfNs &&
+               s.aboveNs >= config_.upStepEarlyFraction * heights.front();
+    });
     step.heightNs.reset();
     const size_t others = config_.upStepPileSyncs - 1;
     for (size_t i = 0; i + others < heights.size(); ++i) {
@@ -778,7 +782,7 @@ void Servo::trackUpStep(const Sample& sample, double error) {
 }
 
 bool Servo::upStepSuspected() const {
-    if (!upStep_) return false;
+    if (!upStep_ || upStep_->ramp) return false;
     // Where early timestamps are common, a few close together are no step
     const size_t needed = config_.upStepSyncs + loneAbove_.size();
     return 2 * upStep_->above >= 2 * needed + upStep_->onLine;
