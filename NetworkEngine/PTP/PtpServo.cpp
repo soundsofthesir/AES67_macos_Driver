@@ -30,6 +30,8 @@ double medianOf(const std::deque<double>& values) {
 
 // A line is trusted (trustedLine) from this fraction of a full window on
 constexpr double kTrustedSpanFraction = 0.5;
+// From this fraction of it on, the window counts as full (releaseSlope)
+constexpr double kFullWindowFraction = 0.9;
 
 } // namespace
 
@@ -98,7 +100,9 @@ void Servo::changePath(double pathDelayNs) {
     pathDelayFloorNs_ = pathDelayNs;
     // The line and its Syncs are kept, so which of them are left out of the
     // hull (#337) is kept too: they were judged against this line, which
-    // the path does not change
+    // the path does not change. So are the rate held since a small step up
+    // (heldSlope_), which is the master's, and the count of lone Syncs above
+    // the line (loneAbove_), which tells how often timestamps come early
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
@@ -803,8 +807,10 @@ bool Servo::upStepSuspected() const {
 void Servo::followUpStep() {
     const UpStep step = *upStep_;
     const double height = *step.heightNs;
-    const auto first = std::find_if(step.syncs.begin(), step.syncs.end(), [this](const auto& s) {
-        return s.counts && s.aboveNs > config_.upStepMinNs;
+    // The first of those that agree on the height. One above the line before
+    // it may be an early timestamp from before the step
+    const auto first = std::find_if(step.syncs.begin(), step.syncs.end(), [this, height](const auto& s) {
+        return s.counts && s.aboveNs <= height && s.aboveNs >= height - config_.hullOutlierNs;
     });
     std::vector<Sample> since;
     for (auto s = first; s != step.syncs.end(); ++s) {
@@ -821,12 +827,13 @@ void Servo::followUpStep() {
         }
         return;
     }
-    const uint64_t from = first->sample.host;
     // Step detection compares Delay_Reqs from before with those after: move
-    // the earlier ones up too, or they would hide a step down
-    for (DelayPair& d : delays_) {
-        if (static_cast<int64_t>(d.hostSend - from) < 0) d.masterReceive += static_cast<uint64_t>(std::llround(height));
-    }
+    // the earlier ones up too, or they would hide a step down. When the step
+    // came is not known: even a Sync at its height may be an early timestamp
+    // from before it. An exchange from before the step that is not moved
+    // reads low by the height, and the path delay follows it down. One from
+    // after it that is moved reads high, as a queued one does. So move all
+    for (DelayPair& d : delays_) d.masterReceive += static_cast<uint64_t>(std::llround(height));
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = step.line.slope;
     samples_.assign(since.begin(), since.end());
@@ -839,7 +846,9 @@ void Servo::followUpStep() {
     heldSpike_.reset();
     congestionRecoveryCooldown_ = 0;
     refit();
-    remeasureDelays(from);
+    // The Syncs above the old line may have lifted it: those measured since
+    // the first of them are measured again
+    remeasureDelays(step.syncs.front().sample.host);
     updatePathDelay(false);
     estimates_.push_back(*estimate());
     judgeLock();
@@ -852,8 +861,9 @@ void Servo::releaseSlope() {
     if (span < kTrustedSpanFraction * windowNs) return;
     const double held = *heldSlope_;
     heldSlope_.reset();
-    // With a full window, take the rate they give, as on any other line
-    if (span < 0.9 * windowNs && !trustedLine(fitLine(samples_.size()))) heldSlope_ = held;
+    // Once they fill the window, take the rate they give, as on any other
+    // line. Before that, only if they give a trusted line
+    if (span < kFullWindowFraction * windowNs && !trustedLine(fitLine(samples_.size()))) heldSlope_ = held;
 }
 
 bool Servo::updatePathDelay(bool newExchange) {
@@ -892,10 +902,16 @@ bool Servo::updatePathDelay(bool newExchange) {
     // it would be without a lone exchange's pull: against the lowered one, a
     // forged reply that was skipped could pass and be used outright, moving
     // it further
+    // A mark holds only near the reading it was given for: measured again
+    // against a raised line, a forged reply can read far lower
+    const auto confirmed = [this, &far](const TwiceDelay& t) {
+        const std::optional<double>& reading = delays_[t.index].confirmedTwiceDelay;
+        return reading && !far(t.value, *reading);
+    };
     size_t used = 0;
     if (twice.size() >= config_.delayIsolationHistory) {
         const double unpulled = 2.0 * (pathDelayNs_ + lonePullNs_);
-        while (used + 1 < twice.size() && !delays_[twice[used].index].confirmed &&
+        while (used + 1 < twice.size() && !confirmed(twice[used]) &&
                far(twice[used].value, twice[used + 1].value) && far(twice[used].value, unpulled)) {
             ++used;
         }
@@ -908,8 +924,8 @@ bool Servo::updatePathDelay(bool newExchange) {
         // each is re-measured against the newest line, so a pair then may
         // not be one against the line the servo locks on
         for (size_t j = used + 1; fix && j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
-            delays_[twice[used].index].confirmed = true;
-            delays_[twice[j].index].confirmed = true;
+            delays_[twice[used].index].confirmedTwiceDelay = twice[used].value;
+            delays_[twice[j].index].confirmedTwiceDelay = twice[j].value;
         }
     }
     // A skipped exchange may still lower the path delay by delayLonePullNs

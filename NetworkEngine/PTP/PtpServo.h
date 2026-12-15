@@ -119,7 +119,11 @@ public:
         // fixed path delays are confirmed: from the first lock, when each
         // exchange's delay is fixed against the line as it arrived. Before
         // that they are re-measured against each new line, and a pair then
-        // need not be a pair later.
+        // need not be a pair later. An exchange measured again later, when the
+        // line turns out to have been wrong, keeps its confirmation unless it
+        // then reads lower by more than the margin above: one forged reply
+        // could otherwise be confirmed on the old line and used outright on
+        // the new one.
         //
         // What is left: the first lone exchange on such a path, or one
         // delaySamples or more exchanges after the last, still leaves the
@@ -287,10 +291,11 @@ public:
         // The step is followed once upStepPileSyncs of them lie within
         // hullOutlierNs of each other. The Syncs from before it are dropped,
         // and the line keeps its rate from before the step until the new
-        // Syncs give a trusted line of their own, or fill the window. The
+        // Syncs give a trusted line of their own, which takes at least half a
+        // window, or fill nine tenths of the window. The
         // servo is Locked again when it has passed the test to acquire lock.
         //
-        // Not followed this way: a step under upStepMinNs, and one that comes
+        // Not followed this way: a step of upStepMinNs or less, and one that comes
         // while the line is not trusted. The Syncs from before it then tilt
         // the line until they leave the window. 0 upStepSyncs: off
         size_t upStepSyncs{3};
@@ -426,8 +431,9 @@ private:
         std::optional<double> twiceDelay;
         uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
         // Used with another low exchange near it: never skipped as alone
-        // while it stays in the history (#331)
-        bool confirmed{false};
+        // while it stays in the history (#331) and reads about what it read
+        // then, which is kept here (#339)
+        std::optional<double> confirmedTwiceDelay;
     };
     struct TwiceDelay {
         double value;
