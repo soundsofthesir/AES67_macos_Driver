@@ -193,6 +193,14 @@ public:
         size_t stepBiasSamples{8};
         double negativeStepBiasNs{1e6};
         size_t stepConfirmSamples{3};    // consecutive agreeing candidates confirm a step
+        // Candidates that arrive together count once (#193). Three Syncs of
+        // one burst agree with each other, and would confirm a step. The new
+        // line through them, microseconds apart, would take its slope from
+        // timestamp noise, and the next Sync would then look like another
+        // step. So one closer than this many Sync intervals to the last
+        // candidate does not add to the count. No Sync on the line is refused
+        // for its spacing: the last of a burst may be the one on time. 0: off
+        double stepBurstIntervals{0.25};
         // A Sync this far above the line, once the line has two Syncs, and
         // not a step candidate, is held until the next Sync (#192). Queueing
         // never puts a Sync above the line, so one there is a broken
@@ -424,6 +432,8 @@ private:
     // path delay may fall once locked. False if the newest exchange is not used
     bool updatePathDelay(bool newExchange);
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
+    // Whether a Sync at hostNs came in the same burst as the last step candidate
+    bool inBurstOfLastCandidate(uint64_t hostNs) const;
     double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one

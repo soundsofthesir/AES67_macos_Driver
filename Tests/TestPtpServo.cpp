@@ -18,7 +18,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
+#include <optional>
 #include <random>
+#include <string>
 #include <utility>
 
 // Counts every allocation in this program, so a test can check that a code
@@ -154,6 +156,52 @@ void testGrandmasterTimeStep() {
     CHECK(r.generation == before + 1, "the jump starts one new timeline (generation " << r.generation << ")");
     CHECK(std::fabs(r.phaseErrorNs) < 20000 && r.state == Servo::State::Locked,
           "and locks to the new time (" << r.phaseErrorNs << " ns)");
+}
+
+// #193: how many Syncs, one interval apart, it takes to confirm a 20 ms jump
+// after 40 s, when the first one after the jump comes `copies` times, 20 us
+// apart. In the 40 s the Syncs stop for gapSeconds, 5 s before the end. 0 if
+// five are not enough
+int syncsToConfirmAJump(double syncHz, std::optional<int8_t> logInterval, int copies, double gapSeconds = 0.0) {
+    Servo servo;
+    Master m;
+    const auto interval = static_cast<uint64_t>(1e9 / syncHz);
+    const auto send = [&](uint64_t at) {
+        if (logInterval) servo.setSyncInterval(*logInterval);
+        servo.onSync(at + 300000, m.at(at), 0.0);
+    };
+    uint64_t at = interval;
+    const auto gapEnd = 35000000000ULL + static_cast<uint64_t>(gapSeconds * 1e9);
+    for (; at <= gapEnd + 5000000000ULL; at += interval) {
+        if (at <= 35000000000ULL || at > gapEnd) send(at);
+    }
+    const uint32_t before = servo.generation();
+    m.stepNs = 20000000;
+    for (int syncs = 1; syncs <= 5; ++syncs, at += interval) {
+        for (int copy = 0; copy < (syncs == 1 ? copies : 1); ++copy) send(at + static_cast<uint64_t>(copy) * 20000);
+        if (servo.generation() != before) return syncs;
+    }
+    return 0;
+}
+
+void testABurstConfirmsAStepOnce() {
+    std::cout << "Syncs that arrive together count once toward a step, whatever interval they carry" << std::endl;
+    // None, the right one, 16 s, 1/128 s
+    for (const double hz : {1.0, 8.0}) {
+        const auto right = static_cast<int8_t>(hz == 1.0 ? 0 : -3);
+        for (const std::optional<int8_t> log : {std::optional<int8_t>{}, std::optional<int8_t>{right},
+                                                std::optional<int8_t>{int8_t{4}}, std::optional<int8_t>{int8_t{-7}}}) {
+            const std::string carried = log ? std::to_string(*log) : "none";
+            for (const int copies : {1, 2, 8}) {
+                const int syncs = syncsToConfirmAJump(hz, log, copies);
+                CHECK(syncs == 3, hz << " Sync/s, log interval " << carried << ", " << copies
+                                     << " at once: the third interval confirms the jump (" << syncs << ")");
+            }
+        }
+    }
+    // A gap makes the average interval in the window long; the carried one is right
+    const int syncs = syncsToConfirmAJump(8.0, int8_t{-3}, 8, 55.0);
+    CHECK(syncs == 3, "after a 55 s gap the third interval confirms the jump (" << syncs << ")");
 }
 
 // #138: a step of a few ms is below the 10 ms step threshold; it must be
@@ -1640,6 +1688,7 @@ int main() {
     testLockIsJudgedIndependently();
     testStaysLockedThroughBursts();
     testGrandmasterTimeStep();
+    testABurstConfirmsAStepOnce();
     testSmallGrandmasterStepIsFollowed();
     testDownStepDropsLockByNextDelayReq();
     testIsolatedPositiveExcursionIsNotAStep();
