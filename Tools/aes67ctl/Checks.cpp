@@ -127,6 +127,13 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
             if (message.rfind("not locked (no master)", 0) == 0) log.pathDelay.clear();
+            // "locked to grandmaster G via M, ...": an older line about another master is out of date
+            const size_t via = message.find(" via ");
+            if (message.rfind("locked", 0) == 0 && via != std::string::npos) {
+                const size_t name = via + 5;
+                const std::string master = message.substr(name, message.find(',', name) - name);
+                if (log.pathDelay.find(master) == std::string::npos) log.pathDelay.clear();
+            }
         }
     }
     return log;

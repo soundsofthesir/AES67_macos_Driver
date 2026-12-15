@@ -43,8 +43,8 @@ struct PtpLog {
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.
-/// A path delay message from before the master was lost says nothing about
-/// now, so it is left out.
+/// Left out, as it says nothing about now: a path delay message from before
+/// the log says there is no master, or from before a lock to another master.
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output.
