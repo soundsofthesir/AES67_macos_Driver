@@ -301,9 +301,9 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
 // lockedSeconds, is how long it stays Locked on the old time at the worst of
 // the seeds here, rounded up; the target is the time that confirms a larger
 // step. The queued Syncs after a small step lie below the old line or near
-// it, so it takes more Syncs to see. At about 1 in 65 other seeds at 1 Sync/s
-// the line is not trusted when the step comes, and the servo stays Locked on
-// the old time for up to 90 s, as it did before
+// it, so it takes more Syncs to see. At about 1 in 50 of 2320 other seeds
+// at 1 Sync/s the step is missed or seen late, and the servo stays Locked on
+// the old time for 20 to 94 s
 Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     Scenario s = jump(stepMs, syncHz);
     s.limits.minRestarts = 0;
@@ -748,7 +748,7 @@ std::vector<Scenario> scenarios() {
     // path delay, which falls at a capped rate, has caught up. At 1 Sync/s
     // that and the 16 Syncs it takes to lock are over a tenth of the run
     struct PathChange { double us, hz, wrongSeconds, settleSeconds, minLocked{0.9}; };
-    for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 35, 100},
+    for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 15, 40},
                                PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 0, 40, 0.8}}) {
         Scenario s;
         char name[96];
