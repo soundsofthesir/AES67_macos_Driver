@@ -443,30 +443,94 @@ void testSyncsBelowTheLineDoNotPullItDown() {
     }
 }
 
-// #337 review: at 1 Sync/s, one Sync in 32 unqueued and the rest held
-// 220-300 us, starting with an unqueued one. The window holds two unqueued
-// Syncs, each alone above the others among its neighbours. They are the
-// line, so they must not be left out: a line on the queued Syncs is about
-// 250 us late. Whenever the servo reports Locked, it is within 100 us
-void testALoneUnqueuedSyncOnASparsePathIsKept() {
-    std::cout << "1 Sync/s, 1 in 32 unqueued, the rest held 220-300 us: never Locked on the queued ones" << std::endl;
-    Servo servo;
+// #337 review: at 1 Sync/s, one Sync in `every` unqueued and the rest held
+// 220-300 us, starting with an unqueued one. Each unqueued Sync is alone
+// above the others among its neighbours. They are the line, so they must not
+// be left out: a line on the queued Syncs is about 250 us late. Returns how
+// far off the line was at worst once the window was full (64 s), and at
+// worst while the servo reported Locked
+struct SparseRun {
+    double worstLine{0.0};
+    double worstLocked{0.0};
+};
+
+SparseRun sparseUnqueuedPath(int every, double hullOutlierNs) {
+    Servo::Config config{};
+    config.hullOutlierNs = hullOutlierNs;
+    Servo servo(config);
     Master m;
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> held(220000.0, 300000.0);
     constexpr uint64_t kDelay = 300000;
-    double worstLocked = 0.0;
+    SparseRun r;
     for (int i = 1; i <= 900; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
-        const auto queued = i % 32 == 1 ? 0 : static_cast<uint64_t>(held(rng));
+        const auto queued = i % every == 1 ? 0 : static_cast<uint64_t>(held(rng));
         servo.onSync(at + kDelay + queued, m.at(at), 0.0);
         const auto e = servo.estimate();
-        if (e && servo.state() == Servo::State::Locked) {
-            const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at)));
-            worstLocked = std::max(worstLocked, std::fabs(phase));
-        }
+        if (!e || i < 64) continue;
+        const double phase = std::fabs(static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))));
+        r.worstLine = std::max(r.worstLine, phase);
+        if (servo.state() == Servo::State::Locked) r.worstLocked = std::max(r.worstLocked, phase);
     }
-    CHECK(worstLocked <= 100000, "never Locked more than 100 us off (" << worstLocked << " ns)");
+    return r;
+}
+
+void testALoneUnqueuedSyncOnASparsePathIsKept() {
+    std::cout << "1 Sync/s, 1 in 32 or 64 unqueued, the rest held 220-300 us: no worse than without leaving out"
+              << std::endl;
+    const double on = Servo::Config{}.hullOutlierNs;
+    // One in 32: the window always holds an unqueued Sync
+    const SparseRun r32 = sparseUnqueuedPath(32, on);
+    CHECK(r32.worstLocked <= 100000, "1 in 32: never Locked more than 100 us off (" << r32.worstLocked << " ns)");
+    // One in 64: at times the window holds none, and no servo can tell the
+    // time from the queued Syncs alone; without leaving Syncs out it is
+    // Locked about 290 us off. Leaving them out must not make that worse,
+    // locked or not
+    for (const int every : {32, 64}) {
+        const SparseRun with = sparseUnqueuedPath(every, on);
+        const SparseRun without = sparseUnqueuedPath(every, 0.0);
+        std::cout << "  1 in " << every << ": line at worst " << with.worstLine << " ns (" << without.worstLine
+                  << " without leaving out), Locked at worst " << with.worstLocked << " ns (" << without.worstLocked
+                  << ")" << std::endl;
+        CHECK(with.worstLine <= without.worstLine + 5000,
+              "1 in " << every << ": line no further off than without leaving out (" << with.worstLine << " vs "
+                      << without.worstLine << " ns)");
+        CHECK(with.worstLocked <= without.worstLocked + 5000,
+              "1 in " << every << ": no further off while Locked than without leaving out (" << with.worstLocked
+                      << " vs " << without.worstLocked << " ns)");
+    }
+}
+
+// #337 review: the Syncs that confirm a step are added to the new timeline
+// after it starts, not as they arrive. One of them here is an early
+// timestamp, 80 us above the others: within stepAgreementNs, so it confirms
+// the step, but on the new line's hull it would hold the line up for a whole
+// window. Once the new timeline locks it is judged like any other Sync.
+// Syncs 8 per second over a 300 us path, every third unqueued and the rest
+// held 100-400 us; the master steps 2 ms at 30 s. Checked 40 s later, while
+// the early Sync is still in the window
+void testAnEarlySyncConfirmingAStepIsJudged() {
+    std::cout << "An early timestamp among the Syncs that confirm a step does not hold the new line up" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    constexpr int kLast = 240 + 320;
+    for (int i = 1; i <= kLast; ++i) {
+        if (i == 240) m.stepNs = 2000000;
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        uint64_t queued = i % 3 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
+        if (i >= 240 && i <= 242) queued = 0;
+        const uint64_t early = i == 241 ? 80000 : 0;
+        servo.onSync(at + kDelay + queued - early, m.at(at), 0.0);
+    }
+    const uint64_t at = static_cast<uint64_t>(kLast) * kInterval;
+    const auto e = servo.estimate();
+    const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
+    CHECK(servo.generation() == 2, "one new timeline (generation " << servo.generation() << ")");
+    CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
+    CHECK(std::fabs(phase) < 20000, "phase within 20 us of the new time (" << phase << " ns)");
 }
 
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
@@ -1521,6 +1585,7 @@ int main() {
     testSmallRiseOfTheLineIsFollowed();
     testSyncsBelowTheLineDoNotPullItDown();
     testALoneUnqueuedSyncOnASparsePathIsKept();
+    testAnEarlySyncConfirmingAStepIsJudged();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
