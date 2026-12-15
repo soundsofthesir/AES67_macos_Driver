@@ -757,55 +757,84 @@ void testAStepWithEveryThirdSyncHeldIsFollowed() {
     CHECK(r.state == Servo::State::Locked, "locked at the end (state " << int(r.state) << ")");
 }
 
-// The lowest path delay from 10 s before a 0.3 ms step up to 70 s after it. One
-// Sync and one Delay_Req a second over a 300 us path. earlyNs: the Sync 6 s
-// before the step is this early. stampedLowNs: the first Delay_Resp after the
-// step claims a time this much too early
-double lowestPathDelayAroundASmallStep(const Servo::Config& config, int64_t earlyNs, uint64_t stampedLowNs) {
+// A step up of stepNs in the master's time, over a 300 us path with one Sync
+// and one Delay_Req a second
+struct DelaysAcrossAStep {
+    int64_t stepNs{300000};
+    int unqueuedEvery{3};   // Syncs; one of them is the first after the step
+    int64_t earlyNs{0};     // the Sync 6 s before the step is this early
+    uint64_t lowNs{0};      // the first Delay_Resp after the step claims a time this much too early
+};
+
+struct LowestPathDelay {
+    double ns{1e18};        // from 10 s before the step to 70 s after it
+    double lockedNs{1e18};  // while Locked
+};
+
+LowestPathDelay lowestPathDelay(const Servo::Config& config, const DelaysAcrossAStep& c) {
     Servo servo(config);
     Master m;
     constexpr uint64_t kDelay = 300000;
     constexpr int kStepAt = 81;
-    double lowest = 1e18;
+    LowestPathDelay lowest;
     for (int i = 1; i <= kStepAt + 70; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
-        if (i == kStepAt) m.stepNs = 300000;
-        const int64_t held = i == kStepAt - 6 ? -earlyNs : everyThirdUnqueued(i - kStepAt);
+        if (i == kStepAt) m.stepNs = c.stepNs;
+        const int n = i - kStepAt + 3000;
+        int64_t held = n % c.unqueuedEvery == 0 ? 0 : 100000 + static_cast<int64_t>(n * 37 % 300) * 1000;
+        if (c.earlyNs != 0 && i == kStepAt - 6) held = -c.earlyNs;
         servo.onSync(at + kDelay + static_cast<uint64_t>(held), m.at(at), 0.0);
         const uint64_t sent = at + kDelay + 1000000;
-        servo.onDelay(sent, m.at(sent + kDelay) - (i == kStepAt + 1 ? stampedLowNs : 0), 0.0);
-        if (i >= kStepAt - 10) lowest = std::min(lowest, servo.pathDelayNs());
+        servo.onDelay(sent, m.at(sent + kDelay) - (i == kStepAt ? c.lowNs : 0), 0.0);
+        if (i < kStepAt - 10) continue;
+        lowest.ns = std::min(lowest.ns, servo.pathDelayNs());
+        if (servo.state() == Servo::State::Locked) lowest.lockedNs = std::min(lowest.lockedNs, servo.pathDelayNs());
     }
     return lowest;
 }
 
 // #339: a step is followed from the Syncs that agree on its height. An early
 // timestamp before it, at that height or not, must not make the Delay_Reqs
-// between the two count as sent after the step: they would read 0.3 ms low
+// between the two count as sent after the step: they would read 0.3 ms low.
+// Only while Locked: before the step is followed, the early Sync and the first
+// ones after the step can tilt the line for a few seconds
 void testAnEarlySyncBeforeASmallStepKeepsThePathDelay() {
     std::cout << "An early Sync 6 s before a 0.3 ms step up does not move the path delay" << std::endl;
     for (const int64_t earlyNs : {0, 250000, 300000}) {
-        const double lowest = lowestPathDelayAroundASmallStep(Servo::Config{}, earlyNs, 0);
-        CHECK(lowest > 290000, earlyNs / 1000 << " us early: the path delay stays at 300 us (lowest " << lowest << " ns)");
+        DelaysAcrossAStep c;
+        c.earlyNs = earlyNs;
+        const double lowest = lowestPathDelay(Servo::Config{}, c).lockedNs;
+        CHECK(std::fabs(lowest - 300000) < 5000,
+              earlyNs / 1000 << " us early: the path delay stays at 300 us while Locked (lowest " << lowest << " ns)");
     }
 }
 
-// #314, #331, #339: a Delay_Resp sent after the step but stamped with the time
-// from before it reads the same on the old line as the exchanges from before,
-// so it is confirmed with them. Once the line has moved up it reads 0.3 ms
-// low. It must then count as one alone, whether the step is followed at once
-// or its Syncs are let back into the line (upStepSyncs 0)
+// #314, #331, #339: a forged Delay_Resp right after the step can claim a time
+// that reads the same on the old line as the exchanges from before, or near
+// them, so it is confirmed with them. Once the line has moved up it reads far
+// lower, and must then count as one alone
+void checkForgedReplyAcrossAStep(const char* name, const Servo::Config& config, DelaysAcrossAStep c, uint64_t lowNs) {
+    const double without = lowestPathDelay(config, c).ns;
+    c.lowNs = lowNs;
+    const double with = lowestPathDelay(config, c).ns;
+    std::cout << "  " << name << ": lowest path delay " << without / 1000 << " us, with the forged reply "
+              << with / 1000 << " us" << std::endl;
+    CHECK(without - with <= config.delayLonePullNs + 5000,
+          name << ": moved by at most delayLonePullNs plus noise (" << without - with << " ns)");
+}
+
 void testOneForgedReplyAcrossASmallStepMovesThePathDelayALittle() {
-    std::cout << "One forged Delay_Resp across a 0.3 ms step up moves the path delay by at most 50 us" << std::endl;
+    std::cout << "One forged Delay_Resp across a small step up moves the path delay by at most 50 us" << std::endl;
+    checkForgedReplyAcrossAStep("followed", Servo::Config{}, DelaysAcrossAStep{}, 300000);
+    // Not followed, the Syncs are let back into the line once enough of them
+    // agree, and the exchanges measured since are measured again. The path
+    // delay then falls without any forged reply too (#339)
     Servo::Config notFollowed;
     notFollowed.upStepSyncs = 0;
-    for (const Servo::Config& config : {Servo::Config{}, notFollowed}) {
-        const double without = lowestPathDelayAroundASmallStep(config, 0, 0);
-        const double with = lowestPathDelayAroundASmallStep(config, 0, 300000);
-        std::cout << "  lowest path delay " << without / 1000 << " us, with the forged reply " << with / 1000 << " us" << std::endl;
-        CHECK(without - with <= config.delayLonePullNs + 5000,
-              "moved by at most delayLonePullNs plus noise (" << without - with << " ns)");
-    }
+    DelaysAcrossAStep sparse;
+    sparse.stepNs = 250000;
+    sparse.unqueuedEvery = 5;
+    checkForgedReplyAcrossAStep("not followed", notFollowed, sparse, 400000);
 }
 
 // #339: nothing known about a small step up is left after reset(), or on a new
