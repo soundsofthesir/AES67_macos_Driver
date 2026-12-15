@@ -36,6 +36,17 @@ std::vector<Finding> diagnose(const Facts& facts);
 /// True if any finding is a failure: `setup` stops on these.
 bool hasFailure(const std::vector<Finding>& findings);
 
+/// The driver's last PTP messages, without the "PTP: " prefix, or "".
+struct PtpLog {
+    std::string lock;       ///< the last lock change ("locked to grandmaster ...")
+    std::string pathDelay;  ///< the last "path delay: " message and when it was logged
+};
+
+/// From `log show --style compact` output holding the driver's PTP messages.
+/// A path delay message from before the master was lost says nothing about
+/// now, so it is left out.
+PtpLog parsePtpLog(const std::string& logShowOutput);
+
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output.
 std::string bridgeOf(const std::string& ifconfigOutput, const std::string& interfaceName);
 

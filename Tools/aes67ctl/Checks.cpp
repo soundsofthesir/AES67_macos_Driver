@@ -107,6 +107,31 @@ std::vector<Finding> diagnose(const Facts& facts) {
     return findings;
 }
 
+PtpLog parsePtpLog(const std::string& logShowOutput) {
+    static const std::string kPrefix = "PTP: ";
+    static const std::string kPathDelay = "path delay: ";
+    static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
+    PtpLog log;
+    size_t from = 0;
+    while (from < logShowOutput.size()) {
+        const size_t newline = logShowOutput.find('\n', from);
+        const size_t end = newline == std::string::npos ? logShowOutput.size() : newline;
+        const std::string line = logShowOutput.substr(from, end - from);
+        from = end + 1;
+        const size_t at = line.find(kPrefix);
+        if (at == std::string::npos) continue;
+        const std::string message = line.substr(at + kPrefix.size());
+        if (message.rfind(kPathDelay, 0) == 0) {
+            log.pathDelay = message.substr(kPathDelay.size());
+            if (at > kDateTimeLength) log.pathDelay += ", logged " + line.substr(0, kDateTimeLength);
+        } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
+            log.lock = message;
+            if (message.rfind("not locked (no master)", 0) == 0) log.pathDelay.clear();
+        }
+    }
+    return log;
+}
+
 bool hasFailure(const std::vector<Finding>& findings) {
     for (const auto& finding : findings) {
         if (finding.level == Finding::Level::Fail) return true;

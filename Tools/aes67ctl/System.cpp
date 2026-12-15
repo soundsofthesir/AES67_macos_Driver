@@ -291,24 +291,15 @@ std::string coreAudioStartTime() {
     return text;
 }
 
-std::string lastPtpLockChange(const std::string& start) {
-    if (start.empty()) return "";
+PtpLog lastPtpLog(const std::string& start) {
+    if (start.empty()) return {};
     std::string output;
     run({"/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate",
          "subsystem == \"com.aes67driver\" AND "
-         "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\")"},
+         "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
+         "composedMessage BEGINSWITH \"PTP: path delay\")"},
         &output);
-    std::string last;
-    size_t from = 0;
-    while (from < output.size()) {
-        const size_t end = output.find('\n', from);
-        const std::string line = output.substr(from, end == std::string::npos ? std::string::npos : end - from);
-        const size_t at = line.find("PTP: ");
-        if (at != std::string::npos) last = line.substr(at + 5);
-        if (end == std::string::npos) break;
-        from = end + 1;
-    }
-    return last;
+    return parsePtpLog(output);
 }
 
 std::string shortHostName() {
