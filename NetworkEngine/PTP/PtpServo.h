@@ -201,7 +201,10 @@ public:
         // average gap between the Syncs in the window (its longest gap left
         // out), or of the interval they carry if shorter, does not add to the
         // count. Repeated Syncs shorten that average: with each sent 4 times
-        // it is a quarter of the master's interval. No Sync on the line is
+        // it nears a quarter of the master's interval once the window holds
+        // many bursts, and is less before. It works only once the window
+        // holds Syncs from more than two intervals: until then one burst can
+        // confirm a step alone, as before #193 (#341). No Sync on the line is
         // refused for its spacing: the last of a burst may be the one on
         // time. 0: off
         double stepBurstIntervals{0.25};

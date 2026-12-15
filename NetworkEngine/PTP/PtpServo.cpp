@@ -253,8 +253,12 @@ bool Servo::inBurstOfLastCandidate(uint64_t hostNs) const {
     // The average gap between the Syncs in the window, or the interval they
     // carry if that is shorter: the carried one may be missing or too long.
     // The longest gap is left out, or one outage would make Syncs one
-    // interval apart look like a burst. Several outages in one window still
-    // raise the average
+    // interval apart look like a burst. Several outages still raise the
+    // average: they can once over three quarters of the window, other than its
+    // longest gap, is missing.
+    // This needs Syncs from more than two intervals in the window. Before
+    // that the average is the spacing within a burst, or there is none, and
+    // one burst can still confirm a step alone, as before #193 (#341)
     double longestNs = 0.0;
     for (size_t i = 1; i < samples_.size(); ++i) {
         longestNs = std::max(longestNs, nanosBetween(samples_[i].host, samples_[i - 1].host));
