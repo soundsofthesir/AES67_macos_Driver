@@ -173,6 +173,26 @@ void testBeforeOneCounts() {
     CHECK(!flood.others.hint() && flood.lines == 0, "a flood of new ones can hide it");
 }
 
+void testTheOtherOneIsKept() {
+    std::cout << "The first one named is no longer recent: the other one takes its place" << std::endl;
+    // Domain 2 is heard from 4 s or from 6 s: the hint is the domain heard
+    // longest, so it shows that domain 1 counts from 5 s
+    for (const uint64_t rivalFrom : {4ULL, 6ULL}) {
+        Run r;
+        r.others.heard(1, clockOf(7), 0, r.nowNs);  // recent until 10 s
+        r.run(21, false, [&](uint64_t second) {
+            const uint64_t at = second + 1;
+            if (at == 5 || at == 21) r.others.heard(1, clockOf(8), 4, r.nowNs);
+            if (at == 11) r.others.heard(1, clockOf(9), 0, r.nowNs);
+            if (at == 12) r.others.heard(1, clockOf(10), 0, r.nowNs);
+            if (at >= rivalFrom) r.others.heard(2, clockOf(11), 0, r.nowNs);
+            if (at == 20) CHECK(r.shows(2, 11) && r.others.hint()->moreDomains == 0, "domain 1 does not count yet");
+        });
+        CHECK(r.others.hint() && r.others.hint()->moreDomains == 1, "domain 1 counts at 21 s");
+        CHECK(rivalFrom == 4 ? r.shows(2, 11) : r.shows(1, 8), "heard since 5 s (domain 2 since " << rivalFrom << " s)");
+    }
+}
+
 void testSeveralDomains() {
     std::cout << "Several domains: the one heard longest, and how many more" << std::endl;
     Run r;
@@ -266,6 +286,7 @@ int main() {
     testRecent();
     testGrandmasterChange();
     testBeforeOneCounts();
+    testTheOtherOneIsKept();
     testSeveralDomains();
     testFloods();
     testBeginAgain();

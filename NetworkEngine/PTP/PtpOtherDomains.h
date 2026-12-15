@@ -35,9 +35,10 @@ struct OtherDomain {
 /// after that, once it has been named twice itself.
 ///
 /// Until one counts, two that were named once are kept: the first, while its
-/// Announce is recent, and the latest other one. The first lets masters that
-/// take turns count. The second lets a real master count after one forged
-/// Announce that stays recent for 48 s. Other grandmasters that keep coming
+/// Announce is recent, and the latest other one, which takes the first one's
+/// place after that. The first lets masters that take turns count. The second
+/// lets a real master count after one forged Announce that stays recent for
+/// 48 s. Other grandmasters that keep coming
 /// between a master's Announces can still keep it from counting.
 ///
 /// With several domains, the hint is the one heard for the longest without a
@@ -87,6 +88,10 @@ public:
                 entry.counted = Heard{grandmaster, once.sinceNs, nowNs, recentNs};
                 return;
             }
+        }
+        if (!recent(entry.first, nowNs)) {
+            entry.first = entry.other;  // now the one named longest ago, if it is still recent
+            entry.other = Heard{};
         }
         (recent(entry.first, nowNs) ? entry.other : entry.first) = Heard{grandmaster, nowNs, nowNs, recentNs};
     }
