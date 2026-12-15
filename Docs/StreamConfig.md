@@ -115,7 +115,7 @@ PTP is off unless `ptp.json` turns it on:
 ```
 
 - `interface` is a name, an address, or `""` for the main interface.
-- `domain` is 0 to 127.
+- `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. It has no effect with `hybrid`.
@@ -176,6 +176,24 @@ A master that answers only some requests:
 - If it does, for example when it answers one in eight at one a second, `no answer in time` is logged once. The driver still uses each answer that comes, but the state goes back to `being measured` only after four in a row are used.
 
 With `hybrid`, unanswered requests make the driver change to multicast first, and it reports no answer only if those go unanswered too. If the Syncs stop as well, missing answers are not reported, because the master or the network has gone. For the same reason a master that sends Syncs more than 4 seconds apart is never reported as not answering. Answers that still come, used or refused, and requests that can't be sent are reported with or without Syncs.
+
+### When the master is on another domain
+
+The driver follows masters on its own `domain` only. When that domain has had no master for 10 seconds and another one has, the driver logs:
+
+```
+PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
+```
+
+`aes67ctl status` shows the line on its `domain` row with the time it was logged, until a later line shows that the driver's own domain has a master. It shows what was true at that time: nothing is logged when the other domain goes quiet, or when a master comes back on the driver's domain before the driver locks to it.
+
+Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
+
+- A domain counts when two Announces on it have named the same grandmaster and the last one is recent: at most 10 seconds old, or three times the interval the Announce carries if that is longer. The slowest interval the driver takes is 16 seconds, so that is at most 48 seconds.
+- If the grandmaster on the other domain changes, the old one is named until its last Announce is no longer recent.
+- If several domains count, the line names the one heard for the longest without a break and ends with how many others there are, for example `, and on 2 more domains`. If they have been heard equally long it names the lowest number.
+- The line is logged once, and again when the domain or the grandmaster it names changes, or when the driver's own domain has had a master in between. Lines are always at least 60 seconds apart. A change that comes sooner is logged when the 60 seconds are over, if it still holds.
+- A change of the PTP interface starts this again: what was heard before is forgotten, and the 10 seconds run from then.
 
 ### When PTP goes quiet
 

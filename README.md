@@ -176,7 +176,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
+| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
 | `aes67ctl list` | The configured streams and their device channels. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
@@ -195,7 +195,7 @@ Receive streams join their multicast group only while an app is using the device
 
 The driver reads `streams.json` and `ptp.json` from `/Library/Application Support/AES67Driver/` when Core Audio loads it. [Docs/StreamConfig.md](Docs/StreamConfig.md) describes both files, for editing by hand.
 
-With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it logs `PTP: no PTP multicast from the network`, nothing has come for 10 seconds or more and the driver is joining the PTP group again. If that line comes back every few minutes, something keeps stopping PTP on its way to the Mac, most likely the switch (see [Known limitations](#known-limitations)); [Docs/StreamConfig.md](Docs/StreamConfig.md#when-ptp-goes-quiet) says what to check. Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [Docs/StreamConfig.md](Docs/StreamConfig.md#path-delay-messages) says what to check for each.
+With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it logs `PTP: no PTP multicast from the network`, nothing has come for 10 seconds or more and the driver is joining the PTP group again. If that line comes back every few minutes, something keeps stopping PTP on its way to the Mac, most likely the switch (see [Known limitations](#known-limitations)); [Docs/StreamConfig.md](Docs/StreamConfig.md#when-ptp-goes-quiet) says what to check. `PTP: no master on domain 0; Announces on domain 1` means that the master uses another domain than `ptp.json`; [Docs/StreamConfig.md](Docs/StreamConfig.md#when-the-master-is-on-another-domain) says more. Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [Docs/StreamConfig.md](Docs/StreamConfig.md#path-delay-messages) says what to check for each.
 
 ## Testing tools
 
