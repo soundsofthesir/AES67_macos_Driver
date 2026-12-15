@@ -503,13 +503,14 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 // #337 review: the Syncs that confirm a step are added to the new timeline
 // after it starts, not as they arrive. One of them here is an early
 // timestamp, 80 us above the others: within stepAgreementNs, so it confirms
-// the step, but on the new line's hull it would hold the line up for a whole
-// window. Once the new timeline locks it is judged like any other Sync.
+// the step, but at the start of the new line's hull it would tilt the line for
+// a whole window, by 2 ppm when checked here. Once the new timeline locks it is judged like any other Sync.
 // Syncs 8 per second over a 300 us path, every third unqueued and the rest
-// held 100-400 us; the master steps 2 ms at 30 s. Checked 40 s later, while
+// held 20-119 us, too little to count as congestion, which would put off
+// reading the step; the master steps 2 ms at 30 s. Checked 40 s later, while
 // the early Sync is still in the window
 void testAnEarlySyncConfirmingAStepIsJudged() {
-    std::cout << "An early timestamp among the Syncs that confirm a step does not hold the new line up" << std::endl;
+    std::cout << "An early timestamp among the Syncs that confirm a step does not tilt the new line" << std::endl;
     Servo servo;
     Master m;
     constexpr uint64_t kInterval = 125000000ULL;
@@ -518,7 +519,7 @@ void testAnEarlySyncConfirmingAStepIsJudged() {
     for (int i = 1; i <= kLast; ++i) {
         if (i == 240) m.stepNs = 2000000;
         const uint64_t at = static_cast<uint64_t>(i) * kInterval;
-        uint64_t queued = i % 3 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
+        uint64_t queued = i % 3 == 0 ? 0 : 20000 + static_cast<uint64_t>(i * 37 % 100) * 1000;
         if (i >= 240 && i <= 242) queued = 0;
         const uint64_t early = i == 241 ? 80000 : 0;
         servo.onSync(at + kDelay + queued - early, m.at(at), 0.0);
@@ -526,9 +527,12 @@ void testAnEarlySyncConfirmingAStepIsJudged() {
     const uint64_t at = static_cast<uint64_t>(kLast) * kInterval;
     const auto e = servo.estimate();
     const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
+    const double trueRate = static_cast<double>(m.at(at + 1000000000ULL) - m.at(at)) / 1e9;
+    const double ratePpm = e ? (e->rate - trueRate) * 1e6 : 1e18;
     CHECK(servo.generation() == 2, "one new timeline (generation " << servo.generation() << ")");
     CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
     CHECK(std::fabs(phase) < 20000, "phase within 20 us of the new time (" << phase << " ns)");
+    CHECK(std::fabs(ratePpm) < 0.5, "rate within 0.5 ppm (" << ratePpm << " ppm)");
 }
 
 // #211: sustained receive queueing creates a negative Sync bias, but cannot

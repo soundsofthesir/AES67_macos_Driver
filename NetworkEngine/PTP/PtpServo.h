@@ -221,11 +221,11 @@ public:
         //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
         // - it is more than hullMinLiftNs above that line, if it is newer
-        //   than hullNewSyncs Sync intervals or arrived below the
-        //   line. A new one may be the first of a small step up, and lifted
-        //   that little the line is still good enough to be Locked on. One
-        //   that arrived below is most likely queued, but may be an early
-        //   timestamp that came while the line was too high;
+        //   than hullNewSyncs Sync intervals or arrived below the line. A new
+        //   one may be the first of a small step up, and lifted that little
+        //   the line is still good enough to be Locked on. One that arrived
+        //   below is most likely queued, but may be an early timestamp that
+        //   came while the line was too high;
         // - that line has at least hullLineSyncs Syncs within hullOutlierNs
         //   of it.
         // So a Sync that arrived on the line is never left out, however many

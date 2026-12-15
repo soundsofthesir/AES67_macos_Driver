@@ -521,9 +521,10 @@ void Servo::judgeOutliers() {
     // Unqueued Syncs lie on the line, and so near each other. A broken
     // timestamp early by less than spikeThresholdNs lands above it alone: as
     // a hull vertex it lifts the line, or tilts it at an end of the chord.
-    // Each vertex that arrived away from the line and has no company at
-    // its height is refitted without. It leaves the hull if it is well above that line and the line
-    // rests on enough Syncs. A few refits per Sync at most
+    // Each vertex that arrived away from the line and has no company at its
+    // height is refitted without. It leaves the hull if it is well above
+    // that line and the line rests on enough Syncs. A few refits per Sync
+    // at most
     constexpr size_t kMaxRefits = 4;
     size_t refits = 0;
     while (refits < kMaxRefits) {
