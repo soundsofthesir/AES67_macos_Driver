@@ -216,10 +216,6 @@ public:
         // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
-        // - fewer than hullStepSyncs Syncs since it, within those intervals,
-        //   arrived more than hullOutlierNs above the line. After a step up
-        //   in the master's time the queued Syncs move up too, and many land
-        //   above the old line; after an early timestamp they land below;
         // - it is more than hullMinLiftNs above the line fitted without it
         //   (lifted less, the line is still within lockThresholdNs), and
         //   more than hullOutlierNs, plus hullSlopeErrorPpm of the time to
@@ -228,15 +224,14 @@ public:
         // - that line has at least hullLineSyncs Syncs within hullOutlierNs
         //   of it.
         // So a Sync that arrived on the line is never left out, however many
-        // Syncs come in below it. A Sync left out comes back once it has
-        // that company. 0: off
+        // Syncs come in below it. A Sync left out comes back once enough
+        // Syncs at its height arrive near it. 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
         size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
         double hullSlopeErrorPpm{2.0};
-        size_t hullStepSyncs{4};
         double hullMinLiftNs{100000};  // the same as lockThresholdNs
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
@@ -394,9 +389,6 @@ private:
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
-    // Whether a Sync has company: Syncs near it at its height, or enough
-    // Syncs since it that arrived above the line
-    bool hasCompany(size_t index, const Fit& fit) const;
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
     void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
     // Whether a line fitted without the Sync skip has hullLineSyncs Syncs

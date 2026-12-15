@@ -370,8 +370,7 @@ std::vector<Scenario> scenarios() {
     // sparse path. A step of 0.1 ms lifts the line less than hullMinLiftNs,
     // so none of its Syncs is left out (#337). After one of 0.3 ms the first
     // unqueued Sync lands alone above the line, and is left out until
-    // hullStepSyncs Syncs since have arrived above it too. How slowly the
-    // line follows is #339
+    // two more land at its height. How slowly the line follows is #339
     all.push_back(smallUpJump(+0.1, 8.0, 0.0));
     all.push_back(smallUpJump(+0.3, 8.0, 63.625));
     all.push_back(smallUpJump(+0.1, 1.0, 0.125));
