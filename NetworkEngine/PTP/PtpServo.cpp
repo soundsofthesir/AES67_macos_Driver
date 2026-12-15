@@ -494,7 +494,9 @@ void Servo::remeasureDelays(uint64_t sinceHostNs) {
 
 bool Servo::followSmallStep() {
     // The first recent Sync that arrived above the line (infinity: before the
-    // first lock, so not known to have)
+    // first lock, so not known to have). Above means hullOutlierNs here, not
+    // the smaller hullLiftNs: the Syncs of a step must stand clear of those
+    // at the old height, which are told apart by hullOutlierNs
     const auto arrivedAbove = [this](const Sample& s) {
         return s.arrivalNs > config_.hullOutlierNs && !std::isinf(s.arrivalNs);
     };
@@ -585,7 +587,8 @@ void Servo::judgeOutliers() {
             // A Sync that came on the line is never left out, however many
             // sit below it. Nor is one well below the line: it does not hold
             // the line up
-            if (residual(v->index, current) >= -config_.hullLiftNs && std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
+            if (residual(v->index, current) >= -config_.hullLiftNs &&
+                std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
                 agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(v->index);
             }

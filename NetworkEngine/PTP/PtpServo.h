@@ -209,7 +209,7 @@ public:
         // judged against the Syncs around them, from the first lock of a
         // timeline on. Before it there is no checked line to judge against.
         // A Sync is judged if it arrived more than hullLiftNs from the line
-        // as it stood then. When the timeline first locks, the Syncs already
+        // as it stood then, above or below. When the timeline first locks, the Syncs already
         // within hullLiftNs of the line count as arrived on it, unless one is
         // a hull vertex alone at its height. An early timestamp on a queued
         // Sync can land just above the line: a wider limit lets several of
@@ -244,7 +244,7 @@ public:
         double hullSlopeErrorPpm{2.0};
         double hullLiftNs{25000};
         double hullNewSyncs{8.0};  // in Sync intervals
-        double hullMinLiftNs{100000};  // the same as lockThresholdNs
+        double hullMinLiftNs{lockThresholdNs};  // lifted by less, the line is still good enough to be Locked on
         double hullOnLineNs{10000};    // unqueued Syncs are this near the line: timestamp noise
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock

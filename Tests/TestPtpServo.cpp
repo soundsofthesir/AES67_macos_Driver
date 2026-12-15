@@ -477,15 +477,18 @@ SparseRun sparseUnqueuedPath(int every, double hullOutlierNs) {
 }
 
 void testALoneUnqueuedSyncOnASparsePathIsKept() {
-    std::cout << "1 Sync/s, 1 in 32 or 64 unqueued, the rest held 220-300 us: no worse than without leaving out"
+    std::cout << "1 Sync/s, 1 in 32 or 64 unqueued, the rest held 220-300 us: no worse than without leaving out (1 in 64 is not solved)"
               << std::endl;
     const double on = Servo::Config{}.hullOutlierNs;
     // One in 32: the window always holds an unqueued Sync
     const SparseRun r32 = sparseUnqueuedPath(32, on);
     CHECK(r32.worstLocked <= 100000, "1 in 32: never Locked more than 100 us off (" << r32.worstLocked << " ns)");
-    // One in 64: at times the window holds none, and no servo can tell the
-    // time from the queued Syncs alone; without leaving Syncs out it is
-    // Locked about 290 us off. Leaving them out must not make that worse,
+    // One in 64 is NOT solved: the servo is Locked about 260 us off, and
+    // about 290 us off with nothing left out. The 64 s window always holds an
+    // unqueued Sync, but mostly only one. The slope is taken along an edge of
+    // the hull between that one and a queued Sync, so the line tilts by up to
+    // 300 us over the length of the edge, and is that far off at its newest
+    // end. This only checks that leaving Syncs out does not make it worse,
     // locked or not
     for (const int every : {32, 64}) {
         const SparseRun with = sparseUnqueuedPath(every, on);
@@ -506,7 +509,8 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 // after it starts, not as they arrive. One of them here is an early
 // timestamp, 80 us above the others: within stepAgreementNs, so it confirms
 // the step, but at the start of the new line's hull it would tilt the line for
-// a whole window, by 2 ppm when checked here. Once the new timeline locks it is judged like any other Sync.
+// a whole window, by 2 ppm when checked here. Once the new timeline locks it
+// is judged like any other Sync.
 // Syncs 8 per second over a 300 us path, every third unqueued and the rest
 // held 20-119 us, too little to count as congestion, which would put off
 // reading the step; the master steps 2 ms at 30 s. Checked 40 s later, while
