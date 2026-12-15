@@ -125,7 +125,7 @@ A file that can't be read, or that has a value the driver doesn't accept, leaves
 
 ### Servo settings
 
-The defaults are what the driver is tested with. Change these only when the log shows PTP failing to lock or losing lock on your network, and one at a time. Each is optional, and one that is left out keeps its default:
+The defaults are what the driver is tested with. Change these only when the log shows PTP failing to lock or losing lock on your network, and one at a time. Each is optional, and one that is left out keeps its default, except that a short window also shortens the holdover limit (see below):
 
 ```json
 {
