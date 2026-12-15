@@ -1828,6 +1828,44 @@ void testParsedRefClockForms() {
     }
 }
 
+void testRefClockLogText() {
+    std::cout << "#311: what the log says of a clock reference" << std::endl;
+    const StreamManager::PtpGrandmaster ours{"39-A7-94-FF-FE-07-CB-D0", 0};
+    SDPSession sdp = makeRxSDP("239.69.99.238", testPort(25416), 2);
+    CHECK(!StreamManager::namedGrandmaster(sdp), "no reference names no grandmaster");
+
+    // Only the other references name one: the warning must still have a name
+    sdp.ptpDomain = -1;
+    sdp.otherRefClocks = {"localmac=39-A7-94-07-CB-D0", "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:3"};
+    CHECK(StreamManager::compareRefClock(sdp, ours) == StreamManager::RefClockCheck::Differs, "it differs from ours");
+    const auto named = StreamManager::namedGrandmaster(sdp);
+    CHECK(named && named->identity == "39-A7-94-FF-FE-07-CB-D1" && named->domain == 3, "the warning names it");
+    sdp.ptpMasterMAC = "39-A7-94-FF-FE-07-CB-D2";
+    sdp.ptpDomain = 1;
+    const auto first = StreamManager::namedGrandmaster(sdp);
+    CHECK(first && first->identity == "39-A7-94-FF-FE-07-CB-D2" && first->domain == 1, "the first one otherwise");
+
+    const std::string end = " against the PTP grandmaster the device follows";
+    const auto textFor = [](const std::string& lines) {
+        return StreamManager::uncheckableRefClockText(parsedRxSDP("239.69.99.238", testPort(25416), lines));
+    };
+    const auto checkText = [](const std::string& got, const std::string& expected) {
+        CHECK(got == expected, "expected <" << expected << ">, got <" << got << ">");
+    };
+    const std::string traceable = "a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n";
+    checkText(textFor(traceable), "its clock reference (ts-refclk:ptp=IEEE1588-2008:traceable) can't be checked" + end);
+    checkText(textFor(traceable + "a=ts-refclk:gps\r\na=ts-refclk:local\r\n"),
+              "its clock reference (ts-refclk:ptp=IEEE1588-2008:traceable, and 2 more) can't be checked" + end);
+    std::string servers;
+    std::string grandmasters;
+    for (int i = 0; i < 40; ++i) {
+        servers += "a=ts-refclk:ntp=server" + std::to_string(i) + "\r\n";
+        grandmasters += "a=ts-refclk:ptp=IEEE1588-2008:39-A7-94-FF-FE-07-CB-D1:" + std::to_string(i) + "\r\n";
+    }
+    checkText(textFor(servers), "its clock reference (ts-refclk:ntp=server0, and at least 15 more) can't be checked" + end);
+    checkText(textFor(grandmasters), "it lists too many clock references (17 or more) to check" + end);
+}
+
 void testUncheckableRefClockIsLoggedOnce() {
     std::cout << "#311: a clock reference that can't be checked is logged once per stream" << std::endl;
     useEmptyConfig("refclk_uncheckable");
@@ -1875,13 +1913,21 @@ void testUncheckableRefClockIsLoggedOnce() {
         CHECK(!other.isNull() && logged() == StreamManager::kMaxRefClockNotesPerStream + 1,
               "another stream gets its own line (" << logged() << ")");
         CHECK(manager.getRefClockWarningCount() == 0, "none is warned of as a mismatch");
+
+        const StreamID elsewhere = manager.addStream(
+            parsedRxSDP("239.69.99.239", testPort(25418), "a=ts-refclk:ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0\r\n"),
+            makeMapping(2, 4));
+        CHECK(!elsewhere.isNull() && manager.getRefClockWarningCount() == 1, "a 2019 grandmaster that isn't ours is");
         CHECK(manager.saveAllStreams(), "the streams are saved");
     }
 
+    // streams.json keeps the grandmaster and domain, not the other references
     StreamManager reloaded(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-    CHECK(reloaded.loadSavedStreams(), "the streams load again");
+    CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 3, "the streams load again");
     reloaded.setPtpGrandmaster(ours);
-    CHECK(reloaded.getRefClockUncheckableCount() == 2, "each loaded stream is logged once after a restart ("
+    CHECK(reloaded.getRefClockWarningCount() == 1, "the mismatch is warned of again after a reload ("
+                                                       << reloaded.getRefClockWarningCount() << ")");
+    CHECK(reloaded.getRefClockUncheckableCount() == 0, "a reference that can't be checked is not known after one ("
                                                            << reloaded.getRefClockUncheckableCount() << ")");
 }
 
@@ -3978,6 +4024,7 @@ int main() {
     testRefClockComparison();
     testRxRefClockMismatchIsWarnedOnce();
     testParsedRefClockForms();
+    testRefClockLogText();
     testUncheckableRefClockIsLoggedOnce();
     testNetworkTextInLogLines();
     testTxWithoutAddressIsWithdrawn();

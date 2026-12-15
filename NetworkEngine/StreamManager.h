@@ -77,6 +77,13 @@ public:
     /// one match is enough. Where the parser may have dropped some, no match
     /// is Uncheckable rather than Differs.
     static RefClockCheck compareRefClock(const SDPSession& sdp, const PtpGrandmaster& ours);
+    /// The grandmaster a mismatch warning names: the first one the SDP
+    /// gives, or nullopt if it names none that can be compared.
+    static std::optional<SdpPtpClock> namedGrandmaster(const SDPSession& sdp);
+
+    /// Why compareRefClock() says Uncheckable, for the log.
+    static std::string uncheckableRefClockText(const SDPSession& sdp);
+
     static bool refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours) {
         return compareRefClock(sdp, ours) == RefClockCheck::Differs;
     }
@@ -89,7 +96,7 @@ public:
     /// per stream (group and port) and reference while a grandmaster is
     /// followed, also when the stream is removed and added again. At most
     /// kMaxRefClockNotesPerStream for one stream, however often its
-    /// reference changes.
+    /// reference changes. Streams on the same group and port share them.
     uint64_t getRefClockUncheckableCount() const { return refClockUncheckable_.load(); }
     static constexpr size_t kMaxRefClockNotesPerStream = 4;
     /// Streams remembered for that. One more and all are forgotten, so a
