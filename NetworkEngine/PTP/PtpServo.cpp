@@ -208,7 +208,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
                 std::fabs(nanosBetween(sample.master, stepCandidates_.back().master) -
                           nanosBetween(sample.host, stepCandidates_.back().host)) < tolerance;
             if (!agrees) stepCandidates_.clear();
-            stepCandidates_.push_back(sample);
+            if (!stepPending() || !inBurstOfLastCandidate(sample.host)) stepCandidates_.push_back(sample);
             markRejected();
             if (stepCandidates_.size() >= config_.stepConfirmSamples) {
                 const std::vector<Sample> confirmed = stepCandidates_;
@@ -246,6 +246,27 @@ bool Servo::spike(double error) const {
     // A line through one Sync has no slope yet: the next Sync may be far
     // above it just from the master's rate
     return config_.spikeThresholdNs > 0.0 && error > config_.spikeThresholdNs && samples_.size() >= 2;
+}
+
+bool Servo::inBurstOfLastCandidate(uint64_t hostNs) const {
+    if (samples_.size() < 3) return false;  // too few gaps to judge by
+    // The average gap between the Syncs in the window, or the interval they
+    // carry if that is shorter: the carried one may be missing or too long.
+    // The longest gap is left out, or one outage would make Syncs one
+    // interval apart look like a burst. Several outages still raise the
+    // average: they can once over three quarters of the window, other than its
+    // longest gap, is missing.
+    // This needs Syncs from more than two intervals in the window. Before
+    // that the average is the spacing within a burst, or there is none, and
+    // one burst can still confirm a step alone, as before #193 (#341)
+    double longestNs = 0.0;
+    for (size_t i = 1; i < samples_.size(); ++i) {
+        longestNs = std::max(longestNs, nanosBetween(samples_[i].host, samples_[i - 1].host));
+    }
+    double intervalNs = (nanosBetween(samples_.back().host, samples_.front().host) - longestNs) /
+                        static_cast<double>(samples_.size() - 2);
+    if (syncIntervalNs_) intervalNs = std::min(intervalNs, *syncIntervalNs_);
+    return std::fabs(nanosBetween(hostNs, stepCandidates_.back().host)) < config_.stepBurstIntervals * intervalNs;
 }
 
 void Servo::markRejected() {

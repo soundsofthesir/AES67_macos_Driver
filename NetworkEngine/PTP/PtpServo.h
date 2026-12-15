@@ -193,6 +193,21 @@ public:
         size_t stepBiasSamples{8};
         double negativeStepBiasNs{1e6};
         size_t stepConfirmSamples{3};    // consecutive agreeing candidates confirm a step
+        // Candidates that arrive together count once (#193). Three Syncs of
+        // one burst agree with each other, and would confirm a step. The new
+        // line through them, microseconds apart, would take its slope from
+        // timestamp noise, and the next Sync would then look like another
+        // step. So one closer to the last candidate than this fraction of the
+        // average gap between the Syncs in the window (its longest gap left
+        // out), or of the interval they carry if shorter, does not add to the
+        // count. Repeated Syncs shorten that average: with each sent 4 times
+        // it nears a quarter of the master's interval once the window holds
+        // many bursts, and is less before. It works only once the window
+        // holds Syncs from more than two intervals: until then one burst can
+        // confirm a step alone, as before #193 (#341). No Sync on the line is
+        // refused for its spacing: the last of a burst may be the one on
+        // time. 0: off
+        double stepBurstIntervals{0.25};
         // A Sync this far above the line, once the line has two Syncs, and
         // not a step candidate, is held until the next Sync (#192). Queueing
         // never puts a Sync above the line, so one there is a broken
@@ -424,6 +439,8 @@ private:
     // path delay may fall once locked. False if the newest exchange is not used
     bool updatePathDelay(bool newExchange);
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
+    // Whether a Sync at hostNs came in the same burst as the last step candidate
+    bool inBurstOfLastCandidate(uint64_t hostNs) const;
     double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
