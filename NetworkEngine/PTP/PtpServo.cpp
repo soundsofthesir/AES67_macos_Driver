@@ -264,11 +264,11 @@ bool Servo::spike(double error) const {
 }
 
 bool Servo::inBurstOfLastCandidate(uint64_t hostNs) const {
-    return inBurstWith(hostNs, stepCandidates_.back().host);
+    return std::fabs(nanosBetween(hostNs, stepCandidates_.back().host)) < burstGapNs();
 }
 
-bool Servo::inBurstWith(uint64_t hostNs, uint64_t lastHostNs) const {
-    if (samples_.size() < 3) return false;  // too few gaps to judge by
+double Servo::burstGapNs() const {
+    if (samples_.size() < 3) return 0.0;  // too few gaps to judge by
     // The average gap between the Syncs in the window, or the interval they
     // carry if that is shorter: the carried one may be missing or too long.
     // The longest gap is left out, or one outage would make Syncs one
@@ -285,7 +285,7 @@ bool Servo::inBurstWith(uint64_t hostNs, uint64_t lastHostNs) const {
     double intervalNs = (nanosBetween(samples_.back().host, samples_.front().host) - longestNs) /
                         static_cast<double>(samples_.size() - 2);
     if (syncIntervalNs_) intervalNs = std::min(intervalNs, *syncIntervalNs_);
-    return std::fabs(nanosBetween(hostNs, lastHostNs)) < config_.stepBurstIntervals * intervalNs;
+    return config_.stepBurstIntervals * intervalNs;
 }
 
 void Servo::markRejected() {
@@ -697,6 +697,13 @@ bool Servo::trustedLine(const Fit& fit) const {
     const double span = nanosBetween(samples_.back().host, samples_.front().host);
     if (span < kTrustedSpanFraction * config_.windowSeconds * 1e9) return false;
     const double maxGapNs = config_.trustMaxGapFraction * config_.windowSeconds * 1e9;
+    const double burstNs = burstGapNs();
+    std::optional<uint64_t> lastPileNs, lastNextNs;  // the Syncs of one burst share their queueing: count one (#193)
+    const auto sameBurst = [burstNs](uint64_t host, std::optional<uint64_t>& last) {
+        if (last && nanosBetween(host, *last) < burstNs) return true;
+        last = host;
+        return false;
+    };
     size_t pile = 0, next = 0, older = 0, newest = 0;
     for (size_t i = 0; i < samples_.size(); ++i) {
         if (i > 0 && nanosBetween(samples_[i].host, samples_[i - 1].host) > maxGapNs) return false;
@@ -706,9 +713,10 @@ bool Servo::trustedLine(const Fit& fit) const {
         const double below = -residual(i, fit);
         if (below > 2.0 * config_.trustBandNs) continue;
         if (below > config_.trustBandNs) {
-            ++next;
+            if (!sameBurst(samples_[i].host, lastNextNs)) ++next;
             continue;
         }
+        if (sameBurst(samples_[i].host, lastPileNs)) continue;
         ++pile;
         const double age = nanosBetween(samples_.back().host, samples_[i].host);
         if (age >= span / 2.0) ++older;
@@ -746,7 +754,7 @@ void Servo::trackUpStep(const Sample& sample, double error) {
                          (step.line.intercept + step.line.slope * nanosBetween(sample.host, step.line.hostOrigin));
     // Syncs of one burst share their queueing, so they count once
     const auto last = std::find_if(step.syncs.rbegin(), step.syncs.rend(), [](const auto& s) { return s.counts; });
-    const bool counts = last == step.syncs.rend() || !inBurstWith(sample.host, last->sample.host);
+    const bool counts = last == step.syncs.rend() || nanosBetween(sample.host, last->sample.host) >= burstGapNs();
     step.syncs.push_back(UpStep::Counted{sample, above, counts});
     if (!counts) return;
     if (above > config_.upStepMinNs) ++step.above;

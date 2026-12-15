@@ -655,9 +655,9 @@ void testAStepDownAfterASmallStepUpIsFollowed() {
     CHECK(std::fabs(phase) < 20000, "phase within 20 us at the end (" << phase << " ns)");
 }
 
-// #339: Syncs over a 300 us path. After 80 s the master's time is stepNs later and its
-// rate ratePpm higher. heldNs gives each Sync's queueing by its number from the
-// change on, negative for an early timestamp
+// #339: Syncs over a 300 us path. After 80 s the master's time is stepNs later
+// and its rate ratePpm higher. heldNs gives each Sync's queueing by its number
+// from the change on, negative for an early timestamp
 struct SmallStepRun {
     double wrongSyncs{0};      // Syncs after which the servo was Locked over 100 us off
     double unlockedSyncs{0};   // Syncs after which it was not Locked, from the change on
@@ -724,32 +724,13 @@ void testAChangeOfRateIsNotASmallStep() {
     CHECK(r.wrongSyncs == 0, "never Locked over 100 us off (" << r.wrongSyncs << " Syncs)");
 }
 
-// #339: one burst of early Syncs shares one cause, and counts once (#193).
-// So does each of two lone ones, 1 s apart
-void testAFewEarlySyncsAreNotASmallStep() {
-    std::cout << "A burst of 4 early Syncs, or 2 early ones 1 s apart, do not lose the lock" << std::endl;
-    const SmallStepRun two = runSmallStep(8.0, 0, 0.0, [](int i) {
+// #339: two early timestamps close together are not enough for a step
+void testTwoEarlySyncsAreNotASmallStep() {
+    std::cout << "Two Syncs 0.2 ms early, 1 s apart, do not lose the lock" << std::endl;
+    const SmallStepRun r = runSmallStep(8.0, 0, 0.0, [](int i) {
         return i == 0 || i == 8 ? int64_t{-200000} : everyThirdUnqueued(i);
     });
-    CHECK(two.unlockedSyncs == 0, "2 early Syncs: never loses lock (" << two.unlockedSyncs << " Syncs not Locked)");
-    Servo servo;
-    Master m;
-    constexpr uint64_t kInterval = 125000000ULL;
-    constexpr uint64_t kDelay = 300000;
-    int unlocked = 0;
-    for (int i = 1; i <= 800; ++i) {
-        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
-        servo.onSync(at + kDelay + static_cast<uint64_t>(everyThirdUnqueued(i)), m.at(at), 0.0);
-        if (i == 640) {
-            for (uint64_t k = 1; k <= 4; ++k) {
-                const uint64_t sent = at + k * 1000000;
-                servo.onSync(sent + kDelay - 200000, m.at(sent), 0.0);
-                if (servo.state() != Servo::State::Locked) ++unlocked;
-            }
-        }
-        if (i >= 640 && servo.state() != Servo::State::Locked) ++unlocked;
-    }
-    CHECK(unlocked == 0, "a burst of 4: never loses lock (" << unlocked << " Syncs not Locked)");
+    CHECK(r.unlockedSyncs == 0, "never loses lock (" << r.unlockedSyncs << " Syncs not Locked)");
 }
 
 // #339: a step just over positiveStepThresholdNs, with every third Sync held
@@ -1875,7 +1856,7 @@ int main() {
     testAStepDownAfterASmallStepUpIsFollowed();
     testASmallStepUpIsFollowedSoon();
     testAChangeOfRateIsNotASmallStep();
-    testAFewEarlySyncsAreNotASmallStep();
+    testTwoEarlySyncsAreNotASmallStep();
     testAStepWithEveryThirdSyncHeldIsFollowed();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();

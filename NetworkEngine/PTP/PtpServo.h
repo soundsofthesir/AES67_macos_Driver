@@ -511,7 +511,7 @@ private:
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     // Whether a Sync at hostNs came in the same burst as the last step candidate
     bool inBurstOfLastCandidate(uint64_t hostNs) const;
-    bool inBurstWith(uint64_t hostNs, uint64_t lastHostNs) const;
+    double burstGapNs() const;  // Syncs closer together than this came in one burst. 0: too few Syncs to tell
     // Whether the line rests on a pile of unqueued Syncs spread over the
     // window, so that it is neither tilted nor resting on queued ones
     bool trustedLine(const Fit& fit) const;
