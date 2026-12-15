@@ -153,7 +153,7 @@ sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND compose
 
 ### Path delay messages
 
-The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date.
+The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date. It stops showing it when a later line says that the driver's domain has no master, or that PTP has locked to another master.
 
 | The line says | What it means | What to check |
 |---|---|---|
@@ -185,12 +185,14 @@ The driver follows masters on its own `domain` only. When that domain has had no
 PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
 ```
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged, until a later line shows that the driver's own domain has a master. It shows what was true at that time: nothing is logged when the other domain goes quiet, or when a master comes back on the driver's domain before the driver locks to it.
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
 
-Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
+Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 
 - A domain counts when two Announces on it have named the same grandmaster and the last one is recent: at most 10 seconds old, or three times the interval the Announce carries if that is longer. The slowest interval the driver takes is 16 seconds, so that is at most 48 seconds.
-- If the grandmaster on the other domain changes, the old one is named until its last Announce is no longer recent.
+- A master on the driver's own domain also needs two Announces to count. One that announces every 8 or 16 seconds can take longer than 10 seconds after a start, so the line can come once although the setting is right.
+- If the grandmaster on the other domain changes, the new one counts only when the old one's last Announce is no longer recent and the new one has been named twice after that.
+- Forged Announces can get in the way. A grandmaster or domain that is forged in two or more Announces can be the one named. A flood of Announces that each name a new grandmaster can keep a domain from counting, so that no line comes for it.
 - If several domains count, the line names the one heard for the longest without a break and ends with how many others there are, for example `, and on 2 more domains`. If they have been heard equally long it names the lowest number.
 - The line is logged once, and again when the domain or the grandmaster it names changes, or when the driver's own domain has had a master in between. Lines are always at least 60 seconds apart. A change that comes sooner is logged when the 60 seconds are over, if it still holds.
 - A change of the PTP interface starts this again: what was heard before is forgotten, and the 10 seconds run from then.
