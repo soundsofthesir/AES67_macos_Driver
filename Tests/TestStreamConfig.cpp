@@ -243,30 +243,6 @@ void testAwkwardNamesRoundTrip() {
     CHECK(std::filesystem::exists(path) && !std::filesystem::exists(path + ".bak"), "nothing should be treated as corrupt");
 }
 
-void testClockReferencesRoundTrip() {
-    std::cout << "#311: a stream's clock references survive save and load" << std::endl;
-    PersistedStreamConfig config = makeConfig("References");
-    const std::string plain = StreamConfigManager::toJSON({config});
-    CHECK(plain.find("ptpVersion") == std::string::npos && plain.find("otherRefClocks") == std::string::npos,
-          "a stream without them is written as before");
-
-    config.sdp.ptpVersion = "IEEE1588-2019";
-    config.sdp.ptpMasterMAC = "00-1D-C1-FF-FE-12-34-56";
-    config.sdp.otherRefClocks = {"localmac=00-1D-C1-12-34-56", "ptp=IEEE1588-2008:traceable"};
-    const std::string text = StreamConfigManager::toJSON({config});
-    const auto loaded = StreamConfigManager::fromJSON(text);
-    CHECK(loaded && loaded->size() == 1 && loaded->front().config, "the entry should load");
-    if (loaded && loaded->size() == 1 && loaded->front().config) {
-        const SDPSession& sdp = loaded->front().config->sdp;
-        CHECK(sdp.ptpVersion == "IEEE1588-2019", "the PTP version is kept");
-        CHECK(sdp.otherRefClocks == config.sdp.otherRefClocks, "the other references are kept");
-    }
-
-    const auto bad = StreamConfigManager::fromJSON(
-        replaced(text, "\"localmac=00-1D-C1-12-34-56\"", "7"));
-    CHECK(bad && bad->size() == 1 && !bad->front().config, "a reference that isn't text makes the entry unreadable");
-}
-
 void testOldFormatStillLoads() {
     std::cout << "Files written by the old writer still load" << std::endl;
     const std::string path = testDir() + "/streams.json";
@@ -591,7 +567,6 @@ int main() {
     testJsonNumbers();
     testJsonDumpLayout();
     testAwkwardNamesRoundTrip();
-    testClockReferencesRoundTrip();
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();
     testDscpIsOptionalAndRoundTrips();

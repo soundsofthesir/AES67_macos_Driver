@@ -104,7 +104,7 @@ The Manager app controls the driver directly. Streams announced on the network a
 3. [#163](https://github.com/soundsofthesir/AES67_macos_Driver/issues/163): SDP import loses payload type, TTL, PTP domain and disabled media.
 4. [#165](https://github.com/soundsofthesir/AES67_macos_Driver/issues/165): Channels are allocated from a running sum instead of the existing mappings.
 5. [#166](https://github.com/soundsofthesir/AES67_macos_Driver/issues/166): Menu bar actions and the restart command don't work, and the PTP panel can't be reached.
-6. [#125](https://github.com/soundsofthesir/AES67_macos_Driver/issues/125): Stream discovery and RTSP client.
+6. [#125](https://github.com/soundsofthesir/AES67_macos_Driver/issues/125): Stream discovery and RTSP client. Saved streams must then keep `otherRefClocks` too.
 7. [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27): The app controls the driver.
 8. [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38): App overhaul.
 9. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Clock source selection and live PTP status.
