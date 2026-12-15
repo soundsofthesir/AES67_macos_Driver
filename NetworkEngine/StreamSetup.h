@@ -98,12 +98,13 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
 /// The file text for `entries`, in their order.
 std::string toFileText(const std::vector<SavedStreamEntry>& entries);
 
-/// ptp.json text for following PTP on `networkInterface`, with the "servo"
-/// object of `existing`, the file's text now ("" if there is none), kept as
-/// written. nullopt with `error` set if `existing` isn't a JSON object, so
-/// any servo settings in it would be lost, or if the driver would refuse the
-/// servo settings and leave PTP off.
-std::optional<std::string> ptpFileText(const std::string& existing, const std::string& networkInterface,
+/// ptp.json text for following PTP on `networkInterface`, with "dscp",
+/// "kernelSendTime" and "servo" as `existing`, the file's text now (nullopt
+/// if there is no file), has them: the same values, and in "servo" the same
+/// order, but not the same spacing. nullopt with `error` set if `existing`
+/// isn't a JSON object, so those settings would be lost, or if the driver
+/// would refuse one of them and leave PTP off.
+std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error);
 
 /// A dotted-quad IPv4 multicast address (224.0.0.0/4), nothing looser.

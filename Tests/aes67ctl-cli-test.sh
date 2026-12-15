@@ -70,15 +70,26 @@ check "the receive stream is written before the send parts (got: $listed)" '[ "$
 "$CTL" remove 239.69.251.41 --no-restart >/dev/null
 check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
 
-# setup rewrites ptp.json: the servo settings in it stay (#196)
+# setup rewrites ptp.json: the optional settings in it stay (#196)
 rm -f "$AES67_CONFIG_PATH"
 ptpSetupRun() { "$CTL" setup --interface lo0 --send 239.69.251.50 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
 ptpSetupRun
 check "setup writes a new ptp.json without servo settings" '[ $? -eq 0 ] && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && ! grep -q servo "$AES67_PTP_CONFIG_PATH"'
-echo '{"enabled": false, "servo": {"windowSeconds": 40.5}}' >"$AES67_PTP_CONFIG_PATH"
+echo '{"enabled": false, "dscp": 10, "kernelSendTime": true, "servo": {"windowSeconds": 40.5}}' >"$AES67_PTP_CONFIG_PATH"
 ptpSetupRun --ptp-domain 7
 check "setup keeps the servo settings" '[ $? -eq 0 ] && grep -q "\"windowSeconds\": 40.5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 7" "$AES67_PTP_CONFIG_PATH"'
-for bad in 'not json' '{"servo": {"windowSeconds": 1}}'; do
+check "setup keeps dscp and kernelSendTime" 'grep -q "\"dscp\": 10" "$AES67_PTP_CONFIG_PATH" && grep -q "\"kernelSendTime\": true" "$AES67_PTP_CONFIG_PATH"'
+: >"$AES67_PTP_CONFIG_PATH"
+rm -f "$AES67_CONFIG_PATH"
+ptpSetupRun
+check "setup refuses an empty ptp.json" '[ $? -eq 1 ] && grep -q "fix or remove it" "$DIR/err" && [ ! -s "$AES67_PTP_CONFIG_PATH" ] && [ ! -e "$AES67_CONFIG_PATH" ]'
+rm "$AES67_PTP_CONFIG_PATH"
+echo '{"enabled": false}' >"$DIR/elsewhere-ptp.json"
+ln -s "$DIR/elsewhere-ptp.json" "$AES67_PTP_CONFIG_PATH"
+ptpSetupRun
+check "setup refuses a symlinked ptp.json and says how to recover" '[ $? -eq 1 ] && grep -q "is a symlink; replace it with a regular file or remove it" "$DIR/err" && [ -L "$AES67_PTP_CONFIG_PATH" ] && [ "$(cat "$DIR/elsewhere-ptp.json")" = "{\"enabled\": false}" ] && [ ! -e "$AES67_CONFIG_PATH" ]'
+rm "$AES67_PTP_CONFIG_PATH"
+for bad in 'not json' '{"dscp": 64}' '{"servo": {"windowSeconds": 1}}'; do
     echo "$bad" >"$AES67_PTP_CONFIG_PATH"
     rm -f "$AES67_CONFIG_PATH"
     ptpSetupRun

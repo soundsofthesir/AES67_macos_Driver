@@ -159,14 +159,18 @@ bool checkGroups(const std::vector<std::string>& groups) {
     return true;
 }
 
-/// Reads a config file into `text`, left empty if there is no file. Symlinks
-/// are refused.
+/// Reads a config file into `text`, which has no value if there is no file.
+/// Symlinks are refused.
 /// @return false, with the reason printed, if the file can't be read.
 bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) return true;
-        std::cerr << "can't read " << path << ": " << std::strerror(errno) << std::endl;
+        if (errno == ELOOP) {
+            std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
+        } else {
+            std::cerr << "can't read " << path << ": " << std::strerror(errno) << "; fix or remove it" << std::endl;
+        }
         return false;
     }
     text.emplace();
@@ -178,7 +182,7 @@ bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
     const int readError = n < 0 ? errno : 0;
     close(fd);
     if (readError != 0) {
-        std::cerr << "can't read " << path << ": " << std::strerror(readError) << std::endl;
+        std::cerr << "can't read " << path << ": " << std::strerror(readError) << "; fix or remove it" << std::endl;
         return false;
     }
     return true;
@@ -464,8 +468,7 @@ int setup(const Args& args) {
     if (ptpOn) {
         std::optional<std::string> existing;
         if (!readConfigFile(ptpPath(), existing)) return kFailed;
-        const auto text =
-            Setup::ptpFileText(existing.value_or(""), name, ptpDomain, args.has("--ptp-hybrid"), &error);
+        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << error << "; fix or remove it" << std::endl;
             return kFailed;

@@ -224,22 +224,24 @@ void testRemoveByGroup() {
 void testPtpFile() {
     std::cout << "ptp.json text is what the driver's PTP settings read" << std::endl;
     std::string error;
-    const auto text = ptpFileText("", "en9", 3, true, &error);
+    const auto text = ptpFileText(std::nullopt, "en9", 3, true, &error);
     CHECK(text.has_value(), "text for a new file (" << error << ")");
     if (!text) return;
-    CHECK(text->find("servo") == std::string::npos, "with no servo settings");
+    CHECK(text->find("servo") == std::string::npos && text->find("dscp") == std::string::npos &&
+              text->find("kernelSendTime") == std::string::npos,
+          "with no optional settings");
     const auto settings = Ptp::Settings::parse(*text, &error);
     CHECK(error.empty(), "it parses: " << error);
     CHECK(settings.enabled && settings.networkInterface == "en9" && settings.domain == 3 && settings.unicastDelayRequests,
           "enabled on en9, domain 3, hybrid");
 }
 
-// #196: setup writes ptp.json anew, and must not lose the servo settings
-void testPtpFileKeepsTheServoSettings() {
-    std::cout << "A rewritten ptp.json keeps its servo object" << std::endl;
+// #196: setup writes ptp.json anew, and must not lose the optional settings
+void testPtpFileKeepsTheOptionalSettings() {
+    std::cout << "A rewritten ptp.json keeps dscp, kernelSendTime and servo" << std::endl;
     std::string error;
     const std::string before = R"({"enabled": false, "interface": "en0", "domain": 1, "hybrid": true,
-        "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
+        "dscp": 10, "kernelSendTime": true, "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
     const auto text = ptpFileText(before, "en9", 3, false, &error);
     CHECK(text.has_value(), "rewritten (" << error << ")");
     if (!text) return;
@@ -249,6 +251,7 @@ void testPtpFileKeepsTheServoSettings() {
           "with the new interface, domain and mode (" << error << ")");
     CHECK(settings.servo.windowSeconds == 40.5 && settings.servo.lockThresholdNs == 150000.0,
           "and the old servo settings");
+    CHECK(settings.dscp == 10 && settings.kernelSendTime, "and the old DSCP and send time settings");
     CHECK(text->find("40.50") != std::string::npos && text->find("1.5e5") != std::string::npos &&
               text->find("later") != std::string::npos,
           "as they were written, with those the driver doesn't know: " << *text);
@@ -258,7 +261,12 @@ void testPtpFileKeepsTheServoSettings() {
         const char* existing;
         const char* reason;
     } refused[] = {
+        {"", "not valid JSON"},
+        {" \n", "not valid JSON"},
         {"not json", "not valid JSON"},
+        {R"({"dscp": 64})", "\"dscp\" must be 0 to 63"},
+        {R"({"kernelSendTime": 1})", "\"kernelSendTime\" must be true or false"},
+        {R"({"servo": {"windowSeconds": 40, "holdoverLimitSeconds": 40}})", "must be below \"windowSeconds\""},
         {R"({"servo": {"windowSeconds": 64,}})", "not valid JSON"},
         {"[]", "not a JSON object"},
         {R"({"servo": {"windowSeconds": 1}})", "must be 32 to 128"},
@@ -667,7 +675,7 @@ int main() {
     testRemoveSplitTakesEveryPart();
     testRemoveSplitFoundFromAnyPart();
     testPtpFile();
-    testPtpFileKeepsTheServoSettings();
+    testPtpFileKeepsTheOptionalSettings();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();

@@ -426,12 +426,12 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries) {
     return StreamConfigManager::toJSON({}, raw);
 }
 
-std::optional<std::string> ptpFileText(const std::string& existing, const std::string& networkInterface,
+std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error) {
     std::optional<JsonValue> old;
-    if (!existing.empty()) {
+    if (existing) {
         std::string reason;
-        old = JsonValue::parse(existing, &reason);
+        old = JsonValue::parse(*existing, &reason);
         if (!old || !old->asObject()) {
             fail(error, old ? "not a JSON object" : "not valid JSON " + reason);
             return std::nullopt;
@@ -442,7 +442,9 @@ std::optional<std::string> ptpFileText(const std::string& existing, const std::s
         .add("interface", JsonValue::string(networkInterface))
         .add("domain", JsonValue::number(static_cast<uint64_t>(domain)))
         .add("hybrid", JsonValue::boolean(hybrid));
-    if (const JsonValue* const servo = old ? old->find("servo") : nullptr) settings.add("servo", *servo);
+    for (const char* key : {"dscp", "kernelSendTime", "servo"}) {
+        if (const JsonValue* const kept = old ? old->find(key) : nullptr) settings.add(key, *kept);
+    }
     const std::string text = settings.dump() + "\n";
     std::string refused;
     Ptp::Settings::parse(text, &refused);
