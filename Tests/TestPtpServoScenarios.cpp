@@ -80,6 +80,7 @@ struct Scenario {
     Limits limits;
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
     std::optional<KnownGap> gap;
+    std::vector<uint32_t> moreSeeds{};  // run as well as kSeeds: seeds that once went wrong
 };
 
 struct Result {
@@ -255,9 +256,10 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
 }
 
 // #339: a step up under positiveStepThresholdNs starts no new timeline. The
-// line moves up to it once three Syncs have landed at its height, and the
-// servo stays Locked on the old time until then. The limit, lockedSeconds, is
-// what it takes at the worst seed; the target is a new timeline's
+// Syncs from before it tilt the line between the two heights until they leave
+// the 64 s window, and the servo stays Locked all that time. The limit,
+// lockedSeconds, is what it takes at the worst seed, rounded up; the target is
+// a new timeline's
 Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     Scenario s = jump(stepMs, syncHz);
     s.limits.minRestarts = 0;
@@ -275,6 +277,11 @@ std::vector<Scenario> scenarios() {
         Scenario s;
         s.name = "quiet network, " + std::to_string(static_cast<int>(hz)) + " Sync/s";
         s.syncHz = hz;
+        // #337 review: on seed 2020 the line is tilted for a while after the
+        // first lock. Code that followed small steps up took that for one,
+        // and was Locked up to 161 us off for 43 s, with nothing wrong on
+        // the network
+        if (hz == 1.0) s.moreSeeds = {2020};
         all.push_back(s);
     }
 
@@ -370,16 +377,18 @@ std::vector<Scenario> scenarios() {
     // #337 review: a step up under positiveStepThresholdNs, on a busy and a
     // sparse path. After one of 0.1 ms the line rests on the first unqueued
     // Sync at once (hullMinLiftNs). After one of 0.3 ms the first is left out
-    // until two more land at its height, then the line moves up (#339).
-    // Before #337 the line was tilted between the two heights instead, and
-    // Locked over 100 us off for up to 64, 74 and 69 s in the three 0.3 ms
-    // ones here
+    // until two more land at its height, and the line then tilts (#339).
+    // That makes the three 0.3 ms ones SLOWER than before #337. Locked over
+    // 100 us off at the worst seed here, before and now: 63.6 and 65.4 s,
+    // 74.0 and 79.0 s, 69.1 and 70.1 s (5% unqueued). The 0.1 ms ones are the
+    // same on these seeds, but at 1 Sync/s slower over 40 others (1001-1040):
+    // 2.0 and 2.6 s on average
     all.push_back(smallUpJump(+0.1, 8.0, 0.0));
-    all.push_back(smallUpJump(+0.3, 8.0, 2.0));
+    all.push_back(smallUpJump(+0.3, 8.0, 66.0));
     all.push_back(smallUpJump(+0.1, 1.0, 0.125));
-    all.push_back(smallUpJump(+0.3, 1.0, 20.125));
+    all.push_back(smallUpJump(+0.3, 1.0, 80.0));
     {
-        Scenario s = smallUpJump(+0.3, 8.0, 2.0);
+        Scenario s = smallUpJump(+0.3, 8.0, 71.0);
         s.name += ", 5% of Syncs unqueued";
         s.network.cleanFraction = 0.05;
         all.push_back(s);
@@ -586,12 +595,11 @@ std::vector<Scenario> scenarios() {
 // a first and a last seed, every scenario with those, to see how the servo
 // does on seeds nobody tuned it to. That takes minutes under a sanitizer
 int main(int argc, char** argv) {
-    std::vector<uint32_t> seeds(std::begin(kSeeds), std::end(kSeeds));
+    std::vector<uint32_t> chosenSeeds;
     if (argc == 3) {
-        seeds.clear();
         const unsigned long last = std::strtoul(argv[2], nullptr, 10);
         for (unsigned long seed = std::strtoul(argv[1], nullptr, 10); seed <= last; ++seed) {
-            seeds.push_back(static_cast<uint32_t>(seed));
+            chosenSeeds.push_back(static_cast<uint32_t>(seed));
         }
     }
     int passed = 0;
@@ -599,6 +607,11 @@ int main(int argc, char** argv) {
     int gapsOpen = 0;
     for (const Scenario& s : scenarios()) {
         std::printf("%s%s\n", s.name.c_str(), s.gap ? (" (known gap " + s.gap->issue + ")").c_str() : "");
+        std::vector<uint32_t> seeds = chosenSeeds;
+        if (seeds.empty()) {
+            seeds.assign(std::begin(kSeeds), std::end(kSeeds));
+            seeds.insert(seeds.end(), s.moreSeeds.begin(), s.moreSeeds.end());
+        }
         bool meetsLimits = true;
         bool meetsTarget = true;
         for (uint32_t seed : seeds) {

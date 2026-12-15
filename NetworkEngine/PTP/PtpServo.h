@@ -209,11 +209,11 @@ public:
         // judged against the Syncs around them, from the first lock of a
         // timeline on. Before it there is no checked line to judge against.
         // A Sync is judged if it arrived more than hullLiftNs from the line
-        // as it stood then, above or below. When the timeline first locks, the Syncs already
-        // within hullLiftNs of the line count as arrived on it, unless one is
-        // a hull vertex alone at its height. An early timestamp on a queued
-        // Sync can land just above the line: a wider limit lets several of
-        // them lift it one after the other.
+        // as it stood then, above or below. When the timeline first locks,
+        // the Syncs already within hullLiftNs of the line count as arrived on
+        // it, unless one is a hull vertex alone at its height. An early
+        // timestamp on a queued Sync can land just above the line: a wider
+        // limit lets several of them lift it one after the other.
         // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
@@ -230,12 +230,10 @@ public:
         //   of it.
         // So a Sync that arrived on the line is never left out, however many
         // Syncs come in below it. A Sync left out comes back once enough
-        // Syncs at its height arrive near it.
-        // When hullSupportSyncs Syncs follow one that arrived above the line
-        // at its height, and outnumber the Syncs since within hullOnLineNs
-        // of the line from before it, the master's time has stepped up. The
-        // Syncs from before then move up with it, or the line would be tilted
-        // between the two heights until they left the window (#339). 0: off
+        // Syncs at its height arrive near it. A step up under
+        // positiveStepThresholdNs starts no new timeline: the Syncs from
+        // before it tilt the line between the two heights until they leave
+        // the window (#339). 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
         size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
@@ -245,7 +243,6 @@ public:
         double hullLiftNs{25000};
         double hullNewSyncs{8.0};  // in Sync intervals
         double hullMinLiftNs{100000};  // the default lockThresholdNs, written out: g++ 13 crashes on a reference to it here
-        double hullOnLineNs{10000};    // unqueued Syncs are this near the line: timestamp noise
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -402,16 +399,9 @@ private:
     void addSample(const Sample& sample);
     void refit();
     // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_. Only those before end
-    Fit fitLine(size_t skip, size_t end = std::numeric_limits<size_t>::max());
+    // their upper convex hull, which is left in hull_
+    Fit fitLine(size_t skip);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
-    // If the recent Syncs show a small step up, moves the Syncs from before
-    // it up by the step. Returns whether the line must be fitted again: it
-    // made a trial fit, which replaces hull_, or moved Syncs
-    bool followSmallStep();
-    // The master's time stepped up by riseNs at the Sync first: moves all
-    // that is kept from before it, measured against the line before
-    void moveHistoryUp(size_t first, double riseNs, const Fit& before);
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
@@ -444,10 +434,6 @@ private:
     bool downStepEvidence() const;  // a Delay_Req moved down too, ruling out Sync queueing
     static double delayResidual(const LineSnapshot& line, const DelayPair& delay);
     void judgeLock();
-
-    // How far back, in neighbour spans, Syncs on the line show it was right
-    // when a small step up came
-    static constexpr double kStepHistoryReaches = 4.0;
 
     const Config config_;
 

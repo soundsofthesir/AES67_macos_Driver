@@ -276,7 +276,6 @@ struct EarlySyncRun {
     double phaseNs;
     Servo::State state;
     uint32_t generation;
-    double phaseSoonAfterNs{1e18};  // runSmallEarlySyncs: 5 s after the step
 };
 
 EarlySyncRun runEarlySync(int64_t earlyNs, int64_t stepNs, int64_t heldNs = 2000000) {
@@ -343,8 +342,8 @@ void testLoneEarlySyncOnAYoungLineIsDropped() {
 // and is not queued, so it lands that far above the line: less than
 // positiveStepThresholdNs and spikeThresholdNs, so neither a step candidate
 // nor held. From 30 s the master's time is stepNs later. Returns the phase
-// 5 s after that, and at the last Sync, 120 s in, once the Syncs from before
-// the step have left the 64 s window
+// at the last Sync, 120 s in, once the Syncs from before the step have left
+// the 64 s window
 EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
     Servo servo;
     Master m;
@@ -355,16 +354,14 @@ EarlySyncRun runSmallEarlySyncs(int64_t earlyNs, int64_t stepNs) {
         const auto e = servo.estimate();
         return e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) : 1e18;
     };
-    double soonAfter = 1e18;
     for (int i = 1; i <= kLast; ++i) {
         if (i == 240) m.stepNs = stepNs;
         const uint64_t at = static_cast<uint64_t>(i) * kInterval;
         const uint64_t queued = i % 3 == 0 ? 0 : 100000 + static_cast<uint64_t>(i * 37 % 300) * 1000;
         const bool early = i > 80 && i % 40 == 0;
         servo.onSync(at + kDelay + (early ? 0 : queued) - (early ? static_cast<uint64_t>(earlyNs) : 0), m.at(at), 0.0);
-        if (i == 280) soonAfter = phaseAt(at);
     }
-    EarlySyncRun r{phaseAt(kLast * kInterval), servo.state(), servo.generation(), soonAfter};
+    EarlySyncRun r{phaseAt(kLast * kInterval), servo.state(), servo.generation()};
     return r;
 }
 
@@ -379,10 +376,6 @@ void testSmallEarlySyncsDoNotLiftTheLine() {
 void testSmallRiseOfTheLineIsFollowed() {
     std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
     const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
-    // The Syncs from before the step move up with it. Left where they were,
-    // they tilted the line, and it was still 51 us short here
-    CHECK(std::fabs(r.phaseSoonAfterNs) < 20000,
-          "phase within 20 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
     CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
     CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
     CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");
@@ -573,10 +566,10 @@ void testLeavingASyncOutCorrectsThePathDelay() {
     CHECK(worstLocked < 20000, "phase within 20 us from 15 s (" << worstLocked << " ns)");
 }
 
-// #337 review: a small step up moves the Syncs from before it. The history a
-// step down is told from has to move with them, or a step down soon after
-// would be hidden: the Delay_Reqs from before the step up looked late by it.
-// The master steps up 0.3 ms at 40 s and down 0.6 ms at 55 s
+// #337 review: a step up under positiveStepThresholdNs starts no new
+// timeline, and the line is still moving up to it 15 s later. A step down
+// that comes then must not be hidden by it. The master steps up 0.3 ms at
+// 40 s and down 0.6 ms at 55 s
 void testAStepDownAfterASmallStepUpIsFollowed() {
     std::cout << "A 0.6 ms step down 15 s after a 0.3 ms step up is followed" << std::endl;
     Servo servo;
