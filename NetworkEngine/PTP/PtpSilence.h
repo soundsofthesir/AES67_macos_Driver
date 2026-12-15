@@ -38,7 +38,9 @@ public:
     /// The sockets were opened, and so joined the group, at nowNs: the silence
     /// starts again, with afterNs. When they are opened again after a change of
     /// interface, the time of the last rejoin and whether the silence was
-    /// logged are kept, so an interface that flaps adds no rejoins or lines.
+    /// logged are kept, so the group is still not left within everyNs. The
+    /// interval is learned again: with a master that sends less often than
+    /// every afterNs, each such change can cause one early rejoin and one line.
     void begin(uint64_t nowNs) {
         lastHeardNs_ = nowNs;
         shortestLogInterval_.reset();
