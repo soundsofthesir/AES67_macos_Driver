@@ -10,6 +10,7 @@
 //     off by more than the servo's lock threshold (100 us)
 //   - worst while locked: the furthest its phase is off while it reports Locked
 //   - final phase and rate error
+//   - the time of the first lock, if within the first minute
 // A change to the servo that helps one scenario must not break another, so
 // every servo change runs all of them.
 // A scenario in which the master goes quiet also records the servo's states
@@ -24,6 +25,7 @@
 #include "PtpServoSimulation.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -78,6 +80,7 @@ struct Scenario {
     Limits limits;
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
     std::optional<KnownGap> gap;
+    std::vector<uint32_t> moreSeeds{};  // run as well as kSeeds: seeds that once went wrong
 };
 
 struct Result {
@@ -88,6 +91,7 @@ struct Result {
     double wrongWhileLockedSeconds{0.0};
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
+    double firstLockSeconds{-1.0};  // -1: not within the warmup
     // With an outage: the states the servo went through from the outage
     // until it was Locked again after Holdover, each change once
     std::vector<Servo::State> outagePath;
@@ -113,13 +117,18 @@ std::string pathText(const std::vector<Servo::State>& path) {
 }
 
 Result run(const Scenario& s, uint32_t seed) {
+    Result r;
     Simulation sim(Master{}, s.network, s.syncHz, seed);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
+    // Stepped through, which exchanges the same packets as one call
+    for (double t = kSampleSeconds; t <= kWarmupSeconds; t += kSampleSeconds) {
+        sim.runUntil(t);
+        if (r.firstLockSeconds < 0 && sim.servo.state() == Servo::State::Locked) r.firstLockSeconds = t;
+    }
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
-    Result r;
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
@@ -246,6 +255,21 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
     return s;
 }
 
+// #339: a step up under positiveStepThresholdNs starts no new timeline. The
+// Syncs from before it tilt the line between the two heights until they leave
+// the 64 s window, and the servo stays Locked all that time. The limit,
+// lockedSeconds, is what it takes at the worst seed, rounded up; the target is
+// a new timeline's
+Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
+    Scenario s = jump(stepMs, syncHz);
+    s.limits.minRestarts = 0;
+    s.limits.maxRestarts = 0;
+    Limits target = s.limits;
+    s.limits.maxWrongWhileLockedSeconds = lockedSeconds;
+    if (lockedSeconds > target.maxWrongWhileLockedSeconds) s.gap = KnownGap{"#339", target};
+    return s;
+}
+
 std::vector<Scenario> scenarios() {
     std::vector<Scenario> all;
 
@@ -253,6 +277,11 @@ std::vector<Scenario> scenarios() {
         Scenario s;
         s.name = "quiet network, " + std::to_string(static_cast<int>(hz)) + " Sync/s";
         s.syncHz = hz;
+        // #337 review: on seed 2020 the line is tilted for a while after the
+        // first lock. Code that followed small steps up took that for one,
+        // and was Locked up to 161 us off for 43 s, with nothing wrong on
+        // the network
+        if (hz == 1.0) s.moreSeeds = {2020};
         all.push_back(s);
     }
 
@@ -290,15 +319,37 @@ std::vector<Scenario> scenarios() {
         // early Sync then went onto the hull and lifted the line for a whole
         // window (locked 14% of the time, 10 restarts). Held until the next
         // Sync, it is dropped. An early Sync that lands less than 0.5 ms above
-        // the line (on a queued one) still goes onto the hull: the limits
-        // are what that leaves
+        // the line (on a queued one) went onto the hull and left the servo
+        // Locked over 100 us off for 5.3 s; since #337 it leaves the hull
         Scenario s;
         s.name = "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 1-5 ms early";
         s.network = congested(1.5, 3.0, 2, false);
         s.network.spikeFraction = 1.0 / 40;
-        s.limits.maxWrongWhileLockedSeconds = 6.0;
-        s.limits.maxWorstWhileLockedUs = 120.0;
-        s.limits.maxFinalPhaseUs = 80.0;
+        all.push_back(s);
+    }
+
+    // #337: early timestamps that land less than 0.5 ms above the line are
+    // neither step candidates nor held (#192), and went onto the hull. One
+    // in 40 here is 0.2-1 ms early, on a quiet network, during congestion
+    // and at 1 Sync/s. Judged against the Syncs around them, each alone at
+    // its height leaves the hull
+    for (const bool busy : {false, true}) {
+        Scenario s;
+        s.name = busy ? "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early"
+                      : "1 Sync in 40 timestamped 0.2-1 ms early";
+        if (busy) s.network = congested(1.5, 3.0, 2, false);
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
+        all.push_back(s);
+    }
+    {
+        Scenario s;
+        s.name = "1 Sync in 40 timestamped 0.2-1 ms early, 1 Sync/s";
+        s.syncHz = 1.0;
+        s.network.spikeFraction = 1.0 / 40;
+        s.network.spikeMinNs = 0.2e6;
+        s.network.spikeMaxNs = 1e6;
         all.push_back(s);
     }
 
@@ -323,6 +374,25 @@ std::vector<Scenario> scenarios() {
     all.push_back(jump(-20));
     for (double ms : {+1.0, +3.0}) all.push_back(jump(ms));
     for (double ms : {-1.0, -3.0}) all.push_back(smallDownJump(ms));
+    // #337 review: a step up under positiveStepThresholdNs, on a busy and a
+    // sparse path. After one of 0.1 ms the line rests on the first unqueued
+    // Sync at once (hullMinLiftNs). After one of 0.3 ms the first is left out
+    // until two more land at its height, and the line then tilts (#339).
+    // That makes the three 0.3 ms ones SLOWER than before #337. Locked over
+    // 100 us off at the worst seed here, before and now: 63.6 and 65.4 s,
+    // 74.0 and 79.0 s, 69.1 and 70.1 s (5% unqueued). The 0.1 ms ones are the
+    // same on these seeds, but at 1 Sync/s slower over 40 others (1001-1040):
+    // 2.0 and 2.6 s on average
+    all.push_back(smallUpJump(+0.1, 8.0, 0.0));
+    all.push_back(smallUpJump(+0.3, 8.0, 66.0));
+    all.push_back(smallUpJump(+0.1, 1.0, 0.125));
+    all.push_back(smallUpJump(+0.3, 1.0, 80.0));
+    {
+        Scenario s = smallUpJump(+0.3, 8.0, 71.0);
+        s.name += ", 5% of Syncs unqueued";
+        s.network.cleanFraction = 0.05;
+        all.push_back(s);
+    }
     // #229: at 1 Sync/s the new timeline has few Syncs when it could first
     // lock, so its line is still moving
     for (double ms : {+20.0, -20.0, +1.0}) all.push_back(jump(ms, 1.0));
@@ -521,20 +591,35 @@ std::vector<Scenario> scenarios() {
 
 }  // namespace
 
-int main() {
+// With no arguments, every scenario with the seeds above, as CI runs it. With
+// a first and a last seed, every scenario with those, to see how the servo
+// does on seeds nobody tuned it to. That takes minutes under a sanitizer
+int main(int argc, char** argv) {
+    std::vector<uint32_t> chosenSeeds;
+    if (argc == 3) {
+        const unsigned long last = std::strtoul(argv[2], nullptr, 10);
+        for (unsigned long seed = std::strtoul(argv[1], nullptr, 10); seed <= last; ++seed) {
+            chosenSeeds.push_back(static_cast<uint32_t>(seed));
+        }
+    }
     int passed = 0;
     int failed = 0;
     int gapsOpen = 0;
     for (const Scenario& s : scenarios()) {
         std::printf("%s%s\n", s.name.c_str(), s.gap ? (" (known gap " + s.gap->issue + ")").c_str() : "");
+        std::vector<uint32_t> seeds = chosenSeeds;
+        if (seeds.empty()) {
+            seeds.assign(std::begin(kSeeds), std::end(kSeeds));
+            seeds.insert(seeds.end(), s.moreSeeds.begin(), s.moreSeeds.end());
+        }
         bool meetsLimits = true;
         bool meetsTarget = true;
-        for (uint32_t seed : kSeeds) {
+        for (uint32_t seed : seeds) {
             const Result r = run(s, seed);
             std::printf("  seed %u: %u restarts, locked %.0f%%, wrong while locked %.3f s (worst %.1f us), "
-                        "final %.1f us, %.3f ppm\n",
+                        "final %.1f us, %.3f ppm, first lock %.3f s\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
-                        r.finalPhaseUs, r.finalRatePpm);
+                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds);
             if (s.limits.settledFromSeconds > 0) {
                 std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
                             r.worstSettledUs);

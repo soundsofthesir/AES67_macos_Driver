@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace AES67 {
 namespace Ptp {
@@ -88,6 +89,9 @@ void Servo::changePath(double pathDelayNs) {
     lonePullNs_ = 0.0;
     pathDelayNs_ = pathDelayNs;
     pathDelayFloorNs_ = pathDelayNs;
+    // The line and its Syncs are kept, so which of them are left out of the
+    // hull (#337) is kept too: they were judged against this line, which
+    // the path does not change
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
@@ -109,6 +113,7 @@ bool Servo::transitionTo(State next) {
     // Only a locked line is held over: an unlocked one was never checked
     if (next == State::Holdover && state_ != State::Locked) return false;
     state_ = next;
+    if (next == State::Locked && !lockedOnce_) markOnTheLockedLine();
     if (next == State::Locked) lockedOnce_ = true;
     return true;
 }
@@ -143,7 +148,7 @@ double Servo::envelopeOffsetAt(uint64_t hostNs) const {
 }
 
 void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) {
-    const Sample sample{hostReceiveNs, masterSendNs + static_cast<uint64_t>(std::llround(correctionNs))};
+    const Sample sample{hostReceiveNs, masterSendNs + static_cast<uint64_t>(std::llround(correctionNs)), false};
     lastSyncNs_ = hostReceiveNs;
 
     if (haveLine_) {
@@ -257,7 +262,11 @@ void Servo::accept(const Sample& sample, std::optional<double> error) {
     }
     rejected_.push_back(false);
     if (rejected_.size() > config_.lockHistory) rejected_.pop_front();
-    addSample(sample);
+    Sample arrived = sample;
+    // Only a line this timeline has locked on is trusted to say a Sync came
+    // on it. Before that, every Sync may be judged
+    arrived.arrivalNs = lockedOnce_ && error ? *error : std::numeric_limits<double>::infinity();
+    addSample(arrived);
 }
 
 void Servo::addSample(const Sample& sample) {
@@ -277,22 +286,29 @@ void Servo::refit() {
     h0_ = samples_.front().host;
     p0_ = samples_.front().master;
     haveLine_ = true;
-    if (samples_.size() == 1) {
-        slope_ = 1.0;
-        intercept_ = 0.0;
-        return;
-    }
+    const Fit fit = fitLine(samples_.size());
+    slope_ = fit.slope;
+    intercept_ = fit.intercept;
+    // Before the first lock there is no checked line to judge a Sync against:
+    // a lone unqueued Sync above a cloud of queued ones is as alone as an
+    // early timestamp above a clean line
+    if (config_.hullOutlierNs > 0.0 && lockedOnce_ && settled()) judgeOutliers();
+}
 
+Servo::Fit Servo::fitLine(size_t skip) {
     // Upper convex hull of (x, y) = (host - h0, master - p0), x increasing
-    struct Point { double x, y; };
-    std::vector<Point> hull;
+    std::vector<HullPoint>& hull = hull_;
+    hull.clear();
     double meanX = 0.0;
-    for (const auto& s : samples_) {
-        const Point p{nanosBetween(s.host, h0_), nanosBetween(s.master, p0_)};
+    size_t count = 0;
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (i == skip || samples_[i].outlier) continue;
+        const HullPoint p{nanosBetween(samples_[i].host, h0_), nanosBetween(samples_[i].master, p0_), i};
         meanX += p.x;
+        ++count;
         while (hull.size() >= 2) {
-            const Point& o = hull[hull.size() - 2];
-            const Point& a = hull.back();
+            const HullPoint& o = hull[hull.size() - 2];
+            const HullPoint& a = hull.back();
             // Drop `a` unless it lies strictly above the segment o -> p
             const long double cross = static_cast<long double>(a.x - o.x) * (p.y - o.y) -
                                       static_cast<long double>(a.y - o.y) * (p.x - o.x);
@@ -301,23 +317,23 @@ void Servo::refit() {
         }
         hull.push_back(p);
     }
-    meanX /= static_cast<double>(samples_.size());
+    if (count == 0) return Fit{1.0, 0.0};
+    meanX /= static_cast<double>(count);
 
     // The hull edge spanning the mean time is the line closest to the
     // samples on average while above all of them
     size_t edge = 0;
     while (edge + 2 < hull.size() && hull[edge + 1].x <= meanX) ++edge;
     if (hull.size() < 2 || hull[edge + 1].x == hull[edge].x) {
-        slope_ = 1.0;
-        intercept_ = hull.empty() ? 0.0 : hull.back().y - hull.back().x;
-        return;
+        return Fit{1.0, hull.back().y - hull.back().x};
     }
-    slope_ = (hull[edge + 1].y - hull[edge].y) / (hull[edge + 1].x - hull[edge].x);
+    double slope = (hull[edge + 1].y - hull[edge].y) / (hull[edge + 1].x - hull[edge].x);
 
     // A longer baseline where the hull allows: the chord between the
     // vertices nearest a quarter and three quarters of the way across (the
     // ends of the hull are the oldest and newest Syncs, queued or not)
-    const double span = hull.back().x;
+    const double first = hull.front().x;
+    const double span = hull.back().x - first;
     auto nearest = [&hull](double x) {
         size_t best = 0;
         for (size_t i = 1; i < hull.size(); ++i) {
@@ -325,7 +341,7 @@ void Servo::refit() {
         }
         return best;
     };
-    size_t a = nearest(span / 4), b = nearest(3 * span / 4);
+    size_t a = nearest(first + span / 4), b = nearest(first + 3 * span / 4);
     // When the window starts or ends in a long queueing episode, the hull
     // bends down to the queued end, and the vertices on the bend are queued
     // Syncs. A chord to one of them cuts under the hull: move that end in to
@@ -346,12 +362,172 @@ void Servo::refit() {
         else b = top;
     }
     if (a + 1 < b && a > 0 && b + 1 < hull.size() && hull[b].x > hull[a].x) {
-        slope_ = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
+        slope = (hull[b].y - hull[a].y) / (hull[b].x - hull[a].x);
     }
 
     // At that slope, the line resting on the hull
-    intercept_ = hull.front().y - slope_ * hull.front().x;
-    for (const auto& p : hull) intercept_ = std::max(intercept_, p.y - slope_ * p.x);
+    double intercept = hull.front().y - slope * hull.front().x;
+    for (const auto& p : hull) intercept = std::max(intercept, p.y - slope * p.x);
+    return Fit{slope, intercept};
+}
+
+double Servo::residual(size_t index, const Fit& fit) const {
+    const Sample& s = samples_[index];
+    return nanosBetween(s.master, p0_) - (fit.intercept + fit.slope * nanosBetween(s.host, h0_));
+}
+
+std::pair<size_t, size_t> Servo::neighbourRange(size_t index) const {
+    const double reachNs = neighbourReachNs_;
+    const uint64_t host = samples_[index].host;
+    size_t from = index;
+    while (from > 0 && index - from < config_.hullMaxNeighbourSyncs &&
+           nanosBetween(host, samples_[from - 1].host) <= reachNs) {
+        --from;
+    }
+    size_t to = index;
+    while (to + 1 < samples_.size() && to - index < config_.hullMaxNeighbourSyncs &&
+           nanosBetween(samples_[to + 1].host, host) <= reachNs) {
+        ++to;
+    }
+    return {from, to};
+}
+
+double Servo::outlierToleranceNs(size_t index) const {
+    // A candidate has no company at its height among its neighbours, so the
+    // unqueued Syncs that pin the line without it are at least as far away
+    // as the furthest of them. A small error in that line's slope moves it
+    // at this Sync by that much more
+    const auto [from, to] = neighbourRange(index);
+    const double reachNs = std::max(nanosBetween(samples_[index].host, samples_[from].host),
+                                    nanosBetween(samples_[to].host, samples_[index].host));
+    const double tolerance = config_.hullLiftNs + config_.hullSlopeErrorPpm * 1e-6 * reachNs;
+    const double newNs = neighbourReachNs_ * config_.hullNewSyncs / config_.hullNeighbourSyncs;
+    const bool isNew = nanosBetween(samples_.back().host, samples_[index].host) < newNs;
+    const bool arrivedBelow = samples_[index].arrivalNs < 0.0;
+    return isNew || arrivedBelow ? std::max(config_.hullMinLiftNs, tolerance) : tolerance;
+}
+
+size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
+    // Neighbours, those left out too, within hullOutlierNs of its height: a
+    // run of Syncs above the line, each alone when it came, supports itself
+    const double height = residual(index, fit);
+    const auto [from, to] = neighbourRange(index);
+    size_t agreeing = 0;
+    for (size_t j = from; j <= to; ++j) {
+        if (j != index && std::fabs(residual(j, fit) - height) <= config_.hullOutlierNs) ++agreeing;
+    }
+    return agreeing;
+}
+
+bool Servo::restsOnEnoughSyncs(size_t skip, const Fit& fit) const {
+    size_t near = 0;
+    for (size_t i = 0; i < samples_.size() && near < config_.hullLineSyncs; ++i) {
+        if (i != skip && !samples_[i].outlier && residual(i, fit) >= -config_.hullOutlierNs) ++near;
+    }
+    return near >= config_.hullLineSyncs;
+}
+
+void Servo::updateNeighbourReach() {
+    // Neighbours are those within a span of time, not a count of Syncs. When
+    // the master's Syncs carry their interval, extra Syncs, forged or not, do
+    // not narrow it
+    const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs()) : recentSyncGapNs();
+    neighbourReachNs_ = config_.hullNeighbourSyncs * intervalNs;
+}
+
+void Servo::markOnTheLockedLine() {
+    // The line has just been checked by locking on it. Syncs that came before
+    // and lie on it count as having arrived on it, except a hull vertex alone
+    // at its height: that may be an early timestamp holding the line up.
+    // Nothing is judged before the first lock, so hull_ is still this line's
+    updateNeighbourReach();
+    const Fit line{slope_, intercept_};
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        Sample& s = samples_[i];
+        if (!std::isinf(s.arrivalNs)) continue;
+        const double r = residual(i, line);
+        if (std::fabs(r) > config_.hullLiftNs) continue;
+        const bool vertex = std::any_of(hull_.begin(), hull_.end(), [i](const HullPoint& h) { return h.index == i; });
+        if (vertex && agreeingNeighbours(i, line) < config_.hullSupportSyncs) continue;
+        s.arrivalNs = r;
+    }
+}
+
+void Servo::remeasureDelays(uint64_t sinceHostNs) {
+    for (DelayPair& d : delays_) {
+        if (d.twiceDelay && static_cast<int64_t>(d.measuredAtNs - sinceHostNs) >= 0) {
+            d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+        }
+    }
+}
+
+void Servo::judgeOutliers() {
+    updateNeighbourReach();
+    const Fit before{slope_, intercept_};
+    // The oldest Sync that came back or was left out: the path delays
+    // measured since then were measured against a line that was wrong
+    std::optional<uint64_t> changedSince;
+    const auto changed = [this, &changedSince](size_t index) {
+        const uint64_t host = samples_[index].host;
+        if (!changedSince || static_cast<int64_t>(host - *changedSince) < 0) changedSince = host;
+    };
+    // Syncs left out that now have company at their height come back: the
+    // line follows a small step up once its unqueued Syncs gather, however
+    // sparse they are
+    bool readmitted = false;
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
+            samples_[i].outlier = false;
+            changed(i);
+            readmitted = true;
+        }
+    }
+    if (readmitted) {
+        const Fit fit = fitLine(samples_.size());
+        slope_ = fit.slope;
+        intercept_ = fit.intercept;
+    }
+    // Unqueued Syncs lie on the line, and so near each other. A broken
+    // timestamp early by less than spikeThresholdNs lands above it alone: as
+    // a hull vertex it lifts the line, or tilts it at an end of the chord.
+    // Each vertex that arrived away from the line and has no company at its
+    // height is refitted without. It leaves the hull if it is well above
+    // that line and the line rests on enough Syncs. A few refits per Sync
+    // at most
+    constexpr size_t kMaxRefits = 4;
+    size_t refits = 0;
+    while (refits < kMaxRefits) {
+        const Fit current{slope_, intercept_};
+        outlierCandidates_.clear();
+        // hull_ runs oldest to newest; the newest is judged first, so a Sync
+        // is judged when it arrives, however many older ones were kept
+        for (auto v = hull_.rbegin(); v != hull_.rend(); ++v) {
+            // A Sync that came on the line is never left out, however many
+            // sit below it. Nor is one well below the line: it does not hold
+            // the line up
+            if (residual(v->index, current) >= -config_.hullLiftNs &&
+                std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
+                agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
+                outlierCandidates_.push_back(v->index);
+            }
+        }
+        bool dropped = false;
+        for (const size_t candidate : outlierCandidates_) {
+            if (refits++ == kMaxRefits) break;
+            const Fit without = fitLine(candidate);  // replaces hull_
+            if (residual(candidate, without) <= outlierToleranceNs(candidate)) continue;
+            if (agreeingNeighbours(candidate, without) >= config_.hullSupportSyncs) continue;
+            if (!restsOnEnoughSyncs(candidate, without)) continue;
+            samples_[candidate].outlier = true;
+            changed(candidate);
+            slope_ = without.slope;
+            intercept_ = without.intercept;
+            dropped = true;
+            break;  // hull_ is the hull without it: judge the new line's vertices
+        }
+        if (!dropped) break;
+    }
+    if (changedSince) remeasureDelays(*changedSince);
 }
 
 bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
@@ -483,7 +659,10 @@ bool Servo::updatePathDelay(bool newExchange) {
     for (size_t i = 0; i < delays_.size(); ++i) {
         DelayPair& d = delays_[i];
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
-        if (fix && !d.twiceDelay) d.twiceDelay = newest;
+        if (fix && !d.twiceDelay) {
+            d.twiceDelay = newest;
+            d.measuredAtNs = samples_.back().host;
+        }
         if (newest > 0.0) twice.push_back(TwiceDelay{newest, i});
     }
     if (twice.empty()) return false;
