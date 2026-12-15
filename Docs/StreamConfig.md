@@ -177,6 +177,31 @@ A master that answers only some requests:
 
 With `hybrid`, unanswered requests make the driver change to multicast first, and it reports no answer only if those go unanswered too. If the Syncs stop as well, missing answers are not reported, because the master or the network has gone. For the same reason a master that sends Syncs more than 4 seconds apart is never reported as not answering. Answers that still come, used or refused, and requests that can't be sent are reported with or without Syncs.
 
+### When PTP goes quiet
+
+A switch with IGMP snooping sends PTP only to ports where a device has reported that it wants the PTP group, 224.0.1.129, and forgets a port that stops reporting. When nothing has come from the network on either PTP port for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. It does this at most every 30 seconds for as long as the silence lasts. The servo carries on meanwhile, so if it was locked and the same master comes back within the holdover limit, the driver keeps the same timeline.
+
+| The line says | What it means | What to check |
+|---|---|---|
+| `no PTP multicast from the network on 'en0' for 10 s: joining 224.0.1.129 again` | Nothing came for that long. | See the list below. |
+| `cannot join multicast group` or `cannot leave multicast group` | macOS refused, with the reason. The driver tries again: a join every second until it works, a leave 30 seconds later if PTP is still quiet. Logged once until a rejoin works. | That the interface is still there and has an IP address. |
+
+Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
+
+1. Internet Sharing. `aes67ctl doctor --interface en0` says whether the interface is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. `doctor` checks only the interface you name, so run it for each one that `ptp.json` and `streams.json` use.
+2. The switch's IGMP snooping and querier. With snooping on, one device on the network must be the querier. Without one, the Mac is never asked to report and the switch forgets its port. Turn the querier on, or turn snooping off.
+3. The master, the cable and the PTP VLAN, if the line comes once and PTP doesn't return.
+
+What counts as something from the network:
+
+- Any packet on UDP port 319 or 320 counts, in any PTP domain and even if it isn't PTP. A host that keeps sending to those ports hides a silence, and the driver then doesn't join again. Unless it poses as a PTP master it can't cause extra lines, and it can't make the driver join again more often than every 30 seconds.
+- The driver's own packets don't count, nor do those of other programs on this Mac unless they act as a PTP master. With `hybrid`, the master's answers to the driver's unicast Delay_Req don't count either, because the switch forwards those without the group.
+- If the only Announces and Syncs come more than 3 seconds apart, the driver waits for three of the shorter interval instead of 10 seconds, at most 48 seconds. If the first packet takes more than 10 seconds to come after the driver starts, the driver joins again once and logs the line.
+
+Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
+
+Receive streams don't do this. They join their group again only when IO starts or the interface changes.
+
 ### What `aes67ctl setup` does with the file
 
 `aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
