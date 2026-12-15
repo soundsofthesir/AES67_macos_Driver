@@ -22,10 +22,58 @@ void Socket::close() {
         ::close(fd_);  // also leaves any multicast group
         fd_ = -1;
     }
+    inGroup_ = false;
+}
+
+bool Socket::changeGroup(bool join) {
+    // By interface index when one is given, so a new address on the
+    // interface leaves the membership intact; index 0 needs the
+    // address-based calls (MCAST_JOIN_GROUP requires a real index)
+    if (options_.interfaceIndex != 0) {
+        group_req request{};
+        request.gr_interface = options_.interfaceIndex;
+        auto* group = reinterpret_cast<sockaddr_in*>(&request.gr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(sockaddr_in);
+        group->sin_addr.s_addr = ::inet_addr(options_.group.c_str());
+        return ::setsockopt(fd_, IPPROTO_IP, join ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &request,
+                            sizeof(request)) == 0;
+    }
+    ip_mreq membership{};
+    membership.imr_multiaddr.s_addr = ::inet_addr(options_.group.c_str());
+    membership.imr_interface.s_addr = htonl(INADDR_ANY);
+    return ::setsockopt(fd_, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &membership,
+                        sizeof(membership)) == 0;
+}
+
+bool Socket::leaveGroup(std::string* failure) {
+    // EADDRNOTAVAIL: not in the group on that interface, or the interface is gone
+    if (!inGroup_ || changeGroup(false) || errno == EADDRNOTAVAIL) {
+        inGroup_ = false;
+        return true;
+    }
+    const int error = errno;
+    if (failure) *failure = "leave multicast group " + options_.group + ": " + std::strerror(error);
+    return false;
+}
+
+bool Socket::joinGroup(std::string* failure) {
+    if (inGroup_ || options_.group.empty()) {
+        return true;
+    }
+    // EADDRINUSE: already in the group
+    if (changeGroup(true) || errno == EADDRINUSE) {
+        inGroup_ = true;
+        return true;
+    }
+    const int error = errno;
+    if (failure) *failure = "join multicast group " + options_.group + ": " + std::strerror(error);
+    return false;
 }
 
 bool Socket::open(const Options& options, std::string* failure) {
     close();
+    options_ = options;
     markFailure_.clear();
     // Names the step that failed and its errno; captured before close() can change errno
     const auto fail = [&](const std::string& step) {
@@ -68,28 +116,9 @@ bool Socket::open(const Options& options, std::string* failure) {
         }
     }
 
-    if (!options.group.empty()) {
-        // By interface index when one is given, so a new address on the
-        // interface leaves the membership intact; index 0 needs the
-        // address-based join (MCAST_JOIN_GROUP requires a real index)
-        int joined = -1;
-        if (options.interfaceIndex != 0) {
-            group_req join{};
-            join.gr_interface = options.interfaceIndex;
-            auto* group = reinterpret_cast<sockaddr_in*>(&join.gr_group);
-            group->sin_family = AF_INET;
-            group->sin_len = sizeof(sockaddr_in);
-            group->sin_addr.s_addr = ::inet_addr(options.group.c_str());
-            joined = ::setsockopt(fd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join));
-        } else {
-            ip_mreq membership{};
-            membership.imr_multiaddr.s_addr = ::inet_addr(options.group.c_str());
-            membership.imr_interface.s_addr = htonl(INADDR_ANY);
-            joined = ::setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
-        }
-        if (joined < 0) {
-            return fail("join multicast group " + options.group);
-        }
+    if (!joinGroup(failure)) {
+        close();
+        return false;
     }
 
     const int flags = ::fcntl(fd_, F_GETFL, 0);
