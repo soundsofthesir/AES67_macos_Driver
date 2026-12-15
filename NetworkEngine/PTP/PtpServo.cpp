@@ -295,13 +295,13 @@ void Servo::refit() {
     if (config_.hullOutlierNs > 0.0 && lockedOnce_ && settled()) judgeOutliers();
 }
 
-Servo::Fit Servo::fitLine(size_t skip) {
+Servo::Fit Servo::fitLine(size_t skip, size_t end) {
     // Upper convex hull of (x, y) = (host - h0, master - p0), x increasing
     std::vector<HullPoint>& hull = hull_;
     hull.clear();
     double meanX = 0.0;
     size_t count = 0;
-    for (size_t i = 0; i < samples_.size(); ++i) {
+    for (size_t i = 0; i < std::min(end, samples_.size()); ++i) {
         if (i == skip || samples_[i].outlier) continue;
         const HullPoint p{nanosBetween(samples_[i].host, h0_), nanosBetween(samples_[i].master, p0_), i};
         meanX += p.x;
@@ -452,46 +452,64 @@ void Servo::markOnTheLockedLine() {
     }
 }
 
-bool Servo::followSmallStep(size_t index, const Fit& line) {
-    const double height = residual(index, line);
-    const size_t to = neighbourRange(index).second;
-    double rise = height;
-    size_t atHeight = 0;
-    size_t onLine = 0;
-    for (size_t j = index + 1; j <= to; ++j) {
-        const double r = residual(j, line);
-        if (std::fabs(r - height) <= config_.hullOutlierNs) {
-            rise = std::max(rise, r);
-            ++atHeight;
-        } else if (std::fabs(r) <= config_.hullOnLineNs) {
-            ++onLine;
+bool Servo::followSmallStep() {
+    // The first recent Sync that arrived above the line (infinity: before the
+    // first lock, so not known to have)
+    const auto arrivedAbove = [this](const Sample& s) {
+        return s.arrivalNs > config_.hullOutlierNs && !std::isinf(s.arrivalNs);
+    };
+    const size_t oldest = neighbourRange(samples_.size() - 1).first;
+    size_t first = oldest;
+    while (first < samples_.size() && !arrivedAbove(samples_[first])) ++first;
+    if (first + config_.hullSupportSyncs >= samples_.size() || first < config_.hullLineSyncs) return false;
+    // The line as it was before that Sync, and the first Sync above it that
+    // has company after it at its height
+    const Fit before = fitLine(samples_.size(), first);  // replaces hull_
+    for (size_t i = first; i + config_.hullSupportSyncs < samples_.size(); ++i) {
+        const double height = residual(i, before);
+        if (!arrivedAbove(samples_[i]) || height <= config_.hullOutlierNs) continue;
+        double rise = height;
+        size_t atHeight = 0;
+        size_t onLine = 0;
+        for (size_t j = i + 1; j < samples_.size(); ++j) {
+            const double r = residual(j, before);
+            if (std::fabs(r - height) <= config_.hullOutlierNs) {
+                rise = std::max(rise, r);
+                ++atHeight;
+            } else if (std::fabs(r) <= config_.hullOnLineNs) {
+                ++onLine;
+            }
         }
+        if (atHeight < config_.hullSupportSyncs || atHeight <= onLine) continue;
+        // One already above the line before this one came after the step too,
+        // queued, or is an early timestamp: it stays where it is
+        for (size_t j = 0; j < i; ++j) {
+            if (residual(j, before) <= config_.hullOnLineNs) {
+                samples_[j].master += static_cast<uint64_t>(std::llround(rise));
+            }
+        }
+        // Those since are now that much lower against the line
+        for (size_t j = i; j < samples_.size(); ++j) samples_[j].arrivalNs -= rise;
+        p0_ = samples_.front().master;
+        return true;
     }
-    if (height <= config_.hullOutlierNs || atHeight < config_.hullSupportSyncs || atHeight <= onLine) return false;
-    // One already above the line before this one came after the step too,
-    // queued, or is an early timestamp: it stays where it is
-    for (size_t j = 0; j < index; ++j) {
-        if (residual(j, line) > config_.hullOnLineNs) continue;
-        samples_[j].master += static_cast<uint64_t>(std::llround(rise));
-    }
-    p0_ = samples_.front().master;
-    return true;
+    return false;
 }
 
 void Servo::judgeOutliers() {
     updateNeighbourReach();
+    followSmallStep();
+    const Fit before = fitLine(samples_.size());
+    slope_ = before.slope;
+    intercept_ = before.intercept;
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are
     bool readmitted = false;
-    const Fit before{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
         if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
             samples_[i].outlier = false;
             readmitted = true;
-            // The line and every height change with it: the others are
-            // judged at the next Sync
-            if (followSmallStep(i, before)) break;
         }
     }
     if (readmitted) {

@@ -228,11 +228,12 @@ public:
         //   of it.
         // So a Sync that arrived on the line is never left out, however many
         // Syncs come in below it. A Sync left out comes back once enough
-        // Syncs at its height arrive near it. If they all came after it, and
-        // outnumber the Syncs since within hullOnLineNs of the line, the
-        // master's time has stepped up: the Syncs from before move up with
-        // it, or the line would be tilted between the two heights until they
-        // left the window (#339). 0: off
+        // Syncs at its height arrive near it.
+        // When hullSupportSyncs Syncs follow one that arrived above the line
+        // at its height, and outnumber the Syncs since within hullOnLineNs
+        // of the line from before it, the master's time has stepped up. The
+        // Syncs from before then move up with it, or the line would be tilted
+        // between the two heights until they left the window (#339). 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
         size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
@@ -394,12 +395,12 @@ private:
     void addSample(const Sample& sample);
     void refit();
     // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_
-    Fit fitLine(size_t skip);
+    // their upper convex hull, which is left in hull_. Only those before end
+    Fit fitLine(size_t skip, size_t end = std::numeric_limits<size_t>::max());
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
-    // If the left-out Sync index is the first of a small step up, moves the
-    // Syncs from before it up by the step, and returns true
-    bool followSmallStep(size_t index, const Fit& line);
+    // If the recent Syncs show a small step up, moves the Syncs from before
+    // it up by the step, and returns true
+    bool followSmallStep();
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
     void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
     // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
