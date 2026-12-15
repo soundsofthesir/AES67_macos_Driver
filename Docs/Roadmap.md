@@ -169,9 +169,9 @@ These matter for broadcast facilities, which usually buy certified products. The
 
 Testing with real hardware helps most. Receiving from a device into the Mac is the most complete path today.
 
-7. Install the latest [pre-release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or build current `main`. It has mostly been tested on Apple Silicon, so Intel results are useful too.
-8. Open an issue with your device and firmware version, your macOS version, the stream's SDP (the `a=`, `c=` and `m=` lines are enough), and what you heard.
-9. Include the driver's log from around the time of the problem:
+1. Install the latest [pre-release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or build current `main`. It has mostly been tested on Apple Silicon, so Intel results are useful too.
+2. Open an issue with your device and firmware version, your macOS version, the stream's SDP (the `a=`, `c=` and `m=` lines are enough), and what you heard.
+3. Include the driver's log from around the time of the problem:
 
    ```bash
    sudo log show --info --last 10m --predicate 'subsystem == "com.aes67driver"'
