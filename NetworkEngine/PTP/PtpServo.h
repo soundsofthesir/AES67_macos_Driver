@@ -284,11 +284,14 @@ public:
         // 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
-        double upStepMinNs{75000};
+        double upStepMinNs{120000};
+        size_t upStepDriftSyncs{3};
         double trustBandNs{20000};       // the pile: Syncs this close below the line
         size_t trustSyncs{6};            // in the pile
         size_t trustExcessSyncs{4};      // more than in the next band below
         size_t trustEndSyncs{2};         // of the pile in the window's older half, and in its newest third
+        size_t trustPerLeftOut{1000};    // of the pile for each Sync left out of the hull
+        double trustMaxGapFraction{0.125};
         double slopeHoldFraction{0.5};   // of the window
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
@@ -442,6 +445,7 @@ private:
         std::vector<Counted> syncs;
         size_t above{0};
         size_t onLine{0};
+        size_t between{0};
         std::optional<double> heightNs;  // where enough of them agree
     };
 

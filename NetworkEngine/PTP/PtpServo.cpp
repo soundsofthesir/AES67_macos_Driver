@@ -693,9 +693,14 @@ bool Servo::trustedLine(const Fit& fit) const {
     if (samples_.size() < config_.minSamples) return false;
     const double span = nanosBetween(samples_.back().host, samples_.front().host);
     if (span < 0.5e9 * config_.windowSeconds) return false;
-    size_t pile = 0, next = 0, older = 0, newest = 0;
+    const double maxGapNs = config_.trustMaxGapFraction * config_.windowSeconds * 1e9;
+    size_t pile = 0, next = 0, older = 0, newest = 0, leftOut = 0;
     for (size_t i = 0; i < samples_.size(); ++i) {
-        if (samples_[i].outlier) continue;
+        if (i > 0 && nanosBetween(samples_[i].host, samples_[i - 1].host) > maxGapNs) return false;
+        if (samples_[i].outlier) {
+            ++leftOut;
+            continue;
+        }
         const double below = -residual(i, fit);
         if (below > 2.0 * config_.trustBandNs) continue;
         if (below > config_.trustBandNs) {
@@ -707,7 +712,7 @@ bool Servo::trustedLine(const Fit& fit) const {
         if (age >= span / 2.0) ++older;
         if (age <= span / 3.0) ++newest;
     }
-    return pile >= config_.trustSyncs && pile >= next + config_.trustExcessSyncs &&
+    return pile >= config_.trustSyncs + config_.trustPerLeftOut * leftOut && pile >= next + config_.trustExcessSyncs &&
            older >= config_.trustEndSyncs && newest >= config_.trustEndSyncs;
 }
 
@@ -730,11 +735,11 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (!upStep_) {
         // Long after the newest Sync, a small error in the rate is a large
         // one in the line
-        if (error <= config_.hullLiftNs || nanosBetween(sample.host, samples_.back().host) > windowNs / 8.0 ||
+        if (error <= config_.hullLiftNs || nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs ||
             !trustedLine(Fit{slope_, intercept_})) {
             return;
         }
-        upStep_ = UpStep{LineSnapshot{h0_, p0_, slope_, intercept_}, {}, 0, 0, std::nullopt};
+        upStep_ = UpStep{LineSnapshot{h0_, p0_, slope_, intercept_}, {}, 0, 0, 0, std::nullopt};
     }
     UpStep& step = *upStep_;
     const double above = nanosBetween(sample.master, step.line.masterOrigin) -
@@ -746,6 +751,11 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (!counts) return;
     if (above > config_.upStepMinNs) ++step.above;
     else if (std::fabs(above) <= config_.hullLiftNs) ++step.onLine;
+    else if (above > 0.0 && step.above == 0 && ++step.between >= config_.upStepDriftSyncs) {
+        // Rising a little at a time: a change of rate, not a step
+        upStep_.reset();
+        return;
+    }
     if (step.onLine >= 2 * std::max<size_t>(step.above, 1)) {
         endUpStepSuspicion();
         return;
