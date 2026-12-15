@@ -6,6 +6,7 @@
 #include "PtpBestMaster.h"
 #include "PtpDelayReqTimes.h"
 #include "PtpMessages.h"
+#include "PtpOtherDomains.h"
 #include "PtpPathDelayMonitor.h"
 #include "PtpServo.h"
 #include "PtpSilence.h"
@@ -159,6 +160,11 @@ private:
 /// (SilenceWatch, #197). The servo, the master and the sockets stay, so the
 /// timeline goes on if the same master comes back while the servo holds over.
 ///
+/// Messages from other domains are not used, but their Announces are
+/// remembered: when our domain has had no master for a while, the log and the
+/// status name a domain that has one (OtherDomains, #321). The receiver never
+/// changes domain itself.
+///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
 public:
@@ -175,6 +181,7 @@ public:
         double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
         double rejoinEverySeconds{30.0};   // at least this long from joining again to the next leave
         double rejoinGapSeconds{1.0};      // from leaving to joining, and between tries while joining fails
+        double otherDomainAfterSeconds{10.0};  // no master for this long: name another domain that has one
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
@@ -200,6 +207,8 @@ public:
         uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
+        // Another domain with Announces, while ours has had no master for otherDomainAfterSeconds
+        std::optional<OtherDomain> otherDomain;
     };
 
     explicit TimeReceiver(Config config);
@@ -302,6 +311,7 @@ private:
     void publish();
     bool isFromNetwork(const std::optional<Message>& message, uint32_t sourceAddress) const;
     void rejoinAfterSilence(uint64_t nowNs);
+    void lookAtOtherDomains(uint64_t nowNs);
     void leaveGroup(uint64_t nowNs);
     void joinGroupAgain(uint64_t nowNs);
     void logRejoinFailure(const std::string& failure);
@@ -372,6 +382,7 @@ private:
     int8_t logDelayInterval_{0};
     uint64_t nextDelayNs_{0};
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
+    OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
     bool rejoinFailureLogged_{false};    // since the last rejoin that worked, or the sockets were opened

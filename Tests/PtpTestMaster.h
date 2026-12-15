@@ -68,6 +68,7 @@ class ScriptedMaster {
 public:
     struct Settings {
         uint8_t identityByte{0x01};
+        uint8_t domain{0};
         uint8_t priority1{128};
         uint64_t epochNs{261432ULL * 1000000000ULL};  // a console's power-on time
         double skewPpm{100.0};
@@ -181,8 +182,8 @@ private:
         // writing the timestamp's bytes is left there (#256: a sanitizer
         // build on a loaded machine made building the message slow)
         std::vector<uint8_t> sync = s_.twoStep
-            ? buildSync(identity_, 0, seq, s_.logSyncInterval, true, Timestamp{})
-            : buildSync(identity_, 0, seq, s_.logSyncInterval, false, Timestamp{}, scaledCorrection());
+            ? buildSync(identity_, s_.domain, seq, s_.logSyncInterval, true, Timestamp{})
+            : buildSync(identity_, s_.domain, seq, s_.logSyncInterval, false, Timestamp{}, scaledCorrection());
         const uint64_t preNs = hostNanos();
         const uint64_t t1 = clockAt(preNs);  // just before it leaves
         if (s_.twoStep) {
@@ -199,7 +200,7 @@ private:
     }
 
     void sendFollowUp(uint16_t seq, uint64_t t1) {
-        sendGroup(s_.generalPort, buildFollowUp(identity_, 0, seq, s_.logSyncInterval, originOf(t1), scaledCorrection()));
+        sendGroup(s_.generalPort, buildFollowUp(identity_, s_.domain, seq, s_.logSyncInterval, originOf(t1), scaledCorrection()));
         pendingFollowUp_.reset();
     }
 
@@ -256,7 +257,7 @@ private:
         AnnounceBody body;
         body.grandmasterIdentity = identity_.clock;
         body.grandmasterPriority1 = s_.priority1;
-        sendGroup(s_.generalPort, buildAnnounce(identity_, 0, announceSequence_++, s_.logAnnounceInterval, body));
+        sendGroup(s_.generalPort, buildAnnounce(identity_, s_.domain, announceSequence_++, s_.logAnnounceInterval, body));
     }
 
     // Delay_Req to answer, and the master's own Syncs coming back
@@ -275,7 +276,7 @@ private:
             const uint64_t t4 = clockAt(HostTimebase::current().ticksToNanos(ticks));
             // The correction field carries part of t4: t4 = receive - correction
             const int64_t c = s_.delayRespCorrectionNs;
-            const auto resp = buildDelayResp(identity_, 0, m->header.sequenceId, s_.logDelayReqInterval,
+            const auto resp = buildDelayResp(identity_, s_.domain, m->header.sequenceId, s_.logDelayReqInterval,
                                              timestampOf(t4 + static_cast<uint64_t>(c)), m->header.source, c * 65536);
             if (unicast) {
                 send_.sendTo(source, s_.generalPort, resp.data(), resp.size());

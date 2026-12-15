@@ -98,6 +98,7 @@ bool TimeReceiver::openSockets() {
     leftGroup_ = false;
     rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
+    otherDomains_.begin(nowNanos());
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
@@ -219,6 +220,7 @@ void TimeReceiver::publish() {
     s.grandmaster = grandmaster_;
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
+    s.otherDomain = otherDomains_.hint();
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_ = s;
 }
@@ -241,6 +243,7 @@ void TimeReceiver::run() {
             servo_->tick(now);
             sendDelayRequestIfDue(now);
             rejoinAfterSilence(now);
+            lookAtOtherDomains(now);
             publish();
         });
         if (!passed) {
@@ -352,9 +355,20 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
     AES67_NOTICEF("PTP: cannot %s (on '%s'), retrying", failure.c_str(), interfaceName_.c_str());
 }
 
+void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
+    if (otherDomains_.update(nowNs, master_.has_value())) {
+        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain).c_str());
+    }
+}
+
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
-    if (message.header.domain != config_.domain || message.header.source.clock == self_.clock) {
-        return;  // another domain, or a message from our own clock
+    if (message.header.source.clock == self_.clock) return;  // from our own clock
+    if (message.header.domain != config_.domain) {
+        if (BestMaster::usable(message)) {
+            otherDomains_.heard(message.header.domain, message.announce->grandmasterIdentity,
+                                message.header.logMessageInterval, nowNanos());
+        }
+        return;
     }
     switch (message.header.type) {
         case MessageType::Announce: onAnnounce(message, sourceAddress); break;

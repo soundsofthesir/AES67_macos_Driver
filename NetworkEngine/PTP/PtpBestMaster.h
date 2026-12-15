@@ -41,6 +41,10 @@ public:
     BestMaster() : BestMaster(Config{}) {}
     explicit BestMaster(Config config);
 
+    /// Whether a message is an Announce that could count for a master: under
+    /// 255 steps removed, and an interval from 1/8 s to 16 s. Any domain.
+    static bool usable(const Message& message);
+
     /// Feed a received message (non-Announces are ignored).
     /// @return true if the selected master changed.
     bool onAnnounce(const Message& message, double now);
