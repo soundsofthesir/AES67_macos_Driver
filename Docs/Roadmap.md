@@ -77,6 +77,7 @@ The first problems testers of the pre-release are likely to hit, then the stream
     - Measure the `kernelSendTime` setting in `ptp.json` (t3 from the looped-back kernel stamp, #122) on hardware and decide its default.
 22. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
 23. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
+24. [#351](https://github.com/soundsofthesir/AES67_macos_Driver/issues/351): PTP: hybrid mode never falls back to multicast when a unicast Delay_Req can't be sent.
 
 ### Phase 5: Shared networks
 
