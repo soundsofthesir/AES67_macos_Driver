@@ -53,6 +53,7 @@ public:
     long receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t& sourceAddress);
 
     /// @param address IPv4 address in network byte order.
+    /// @return false, with errno set, if it could not be sent.
     bool sendTo(uint32_t address, uint16_t port, const uint8_t* data, size_t size);
     bool sendTo(const std::string& address, uint16_t port, const uint8_t* data, size_t size);
 

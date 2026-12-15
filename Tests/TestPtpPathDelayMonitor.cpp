@@ -6,8 +6,10 @@
 //
 
 #include "../NetworkEngine/PTP/PtpPathDelayMonitor.h"
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -55,10 +57,31 @@ struct Feed {
             nowNs += intervalNs;
         }
     }
-    void used(int n) { requests(n, [this](uint64_t t) { count(monitor.used(t)); }); }
+    void used(int n) {
+        requests(n, [this](uint64_t t) {
+            monitor.masterAnswered(t);
+            count(monitor.used(t));
+        });
+    }
     void silent(int n, bool syncs = true) { requests(n, [](uint64_t) {}, syncs); }
-    void refused(int n, Refusal why) { requests(n, [this, why](uint64_t t) { monitor.refused(why, t); }); }
-    void implausible(int n) { requests(n, [this](uint64_t t) { count(monitor.implausible(t)); }); }
+    void refused(int n, Refusal why, bool syncs = true) {
+        requests(n, [this, why](uint64_t t) {
+            if (why == Refusal::WrongSequence) monitor.masterAnswered(t);
+            monitor.refused(why);
+        }, syncs);
+    }
+    void implausible(int n) {
+        requests(n, [this](uint64_t t) {
+            monitor.masterAnswered(t);
+            count(monitor.implausible(t));
+        });
+    }
+    void notSent(int n, int error) {
+        for (int i = 0; i < n; ++i, nowNs += intervalNs) {
+            count(monitor.nextRequestDue(nowNs));
+            count(monitor.sendFailed(error, nowNs));
+        }
+    }
 };
 
 void testNeverAnswered() {
@@ -84,26 +107,82 @@ void testStopsAndComesBack() {
     f.used(1);
     CHECK(f.state() == State::Measured && f.changes == 1, "three lost in a row change nothing");
     f.silent(5);
-    CHECK(f.state() == State::StoppedAnswering && f.changes == 2, "four over 4 s: stopped, not never");
+    CHECK(f.state() == State::NotAnswering && f.changes == 2, "four over 4 s: stopped, not never");
     f.used(1);
     CHECK(f.changes == 2, "one answer is not enough to call it measured again");
     f.used(4);
     CHECK(f.state() == State::Measured && f.changes == 3, "answers for 4 s are");
 }
 
-void testLossyMasterDoesNotFlap() {
-    std::cout << "A master that answers one request in three" << std::endl;
-    Feed f;
+void testLossyMaster() {
+    std::cout << "A master that answers one request in three, or one in eight" << std::endl;
+    Feed third;
     for (int i = 0; i < 1000; ++i) {
-        f.used(1);
-        f.silent(2);
+        third.used(1);
+        third.silent(2);
     }
-    CHECK(f.state() == State::Measured && f.changes == 1, "one line in 3000 requests (" << f.changes << ")");
+    CHECK(third.state() == State::Measured && third.changes == 1,
+          "one in three: being measured, one line in 3000 requests (" << third.changes << ")");
+
+    Feed eighth;
+    for (int i = 0; i < 1000; ++i) {
+        eighth.used(1);
+        eighth.silent(7);
+    }
+    CHECK(eighth.state() == State::NotAnswering && eighth.changes == 2,
+          "one in eight: two lines in 8000 requests (" << eighth.changes << ")");
+    const auto& report = eighth.monitor.report();
+    CHECK(report.runLength == 4 && report.runMatches == 4, "the line speaks of the 4 that went unanswered");
+    eighth.used(5);
+    CHECK(eighth.state() == State::Measured, "measured again after a whole run of answers");
+
+    Feed lateStart;
+    for (int i = 0; i < 1000; ++i) {
+        lateStart.silent(7);
+        lateStart.used(1);
+        if (i == 0) CHECK(lateStart.state() == State::NeverAnswered, "never answered, until it does");
+        // The first two answers come under 4 s after a line, so they are held back
+        if (i == 2) CHECK(lateStart.state() == State::Measured, "the first answer it can report needs no whole run");
+    }
+    CHECK(lateStart.changes == 4, "four lines in all (" << lateStart.changes << ")");
+
+    Feed mixed;
+    for (int i = 0; i < 1000; ++i) {
+        mixed.refused(1, Refusal::WrongSequence);
+        mixed.silent(3);
+    }
+    CHECK(mixed.changes == 1, "late and lost answers mixed: one line (" << mixed.changes << ")");
+}
+
+void testCannotSend() {
+    std::cout << "Delay_Reqs that cannot be sent" << std::endl;
+    Feed f;
+    f.used(10);
+    f.notSent(4, EHOSTUNREACH);
+    CHECK(f.state() == State::Measured && f.changes == 1, "not yet after 3 s");
+    f.notSent(1, EHOSTUNREACH);
+    CHECK(f.state() == State::CannotSend && f.changes == 2 && f.monitor.report().sendError == EHOSTUNREACH,
+          "four over 4 s, Syncs or not: reported with the error");
+    f.notSent(1000, EHOSTUNREACH);
+    CHECK(f.changes == 2, "once (" << f.changes << ")");
+    CHECK(f.monitor.report().requests == 10, "they are not counted as sent");
+    f.used(5);
+    CHECK(f.state() == State::Measured && f.changes == 3, "and measured again");
+}
+
+void testChangesOfMasterDoNotFlood() {
+    std::cout << "A change of master every second" << std::endl;
+    Feed f;
+    for (int i = 0; i < 100; ++i) {
+        f.monitor.reset();
+        f.used(1);
+    }
+    CHECK(f.changes == 25, "one line per 4 s (" << f.changes << " in 100 s)");
 }
 
 void testRefusals() {
     std::cout << "Answers that are refused, by reason" << std::endl;
-    const Refusal reasons[] = {Refusal::WrongAddress, Refusal::WrongSequence, Refusal::OtherClock};
+    const Refusal reasons[] = {Refusal::WrongAddress, Refusal::WrongSequence, Refusal::OtherPort};
     for (const Refusal reason : reasons) {
         Feed f;
         f.refused(5, reason);
@@ -116,26 +195,26 @@ void testRefusals() {
     f.implausible(6);
     CHECK(f.state() == State::Refused && f.monitor.report().reason == Refusal::ImplausibleDelay && f.changes == 2,
           "delays the servo refused");
-    f.refused(5, Refusal::OtherClock);
-    CHECK(f.state() == State::Refused && f.monitor.report().reason == Refusal::OtherClock && f.changes == 3,
+    f.refused(9, Refusal::OtherPort);
+    CHECK(f.state() == State::Refused && f.monitor.report().reason == Refusal::OtherPort && f.changes == 3,
           "another reason is another state");
     f.silent(8);
-    CHECK(f.state() == State::StoppedAnswering && f.changes == 4, "then silence: it did answer before");
+    CHECK(f.state() == State::NotAnswering && f.changes == 4, "then silence: it did answer before");
 }
 
 void testOthersAnswersAreNotTheMasters() {
     std::cout << "Refused answers from elsewhere do not count as the master's" << std::endl;
     Feed f;
     f.refused(5, Refusal::WrongAddress);
-    f.silent(6);
+    f.silent(10);
     CHECK(f.state() == State::NeverAnswered, "the master itself never answered");
 }
 
 void testFloodOfBadAnswers() {
     std::cout << "A flood of bad Delay_Resps" << std::endl;
     Feed f;
-    const auto flood = [&f](uint64_t t) {
-        for (std::size_t i = 0; i < 1000; ++i) f.monitor.refused(static_cast<Refusal>(i % 3), t);
+    const auto flood = [&f](uint64_t) {
+        for (std::size_t i = 0; i < 1000; ++i) f.monitor.refused(static_cast<Refusal>(i % 3));
     };
     f.requests(100, [&](uint64_t t) {
         flood(t);
@@ -151,10 +230,11 @@ void testFloodOfBadAnswers() {
     worst.intervalNs = kSecond / 128;
     for (int i = 0; i < 100; ++i) {
         worst.refused(520, Refusal::WrongAddress);
-        worst.refused(520, Refusal::OtherClock);
+        worst.used(520);
     }
     const double seconds = 200.0 * 520.0 / 128.0;
-    CHECK(worst.changes <= seconds / 4.0, worst.changes << " lines in " << seconds << " s: at most one per 4 s");
+    CHECK(worst.changes > 100 && worst.changes <= seconds / 4.0,
+          worst.changes << " lines in " << seconds << " s: at most one per 4 s");
 }
 
 void testRates() {
@@ -165,7 +245,7 @@ void testRates() {
     fast.silent(500);
     CHECK(fast.state() == State::Measured, "500 unanswered in under 4 s: not yet");
     fast.silent(20);
-    CHECK(fast.state() == State::StoppedAnswering && fast.changes == 2, "over 4 s: stopped");
+    CHECK(fast.state() == State::NotAnswering && fast.changes == 2, "over 4 s: stopped");
 
     Feed slow;
     slow.intervalNs = 64 * kSecond;
@@ -175,7 +255,7 @@ void testRates() {
     slow.requests(4, syncs);
     CHECK(slow.state() == State::Measured, "one every 64 s: 4 minutes without an answer, not yet");
     slow.requests(1, syncs);
-    CHECK(slow.state() == State::StoppedAnswering, "the fourth: stopped");
+    CHECK(slow.state() == State::NotAnswering, "the fourth: stopped");
 }
 
 void testSyncsStopToo() {
@@ -189,6 +269,10 @@ void testSyncsStopToo() {
     f.silent(3);
     f.used(1);
     CHECK(f.state() == State::Measured && f.changes == 1, "requests lost before the gap do not add to those after");
+
+    // Answers that still come are judged, whatever the Syncs do
+    f.refused(6, Refusal::WrongAddress, false);
+    CHECK(f.state() == State::Refused && f.changes == 2, "refused answers are reported without Syncs");
 
     // Syncs every 2 s, two Delay_Reqs to each: those with no Sync since are left out
     Feed sparse;
@@ -208,7 +292,7 @@ void testRestartRunAndReset() {
     f.silent(4);
     CHECK(f.state() == State::Measured && f.changes == 1, "the multicast ones start their own count");
     f.silent(1);
-    CHECK(f.state() == State::StoppedAnswering, "and are reported if unanswered too");
+    CHECK(f.state() == State::NotAnswering, "and are reported if unanswered too");
     f.monitor.reset();
     CHECK(f.state() == State::Waiting && f.monitor.report().requests == 0 && !f.monitor.report().lastAnswerNs,
           "another master: nothing known");
@@ -221,10 +305,13 @@ void testRestartRunAndReset() {
 void testAnsweredTooEarly() {
     std::cout << "Answers before there is a line are neither used nor missing" << std::endl;
     Feed f;
-    f.requests(50, [&f](uint64_t t) { f.monitor.answeredTooEarly(t); });
-    CHECK(f.state() == State::Waiting && f.changes == 0 && f.monitor.report().lastAnswerNs, "still waiting");
+    f.requests(50, [&f](uint64_t t) {
+        f.monitor.masterAnswered(t);
+        f.monitor.restartRun();
+    });
+    CHECK(f.state() == State::Waiting && f.changes == 0, "still waiting");
     f.silent(6);
-    CHECK(f.state() == State::StoppedAnswering, "but it has answered: silence later is stopping");
+    CHECK(f.state() == State::NotAnswering, "but it has answered, so silence later is not never");
 }
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
@@ -239,26 +326,36 @@ void testDescribe() {
     r.state = State::NeverAnswered;
     r.requests = 5;
     text = describe(r, "M", 0, 0);
-    CHECK(has(text, "M has not answered any of 5 Delay_Req") && has(text, "carrying on without one"), text);
+    CHECK(text == "M has not answered any of 5 Delay_Req; carrying on without a path delay", text);
 
-    r.state = State::StoppedAnswering;
+    r.state = State::NotAnswering;
+    r.runLength = r.runMatches = 4;
     r.lastAnswerNs = 10 * kSecond;
     text = describe(r, "M", 62000, 15 * kSecond);
-    CHECK(has(text, "M stopped answering Delay_Req, last answer 5 s before") &&
-              has(text, "carrying on with the last one, 62.0 us") && !has(text, "refused"),
+    CHECK(text == "no answer in time from M to the last 4 Delay_Req, last answer 5 s before; "
+                  "carrying on with the last path delay, 62.0 us",
+          text);
+    r.runMatches = 3;
+    CHECK(has(describe(r, "M", 62000, 15 * kSecond), "to 3 of the last 4 Delay_Req"), "not all of them: says so");
+
+    r.state = State::CannotSend;
+    r.runMatches = 4;
+    r.sendError = EHOSTUNREACH;
+    text = describe(r, "M", 62000, 0);
+    CHECK(has(text, std::string("could not send the last 4 Delay_Req (") + std::strerror(EHOSTUNREACH) + "), master M;"),
           text);
 
     r.state = State::Refused;
     const std::pair<Refusal, const char*> reasons[] = {
         {Refusal::WrongAddress, "not from the master's address"},
         {Refusal::WrongSequence, "late, or the wrong sequence number"},
-        {Refusal::OtherClock, "from a clock other than the master"},
+        {Refusal::OtherPort, "from another clock, or another port of the master's clock"},
         {Refusal::ImplausibleDelay, "the delay is zero or less, or far below the others"},
     };
     for (const auto& [reason, words] : reasons) {
         r.reason = reason;
         text = describe(r, "M", 62000, 0);
-        CHECK(has(text, std::string("answers refused (") + words + ")"), text);
+        CHECK(has(text, std::string("answers refused for the last 4 Delay_Req (") + words + "), master M;"), text);
     }
     r.refused = {3, 0, 0, 2};
     text = describe(r, "M", 62000, 0);
@@ -270,7 +367,9 @@ void testDescribe() {
 int main() {
     testNeverAnswered();
     testStopsAndComesBack();
-    testLossyMasterDoesNotFlap();
+    testLossyMaster();
+    testCannotSend();
+    testChangesOfMasterDoNotFlood();
     testRefusals();
     testOthersAnswersAreNotTheMasters();
     testFloodOfBadAnswers();

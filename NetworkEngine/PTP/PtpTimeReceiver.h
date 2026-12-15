@@ -188,7 +188,7 @@ public:
         uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
-        PathDelayMonitor::Report pathDelayReport;  // since this master was selected, or a new timeline began
+        PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
     };
 

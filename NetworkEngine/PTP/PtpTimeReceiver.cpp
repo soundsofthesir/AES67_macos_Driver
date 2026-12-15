@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 
@@ -514,9 +515,14 @@ void TimeReceiver::onOwnDelayReq(const Message& message, uint64_t kernelReceiveN
 
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     const auto sequenceId = delayTimes_.sequenceId();
-    if (!master_ || !sequenceId) return;
-    const auto check = checkDelayResp(message, sourceAddress, *master_, addresses_.selectedAddress(), self_,
-                                      *sequenceId);
+    if (!master_) return;
+    const auto masterAddress = addresses_.selectedAddress();
+    if (message.header.source == *master_ && message.requestingPort == self_ &&
+        (!masterAddress || *masterAddress == sourceAddress)) {
+        pathDelayMonitor_.masterAnswered(nowNanos());
+    }
+    if (!sequenceId) return;
+    const auto check = checkDelayResp(message, sourceAddress, *master_, masterAddress, self_, *sequenceId);
     if (check != DelayRespCheck::Answers) noteRefusedDelayResp(message, sourceAddress);
     if (check == DelayRespCheck::NotOurs) return;
     if (check == DelayRespCheck::WrongAddress) {
@@ -530,13 +536,13 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     if (pathCheck_) {
         // Only judges whether the line can be kept: not a measurement yet
         checkPathDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds());
-        pathDelayMonitor_.answeredTooEarly(now);
+        pathDelayMonitor_.restartRun();
     } else if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(),
                                 message.header.correctionNanoseconds())) {
         ignoreDelayResp("implausible path delay");
         if (pathDelayMonitor_.implausible(now)) logPathDelay(now);
     } else if (!servo_->estimate() || servo_->pathDelayNs() <= 0.0) {
-        pathDelayMonitor_.answeredTooEarly(now);  // kept until there is a line to measure it against
+        pathDelayMonitor_.restartRun();  // kept until there is a line to measure it against
     } else if (pathDelayMonitor_.used(now)) {
         logPathDelay(now);
     }
@@ -554,10 +560,10 @@ void TimeReceiver::noteRefusedDelayResp(const Message& message, uint32_t sourceA
     const auto masterAddress = addresses_.selectedAddress();
     if (!message.requestingPort || *message.requestingPort != self_ || !masterAddress) return;
     using Refusal = PathDelayMonitor::Refusal;
-    const Refusal reason = message.header.source != *master_ ? Refusal::OtherClock
+    const Refusal reason = message.header.source != *master_ ? Refusal::OtherPort
         : sourceAddress != *masterAddress                    ? Refusal::WrongAddress
                                                              : Refusal::WrongSequence;
-    pathDelayMonitor_.refused(reason, nowNanos());
+    pathDelayMonitor_.refused(reason);
 }
 
 void TimeReceiver::judgeLastDelayReq(uint64_t nowNs) {
@@ -614,13 +620,14 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
         ? event_.sendTo(*masterAddress, config_.eventPort, request.data(), request.size())
         : event_.sendTo(config_.group, config_.eventPort, request.data(), request.size());
     const uint64_t afterNs = nowNanos();
+    const int sendError = sent ? 0 : errno;  // nowNanos() makes no system call that could change it
     if (sent) {
         delayTimes_.sent(delaySequence_, beforeNs, afterNs);
         ++counters_.delayRequests;
         pathDelayMonitor_.sent(afterNs);
     } else {
         delayTimes_.clear();
-        pathDelayMonitor_.restartRun();  // nothing sent: nothing to answer
+        if (pathDelayMonitor_.sendFailed(sendError, nowNs)) logPathDelay(nowNs);
     }
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;

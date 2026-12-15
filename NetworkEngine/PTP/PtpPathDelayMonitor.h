@@ -7,42 +7,50 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <string>
 
 namespace AES67 {
 namespace Ptp {
 
-/// Follows what became of each Delay_Req sent to the selected master and
-/// reports a change of state once. It only watches: nothing here changes how
-/// the path delay is measured or used.
+/// Follows what became of each Delay_Req to the selected master and reports a
+/// change of state once. It only watches: nothing here changes how the path
+/// delay is measured or used.
 ///
-/// The first answer used makes the state Measured. Every later change needs
-/// kRunLength Delay_Reqs in a row that point the same way, the first of them
-/// sent at least kMinRunNs ago. So one lost packet changes nothing, a master
-/// that answers only some requests keeps the state it has, and a flood of bad
-/// Delay_Resps gives at most one change per kMinRunNs.
+/// The first answer the servo uses makes the state Measured. Every other
+/// change needs a run of kRunLength Delay_Reqs or more, the first at least
+/// kMinRunNs ago, that were all used or all not used. From one problem to
+/// another, all of them must have the new one. So one lost packet changes
+/// nothing. A master that answers rarely enough to miss a whole run is
+/// reported as not answering, and stays so until a whole run is used,
+/// although the servo still uses each answer that comes.
+///
+/// Changes are at least kMinRunNs apart, also across a change of master, so
+/// nothing on the network can flood the log.
 ///
 /// An unanswered Delay_Req counts only if a Sync came from the master after
 /// it was sent: when the Syncs stop too, the master or the network has gone,
 /// which is not a path delay problem. With no Sync for kMinRunNs the run
-/// starts again. So a master that sends Syncs further apart than that is
-/// never reported as not answering.
+/// starts again, so a master that sends Syncs further apart than that is
+/// never reported as not answering. Answers that come, and Delay_Reqs that
+/// cannot be sent, count with or without Syncs.
 ///
 /// Not thread-safe: the TimeReceiver's thread owns it.
 class PathDelayMonitor {
 public:
     enum class State {
-        Waiting,          // nothing known about this master yet
-        Measured,         // answers come and are used
-        NeverAnswered,    // the master has not answered since it was selected
-        StoppedAnswering, // it did, and no longer does
-        Refused,          // answers come, but none is used: see Report::reason
+        Waiting,        // nothing known about this master yet
+        Measured,       // answers come and are used
+        NeverAnswered,  // no answer from this master so far
+        NotAnswering,   // it has answered, but not the latest Delay_Reqs
+        Refused,        // answers come but are not used: see Report::reason
+        CannotSend,     // Delay_Reqs do not leave this Mac: see Report::sendError
     };
     enum class Refusal : std::size_t {
         WrongAddress,     // not from the address the master announces from
         WrongSequence,    // answers another sequence number: late, or for another program with our identity
-        OtherClock,       // to us, but from a clock or port other than the master
+        OtherPort,        // to us, but from another clock, or another port of the master's clock
         ImplausibleDelay, // the servo did not use it: zero or less, or far below the others
     };
     static constexpr std::size_t kRefusals = 4;
@@ -50,8 +58,11 @@ public:
     struct Report {
         State state{State::Waiting};
         Refusal reason{Refusal::WrongAddress};  // only for Refused
-        uint64_t requests{0};                   // Delay_Reqs sent to this master
-        std::array<uint64_t, kRefusals> refused{};  // Delay_Resps refused since this master, by reason
+        int sendError{0};                       // only for CannotSend: the latest errno
+        std::size_t runLength{0};               // Delay_Reqs in the run that gave this state
+        std::size_t runMatches{0};              // and how many of them had this problem
+        uint64_t requests{0};                   // Delay_Reqs sent since reset()
+        std::array<uint64_t, kRefusals> refused{};  // Delay_Resps refused since reset(), by reason
         std::optional<uint64_t> lastAnswerNs;   // host time of the master's last answer, used or not
     };
 
@@ -61,11 +72,16 @@ public:
     const Report& report() const { return report_; }
 
     /// Another master, grandmaster or timeline: start again
-    void reset() { *this = PathDelayMonitor{}; }
+    void reset() {
+        const auto lastChangeNs = lastChangeNs_;
+        *this = PathDelayMonitor{};
+        lastChangeNs_ = lastChangeNs;
+    }
 
     /// Forget the current run and the request awaiting its answer, but keep
     /// the state: the requests so far say nothing about the next ones (the
-    /// sockets were opened again, or Delay_Req changed to multicast)
+    /// sockets were opened again, or Delay_Req changed to multicast), or the
+    /// answer came but there is nothing to measure it against yet
     void restartRun() {
         run_ = Run{};
         request_.reset();
@@ -73,44 +89,44 @@ public:
 
     void syncReceived(uint64_t nowNs) { lastSyncNs_ = nowNs; }
 
+    /// A Delay_Resp to us from the master, whatever becomes of it
+    void masterAnswered(uint64_t nowNs) { report_.lastAnswerNs = nowNs; }
+
     void sent(uint64_t nowNs) {
         ++report_.requests;
-        request_ = Request{nowNs, std::nullopt};
+        request_ = Request{nowNs, Cause::Unanswered};
+    }
+
+    /// A Delay_Req was due but could not be sent.
+    /// @return true if the state changed.
+    bool sendFailed(int error, uint64_t nowNs) {
+        report_.sendError = error;
+        request_ = Request{nowNs, Cause::NotSent};
+        return finish(false, nowNs);
     }
 
     /// A Delay_Resp to us that does not count as the answer
-    void refused(Refusal reason, uint64_t nowNs) {
+    void refused(Refusal reason) {
         ++report_.refused[static_cast<std::size_t>(reason)];
-        if (reason == Refusal::WrongSequence) report_.lastAnswerNs = nowNs;
-        if (request_) request_->refusal = reason;
+        if (request_) request_->cause = causeOf(reason);
     }
 
     /// The answer came and the servo used it.
     /// @return true if the state changed.
-    bool used(uint64_t nowNs) {
-        report_.lastAnswerNs = nowNs;
-        return finish(true, std::nullopt, nowNs);
-    }
+    bool used(uint64_t nowNs) { return finish(true, nowNs); }
 
     /// The answer came and the servo refused it.
     /// @return true if the state changed.
     bool implausible(uint64_t nowNs) {
-        report_.lastAnswerNs = nowNs;
-        ++report_.refused[static_cast<std::size_t>(Refusal::ImplausibleDelay)];
-        return finish(false, Refusal::ImplausibleDelay, nowNs);
-    }
-
-    /// The answer came, but there is no path delay to judge it by yet
-    void answeredTooEarly(uint64_t nowNs) {
-        report_.lastAnswerNs = nowNs;
-        restartRun();
+        refused(Refusal::ImplausibleDelay);
+        return finish(false, nowNs);
     }
 
     /// The next Delay_Req is due: if the last one has no answer by now, count it.
     /// @return true if the state changed.
     bool nextRequestDue(uint64_t nowNs) {
         if (!request_) return false;
-        if (!request_->refusal) {
+        if (request_->cause == Cause::Unanswered) {
             if (!lastSyncNs_ || nowNs - *lastSyncNs_ > kMinRunNs) {
                 restartRun();
                 return false;
@@ -120,50 +136,82 @@ public:
                 return false;
             }
         }
-        return finish(false, request_->refusal, nowNs);
+        return finish(false, nowNs);
     }
 
 private:
+    // Why a Delay_Req gave nothing to use: unanswered, one for each Refusal, or not sent
+    enum class Cause : std::size_t { Unanswered = 0, FirstRefusal = 1, NotSent = kRefusals + 1 };
+    static constexpr std::size_t kCauses = kRefusals + 2;
+    static constexpr Cause causeOf(Refusal reason) {
+        return static_cast<Cause>(static_cast<std::size_t>(Cause::FirstRefusal) + static_cast<std::size_t>(reason));
+    }
+
     struct Request {
         uint64_t sentNs;
-        std::optional<Refusal> refusal;  // of the last Delay_Resp refused since it was sent
+        Cause cause;  // if nothing better comes; the last refusal since it was sent
     };
     struct Run {
         bool used{false};
         std::size_t count{0};
         uint64_t firstSentNs{0};
-        std::array<std::size_t, kRefusals> refused{};
+        std::array<std::size_t, kCauses> causes{};
     };
 
-    bool finish(bool used, std::optional<Refusal> refusal, uint64_t nowNs) {
+    bool finish(bool used, uint64_t nowNs) {
         if (!request_) return false;
-        const uint64_t sentNs = request_->sentNs;
+        const Request request = *request_;
         request_.reset();
         if (run_.count == 0 || run_.used != used) {
             run_ = Run{};
             run_.used = used;
-            run_.firstSentNs = sentNs;
+            run_.firstSentNs = request.sentNs;
         }
         ++run_.count;
-        if (refusal) ++run_.refused[static_cast<std::size_t>(*refusal)];
-        if (used && report_.state == State::Waiting) return become(State::Measured, report_.reason);
+        if (!used) ++run_.causes[static_cast<std::size_t>(request.cause)];
+        if (used && !measuredOnce_) return becomeMeasured(nowNs);
         if (run_.count < kRunLength || nowNs - run_.firstSentNs < kMinRunNs) return false;
         const Run done = run_;
         run_ = Run{};
-        if (done.used) return become(State::Measured, report_.reason);
-        // At least half got a refused answer: that is the reason, else silence
-        std::size_t total = 0;
-        std::size_t most = 0;
-        for (std::size_t i = 0; i < kRefusals; ++i) {
-            total += done.refused[i];
-            if (done.refused[i] > done.refused[most]) most = i;
-        }
-        if (2 * total >= done.count) return become(State::Refused, static_cast<Refusal>(most));
-        return become(report_.lastAnswerNs ? State::StoppedAnswering : State::NeverAnswered, report_.reason);
+        return done.used ? becomeMeasured(nowNs) : becomeProblem(done, nowNs);
     }
 
-    bool become(State state, Refusal reason) {
+    bool becomeMeasured(uint64_t nowNs) {
+        if (!become(State::Measured, report_.reason, nowNs)) return false;
+        measuredOnce_ = true;
+        return true;
+    }
+
+    bool becomeProblem(const Run& run, uint64_t nowNs) {
+        // The most common cause; on a tie, one that says more than silence
+        std::size_t most = 0;
+        for (std::size_t i = 1; i < kCauses; ++i) {
+            if (run.causes[i] > 0 && run.causes[i] >= run.causes[most]) most = i;
+        }
+        // A mix of problems does not move one problem to another and back
+        const bool inProblem = report_.state != State::Waiting && report_.state != State::Measured;
+        if (inProblem && run.causes[most] != run.count) return false;
+
+        State state = State::Refused;
+        Refusal reason = report_.reason;
+        const auto cause = static_cast<Cause>(most);
+        if (cause == Cause::Unanswered) {
+            state = report_.lastAnswerNs ? State::NotAnswering : State::NeverAnswered;
+        } else if (cause == Cause::NotSent) {
+            state = State::CannotSend;
+        } else {
+            reason = static_cast<Refusal>(most - static_cast<std::size_t>(Cause::FirstRefusal));
+        }
+        if (!become(state, reason, nowNs)) return false;
+        report_.runLength = run.count;
+        report_.runMatches = run.causes[most];
+        return true;
+    }
+
+    bool become(State state, Refusal reason, uint64_t nowNs) {
         if (state == report_.state && (state != State::Refused || reason == report_.reason)) return false;
+        if (lastChangeNs_ && nowNs - *lastChangeNs_ < kMinRunNs) return false;
+        lastChangeNs_ = nowNs;
         report_.state = state;
         report_.reason = reason;
         return true;
@@ -173,9 +221,12 @@ private:
     Run run_;
     std::optional<Request> request_;
     std::optional<uint64_t> lastSyncNs_;
+    std::optional<uint64_t> lastChangeNs_;  // kept by reset()
+    bool measuredOnce_{false};
 };
 
 /// The log line for a report, without the "PTP: path delay: " before it.
+/// Each is true of the Delay_Reqs up to now, not a promise about later ones.
 /// It gives no value while measuring: the first ones, before lock, are rough,
 /// and the "PTP: locked" line has a later one.
 /// @param pathDelayNs What the servo uses now; 0 or less if it has none.
@@ -183,23 +234,22 @@ inline std::string describe(const PathDelayMonitor::Report& report, const std::s
                             uint64_t nowNs) {
     using State = PathDelayMonitor::State;
     using Refusal = PathDelayMonitor::Refusal;
-    char delay[48];
-    std::snprintf(delay, sizeof(delay), "%.1f us", pathDelayNs / 1000.0);
-    const std::string meanwhile = pathDelayNs > 0.0 ? std::string("; carrying on with the last one, ") + delay
-                                                    : std::string("; carrying on without one");
+    // "the last 4 Delay_Req", or "3 of the last 4 Delay_Req"
+    const std::string requests =
+        (report.runMatches == report.runLength ? std::string() : std::to_string(report.runMatches) + " of ") +
+        "the last " + std::to_string(report.runLength) + " Delay_Req";
     std::string text;
     switch (report.state) {
         case State::Waiting: return "waiting for " + master + " to answer Delay_Req";
         case State::Measured: text = "being measured, " + master + " answers Delay_Req"; break;
         case State::NeverAnswered:
-            text = "not measured: " + master + " has not answered any of " + std::to_string(report.requests) +
-                   " Delay_Req" + meanwhile;
+            text = master + " has not answered any of " + std::to_string(report.requests) + " Delay_Req";
             break;
-        case State::StoppedAnswering: {
+        case State::NotAnswering: {
             char ago[32];
             const uint64_t silentNs = report.lastAnswerNs ? nowNs - *report.lastAnswerNs : 0;
             std::snprintf(ago, sizeof(ago), "%.0f s", static_cast<double>(silentNs) / 1e9);
-            text = "not measured: " + master + " stopped answering Delay_Req, last answer " + ago + " before" + meanwhile;
+            text = "no answer in time from " + master + " to " + requests + ", last answer " + ago + " before";
             break;
         }
         case State::Refused: {
@@ -207,15 +257,24 @@ inline std::string describe(const PathDelayMonitor::Report& report, const std::s
             switch (report.reason) {
                 case Refusal::WrongAddress: why = "not from the master's address"; break;
                 case Refusal::WrongSequence: why = "late, or the wrong sequence number"; break;
-                case Refusal::OtherClock: why = "from a clock other than the master"; break;
+                case Refusal::OtherPort: why = "from another clock, or another port of the master's clock"; break;
                 case Refusal::ImplausibleDelay: why = "the delay is zero or less, or far below the others"; break;
             }
-            text = "not measured: answers refused (" + std::string(why) + "), master " + master + meanwhile;
+            text = "answers refused for " + requests + " (" + why + "), master " + master;
             break;
         }
+        case State::CannotSend:
+            text = "could not send " + requests + " (" + std::strerror(report.sendError) + "), master " + master;
+            break;
+    }
+    if (report.state != State::Measured) {
+        char delay[48];
+        std::snprintf(delay, sizeof(delay), "%.1f us", pathDelayNs / 1000.0);
+        text += pathDelayNs > 0.0 ? std::string("; carrying on with the last path delay, ") + delay
+                                  : std::string("; carrying on without a path delay");
     }
     static constexpr const char* kNames[PathDelayMonitor::kRefusals] = {"wrong address", "wrong sequence",
-                                                                       "other clock", "implausible delay"};
+                                                                       "other clock or port", "implausible delay"};
     std::string counts;
     for (std::size_t i = 0; i < PathDelayMonitor::kRefusals; ++i) {
         if (report.refused[i] == 0) continue;
