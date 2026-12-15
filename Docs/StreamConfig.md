@@ -95,6 +95,8 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
 | `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. |
 | `sdp.sourceAddress` | Optional. A send stream announces its interface's current address whatever this says. |
+| `sdp.ptpMasterMAC`, `sdp.ptpDomain`, `sdp.ptpVersion` | Optional, receive streams only. The PTP grandmaster the sender says it follows, its domain, and `IEEE1588-2008` (the default) or `IEEE1588-2019`. With PTP on, the driver logs a warning if this isn't the grandmaster it follows itself. |
+| `sdp.otherRefClocks` | Optional, receive streams only. The sender's other `a=ts-refclk` values, as text without `a=ts-refclk:`. |
 | `mapping.streamID` | A UUID that is unique per stream (`uuidgen` makes one). |
 | `mapping.deviceChannelStart` | The first device channel, counted from 0. Inputs and outputs are numbered separately, so a receive stream and a send stream can both start at 0. |
 

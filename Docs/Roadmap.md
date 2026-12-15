@@ -18,7 +18,7 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 
 CI builds and tests every change on macOS (universal Release, AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer) and on Linux. A nightly run repeats the timing-sensitive tests on the newest macOS runner and executes the Intel slice through Rosetta.
 
-The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, the number of PTP masters tracked has a fixed limit so a flood of Announce messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. Syncs from the master being followed have no such limit: the driver keeps each one until it is older than the servo's window (64 s by default), so a flood of them does grow memory. CI replays a fuzz corpus on every change and fuzzes each parser nightly. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
+The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, the number of PTP masters tracked has a fixed limit so a flood of Announce messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. Syncs from the master being followed have no such limit: the driver keeps each one until it is older than the servo's window (64 s by default), so a flood of them does grow memory ([#346](https://github.com/soundsofthesir/AES67_macos_Driver/issues/346)). CI replays a fuzz corpus on every change and fuzzes each parser nightly. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
 
 ## Done
 
@@ -46,10 +46,9 @@ Needed for several senders to stay sample-aligned. The measured path delay moved
 4. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: an early Sync timestamp under 0.5 ms can still lift the line at some seeds in simulation. [#338](https://github.com/soundsofthesir/AES67_macos_Driver/pull/338) fixed part of it.
 5. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: the servo can be Locked over 100 µs off when few Syncs are left after a gap.
 6. [#173](https://github.com/soundsofthesir/AES67_macos_Driver/issues/173): PTP profile settings, peer-to-peer delay and path delay diagnostics.
-7. [#311](https://github.com/soundsofthesir/AES67_macos_Driver/issues/311): SDP: ts-refclk forms other than IEEE1588-2008 aren't read, so their streams skip the grandmaster check.
-8. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
-9. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
-10. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
+7. [#321](https://github.com/soundsofthesir/AES67_macos_Driver/issues/321): PTP: say which other domain has a master when ours has none.
+8. [#21](https://github.com/soundsofthesir/AES67_macos_Driver/issues/21): PTP on real networks over long runs. Needs hardware.
+9. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices. Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 
