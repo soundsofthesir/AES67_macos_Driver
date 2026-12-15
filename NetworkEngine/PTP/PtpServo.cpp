@@ -449,20 +449,53 @@ void Servo::markOnTheLockedLine() {
     }
 }
 
+Servo::Company Servo::laterCompany(size_t index, const Fit& fit) {
+    // A later Sync that arrived above the line at this one's height: the
+    // second unqueued Sync after a step up, or a second broken timestamp
+    const double height = residual(index, fit);
+    const size_t to = neighbourRange(index).second;
+    companions_.clear();
+    companions_.push_back(index);
+    for (size_t j = index + 1; j <= to; ++j) {
+        if (samples_[j].arrivalNs > config_.hullOutlierNs && std::fabs(residual(j, fit) - height) <= config_.hullOutlierNs) {
+            companions_.push_back(j);
+        }
+    }
+    if (companions_.size() == 1) return Company::None;
+    // After a step up every unqueued Sync lands at the new height, and the
+    // queued ones below it. Unqueued Syncs still on the line without them
+    // say the master's time has not moved
+    companionsWereOut_.clear();
+    for (const size_t c : companions_) {
+        companionsWereOut_.push_back(samples_[c].outlier);
+        samples_[c].outlier = true;
+    }
+    const Fit without = fitLine(samples_.size());  // replaces hull_
+    for (size_t k = 0; k < companions_.size(); ++k) samples_[companions_[k]].outlier = companionsWereOut_[k];
+    for (size_t j = index + 1; j <= to; ++j) {
+        if (std::find(companions_.begin(), companions_.end(), j) != companions_.end()) continue;
+        if (std::fabs(residual(j, without)) <= config_.hullOnLineNs) return Company::Contradicted;
+    }
+    return Company::Followed;
+}
+
 void Servo::judgeOutliers() {
     updateNeighbourReach();
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are
-    bool readmitted = false;
+    bool refitNeeded = false;
     const Fit before{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
-        if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
-            samples_[i].outlier = false;
-            readmitted = true;
+        if (!samples_[i].outlier) continue;
+        bool back = agreeingNeighbours(i, before) >= config_.hullSupportSyncs;
+        if (!back) {
+            back = laterCompany(i, before) == Company::Followed;
+            refitNeeded = true;  // laterCompany's trial fit replaced hull_
         }
+        if (back) samples_[i].outlier = false;
     }
-    if (readmitted) {
+    if (refitNeeded) {
         const Fit fit = fitLine(samples_.size());
         slope_ = fit.slope;
         intercept_ = fit.intercept;
@@ -470,7 +503,7 @@ void Servo::judgeOutliers() {
     // Unqueued Syncs lie on the line, and so near each other. A broken
     // timestamp early by less than spikeThresholdNs lands above it alone: as
     // a hull vertex it lifts the line, or tilts it at an end of the chord.
-    // Each vertex that arrived away from the line and has no company at its
+    // Each vertex that arrived above the line and has no company at its
     // height is refitted without. It leaves the hull if it is well above
     // that line and the line rests on enough Syncs. A few refits per Sync
     // at most
@@ -482,9 +515,9 @@ void Servo::judgeOutliers() {
         // hull_ runs oldest to newest; the newest is judged first, so a Sync
         // is judged when it arrives, however many older ones were kept
         for (auto v = hull_.rbegin(); v != hull_.rend(); ++v) {
-            // A Sync that came on the line is never left out, however many
-            // sit below it
-            if (std::fabs(samples_[v->index].arrivalNs) > config_.hullOutlierNs &&
+            // A Sync that came on the line or below it is never left out,
+            // however many sit below it
+            if (samples_[v->index].arrivalNs > config_.hullOutlierNs &&
                 agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(v->index);
             }
@@ -492,6 +525,24 @@ void Servo::judgeOutliers() {
         bool dropped = false;
         for (const size_t candidate : outlierCandidates_) {
             if (refits++ == kMaxRefits) break;
+            const Company company = laterCompany(candidate, current);
+            if (company == Company::Followed) continue;
+            if (company == Company::Contradicted) {
+                // It and its later company leave together, or both stay
+                for (const size_t c : companions_) samples_[c].outlier = true;
+                const Fit without = fitLine(samples_.size());  // replaces hull_
+                if (residual(candidate, without) > outlierToleranceNs(candidate) &&
+                    restsOnEnoughSyncs(candidate, without)) {
+                    slope_ = without.slope;
+                    intercept_ = without.intercept;
+                    dropped = true;
+                    break;
+                }
+                for (size_t k = 0; k < companions_.size(); ++k) {
+                    samples_[companions_[k]].outlier = companionsWereOut_[k];
+                }
+                continue;
+            }
             const Fit without = fitLine(candidate);  // replaces hull_
             if (residual(candidate, without) <= outlierToleranceNs(candidate)) continue;
             if (agreeingNeighbours(candidate, without) >= config_.hullSupportSyncs) continue;

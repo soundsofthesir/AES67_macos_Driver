@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -207,10 +208,11 @@ public:
         // The line would rest on it for a whole window (#337). So Syncs are
         // judged against the Syncs around them, from the first lock of a
         // timeline on. Before it there is no checked line to judge against.
-        // A Sync is judged if it arrived more than hullOutlierNs from the
-        // line as it stood then. When the timeline first locks, the Syncs
-        // already within hullOutlierNs of the line count as arrived on it,
-        // unless one is a hull vertex alone at its height.
+        // A Sync is judged if it arrived more than hullOutlierNs above the
+        // line as it stood then: queueing only ever puts Syncs below it.
+        // When the timeline first locks, the Syncs already within
+        // hullOutlierNs of the line count as arrived on it, unless one is a
+        // hull vertex alone at its height.
         // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
@@ -219,15 +221,23 @@ public:
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
         // - that line has at least hullLineSyncs Syncs within hullOutlierNs
         //   of it.
+        // A step up in the master's time also lands the next unqueued Sync
+        // alone above the line. So a single later Sync that arrived above
+        // the line at its height is enough company, as long as no Sync since
+        // has landed within hullOnLineNs of the line fitted without them
+        // both: an unqueued Sync there says the line has not moved. Without
+        // that the line would follow a small step up only from its third
+        // unqueued Sync on (#339).
         // So a Sync that arrived on the line is never left out, however many
-        // Syncs come in below it. A Sync left out comes back once enough
-        // Syncs at its height arrive near it. 0: off
+        // Syncs come in below it. A Sync left out comes back once it has
+        // that company. 0: off
         double hullOutlierNs{40000};
         double hullNeighbourSyncs{16.0};    // in Sync intervals: a span of time, not a count of Syncs
         size_t hullMaxNeighbourSyncs{256};  // either side, so a flood of Syncs costs no more than this
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
         double hullSlopeErrorPpm{2.0};
+        double hullOnLineNs{10000};  // an unqueued Sync's noise about the line
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -315,7 +325,9 @@ private:
         uint64_t host;
         uint64_t master;
         bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
-        double arrivalNs{0.0};  // above the line when the Sync came (infinity: before the first lock)
+        // Signed distance above the line when the Sync came. Infinity until
+        // this timeline's first lock, and for Syncs a confirmed step re-adds
+        double arrivalNs{std::numeric_limits<double>::infinity()};
     };
     struct HullPoint {
         double x;      // host - h0
@@ -382,6 +394,11 @@ private:
     // their upper convex hull, which is left in hull_
     Fit fitLine(size_t skip);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
+    // Whether the Sync index has a later Sync that arrived above the line at
+    // its height (left in companions_, index first), and if so whether a
+    // Sync since then lies on the line fitted without them
+    enum class Company { None, Followed, Contradicted };
+    Company laterCompany(size_t index, const Fit& fit);
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
     void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
     // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
@@ -446,6 +463,8 @@ private:
     // Not kept between Syncs: each refit builds it anew
     std::vector<HullPoint> hull_;
     std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
+    std::vector<size_t> companions_;          // laterCompany's: indices into samples_
+    std::vector<bool> companionsWereOut_;     // their outlier flags before a trial fit
     double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 
     State state_{State::Acquiring};
