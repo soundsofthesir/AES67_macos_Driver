@@ -140,11 +140,9 @@ void testLossyMaster() {
     for (int i = 0; i < 1000; ++i) {
         lateStart.silent(7);
         lateStart.used(1);
-        if (i == 0) CHECK(lateStart.state() == State::NeverAnswered, "never answered, until it does");
-        // The first two answers come under 4 s after a line, so they are held back
-        if (i == 2) CHECK(lateStart.state() == State::Measured, "the first answer it can report needs no whole run");
+        if (i == 0) CHECK(lateStart.state() == State::NeverAnswered, "never answered, and one answer does not change that");
     }
-    CHECK(lateStart.changes == 4, "four lines in all (" << lateStart.changes << ")");
+    CHECK(lateStart.state() == State::NotAnswering && lateStart.changes == 2, "then it has answered, two lines in all (" << lateStart.changes << ")");
 
     Feed mixed;
     for (int i = 0; i < 1000; ++i) {
@@ -178,6 +176,21 @@ void testChangesOfMasterDoNotFlood() {
         f.used(1);
     }
     CHECK(f.changes == 25, "one line per 4 s (" << f.changes << " in 100 s)");
+}
+
+void testHeldBackFirstLine() {
+    std::cout << "A first line held back by the 4 s between lines, then a problem" << std::endl;
+    Feed f;
+    f.used(1);
+    f.monitor.reset();  // another master, a second later
+    f.used(1);
+    CHECK(f.state() == State::Waiting && f.changes == 1, "under 4 s after the last line: held back");
+    f.silent(5);
+    CHECK(f.state() == State::NotAnswering && f.changes == 2, "the problem is the first line for this master");
+    f.used(1);
+    CHECK(f.state() == State::NotAnswering && f.changes == 2, "one used answer does not end it");
+    f.used(4);
+    CHECK(f.state() == State::Measured && f.changes == 3, "a whole run does");
 }
 
 void testRefusals() {
@@ -342,7 +355,7 @@ void testDescribe() {
     r.runMatches = 4;
     r.sendError = EHOSTUNREACH;
     text = describe(r, "M", 62000, 0);
-    CHECK(has(text, std::string("could not send the last 4 Delay_Req (") + std::strerror(EHOSTUNREACH) + "), master M;"),
+    CHECK(has(text, std::string("could not send the last 4 Delay_Req (last error: ") + std::strerror(EHOSTUNREACH) + "), master M;"),
           text);
 
     r.state = State::Refused;
@@ -370,6 +383,7 @@ int main() {
     testLossyMaster();
     testCannotSend();
     testChangesOfMasterDoNotFlood();
+    testHeldBackFirstLine();
     testRefusals();
     testOthersAnswersAreNotTheMasters();
     testFloodOfBadAnswers();

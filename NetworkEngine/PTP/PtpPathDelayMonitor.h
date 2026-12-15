@@ -18,9 +18,9 @@ namespace Ptp {
 /// change of state once. It only watches: nothing here changes how the path
 /// delay is measured or used.
 ///
-/// The first answer the servo uses makes the state Measured. Every other
-/// change needs a run of kRunLength Delay_Reqs or more, the first at least
-/// kMinRunNs ago, that were all used or all not used. From one problem to
+/// While the state is Waiting, one answer the servo uses makes it Measured.
+/// Every other change needs a run of kRunLength Delay_Reqs or more, the first
+/// at least kMinRunNs ago, all used or all not used. From one problem to
 /// another, all of them must have the new one. So one lost packet changes
 /// nothing. A master that answers rarely enough to miss a whole run is
 /// reported as not answering, and stays so until a whole run is used,
@@ -169,17 +169,11 @@ private:
         }
         ++run_.count;
         if (!used) ++run_.causes[static_cast<std::size_t>(request.cause)];
-        if (used && !measuredOnce_) return becomeMeasured(nowNs);
+        if (used && report_.state == State::Waiting) return become(State::Measured, report_.reason, nowNs);
         if (run_.count < kRunLength || nowNs - run_.firstSentNs < kMinRunNs) return false;
         const Run done = run_;
         run_ = Run{};
-        return done.used ? becomeMeasured(nowNs) : becomeProblem(done, nowNs);
-    }
-
-    bool becomeMeasured(uint64_t nowNs) {
-        if (!become(State::Measured, report_.reason, nowNs)) return false;
-        measuredOnce_ = true;
-        return true;
+        return done.used ? become(State::Measured, report_.reason, nowNs) : becomeProblem(done, nowNs);
     }
 
     bool becomeProblem(const Run& run, uint64_t nowNs) {
@@ -222,7 +216,6 @@ private:
     std::optional<Request> request_;
     std::optional<uint64_t> lastSyncNs_;
     std::optional<uint64_t> lastChangeNs_;  // kept by reset()
-    bool measuredOnce_{false};
 };
 
 /// The log line for a report, without the "PTP: path delay: " before it.
@@ -264,7 +257,7 @@ inline std::string describe(const PathDelayMonitor::Report& report, const std::s
             break;
         }
         case State::CannotSend:
-            text = "could not send " + requests + " (" + std::strerror(report.sendError) + "), master " + master;
+            text = "could not send " + requests + " (last error: " + std::strerror(report.sendError) + "), master " + master;
             break;
     }
     if (report.state != State::Measured) {
