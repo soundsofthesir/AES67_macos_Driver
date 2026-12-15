@@ -47,10 +47,13 @@ public:
     static bool socketInterfaceIndex(const std::string& setting, unsigned& index, std::string& description);
 
     /**
-     * The interface the routing table sends an IPv4 address by now. It is the
-     * one the kernel joins a multicast group on when no interface is given.
+     * The interface the routing table sends an IPv4 address by now. For a
+     * multicast group it is the one the kernel joins on when no interface is
+     * given. Without a route to the group the kernel can fall back to another
+     * interface, which this does not find.
      * Looked up by connecting a UDP socket, which sends nothing.
-     * @return The interface's state, or nullopt if there is no route to it
+     * @return The interface's state, with our address on that route as ipv4,
+     *         or nullopt if there is no route
      */
     static std::optional<InterfaceState> routedInterface(const std::string& destination);
 

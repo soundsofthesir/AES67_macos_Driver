@@ -203,7 +203,15 @@ std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetecti
                        getsockname(fd, reinterpret_cast<struct sockaddr*>(&local), &length) == 0 &&
                        local.sin_addr.s_addr != htonl(INADDR_ANY);
     close(fd);
-    return found ? currentState(ipv4String(reinterpret_cast<const struct sockaddr*>(&local))) : std::nullopt;
+    if (!found) {
+        return std::nullopt;
+    }
+    const std::string address = ipv4String(reinterpret_cast<const struct sockaddr*>(&local));
+    auto state = currentState(address);
+    if (state) {
+        state->ipv4 = address;  // the interface may have others
+    }
+    return state;
 }
 
 std::string NetworkInterfaceDetection::resolveIPv4Address(const std::string& interfaceSetting) {
