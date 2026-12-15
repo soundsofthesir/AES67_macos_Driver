@@ -507,12 +507,15 @@ void testALoneUnqueuedSyncOnASparsePathIsKept() {
 // timestamp, 80 us above the others: within stepAgreementNs, so it confirms
 // the step, but on the new line's hull it would hold the line up for a whole
 // window. Once the new timeline locks it is judged like any other Sync.
-// Syncs 8 per second over a 300 us path, every third unqueued and the rest
+// Lifting the line 80 us, it would be kept under the default hullMinLiftNs,
+// so that is lowered here. Syncs 8 per second over a 300 us path, every third unqueued and the rest
 // held 100-400 us; the master steps 2 ms at 30 s. Checked 40 s later, while
 // the early Sync is still in the window
 void testAnEarlySyncConfirmingAStepIsJudged() {
     std::cout << "An early timestamp among the Syncs that confirm a step does not hold the new line up" << std::endl;
-    Servo servo;
+    Servo::Config config{};
+    config.hullMinLiftNs = config.hullOutlierNs;
+    Servo servo(config);
     Master m;
     constexpr uint64_t kInterval = 125000000ULL;
     constexpr uint64_t kDelay = 300000;
