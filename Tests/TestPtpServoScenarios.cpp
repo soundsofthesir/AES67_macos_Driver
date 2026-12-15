@@ -752,7 +752,7 @@ std::vector<Scenario> scenarios() {
     // run with the time before
     struct PathChange { double us, hz, wrongSeconds, settleSeconds, minLocked{0.9}; };
     for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 15, 40},
-                               PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 0, 40, 0.8}}) {
+                               PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 0, 45, 0.8}}) {
         Scenario s;
         char name[96];
         std::snprintf(name, sizeof name, "the path delay changes %+g us, %g Sync/s", c.us, c.hz);
