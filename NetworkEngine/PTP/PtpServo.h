@@ -244,7 +244,7 @@ public:
         double hullSlopeErrorPpm{2.0};
         double hullLiftNs{25000};
         double hullNewSyncs{8.0};  // in Sync intervals
-        double hullMinLiftNs{lockThresholdNs};  // lifted by less, the line is still good enough to be Locked on
+        double hullMinLiftNs{100000};  // the default lockThresholdNs, written out: g++ 13 crashes on a reference to it here
         double hullOnLineNs{10000};    // unqueued Syncs are this near the line: timestamp noise
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
