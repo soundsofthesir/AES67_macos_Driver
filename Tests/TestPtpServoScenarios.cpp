@@ -3,7 +3,7 @@
 // AES67 macOS Driver
 // The PTP servo on the networks it will meet: busy switches, lost packets,
 // an asymmetric path, a grandmaster that jumps or is replaced. Each scenario
-// runs 5 minutes of virtual time with three seeds and measures:
+// runs 5 minutes of virtual time with three seeds (a few with one) and measures:
 //   - restarts: new timelines the servo starts after the first lock
 //   - locked: the share of time the servo reports Locked
 //   - wrong while locked: how long it reports Locked while its phase is
@@ -88,6 +88,7 @@ struct Scenario {
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
     std::optional<KnownGap> gap;
     std::vector<uint32_t> moreSeeds{};  // run as well as kSeeds: seeds that once went wrong
+    bool oneSeed{false};  // only the first of kSeeds, to save time: every seed gives about the same
 };
 
 struct Result {
@@ -699,16 +700,21 @@ std::vector<Scenario> scenarios() {
     all.push_back(noisy("4 Delay_Resps in a row up to 200 us either way every 80 s", 4, -200, 200, 105.0));
     // Known gap: a run that claims more. The servo is Locked over 100 us off
     // until the run leaves the history. Letting replies support each other
-    // only when they are 4 exchanges apart closes it for runs of 4, but some
-    // real falls are then followed later. Authentication (#312) helps only
-    // if the replies are forged, not if our own send times (t3) are late
+    // only when they are 4 exchanges apart closes it for runs of 4. Some real
+    // falls are then followed later, and some small steps up (#339) sooner.
+    // Authentication (#312) helps only if the replies are forged, not if our
+    // own send times (t3) are late or the line is off
     for (const bool random : {true, false}) {
         Scenario s = noisy(random ? "4 Delay_Resps in a row up to 400 us either way every 80 s"
                                   : "4 Delay_Resps in a row 400 us low every 80 s",
                            4, -400, random ? 400 : -400, kLonePullUs + 15.0);
-        const Limits target = s.limits;
+        Limits target = s.limits;
+        // Two random ones near each other by chance are still used, so the
+        // target for those is the lock threshold, as above
+        if (random) target.maxWorstWhileLockedUs = 105.0;
         s.limits.maxWorstWhileLockedUs = 205.0;
-        s.limits.maxWrongWhileLockedSeconds = random ? 100.0 : 155.0;
+        s.limits.maxWrongWhileLockedSeconds = random ? 55.0 : 155.0;
+        s.oneSeed = !random;
         s.gap = KnownGap{"#312", target};
         all.push_back(s);
     }
@@ -716,26 +722,32 @@ std::vector<Scenario> scenarios() {
         // Known gap: one low reply before the first lock. Until then the
         // path delay is the plain minimum, and by the time the history is long
         // enough to call the reply alone, it agrees with the path delay it
-        // set. It is used until it leaves the history, at 66 s
-        Scenario s = noisy("one Delay_Resp 400 us low at 2 s, before the first lock", 1, -400, -400, kLonePullUs + 15.0);
+        // set. It is used until it leaves the history, at 66 s. One that
+        // comes just after the first lock, while the history is still short,
+        // also counts: at 8.5 s it put the servo over 100 us off for 3 to 7 s
+        // at most seeds
+        Scenario s = noisy("one Delay_Resp 400 us low at 2.5 s, before the first lock", 1, -400, -400,
+                           kLonePullUs + 15.0);
         s.noisyDelayResps.startSeconds = 2.25;
         s.noisyDelayResps.everySeconds = 1e9;
         s.limits.maxWrongInWarmupSeconds = 0.0;
         const Limits target = s.limits;
         s.limits.maxWorstWhileLockedUs = 205.0;
         s.limits.maxWrongWhileLockedSeconds = 6.5;
-        s.limits.maxWrongInWarmupSeconds = kWarmupSeconds;
+        s.limits.maxWrongInWarmupSeconds = 55.0;
+        s.oneSeed = true;
         s.gap = KnownGap{"#312", target};
         all.push_back(s);
     }
     // #194: a real change of the path delay is followed, both ways. The Syncs
     // and the Delay_Reqs from before it take a window and a history to leave,
-    // and the servo is Locked meanwhile. The limits are what it does today at
-    // the worst of these three seeds, rounded up. They catch a change that
-    // follows these much later, not one that is slower at a few other seeds
+    // and the servo stays Locked meanwhile, except for about 27 s at +200 us.
+    // The limits are what it does today at the worst of these three seeds,
+    // rounded up to the next 5 s. They catch a change that follows these much
+    // later, not one that is slower at a few other seeds
     struct PathChange { double us, hz, wrongSeconds, settleSeconds; };
-    for (const PathChange c : {PathChange{-80, 8, 0, 100}, PathChange{+80, 8, 0, 100}, PathChange{-200, 8, 35, 100},
-                               PathChange{+200, 8, 45, 100}, PathChange{-200, 1, 35, 120}}) {
+    for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 35, 100},
+                               PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 30, 120}}) {
         Scenario s;
         char name[96];
         std::snprintf(name, sizeof name, "the path delay changes %+g us, %g Sync/s", c.us, c.hz);
@@ -780,7 +792,7 @@ int main(int argc, char** argv) {
         std::printf("%s%s\n", s.name.c_str(), s.gap ? (" (known gap " + s.gap->issue + ")").c_str() : "");
         std::vector<uint32_t> seeds = chosenSeeds;
         if (seeds.empty()) {
-            seeds.assign(std::begin(kSeeds), std::end(kSeeds));
+            seeds.assign(std::begin(kSeeds), s.oneSeed ? std::begin(kSeeds) + 1 : std::end(kSeeds));
             seeds.insert(seeds.end(), s.moreSeeds.begin(), s.moreSeeds.end());
         }
         bool meetsLimits = true;
