@@ -63,6 +63,8 @@ struct Limits {
     // From this time on (0: off), the furthest the phase may be off while Locked
     double settledFromSeconds{0.0};
     double maxWorstSettledUs{std::numeric_limits<double>::infinity()};
+    // The first minute, from the first lock: how long Locked and over 100 us off
+    double maxWrongInWarmupSeconds{std::numeric_limits<double>::infinity()};
 };
 
 struct KnownGap {
@@ -91,6 +93,7 @@ struct Result {
     double wrongWhileLockedSeconds{0.0};
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
+    double wrongInWarmupSeconds{0.0};  // as wrongWhileLockedSeconds, in the warmup
     double firstLockSeconds{-1.0};  // -1: not within the warmup
     // With an outage: the states the servo went through from the outage
     // until it was Locked again after Holdover, each change once
@@ -121,14 +124,22 @@ Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
+    const bool bursts = s.network.bursts.everySeconds > 0;
+    if (bursts) sim.logSyncInterval = static_cast<int8_t>(std::lround(-std::log2(s.syncHz)));
+    const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
     // Stepped through, which exchanges the same packets as one call
     for (double t = kSampleSeconds; t <= kWarmupSeconds; t += kSampleSeconds) {
         sim.runUntil(t);
-        if (r.firstLockSeconds < 0 && sim.servo.state() == Servo::State::Locked) r.firstLockSeconds = t;
+        if (bursts) sim.servo.tick(sim.nowNs());
+        const Run m = sim.measure();
+        if (m.state != Servo::State::Locked) continue;
+        if (r.firstLockSeconds < 0) r.firstLockSeconds = t;
+        if (std::fabs(m.phaseErrorNs / 1000.0 - s.expectedPhaseBiasUs) > lockThresholdUs) {
+            r.wrongInWarmupSeconds += kSampleSeconds;
+        }
     }
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
-    const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
@@ -140,9 +151,9 @@ Result run(const Scenario& s, uint32_t seed) {
             eventDone = true;
         }
         sim.runUntil(t);
-        // The receiver ticks the servo; only an outage needs it here, and
-        // ticking only then leaves every other scenario as it was
-        if (outage) sim.servo.tick(sim.nowNs());
+        // The receiver ticks the servo; only an outage or a gap needs it
+        // here, and ticking only then leaves every other scenario as it was
+        if (outage || bursts) sim.servo.tick(sim.nowNs());
         const Run m = sim.measure();
         if (outage && !outagePathDone && t >= s.network.outageStartSeconds) {
             if (r.outagePath.empty() || r.outagePath.back() != m.state) r.outagePath.push_back(m.state);
@@ -186,6 +197,11 @@ std::vector<std::string> failures(const Result& r, const Limits& l) {
     if (r.wrongWhileLockedSeconds > l.maxWrongWhileLockedSeconds) {
         std::snprintf(buf, sizeof buf, "Locked but over 100 us off for %.3f s (worst %.0f us), limit %.3f s",
                       r.wrongWhileLockedSeconds, r.worstWhileLockedUs, l.maxWrongWhileLockedSeconds);
+        f.emplace_back(buf);
+    }
+    if (r.wrongInWarmupSeconds > l.maxWrongInWarmupSeconds) {
+        std::snprintf(buf, sizeof buf, "Locked but over 100 us off for %.3f s of the first minute, limit %.3f s",
+                      r.wrongInWarmupSeconds, l.maxWrongInWarmupSeconds);
         f.emplace_back(buf);
     }
     if (r.worstWhileLockedUs > l.maxWorstWhileLockedUs) {
@@ -576,6 +592,63 @@ std::vector<Scenario> scenarios() {
         all.push_back(s);
     }
 
+    // #193: Syncs that do not come one interval apart
+    using Cause = SyncBursts::Cause;
+    const auto addBursts = [&all](const char* name, double hz, const SyncBursts& bursts, double minLocked,
+                                  double wrongSeconds = 0.0, double wrongInWarmupSeconds = 0.0) {
+        Scenario s;
+        s.name = name;
+        s.syncHz = hz;
+        s.network.bursts = bursts;
+        s.limits.minLockedFraction = minLocked;
+        s.limits.maxWrongWhileLockedSeconds = wrongSeconds;
+        s.limits.maxWrongInWarmupSeconds = wrongInWarmupSeconds;
+        all.push_back(s);
+    };
+    // The network holds the Syncs of a few seconds and delivers them at once,
+    // or the master stalls and then sends them all. The servo holds over
+    // while it hears nothing for longer than its timeout, so it is Locked
+    // less of the time. The burst itself does no harm: late Syncs are below
+    // the line, and the last one is on time
+    addBursts("Syncs held 1 s every 10 s, then 8 at once", 8, {0, 10, 1, Cause::HeldByNetwork}, 0.9);
+    addBursts("Syncs held 4 s every 20 s, then 4 at once, 1 Sync/s", 1, {0, 20, 4, Cause::HeldByNetwork}, 0.85);
+    addBursts("the master stalls 3 s every 20 s, then sends 24 Syncs at once", 8, {0, 20, 3, Cause::MasterStalled},
+              0.85);
+    // Nothing for a while, and no burst after it. After 55 s few Syncs are
+    // left in the window, and the first ones back can tilt the line for a
+    // second
+    addBursts("no Syncs for 5 s every 20 s", 8, {5, 20, 5, Cause::Dropped}, 0.75);
+    addBursts("no Syncs for 10 s every 20 s, 1 Sync/s", 1, {5, 20, 10, Cause::Dropped}, 0.5);
+    addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 1.25);
+    {
+        // 8 of 9 Syncs come late, up to 1 s. The line rests on the latest of
+        // them, and the on-time Syncs are rejected. The servo can't do better
+        // than not report Locked, and the rejected Syncs of a burst each have
+        // to count against it for that
+        addBursts("Syncs held 1 s every 1.125 s", 8, {0, 1.125, 1, Cause::HeldByNetwork}, 0.0);
+        all.back().limits.maxFinalPhaseUs = std::numeric_limits<double>::infinity();
+        all.back().limits.maxFinalRatePpm = std::numeric_limits<double>::infinity();
+    }
+    // The master sends each Sync 4 times in quick succession. At 1 Sync/s the
+    // servo locks on fewer intervals than it does on single Syncs, and can be
+    // over 100 us off for a few seconds after the first lock
+    const double kEarlyLockSeconds = 4.0;
+    const auto sentFourTimes = [](double hz) { return SyncBursts{0, 1.0 / hz, 0.01, Cause::MasterStalled, 3}; };
+    addBursts("each Sync sent 4 times", 8, sentFourTimes(8), 0.9);
+    addBursts("each Sync sent 4 times, 1 Sync/s", 1, sentFourTimes(1), 0.9, 0.0, kEarlyLockSeconds);
+    // A jump then starts one new timeline, confirmed by three bursts. One
+    // confirmed by three Syncs of the same burst has a line with a slope made
+    // of timestamp noise, and the next bursts start more timelines
+    for (const double hz : {1.0, 8.0}) {
+        for (const double ms : {+20.0, -20.0, +1.0, -1.0}) {
+            Scenario s = ms == -1.0 ? smallDownJump(ms, hz) : jump(ms, hz);
+            s.name += ", each Sync sent 4 times";
+            s.network.bursts = sentFourTimes(hz);
+            s.limits.maxWrongInWarmupSeconds = hz == 1.0 ? kEarlyLockSeconds : 0.0;
+            all.push_back(s);
+        }
+    }
+
     {
         Scenario s;
         s.name = "a different grandmaster takes over";
@@ -617,9 +690,9 @@ int main(int argc, char** argv) {
         for (uint32_t seed : seeds) {
             const Result r = run(s, seed);
             std::printf("  seed %u: %u restarts, locked %.0f%%, wrong while locked %.3f s (worst %.1f us), "
-                        "final %.1f us, %.3f ppm, first lock %.3f s\n",
+                        "final %.1f us, %.3f ppm, first lock %.3f s, wrong in the first minute %.3f s\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
-                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds);
+                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds, r.wrongInWarmupSeconds);
             if (s.limits.settledFromSeconds > 0) {
                 std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
                             r.worstSettledUs);

@@ -15,7 +15,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <random>
+#include <utility>
+#include <vector>
 
 namespace PtpServoSim {
 
@@ -45,6 +48,22 @@ struct Congestion {
     double minNs{0.0};
     double maxNs{0.0};
     bool syncOnly{false};  // only the master-to-host direction is congested
+};
+
+// Spells in which Syncs do not come one interval apart (#193). The Syncs due
+// in a spell wait until its end, then arrive gapNs apart, or never arrive
+struct SyncBursts {
+    enum class Cause {
+        HeldByNetwork,  // sent on time and queued: t1 is when each was due, so each is late by its wait
+        MasterStalled,  // sent together at the end of the spell, each with its true t1
+        Dropped         // lost: a gap and no burst
+    };
+    double startSeconds{0.0};  // the first spell starts here
+    double everySeconds{0.0};  // 0: none
+    double seconds{0.0};
+    Cause cause{Cause::HeldByNetwork};
+    unsigned extra{0};       // the master sends this many more at the end of each spell
+    double gapNs{20000.0};   // between the Syncs of a burst
 };
 
 struct Network {
@@ -77,6 +96,7 @@ struct Network {
     // delayReqQueueFloorNs to jitterNs. 0: off
     unsigned delayReqCleanFirst{0};
     unsigned delayReqCleanEvery{0};
+    SyncBursts bursts;
 };
 
 // Forged Delay_Resps that answer first (#149): from startSeconds, every nth
@@ -99,11 +119,15 @@ struct Run {
 class Simulation {
 public:
     Simulation(Master master, Network network, double syncHz, uint32_t seed = 1, Servo::Config config = {})
-        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed) {}
+        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed) {
+        const SyncBursts& b = network_.bursts;
+        if (b.everySeconds > 0) burstEndNs_ = static_cast<uint64_t>((b.startSeconds + b.seconds) * 1e9);
+    }
 
     Servo servo;
     double delayReqHz{1.0};  // 0: no Delay_Reqs are answered, not even the first
     Forgery forgery;
+    std::optional<int8_t> logSyncInterval;  // what the Syncs say their interval is, if anything
 
     // Advance to `seconds`, exchanging Syncs at syncHz and Delay_Reqs at delayReqHz
     void runUntil(double seconds) {
@@ -112,16 +136,21 @@ public:
         while (true) {
             const uint64_t nextSync = nextSyncNs_;
             const uint64_t nextDelay = delayReqHz > 0 ? nextDelayNs_ : std::numeric_limits<uint64_t>::max();
-            const uint64_t next = std::min(nextSync, nextDelay);
+            const uint64_t next = std::min({nextSync, nextDelay, burstEndNs_});
             if (next > end) break;
-            if (next == nextSync) {
+            if (next == burstEndNs_) {
+                releaseBurst();
+                burstEndNs_ += static_cast<uint64_t>(network_.bursts.everySeconds * 1e9);
+            } else if (next == nextSync) {
                 // t1 when the master sends, t2 when it arrives
-                if (!out(nextSync) && !lost()) {
+                if (inBurstSpell(nextSync)) {
+                    waiting_.push_back(nextSync);
+                } else if (!out(nextSync) && !lost()) {
                     const uint64_t t1 = master_.at(nextSync);
                     const uint64_t t2 = nextSync + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs +
                                                                          queueing(nextSync, true) + noise()) -
                                         static_cast<uint64_t>(early(nextSync));
-                    servo.onSync(t2, t1, 0.0);
+                    deliverSync(t2, t1);
                 }
                 nextSyncNs_ += syncInterval;
             } else {
@@ -169,6 +198,32 @@ private:
         if (++delayResps_ % forgery.every != 0) return false;
         claimedNs_ = claimedNs_ > 0 ? claimedNs_ * forgery.rampFactor : forgery.oneWayNs;
         return true;
+    }
+
+    void deliverSync(uint64_t t2, uint64_t t1) {
+        if (logSyncInterval) servo.setSyncInterval(*logSyncInterval);  // as the receiver does for each Sync
+        servo.onSync(t2, t1, 0.0);
+    }
+
+    bool inBurstSpell(uint64_t atNs) const {
+        const SyncBursts& b = network_.bursts;
+        return within(atNs, b.everySeconds, b.seconds, b.startSeconds);
+    }
+
+    // The end of a spell: the Syncs that waited arrive one after the other.
+    // They travel together, so they share one queueing delay
+    void releaseBurst() {
+        const SyncBursts& b = network_.bursts;
+        const std::vector<uint64_t> due = std::exchange(waiting_, {});
+        const size_t count = (b.cause == SyncBursts::Cause::Dropped ? 0 : due.size()) + b.extra;
+        if (count == 0) return;
+        const double held = queueing(burstEndNs_, true);
+        for (size_t i = 0; i < count; ++i) {
+            const uint64_t leaves = burstEndNs_ + static_cast<uint64_t>(static_cast<double>(i) * b.gapNs);
+            const bool late = b.cause == SyncBursts::Cause::HeldByNetwork && i < due.size();
+            const uint64_t t1 = master_.at(late ? due[i] : leaves);
+            deliverSync(leaves + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs + held + noise()), t1);
+        }
     }
 
     double noise() {
@@ -247,6 +302,8 @@ private:
     double claimedNs_{0.0};
     uint64_t nextSyncNs_{1000000};
     uint64_t nextDelayNs_{500000000};
+    uint64_t burstEndNs_{std::numeric_limits<uint64_t>::max()};
+    std::vector<uint64_t> waiting_;  // when each Sync of this spell was due
 };
 
 }  // namespace PtpServoSim
