@@ -400,8 +400,9 @@ double Servo::outlierToleranceNs(size_t index) const {
     const auto [from, to] = neighbourRange(index);
     const double reachNs = std::max(nanosBetween(samples_[index].host, samples_[from].host),
                                     nanosBetween(samples_[to].host, samples_[index].host));
-    const double tolerance = config_.hullOutlierNs + config_.hullSlopeErrorPpm * 1e-6 * reachNs;
-    const bool isNew = nanosBetween(samples_.back().host, samples_[index].host) < neighbourReachNs_;
+    const double tolerance = config_.hullLiftNs + config_.hullSlopeErrorPpm * 1e-6 * reachNs;
+    const double newNs = neighbourReachNs_ * config_.hullNewSyncs / config_.hullNeighbourSyncs;
+    const bool isNew = nanosBetween(samples_.back().host, samples_[index].host) < newNs;
     const bool arrivedBelow = samples_[index].arrivalNs < 0.0;
     return isNew || arrivedBelow ? std::max(config_.hullMinLiftNs, tolerance) : tolerance;
 }
@@ -445,7 +446,7 @@ void Servo::markOnTheLockedLine() {
         Sample& s = samples_[i];
         if (!std::isinf(s.arrivalNs)) continue;
         const double r = residual(i, line);
-        if (std::fabs(r) > config_.hullOutlierNs) continue;
+        if (std::fabs(r) > config_.hullLiftNs) continue;
         const bool vertex = std::any_of(hull_.begin(), hull_.end(), [i](const HullPoint& h) { return h.index == i; });
         if (vertex && agreeingNeighbours(i, line) < config_.hullSupportSyncs) continue;
         s.arrivalNs = r;
@@ -533,7 +534,7 @@ void Servo::judgeOutliers() {
         for (auto v = hull_.rbegin(); v != hull_.rend(); ++v) {
             // A Sync that came on the line is never left out, however many
             // sit below it
-            if (std::fabs(samples_[v->index].arrivalNs) > config_.hullOutlierNs &&
+            if (std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
                 agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(v->index);
             }

@@ -379,12 +379,10 @@ void testSmallEarlySyncsDoNotLiftTheLine() {
 void testSmallRiseOfTheLineIsFollowed() {
     std::cout << "Unqueued Syncs that all land 0.3 ms above the line move it there" << std::endl;
     const EarlySyncRun r = runSmallEarlySyncs(0, 300000);
-    // 5 s after the step the line has moved most of the way. The step sits
-    // inside the window and tilts the chord the slope comes from, so the
-    // line is then about 50 us short, the same with Syncs left out (#337)
-    // as without
-    CHECK(std::fabs(r.phaseSoonAfterNs) < 60000,
-          "phase within 60 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
+    // The Syncs from before the step move up with it. Left where they were,
+    // they tilted the line, and it was still 51 us short here
+    CHECK(std::fabs(r.phaseSoonAfterNs) < 20000,
+          "phase within 20 us of the new time 5 s after the step (" << r.phaseSoonAfterNs << " ns)");
     CHECK(std::fabs(r.phaseNs) < 20000, "phase within 20 us of the new time (" << r.phaseNs << " ns)");
     CHECK(r.state == Servo::State::Locked, "locked (state " << int(r.state) << ")");
     CHECK(r.generation == 1, "no new timeline (generation " << r.generation << ")");

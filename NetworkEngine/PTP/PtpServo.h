@@ -208,18 +208,20 @@ public:
         // The line would rest on it for a whole window (#337). So Syncs are
         // judged against the Syncs around them, from the first lock of a
         // timeline on. Before it there is no checked line to judge against.
-        // A Sync is judged if it arrived more than hullOutlierNs from the
-        // line as it stood then. When the timeline first locks, the Syncs
-        // already within hullOutlierNs of the line count as arrived on it,
-        // unless one is a hull vertex alone at its height.
+        // A Sync is judged if it arrived more than hullLiftNs from the line
+        // as it stood then. When the timeline first locks, the Syncs already
+        // within hullLiftNs of the line count as arrived on it, unless one is
+        // a hull vertex alone at its height. An early timestamp on a queued
+        // Sync can land just above the line: a wider limit lets several of
+        // them lift it one after the other.
         // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
-        // - it is more than hullOutlierNs above the line fitted without it,
+        // - it is more than hullLiftNs above the line fitted without it,
         //   plus hullSlopeErrorPpm of the time to its furthest neighbour on
         //   either side (a refit of a sparse hull can tilt by a ppm or two);
         // - it is more than hullMinLiftNs above that line, if it is newer
-        //   than hullNeighbourSyncs Sync intervals or arrived below the
+        //   than hullNewSyncs Sync intervals or arrived below the
         //   line. A new one may be the first of a small step up, and lifted
         //   that little the line is still good enough to be Locked on. One
         //   that arrived below is most likely queued, but may be an early
@@ -240,6 +242,8 @@ public:
         size_t hullSupportSyncs{2};
         size_t hullLineSyncs{6};
         double hullSlopeErrorPpm{2.0};
+        double hullLiftNs{25000};
+        double hullNewSyncs{8.0};  // in Sync intervals
         double hullMinLiftNs{100000};  // the same as lockThresholdNs
         double hullOnLineNs{10000};    // unqueued Syncs are this near the line: timestamp noise
         double maxRejectedFraction{0.25};

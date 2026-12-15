@@ -254,16 +254,16 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
 }
 
 // #339: a step up under positiveStepThresholdNs starts no new timeline. The
-// line moves up to it, but slowly, and the servo stays Locked on the old
-// time meanwhile. The limits are what the servo did before Syncs were left
-// out (#337), at the worst seed; the target is a new timeline's
+// line moves up to it once three Syncs have landed at its height, and the
+// servo stays Locked on the old time until then. The limit, lockedSeconds, is
+// what it takes at the worst seed; the target is a new timeline's
 Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     Scenario s = jump(stepMs, syncHz);
     s.limits.minRestarts = 0;
     s.limits.maxRestarts = 0;
     Limits target = s.limits;
     s.limits.maxWrongWhileLockedSeconds = lockedSeconds;
-    s.gap = KnownGap{"#339", target};
+    if (lockedSeconds > target.maxWrongWhileLockedSeconds) s.gap = KnownGap{"#339", target};
     return s;
 }
 
@@ -369,13 +369,16 @@ std::vector<Scenario> scenarios() {
     // #337 review: a step up under positiveStepThresholdNs, on a busy and a
     // sparse path. After one of 0.1 ms the line rests on the first unqueued
     // Sync at once (hullMinLiftNs). After one of 0.3 ms the first is left out
-    // until two more land at its height, then the line moves up (#339)
+    // until two more land at its height, then the line moves up (#339).
+    // Before #337 the line was tilted between the two heights instead, and
+    // Locked over 100 us off for up to 64, 74 and 69 s in the three 0.3 ms
+    // ones here
     all.push_back(smallUpJump(+0.1, 8.0, 0.0));
-    all.push_back(smallUpJump(+0.3, 8.0, 63.625));
+    all.push_back(smallUpJump(+0.3, 8.0, 2.0));
     all.push_back(smallUpJump(+0.1, 1.0, 0.125));
-    all.push_back(smallUpJump(+0.3, 1.0, 74.0));
+    all.push_back(smallUpJump(+0.3, 1.0, 20.125));
     {
-        Scenario s = smallUpJump(+0.3, 8.0, 69.125);
+        Scenario s = smallUpJump(+0.3, 8.0, 2.0);
         s.name += ", 5% of Syncs unqueued";
         s.network.cleanFraction = 0.05;
         all.push_back(s);
