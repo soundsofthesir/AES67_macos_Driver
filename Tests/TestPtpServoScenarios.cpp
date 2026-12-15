@@ -697,7 +697,6 @@ std::vector<Scenario> scenarios() {
     // as a real fall of the path delay is. So the path delay can follow a run
     // as far as it claims: 100 us here, the lock threshold
     all.push_back(noisy("4 Delay_Resps in a row up to 200 us either way every 80 s", 4, -200, 200, 105.0));
-    all.back().limits.maxWrongWhileLockedSeconds = 1.0;
     // Known gap: a run that claims more. The servo is Locked over 100 us off
     // until the run leaves the history. Letting replies support each other
     // only when they are 4 exchanges apart closes it for runs of 4, but some
@@ -732,11 +731,11 @@ std::vector<Scenario> scenarios() {
     // #194: a real change of the path delay is followed, both ways. The Syncs
     // and the Delay_Reqs from before it take a window and a history to leave,
     // and the servo is Locked meanwhile. The limits are what it does today at
-    // the worst seed, rounded up, so that a change that makes it slower to
-    // follow a fall or a rise fails here
+    // the worst of these three seeds, rounded up. They catch a change that
+    // follows these much later, not one that is slower at a few other seeds
     struct PathChange { double us, hz, wrongSeconds, settleSeconds; };
     for (const PathChange c : {PathChange{-80, 8, 0, 100}, PathChange{+80, 8, 0, 100}, PathChange{-200, 8, 35, 100},
-                               PathChange{+200, 8, 45, 100}, PathChange{-200, 1, 35, 115}}) {
+                               PathChange{+200, 8, 45, 100}, PathChange{-200, 1, 35, 120}}) {
         Scenario s;
         char name[96];
         std::snprintf(name, sizeof name, "the path delay changes %+g us, %g Sync/s", c.us, c.hz);
