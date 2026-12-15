@@ -852,8 +852,10 @@ void Servo::releaseSlope() {
     if (span < kTrustedSpanFraction * windowNs) return;
     const double held = *heldSlope_;
     heldSlope_.reset();
-    // With a full window, take the rate they give, as on any other line
-    if (span < 0.9 * windowNs && !trustedLine(fitLine(samples_.size()))) heldSlope_ = held;
+    // Not Locked again by now: the rate from before is most likely wrong. With
+    // a full window, take the rate the Syncs give, as on any other line
+    const bool keep = state_ == State::Locked && span < 0.9 * windowNs;
+    if (keep && !trustedLine(fitLine(samples_.size()))) heldSlope_ = held;
 }
 
 bool Servo::updatePathDelay(bool newExchange) {
