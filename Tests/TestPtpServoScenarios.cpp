@@ -40,6 +40,7 @@ constexpr double kWarmupSeconds = 60.0;
 constexpr double kEventSeconds = 120.0;  // when a scenario's event (a jump, a new master) happens
 constexpr double kEndSeconds = 360.0;
 constexpr double kSampleSeconds = 0.125;
+constexpr double kPathDelaySettledUs = 20.0;
 constexpr uint32_t kSeeds[] = {11, 12, 13};
 const double kLonePullUs = Servo::Config{}.delayLonePullNs / 1000.0;
 // A jump is confirmed by stepConfirmSamples Syncs, 0.375 s at 8 Sync/s and
@@ -78,7 +79,9 @@ struct Scenario {
     double delayReqHz{1.0};  // 0: the master never answers Delay_Reqs
     Network network;
     Forgery forgery;
+    NoisyDelayResps noisyDelayResps{};
     std::function<void(Master&)> event;  // applied at kEventSeconds, if set
+    std::function<void(Network&)> pathEvent{};  // likewise
     Limits limits;
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
     std::optional<KnownGap> gap;
@@ -94,6 +97,9 @@ struct Result {
     double finalPhaseUs{0.0};
     double finalRatePpm{0.0};
     double wrongInWarmupSeconds{0.0};  // as wrongWhileLockedSeconds, in the warmup
+    // How long after kEventSeconds the path delay is last over
+    // kPathDelaySettledUs from the true one
+    double pathDelaySettleSeconds{0.0};
     double firstLockSeconds{-1.0};  // -1: not within the warmup
     // With an outage: the states the servo went through from the outage
     // until it was Locked again after Holdover, each change once
@@ -124,6 +130,7 @@ Result run(const Scenario& s, uint32_t seed) {
     Simulation sim(Master{}, s.network, s.syncHz, seed);
     sim.delayReqHz = s.delayReqHz;
     sim.forgery = s.forgery;
+    sim.noisyDelayResps = s.noisyDelayResps;
     const bool bursts = s.network.bursts.everySeconds > 0;
     if (bursts) sim.logSyncInterval = static_cast<int8_t>(std::lround(-std::log2(s.syncHz)));
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
@@ -143,12 +150,17 @@ Result run(const Scenario& s, uint32_t seed) {
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
+    bool pathEventDone = false;
     const bool outage = s.network.outageSeconds > 0;
     bool outagePathDone = false;
     for (double t = kWarmupSeconds + kSampleSeconds; t <= kEndSeconds; t += kSampleSeconds) {
         if (s.event && !eventDone && t >= kEventSeconds) {
             s.event(sim.master());
             eventDone = true;
+        }
+        if (s.pathEvent && !pathEventDone && t >= kEventSeconds) {
+            s.pathEvent(sim.network());
+            pathEventDone = true;
         }
         sim.runUntil(t);
         // The receiver ticks the servo; only an outage or a gap needs it
@@ -161,6 +173,10 @@ Result run(const Scenario& s, uint32_t seed) {
             outagePathDone = held != r.outagePath.end() && r.outagePath.back() == Servo::State::Locked;
         }
         ++samples;
+        if (t >= kEventSeconds &&
+            std::fabs(m.pathDelayNs - sim.network().delayNs) / 1000.0 > kPathDelaySettledUs) {
+            r.pathDelaySettleSeconds = t + kSampleSeconds - kEventSeconds;
+        }
         if (m.state == Servo::State::Locked) {
             ++locked;
             const double offUs = std::fabs(m.phaseErrorNs / 1000.0 - s.expectedPhaseBiasUs);
@@ -650,6 +666,45 @@ std::vector<Scenario> scenarios() {
     // thread sanitizer
     addJump(jump(+1.0), 0.0);
 
+    // #194: noisy Delay_Resps while Locked. A run every 80 s, so that one has
+    // left the 64-exchange history before the next comes
+    const auto addNoisy = [&all](const char* name, unsigned count, double minUs, double maxUs,
+                                 double startSeconds = kEventSeconds + 0.25) {
+        Scenario s;
+        s.name = name;
+        s.noisyDelayResps = {startSeconds, startSeconds < kWarmupSeconds ? 1e9 : 80.0, count, minUs * 1e3, maxUs * 1e3};
+        all.push_back(s);
+    };
+    addNoisy("#194 one Delay_Resp 100 us low every 80 s", 1, -100, -100);
+    addNoisy("#194 one Delay_Resp 400 us low every 80 s", 1, -400, -400);
+    addNoisy("#194 one Delay_Resp 5 ms high every 80 s", 1, 5000, 5000);
+    addNoisy("#194 4 Delay_Resps in a row 0.2-1 ms high every 80 s", 4, 200, 1000);
+    addNoisy("#194 4 Delay_Resps in a row up to 60 us either way every 80 s", 4, -60, 60);
+    addNoisy("#194 4 Delay_Resps in a row up to 100 us either way every 80 s", 4, -100, 100);
+    addNoisy("#194 4 Delay_Resps in a row up to 200 us either way every 80 s", 4, -200, 200);
+    addNoisy("#194 4 Delay_Resps in a row up to 400 us either way every 80 s", 4, -400, 400);
+    addNoisy("#194 4 Delay_Resps in a row 400 us low every 80 s", 4, -400, -400);
+    addNoisy("#194 start-up: one Delay_Resp 400 us low at 2 s", 1, -400, -400, 2.25);
+    addNoisy("#194 start-up: one Delay_Resp 400 us low at 8 s", 1, -400, -400, 8.25);
+    addNoisy("#194 start-up: one Delay_Resp 400 us low at 15 s", 1, -400, -400, 15.25);
+    for (const double outage : {5.0, 30.0}) {
+        addNoisy(outage == 5.0 ? "#194 5 s outage then one Delay_Resp 400 us low" : "#194 30 s outage then one Delay_Resp 400 us low",
+                 1, -400, -400, kEventSeconds + outage + 0.25);
+        all.back().network.outageStartSeconds = kEventSeconds;
+        all.back().network.outageSeconds = outage;
+    }
+    for (const double hz : {8.0, 1.0}) {
+        for (const double us : {-200.0, -80.0, -40.0, 40.0, 80.0, 200.0}) {
+            Scenario s;
+            char name[96];
+            std::snprintf(name, sizeof name, "#194 the path delay changes %+g us, %g Sync/s", us, hz);
+            s.name = name;
+            s.syncHz = hz;
+            s.pathEvent = [us](Network& n) { n.delayNs += us * 1000.0; };
+            all.push_back(s);
+        }
+    }
+
     {
         Scenario s;
         s.name = "a different grandmaster takes over";
@@ -694,6 +749,8 @@ int main(int argc, char** argv) {
                         "final %.1f us, %.3f ppm, first lock %.3f s, wrong in the first minute %.3f s\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
                         r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds, r.wrongInWarmupSeconds);
+            std::printf("  seed %u: path delay within %.0f us from %.3f s after the event\n", seed, kPathDelaySettledUs,
+                        r.pathDelaySettleSeconds);
             if (s.limits.settledFromSeconds > 0) {
                 std::printf("  seed %u: worst while locked from %.0f s %.1f us\n", seed, s.limits.settledFromSeconds,
                             r.worstSettledUs);
