@@ -119,5 +119,30 @@ PTP is off unless `ptp.json` turns it on:
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. It has no effect with `hybrid`.
+- `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read leaves PTP off. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+
+### Servo settings
+
+The defaults are what the driver is tested with. Change these only when the log shows PTP failing to lock or losing lock on your network, and one at a time. Each is optional, and one that is left out keeps its default:
+
+```json
+{
+  "enabled": true, "interface": "en0", "domain": 0, "hybrid": false,
+  "servo": { "windowSeconds": 64, "lockThresholdNs": 100000, "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500 }
+}
+```
+
+| Setting | Default | Range | What it does | When to change it |
+|---|---|---|---|---|
+| `windowSeconds` | 64 | 32 to 128 | How many seconds of Syncs the driver works out the master's time and rate from. | Lower it on a clean wired network if the master's rate drifts and the driver should follow sooner. Raise it if few packets arrive undelayed. Longer takes more memory and processor time. |
+| `lockThresholdNs` | 100000 | 50000 to 250000 | How close, in nanoseconds, a Sync must be to the time the driver expected to count as good. A quarter of the last 16 must be good to lock. To stay locked, an eighth of the last 64 must be within twice this. | Raise it on Wi-Fi or in a virtual machine if PTP doesn't lock or keeps losing lock. The clock can then be further off while the driver reports it as locked. Lower it on a clean wired network to lose lock sooner when timing gets worse. |
+| `holdoverLimitSeconds` | 60 | 10 to 120 | How long the driver carries on with the last known time after the master goes quiet, or after it loses lock, before it lets go of the clock. | Raise it to ride out longer gaps. The clock drifts for as long as the gap lasts. Lower it to let a received stream steer the clock sooner. |
+| `maxRateErrorPpm` | 500 | 200 to 800 | The most the master's clock rate may differ from this Mac's, in parts per million. Beyond it the driver never locks. | Raise it only if the master's clock, or a virtual machine's, is known to be that far off. |
+
+Keep `holdoverLimitSeconds` below `windowSeconds`. After a gap longer than the window the driver has only new Syncs to work from, and can be wrong about the time for a while after it locks again ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
+
+`lockThresholdNs` isn't the only test for lock. The driver's last 16 estimates must also agree within 50 µs, and no setting changes that, so a higher threshold may not be enough on a very noisy network. The driver also uses the threshold when the same grandmaster starts arriving through another device: it keeps its clock only if the new path agrees with the old one to within it.
+
+When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. A setting whose name is misspelled is ignored, so check that line after a change. `aes67ctl setup` keeps the `servo` object when it writes `ptp.json`. It refuses to change a `ptp.json` that isn't valid JSON or has a `servo` object the driver wouldn't accept.
