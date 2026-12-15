@@ -733,6 +733,19 @@ void testTwoEarlySyncsAreNotASmallStep() {
     CHECK(r.unlockedSyncs == 0, "never loses lock (" << r.unlockedSyncs << " Syncs not Locked)");
 }
 
+// #339: with every third Sync held by about the step, those lie on the old
+// line and speak against it
+void testASmallStepWithEveryThirdSyncHeldIsFollowed() {
+    std::cout << "A 0.3 ms step up with every third Sync held 0.3 ms is followed" << std::endl;
+    for (const double hz : {1.0, 8.0}) {
+        const SmallStepRun r = runSmallStep(hz, 300000, 0.0, [](int i) { return (i + 3000) % 3 == 2 ? int64_t{300000} : int64_t{0}; });
+        CHECK(r.generation == 1, hz << " Sync/s: no new timeline (generation " << r.generation << ")");
+        CHECK(r.wrongSyncs <= 8, hz << " Sync/s: Locked on the old time for " << r.wrongSyncs << " Syncs, limit 8");
+        CHECK(r.worstLaterNs < 50000, hz << " Sync/s: then within 50 us while Locked (" << r.worstLaterNs << " ns)");
+        CHECK(r.state == Servo::State::Locked, hz << " Sync/s: locked at the end (state " << int(r.state) << ")");
+    }
+}
+
 // #339: a step just over positiveStepThresholdNs, with every third Sync held
 // 0.3 ms. That one is never far enough above the line to be a step candidate,
 // so three in a row never come. The step was then missed for a whole window
@@ -742,6 +755,114 @@ void testAStepWithEveryThirdSyncHeldIsFollowed() {
     CHECK(r.generation == 2, "one new timeline (generation " << r.generation << ")");
     CHECK(r.wrongSyncs <= 5, "Locked on the old time for " << r.wrongSyncs << " Syncs, limit 5");
     CHECK(r.state == Servo::State::Locked, "locked at the end (state " << int(r.state) << ")");
+}
+
+// The lowest path delay from 10 s before a 0.3 ms step up to 70 s after it. One
+// Sync and one Delay_Req a second over a 300 us path. earlyNs: the Sync 6 s
+// before the step is this early. stampedLowNs: the first Delay_Resp after the
+// step claims a time this much too early
+double lowestPathDelayAroundASmallStep(const Servo::Config& config, int64_t earlyNs, uint64_t stampedLowNs) {
+    Servo servo(config);
+    Master m;
+    constexpr uint64_t kDelay = 300000;
+    constexpr int kStepAt = 81;
+    double lowest = 1e18;
+    for (int i = 1; i <= kStepAt + 70; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * 1000000000ULL;
+        if (i == kStepAt) m.stepNs = 300000;
+        const int64_t held = i == kStepAt - 6 ? -earlyNs : everyThirdUnqueued(i - kStepAt);
+        servo.onSync(at + kDelay + static_cast<uint64_t>(held), m.at(at), 0.0);
+        const uint64_t sent = at + kDelay + 1000000;
+        servo.onDelay(sent, m.at(sent + kDelay) - (i == kStepAt + 1 ? stampedLowNs : 0), 0.0);
+        if (i >= kStepAt - 10) lowest = std::min(lowest, servo.pathDelayNs());
+    }
+    return lowest;
+}
+
+// #339: a step is followed from the Syncs that agree on its height. An early
+// timestamp before it, at that height or not, must not make the Delay_Reqs
+// between the two count as sent after the step: they would read 0.3 ms low
+void testAnEarlySyncBeforeASmallStepKeepsThePathDelay() {
+    std::cout << "An early Sync 6 s before a 0.3 ms step up does not move the path delay" << std::endl;
+    for (const int64_t earlyNs : {0, 250000, 300000}) {
+        const double lowest = lowestPathDelayAroundASmallStep(Servo::Config{}, earlyNs, 0);
+        CHECK(lowest > 290000, earlyNs / 1000 << " us early: the path delay stays at 300 us (lowest " << lowest << " ns)");
+    }
+}
+
+// #314, #331, #339: a Delay_Resp sent after the step but stamped with the time
+// from before it reads the same on the old line as the exchanges from before,
+// so it is confirmed with them. Once the line has moved up it reads 0.3 ms
+// low. It must then count as one alone, whether the step is followed at once
+// or its Syncs are let back into the line (upStepSyncs 0)
+void testOneForgedReplyAcrossASmallStepMovesThePathDelayALittle() {
+    std::cout << "One forged Delay_Resp across a 0.3 ms step up moves the path delay by at most 50 us" << std::endl;
+    Servo::Config notFollowed;
+    notFollowed.upStepSyncs = 0;
+    for (const Servo::Config& config : {Servo::Config{}, notFollowed}) {
+        const double without = lowestPathDelayAroundASmallStep(config, 0, 0);
+        const double with = lowestPathDelayAroundASmallStep(config, 0, 300000);
+        std::cout << "  lowest path delay " << without / 1000 << " us, with the forged reply " << with / 1000 << " us" << std::endl;
+        CHECK(without - with <= config.delayLonePullNs + 5000,
+              "moved by at most delayLonePullNs plus noise (" << without - with << " ns)");
+    }
+}
+
+// #339: nothing known about a small step up is left after reset(), or on a new
+// timeline. Two servos get the same Syncs, except that one sees a disturbance
+// just before. From then on both must report the same
+enum class Disturbance { SuspectedStep, LoneEarlySync, FollowedStep };
+
+int64_t earlyBy(Disturbance d, int i) {
+    switch (d) {
+    case Disturbance::SuspectedStep: return i < 3 ? 150000 + i * 50000 : 0;  // no two agree
+    case Disturbance::LoneEarlySync: return i == 0 ? 200000 : 0;
+    case Disturbance::FollowedStep: return 300000;
+    }
+    return 0;
+}
+
+int syncsThatDiffer(Disturbance disturbance, bool reset) {
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr int kDisturbed = 640;  // the window is full
+    const int kNew = kDisturbed + (disturbance == Disturbance::SuspectedStep ? 3 : 24);
+    Servo disturbed, plain;
+    Master m;
+    int differ = 0;
+    for (int i = 1; i <= kNew + 480; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * kInterval;
+        if (i == kNew) {
+            // Another rate, and 20 ms later: a step that starts a new timeline
+            m.skewPpm += 30.0;
+            m.stepNs = 20000000;
+            if (reset) {
+                disturbed.reset();
+                plain.reset();
+            }
+        }
+        if (i == kNew + 360) m.stepNs += 300000;  // 45 s on, a small step up
+        const uint64_t host = at + 300000 + static_cast<uint64_t>(everyThirdUnqueued(i));
+        const int64_t early = i >= kDisturbed && i < kNew ? earlyBy(disturbance, i - kDisturbed) : 0;
+        plain.onSync(host, m.at(at), 0.0);
+        disturbed.onSync(early ? at + 300000 - static_cast<uint64_t>(early) : host, m.at(at), 0.0);
+        if (i < kNew + 8) continue;  // 1 s to confirm the step
+        const auto a = disturbed.estimate(), b = plain.estimate();
+        const bool same = disturbed.state() == plain.state() && a.has_value() == b.has_value() &&
+                          (!a || a->masterAt(at) == b->masterAt(at));
+        if (!same) ++differ;
+    }
+    return differ;
+}
+
+void testNothingOfASmallStepIsLeftOnANewTimeline() {
+    std::cout << "A small step up leaves nothing behind after a reset or on a new timeline" << std::endl;
+    for (const bool reset : {true, false}) {
+        for (const Disturbance d : {Disturbance::SuspectedStep, Disturbance::LoneEarlySync, Disturbance::FollowedStep}) {
+            const int differ = syncsThatDiffer(d, reset);
+            CHECK(differ == 0, (reset ? "reset" : "new timeline") << ", disturbance " << static_cast<int>(d)
+                                   << ": the same as without it (" << differ << " Syncs differ)");
+        }
+    }
 }
 
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
@@ -1858,6 +1979,10 @@ int main() {
     testAChangeOfRateIsNotASmallStep();
     testTwoEarlySyncsAreNotASmallStep();
     testAStepWithEveryThirdSyncHeldIsFollowed();
+    testASmallStepWithEveryThirdSyncHeldIsFollowed();
+    testAnEarlySyncBeforeASmallStepKeepsThePathDelay();
+    testOneForgedReplyAcrossASmallStepMovesThePathDelayALittle();
+    testNothingOfASmallStepIsLeftOnANewTimeline();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();
