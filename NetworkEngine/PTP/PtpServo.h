@@ -266,6 +266,30 @@ public:
         // 250 us, a new Sync can leave the hull while the line it lifts is
         // still within the threshold
         double hullMinLiftNs{100000};
+        // A step up under positiveStepThresholdNs (#339). Queueing never puts a
+        // Sync above the line, so several above it in a short time mean the
+        // master's time moved up, or the line was wrong. The two are told
+        // apart by the line before the first of them: a line is trusted only
+        // if it rests on a pile of unqueued Syncs (trustedLine). A line that
+        // is tilted, or rests on queued Syncs, has no such pile.
+        // From the first Sync more than hullLiftNs above a trusted line, each
+        // Sync is measured against that line. One more than upStepMinNs above
+        // it counts for a step, and one within hullLiftNs of it counts half
+        // as much against. With upStepSyncs of them, and one more for each
+        // that lately came alone, the servo is no longer Locked. Once
+        // upStepPileSyncs of them lie within hullOutlierNs of each other the
+        // step is followed: the Syncs from before it are dropped and the
+        // line's rate is kept until the new Syncs give a trusted line of
+        // their own (after slopeHoldFraction of the window at least).
+        // 0 upStepSyncs: off
+        size_t upStepSyncs{3};
+        size_t upStepPileSyncs{3};
+        double upStepMinNs{75000};
+        double trustBandNs{20000};       // the pile: Syncs this close below the line
+        size_t trustSyncs{6};            // in the pile
+        size_t trustExcessSyncs{4};      // more than in the next band below
+        size_t trustEndSyncs{2};         // of the pile in the window's older half, and in its newest third
+        double slopeHoldFraction{0.5};   // of the window
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -407,6 +431,20 @@ private:
         std::optional<double> baselineMinNs;
     };
 
+    // A step up that is suspected (#339)
+    struct UpStep {
+        struct Counted {
+            Sample sample;
+            double aboveNs;  // above the line
+            bool counts;     // false: in the same burst as the one before (#193)
+        };
+        LineSnapshot line;  // before the first Sync above it
+        std::vector<Counted> syncs;
+        size_t above{0};
+        size_t onLine{0};
+        std::optional<double> heightNs;  // where enough of them agree
+    };
+
     // The only writer of state_. False, with nothing changed, for a
     // transition that is not allowed (Holdover other than from Locked, so
     // also Holdover again)
@@ -450,6 +488,16 @@ private:
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     // Whether a Sync at hostNs came in the same burst as the last step candidate
     bool inBurstOfLastCandidate(uint64_t hostNs) const;
+    bool inBurstWith(uint64_t hostNs, uint64_t lastHostNs) const;
+    // Whether the line rests on a pile of unqueued Syncs spread over the
+    // window, so that it is neither tilted nor resting on queued ones
+    bool trustedLine(const Fit& fit) const;
+    void trackUpStep(const Sample& sample, double error);
+    void endUpStepSuspicion();  // not a step: its Syncs above the line came alone
+    bool upStepSuspected() const;
+    bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
+    void followUpStep();
+    void releaseSlope();  // once the Syncs since a small step up give a trusted line
     double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
@@ -469,6 +517,9 @@ private:
     std::deque<Estimate> estimates_;       // after each accepted Sync, newest last
     std::deque<RecentSync> recent_;        // newest last
     std::optional<DownStep> downStep_;     // while a step down is suspected
+    std::optional<UpStep> upStep_;         // while a small step up is suspected
+    std::deque<uint64_t> loneAbove_;       // host times of Syncs above the line that were no step
+    std::optional<double> heldSlope_;      // after a small step up: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
