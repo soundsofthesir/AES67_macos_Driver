@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -51,6 +52,7 @@ struct TimeReceiverTestAccess {
     /// As if sendDelayRequestIfDue() had sent `sequenceId` between the two times
     static void sent(TimeReceiver& r, uint16_t sequenceId, uint64_t beforeNs, uint64_t afterNs) {
         r.delayTimes_.sent(sequenceId, beforeNs, afterNs);
+        r.pathDelayMonitor_.sent(PtpTest::hostNanos());
         r.delaySequence_ = static_cast<uint16_t>(sequenceId + 1);
     }
     /// One packet as drain() hands it on
@@ -71,6 +73,25 @@ struct TimeReceiverTestAccess {
     static void tick(TimeReceiver& r, uint64_t nowNs) { r.servo_->tick(nowNs); }
     static std::optional<PortIdentity> master(const TimeReceiver& r) { return r.master_; }
     static std::optional<uint64_t> pendingT3(const TimeReceiver& r) { return r.delayTimes_.t3(); }
+    static const PathDelayMonitor::Report& pathDelayReport(const TimeReceiver& r) {
+        return r.pathDelayMonitor_.report();
+    }
+    /// A Delay_Req sent at sentNs that has no answer when the next is due; a Sync came meanwhile
+    static void unanswered(TimeReceiver& r, uint64_t sentNs, uint64_t dueNs, bool unicast = false) {
+        r.delayTimes_.sent(r.delaySequence_++, sentNs, sentNs);
+        r.pathDelayMonitor_.sent(sentNs);
+        r.pathDelayMonitor_.syncReceived(dueNs);
+        r.lastRequestUnicast_ = unicast;
+        r.judgeLastDelayReq(dueNs);
+    }
+    static void sendDelayReq(TimeReceiver& r, uint64_t nowNs) {
+        r.nextDelayNs_ = 0;
+        r.sendDelayRequestIfDue(nowNs);
+    }
+    /// As if the last change of state was long ago: the next one is not held back
+    static void forgetLastChange(TimeReceiver& r) { r.pathDelayMonitor_ = PathDelayMonitor{}; }
+    static bool checkingPath(const TimeReceiver& r) { return r.pathCheck_.has_value(); }
+    static bool fallenBack(const TimeReceiver& r) { return r.route_.fallenBack(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
 };
 
@@ -892,6 +913,9 @@ void testHybridModeFallsBackToMulticast() {
               std::chrono::seconds(30)),
           "Delay_Resps come back");
     CHECK(status.multicastFallback, "having fallen back to multicast");
+    CHECK(status.pathDelayReport.state == PathDelayMonitor::State::Measured ||
+              status.pathDelayReport.state == PathDelayMonitor::State::Waiting,
+          "without reporting a master that does not answer (state " << int(status.pathDelayReport.state) << ")");
     CHECK(master.unicastDelayRequests() >= 4 && master.multicastDelayRequests() > 0,
           "after unicast ones went unanswered (unicast " << master.unicastDelayRequests() << ", multicast "
                                                          << master.multicastDelayRequests() << ")");
@@ -911,6 +935,7 @@ void testReopenKeepsLock() {
     const TimeReceiver::Status at = receiver.status();
     CHECK(at.state != Servo::State::Acquiring && at.generation == before.status.generation && at.estimate,
           "holding the line meanwhile (state " << int(at.state) << ", generation " << at.generation << ")");
+    CHECK(at.pathDelayReport.state == PathDelayMonitor::State::Measured, "and the path delay state");
     const uint64_t syncs = at.syncs;
     CHECK(TestWait::waitUntil([&] { return receiver.status().syncs > syncs + 16; }, kStateTimeout),
           "hears the master on the new sockets");
@@ -919,6 +944,210 @@ void testReopenKeepsLock() {
           "locked on the same timeline (generation " << after.status.generation << ")");
     CHECK(std::fabs(after.phaseErrorNs) < kPhaseLimitNs, "in phase (" << after.phaseErrorNs << " ns)");
     receiver.stop();
+}
+
+using DelayState = PathDelayMonitor::State;
+
+bool reaches(const TimeReceiver& receiver, DelayState state, TimeReceiver::Status& status) {
+    return TestWait::waitUntil(
+        [&] {
+            status = receiver.status();
+            return status.pathDelayReport.state == state;
+        },
+        std::chrono::seconds(40));
+}
+
+// #173: the master sends Syncs but answers no Delay_Req
+void testReportsAMasterThatNeverAnswers() {
+    std::cout << "#173: a master that never answers Delay_Req is reported" << std::endl;
+    ScriptedMaster::Settings s;
+    s.answerMulticast = false;
+    ScriptedMaster master(s);
+    TimeReceiver receiver(receiverConfig());
+    CHECK(receiver.start(), "the receiver should start");
+    TimeReceiver::Status status;
+    CHECK(reaches(receiver, DelayState::NeverAnswered, status),
+          "never answered (state " << int(status.pathDelayReport.state) << ")");
+    CHECK(status.pathDelayReport.requests >= 4 && !status.pathDelayReport.lastAnswerNs,
+          "after " << status.pathDelayReport.requests << " Delay_Req");
+    CHECK(status.pathDelayNs == 0.0, "with no path delay in use");
+    receiver.stop();
+}
+
+// #173: it answers, stops, and answers again; then the Syncs stop as well
+void testReportsAMasterThatStopsAnswering() {
+    std::cout << "#173: a master that stops answering Delay_Req is reported, and so is its return" << std::endl;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    TimeReceiver receiver(receiverConfig());
+    CHECK(receiver.start(), "the receiver should start");
+    TimeReceiver::Status status;
+    CHECK(reaches(receiver, DelayState::Measured, status), "measured first");
+    master.setAnswering(false);
+    CHECK(reaches(receiver, DelayState::NotAnswering, status),
+          "stopped (state " << int(status.pathDelayReport.state) << ")");
+    CHECK(status.pathDelayReport.lastAnswerNs && status.pathDelayNs > 0.0, "the last path delay stays in use");
+    master.setAnswering(true);
+    CHECK(reaches(receiver, DelayState::Measured, status), "measured again");
+
+    master.stopSyncs();
+    master.setAnswering(false);
+    const uint64_t requests = receiver.status().pathDelayReport.requests;
+    std::this_thread::sleep_for(std::chrono::seconds(7));
+    status = receiver.status();
+    CHECK(status.pathDelayReport.requests > requests && status.pathDelayReport.state == DelayState::Measured,
+          "no Syncs either: not reported as a master that stopped answering (state "
+              << int(status.pathDelayReport.state) << ")");
+    receiver.stop();
+}
+
+// #173: refused answers are counted by reason; other receivers' are not
+void testCountsRefusedDelayResps() {
+    std::cout << "#173: refused Delay_Resps are counted by reason" << std::endl;
+    using Refusal = PathDelayMonitor::Refusal;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity other{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x03}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity masterPort2{master.clock, 2};
+    const uint32_t masterAddress = inet_addr("192.168.1.10");
+    const uint32_t otherAddress = inet_addr("192.168.1.66");
+    TimeReceiver receiver(TimeReceiver::Config{});
+    TimeReceiverTestAccess::follow(receiver, self, inet_addr("192.168.1.20"), master, masterAddress);
+    TimeReceiverTestAccess::sent(receiver, 7, 1000, 2000);
+    const auto answer = [&](const PortIdentity& from, uint16_t sequence, const PortIdentity& to, uint32_t address) {
+        TimeReceiverTestAccess::receive(receiver, buildDelayResp(from, 0, sequence, 0, Timestamp{100, 0}, to), 0,
+                                        address);
+    };
+    answer(master, 7, other, masterAddress);  // to another receiver: not ours, not counted
+    answer(master, 7, self, otherAddress);
+    for (int i = 0; i < 2; ++i) answer(master, 6, self, masterAddress);
+    for (int i = 0; i < 3; ++i) answer(masterPort2, 7, self, masterAddress);
+    const auto& refused = TimeReceiverTestAccess::pathDelayReport(receiver).refused;
+    const auto count = [&refused](Refusal r) { return refused[static_cast<std::size_t>(r)]; };
+    CHECK(count(Refusal::WrongAddress) == 1, "1 from another address (" << count(Refusal::WrongAddress) << ")");
+    CHECK(count(Refusal::WrongSequence) == 2, "2 to another request (" << count(Refusal::WrongSequence) << ")");
+    CHECK(count(Refusal::OtherPort) == 3, "3 from another port (" << count(Refusal::OtherPort) << ")");
+    CHECK(count(Refusal::ImplausibleDelay) == 0, "none the servo refused");
+    CHECK(TimeReceiverTestAccess::counters(receiver).delayResponses == 0 &&
+              TimeReceiverTestAccess::pendingT3(receiver).has_value(),
+          "and the request still waits for its answer");
+}
+
+// #173: what is known about one master says nothing about the next
+void testPathDelayReportStartsAgain() {
+    std::cout << "#173: the path delay report starts again for another master or grandmaster" << std::endl;
+    SyncFeed feed;
+    const PortIdentity first = SyncFeed::sender(0x01), second = SyncFeed::sender(0x02);
+    const SyncFeed::Path path{50000};
+    const auto state = [&feed] { return TimeReceiverTestAccess::pathDelayReport(feed.receiver).state; };
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.syncs(first, 12, 0, path);
+    CHECK(state() == DelayState::Measured, "measured (state " << int(state()) << ")");
+
+    feed.announce(first, SyncFeed::grandmaster(2), 2);
+    feed.announce(first, SyncFeed::grandmaster(2), 2);
+    CHECK(state() == DelayState::Waiting, "another grandmaster: waiting (state " << int(state()) << ")");
+    TimeReceiverTestAccess::forgetLastChange(feed.receiver);
+    feed.syncs(first, 12, 0, path);
+    CHECK(state() == DelayState::Measured, "then measured");
+
+    feed.announce(second, SyncFeed::grandmaster(2), 1);
+    feed.announce(second, SyncFeed::grandmaster(2), 1);
+    CHECK(feed.follows(second) && state() == DelayState::Waiting, "another sender: waiting (state " << int(state()) << ")");
+    TimeReceiverTestAccess::forgetLastChange(feed.receiver);
+    feed.syncs(second, 0.25, 0, path);
+    CHECK(state() == DelayState::Waiting, "answers that only judge the line are not a measurement yet");
+    feed.syncs(second, 4, 0, path);
+    CHECK(state() == DelayState::Measured, "measured once the servo takes them (state " << int(state()) << ")");
+}
+
+constexpr uint64_t kOneSecond = 1000000000ULL;
+
+// #173: an answer the servo refuses is counted, and one changes nothing
+void testCountsAnImplausibleDelayResp() {
+    std::cout << "#173: a Delay_Resp with an impossible delay is counted as refused" << std::endl;
+    SyncFeed feed;
+    const PortIdentity master = SyncFeed::sender(0x01);
+    feed.announce(master, SyncFeed::grandmaster(1), 1);
+    feed.announce(master, SyncFeed::grandmaster(1), 1);
+    feed.syncs(master, 12, 0, SyncFeed::Path{50000});
+    const auto& report = TimeReceiverTestAccess::pathDelayReport(feed.receiver);
+    CHECK(report.state == DelayState::Measured, "measured first");
+    const uint64_t t3 = feed.hostNs;
+    TimeReceiverTestAccess::sent(feed.receiver, feed.delaySequence, t3, t3);
+    // Received a millisecond before it was sent
+    const uint64_t t4 = SyncFeed::kEpochNs + t3 - 1000000;
+    TimeReceiverTestAccess::receive(
+        feed.receiver, buildDelayResp(master, 0, feed.delaySequence, -3, SyncFeed::timestampOf(t4), feed.self), 0,
+        SyncFeed::addressOf(master));
+    CHECK(report.refused[static_cast<std::size_t>(PathDelayMonitor::Refusal::ImplausibleDelay)] == 1, "counted");
+    CHECK(report.state == DelayState::Measured, "one changes nothing");
+}
+
+// #173: while the line is checked against another sender, silence is not reported
+void testSilenceDuringThePathCheck() {
+    std::cout << "#173: silence while another sender is checked is reported only afterwards" << std::endl;
+    SyncFeed feed;
+    const PortIdentity first = SyncFeed::sender(0x01), second = SyncFeed::sender(0x02);
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.announce(first, SyncFeed::grandmaster(1), 2);
+    feed.syncs(first, 12, 0, SyncFeed::Path{50000});
+    feed.announce(second, SyncFeed::grandmaster(1), 1);
+    feed.announce(second, SyncFeed::grandmaster(1), 1);
+    CHECK(TimeReceiverTestAccess::checkingPath(feed.receiver), "the second sender is being checked");
+    uint64_t now = hostNanos() + 10 * kOneSecond;
+    const auto silent = [&](int count) {
+        for (int i = 0; i < count; ++i, now += kOneSecond) {
+            TimeReceiverTestAccess::unanswered(feed.receiver, now, now + kOneSecond);
+        }
+    };
+    const auto& report = TimeReceiverTestAccess::pathDelayReport(feed.receiver);
+    silent(10);
+    CHECK(report.state == DelayState::Waiting, "nothing reported meanwhile (state " << int(report.state) << ")");
+    SyncFeed::Path unanswered{50000};
+    unanswered.answers = false;
+    feed.syncs(second, 10, 0, unanswered);
+    CHECK(!TimeReceiverTestAccess::checkingPath(feed.receiver), "the check gives up without answers");
+    silent(5);
+    CHECK(report.state == DelayState::NeverAnswered, "then it is reported (state " << int(report.state) << ")");
+}
+
+// #173: after the fallback the multicast requests get a count of their own
+void testFallbackStartsTheCountAgain() {
+    std::cout << "#173: falling back to multicast starts the count of unanswered requests again" << std::endl;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    TimeReceiver::Config config;
+    config.unicastDelayRequests = true;
+    TimeReceiver receiver(config);
+    TimeReceiverTestAccess::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+    const auto& report = TimeReceiverTestAccess::pathDelayReport(receiver);
+    uint64_t now = 100 * kOneSecond;
+    for (int i = 0; i < 4; ++i, now += kOneSecond) {
+        TimeReceiverTestAccess::unanswered(receiver, now, now + kOneSecond, true);
+    }
+    CHECK(TimeReceiverTestAccess::fallenBack(receiver) && report.state == DelayState::Waiting,
+          "four unicast ones unanswered: multicast, and no line yet (state " << int(report.state) << ")");
+    for (int i = 0; i < 3; ++i, now += kOneSecond) TimeReceiverTestAccess::unanswered(receiver, now, now + kOneSecond);
+    CHECK(report.state == DelayState::Waiting, "nor after three multicast ones");
+    TimeReceiverTestAccess::unanswered(receiver, now, now + kOneSecond);
+    CHECK(report.state == DelayState::NeverAnswered, "the fourth: never answered");
+}
+
+// #173: sendto() keeps failing (here, the socket is not open)
+void testReportsDelayReqsThatCannotBeSent() {
+    std::cout << "#173: Delay_Reqs that cannot be sent are reported" << std::endl;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    TimeReceiver receiver(TimeReceiver::Config{});
+    TimeReceiverTestAccess::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+    const auto& report = TimeReceiverTestAccess::pathDelayReport(receiver);
+    for (uint64_t i = 0; i < 4; ++i) TimeReceiverTestAccess::sendDelayReq(receiver, (100 + i) * kOneSecond);
+    CHECK(report.state == DelayState::Waiting, "not yet after 3 s");
+    TimeReceiverTestAccess::sendDelayReq(receiver, 104 * kOneSecond);
+    CHECK(report.state == DelayState::CannotSend && report.sendError == EBADF,
+          "reported with the error (state " << int(report.state) << ", error " << report.sendError << ")");
+    CHECK(TimeReceiverTestAccess::counters(receiver).delayRequests == 0 && report.requests == 0, "none counted as sent");
 }
 
 int main(int argc, char** argv) {
@@ -947,6 +1176,14 @@ int main(int argc, char** argv) {
         {"addressPinnedAgain", testForgottenAddressIsPinnedAgain},
         {"hybridFallback", testHybridModeFallsBackToMulticast},
         {"reopen", testReopenKeepsLock},
+        {"delayNeverAnswered", testReportsAMasterThatNeverAnswers},
+        {"delayStopsAnswering", testReportsAMasterThatStopsAnswering},
+        {"delayRefused", testCountsRefusedDelayResps},
+        {"delayReportReset", testPathDelayReportStartsAgain},
+        {"delayImplausible", testCountsAnImplausibleDelayResp},
+        {"delayPathCheck", testSilenceDuringThePathCheck},
+        {"delayFallback", testFallbackStartsTheCountAgain},
+        {"delayCannotSend", testReportsDelayReqsThatCannotBeSent},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

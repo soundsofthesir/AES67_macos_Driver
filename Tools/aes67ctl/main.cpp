@@ -258,8 +258,9 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
 }
 
 int status() {
-    const std::string ptp = lastPtpLockChange(coreAudioStartTime());
-    std::cout << "ptp      " << (ptp.empty() ? "no lock since coreaudiod started" : ptp) << std::endl;
+    const PtpLog ptp = lastPtpLog(coreAudioStartTime());
+    std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
     const auto entries = loadStreams();
     if (!entries) return kFailed;
@@ -305,7 +306,7 @@ int statusAfterRestart(bool ptpOn) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
-        while (std::chrono::steady_clock::now() < deadline && lastPtpLockChange(started).rfind("locked", 0) != 0) {
+        while (std::chrono::steady_clock::now() < deadline && lastPtpLog(started).lock.rfind("locked", 0) != 0) {
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }

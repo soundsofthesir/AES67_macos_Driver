@@ -67,9 +67,9 @@ bool isDefaultOutput();
 /// takes it ("2026-11-18 15:08:16"), or "" if it isn't running.
 std::string coreAudioStartTime();
 
-/// The driver's last PTP lock change since `start` (see coreAudioStartTime),
-/// without the "PTP: " prefix, or "".
-std::string lastPtpLockChange(const std::string& start);
+/// The driver's last PTP lock change and path delay message since `start`
+/// (see coreAudioStartTime).
+PtpLog lastPtpLog(const std::string& start);
 
 /// This Mac's short host name, for stream names.
 std::string shortHostName();

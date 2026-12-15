@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 
@@ -115,6 +116,7 @@ bool TimeReceiver::start() {
     pairer_.reset();
     delayTimes_.clear();
     logDelayInterval_ = 0;
+    pathDelayMonitor_.reset();
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = 0;
     counters_ = Status{};
@@ -138,6 +140,7 @@ bool TimeReceiver::reopen() {
     // holds over (if locked) until Syncs come in on the new sockets
     pairer_.reset();
     delayTimes_.clear();
+    pathDelayMonitor_.restartRun();
     lastRequestUnicast_ = false;
     // The master may now be reached at another address (another subnet
     // after a replug): its next Announce pins the address again, and
@@ -196,6 +199,7 @@ void TimeReceiver::publish() {
     }
     s.grandmaster = grandmaster_;
     s.multicastFallback = route_.fallenBack();
+    s.pathDelayReport = pathDelayMonitor_.report();
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_ = s;
 }
@@ -285,6 +289,7 @@ void TimeReceiver::masterChanged() {
     delayTimes_.clear();
     pathCheck_.reset();
     route_.reset();
+    pathDelayMonitor_.reset();
     if (!master_) {
         servo_->holdover(nowNanos());  // keep the line until a master returns
         return;
@@ -331,6 +336,7 @@ void TimeReceiver::grandmasterChanged() {
     delayTimes_.clear();
     pathCheck_.reset();
     route_.reset();
+    pathDelayMonitor_.reset();
     if (servoMaster_) {
         AES67_LOGF("PTP: %s now forwards grandmaster %s: new timeline", master_->clock.toString().c_str(),
                    grandmaster_->toString().c_str());
@@ -344,6 +350,7 @@ void TimeReceiver::newTimeline() {
     servo_->reset();
     servoMaster_.reset();
     servoGrandmaster_.reset();
+    pathDelayMonitor_.reset();
 }
 
 void TimeReceiver::useSync(const SyncSample& sample) {
@@ -466,6 +473,7 @@ bool TimeReceiver::fromSelectedMaster(const Message& message) const {
 void TimeReceiver::onSync(const Message& message, uint64_t hostReceiveNs) {
     if (!fromSelectedMaster(message)) return;
     ++counters_.syncs;
+    pathDelayMonitor_.syncReceived(nowNanos());
     servo_->setSyncInterval(message.header.logMessageInterval);
     const double correction = message.header.correctionNanoseconds();
     if (!message.header.twoStep()) {
@@ -507,9 +515,15 @@ void TimeReceiver::onOwnDelayReq(const Message& message, uint64_t kernelReceiveN
 
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     const auto sequenceId = delayTimes_.sequenceId();
-    if (!master_ || !sequenceId) return;
-    const auto check = checkDelayResp(message, sourceAddress, *master_, addresses_.selectedAddress(), self_,
-                                      *sequenceId);
+    if (!master_) return;
+    const auto masterAddress = addresses_.selectedAddress();
+    if (message.header.source == *master_ && message.requestingPort == self_ &&
+        (!masterAddress || *masterAddress == sourceAddress)) {
+        pathDelayMonitor_.masterAnswered(nowNanos());
+    }
+    if (!sequenceId) return;
+    const auto check = checkDelayResp(message, sourceAddress, *master_, masterAddress, self_, *sequenceId);
+    if (check != DelayRespCheck::Answers) noteRefusedDelayResp(message, sourceAddress);
     if (check == DelayRespCheck::NotOurs) return;
     if (check == DelayRespCheck::WrongAddress) {
         ignoreDelayResp("not from the master's address");  // the real answer may still come
@@ -518,11 +532,19 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     ++counters_.delayResponses;
     route_.answered();
     if (delayTimes_.fromKernel()) ++counters_.kernelSendTimes;
+    const uint64_t now = nowNanos();
     if (pathCheck_) {
+        // Only judges whether the line can be kept: not a measurement yet
         checkPathDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds());
+        pathDelayMonitor_.restartRun();
     } else if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(),
                                 message.header.correctionNanoseconds())) {
         ignoreDelayResp("implausible path delay");
+        if (pathDelayMonitor_.implausible(now)) logPathDelay(now);
+    } else if (!servo_->estimate() || servo_->pathDelayNs() <= 0.0) {
+        pathDelayMonitor_.restartRun();  // kept until there is a line to measure it against
+    } else if (pathDelayMonitor_.used(now)) {
+        logPathDelay(now);
     }
     delayTimes_.clear();
     // The master says how often it wants Delay_Req (logMinDelayReqInterval)
@@ -530,6 +552,40 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     if (log != kUnspecifiedLogInterval) {
         logDelayInterval_ = std::clamp(log, kMinLogDelayInterval, kMaxLogDelayInterval);
     }
+}
+
+void TimeReceiver::noteRefusedDelayResp(const Message& message, uint32_t sourceAddress) {
+    // Multicast answers to other receivers are not refusals. Nor can any be
+    // judged while the master's address is unknown, just after reopen()
+    const auto masterAddress = addresses_.selectedAddress();
+    if (!message.requestingPort || *message.requestingPort != self_ || !masterAddress) return;
+    using Refusal = PathDelayMonitor::Refusal;
+    const Refusal reason = message.header.source != *master_ ? Refusal::OtherPort
+        : sourceAddress != *masterAddress                    ? Refusal::WrongAddress
+                                                             : Refusal::WrongSequence;
+    pathDelayMonitor_.refused(reason);
+}
+
+void TimeReceiver::judgeLastDelayReq(uint64_t nowNs) {
+    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
+        AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered over %.0f s: sending them multicast",
+                      config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
+        pathDelayMonitor_.restartRun();  // the multicast ones get their own chance to be answered
+        return;
+    }
+    if (pathCheck_ || !addresses_.selectedAddress()) {
+        // The servo takes no answer during the check, and none counts
+        // without the master's address: silence means nothing in either
+        pathDelayMonitor_.restartRun();
+        return;
+    }
+    if (pathDelayMonitor_.nextRequestDue(nowNs)) logPathDelay(nowNs);
+}
+
+void TimeReceiver::logPathDelay(uint64_t nowNs) {
+    // aes67ctl status shows the last of these lines
+    AES67_NOTICEF("PTP: path delay: %s", describe(pathDelayMonitor_.report(), master_->clock.toString(),
+                                                  servo_->pathDelayNs(), nowNs).c_str());
 }
 
 void TimeReceiver::ignoreDelayResp(const char* reason) {
@@ -555,10 +611,7 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     if (!master_ || (servoMaster_ != master_ && !pathCheck_) || nowNs < nextDelayNs_) {
         return;
     }
-    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
-        AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered over %.0f s: sending them multicast",
-                      config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
-    }
+    judgeLastDelayReq(nowNs);
     const auto masterAddress = addresses_.selectedAddress();
     const bool unicast = config_.unicastDelayRequests && masterAddress.has_value() && !route_.fallenBack();
     const auto request = buildDelayReq(self_, config_.domain, delaySequence_, unicast);
@@ -567,11 +620,14 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
         ? event_.sendTo(*masterAddress, config_.eventPort, request.data(), request.size())
         : event_.sendTo(config_.group, config_.eventPort, request.data(), request.size());
     const uint64_t afterNs = nowNanos();
+    const int sendError = sent ? 0 : errno;  // nowNanos() makes no system call that could change it
     if (sent) {
         delayTimes_.sent(delaySequence_, beforeNs, afterNs);
         ++counters_.delayRequests;
+        pathDelayMonitor_.sent(afterNs);
     } else {
         delayTimes_.clear();
+        if (pathDelayMonitor_.sendFailed(sendError, nowNs)) logPathDelay(nowNs);
     }
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;

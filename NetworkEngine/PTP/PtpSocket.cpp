@@ -130,6 +130,7 @@ long Socket::receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t
 
 bool Socket::sendTo(uint32_t address, uint16_t port, const uint8_t* data, size_t size) {
     if (fd_ < 0) {
+        errno = EBADF;
         return false;
     }
     sockaddr_in destination{};

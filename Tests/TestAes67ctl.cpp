@@ -157,11 +157,39 @@ void testPacketParsing() {
 
 }  // namespace
 
+// #173: status shows the last path delay message next to the last lock change
+void testPtpLog() {
+    const std::string prefix = " Df coreaudiod[123:4567] [com.aes67driver:driver] PTP: ";
+    const std::string waiting = "2026-12-15 10:00:05.123" + prefix + "path delay: being measured, M answers Delay_Req\n";
+    const std::string locked = "2026-12-15 10:00:10.123" + prefix + "locked to grandmaster G via M, path delay 62.0 us\n";
+    const std::string stopped = "2026-12-15 11:00:00.123" + prefix + "path delay: not measured: M stopped\n";
+    const std::string lost = "2026-12-15 12:00:00.123" + prefix + "not locked (no master); PTP lets go of the clock\n";
+    const std::string acquiring = "2026-12-15 12:00:00.123" + prefix + "not locked (acquiring); PTP lets go of the clock\n";
+
+    PtpLog log = parsePtpLog("Timestamp Ty Process[PID:TID]\n" + waiting + locked);
+    CHECK(log.lock == "locked to grandmaster G via M, path delay 62.0 us", "the lock line (" << log.lock << ")");
+    CHECK(log.pathDelay == "being measured, M answers Delay_Req, logged 2026-12-15 10:00:05",
+          "the path delay line and its time (" << log.pathDelay << ")");
+    log = parsePtpLog(waiting + locked + stopped);
+    CHECK(log.lock.rfind("locked", 0) == 0 && log.pathDelay == "not measured: M stopped, logged 2026-12-15 11:00:00",
+          "the last path delay line wins (" << log.pathDelay << ")");
+    CHECK(parsePtpLog(stopped + acquiring).pathDelay.rfind("not measured", 0) == 0, "kept while acquiring");
+    log = parsePtpLog(waiting + locked + lost);
+    CHECK(log.lock.rfind("not locked (no master)", 0) == 0 && log.pathDelay.empty(), "gone with the master");
+    const std::string lockedToOther = "2026-12-15 13:00:00.123" + prefix + "locked to grandmaster G via N, path delay 9.0 us\n";
+    CHECK(parsePtpLog(waiting + lockedToOther).pathDelay.empty(), "gone once locked to another master");
+    const std::string other = "2026-12-15 13:00:00.123" + prefix + "path delay: being measured, N answers\n";
+    CHECK(parsePtpLog(waiting + locked + other).pathDelay.rfind("being measured, N", 0) == 0,
+          "a newer line about another master than the lock's is kept");
+    CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
+}
+
 int main() {
     testParsers();
     testHealthyMac();
     testProblems();
     testPacketParsing();
+    testPtpLog();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
