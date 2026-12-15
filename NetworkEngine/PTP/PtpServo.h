@@ -287,7 +287,8 @@ public:
         // The step is followed once upStepPileSyncs of them lie within
         // hullOutlierNs of each other. The Syncs from before it are dropped,
         // and the line keeps its rate from before the step until the new
-        // Syncs give a trusted line of their own, or fill the window. The
+        // Syncs give a trusted line of their own, or fill the window, or half
+        // a window has passed without a lock. The
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step under upStepMinNs, and one that comes
@@ -303,9 +304,11 @@ public:
         double upStepEarlyFraction{0.8};
         // The pile: this many Syncs at most trustBandNs below the line, and
         // trustExcessSyncs more than in the band of the same width below
-        // that. Queued Syncs spread out, so they fill both bands alike
+        // that. Queued Syncs spread out, so they fill both bands alike. With 6
+        // instead of 8, 3 of 2320 quiet simulated runs at 1 Sync/s lost lock
+        // for 15 s or more with nothing wrong
         double trustBandNs{20000};
-        size_t trustSyncs{6};
+        size_t trustSyncs{8};
         size_t trustExcessSyncs{2};
         size_t trustOlderSyncs{2};   // of them in the older half of the window, and
         size_t trustNewestSyncs{1};  // in its newest third: a pile at one end lets the line tilt
