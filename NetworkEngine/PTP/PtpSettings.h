@@ -28,7 +28,8 @@ namespace Ptp {
 /// optional, and one left out keeps its Servo::Config default:
 ///   "servo": { "windowSeconds": 64, "lockThresholdNs": 100000,
 ///              "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500 }
-/// The ranges are in PtpSettings.cpp.
+/// The ranges are in PtpSettings.cpp. "holdoverLimitSeconds" must be below
+/// "windowSeconds"; left out with a window of 60 s or less, it is 4 s below it.
 struct Settings {
     bool enabled{false};
     std::string networkInterface;

@@ -139,7 +139,9 @@ public:
         // replies, each within the margin of the one before while that one is
         // still in the history, walks the path delay down at the capped rate,
         // as it did before #331 (#312).
-        double delayLonePullNs{50000};  // half the lock threshold
+        // Half the default lock threshold. It stays the same when ptp.json
+        // changes the threshold: at the lowest one, 50 us, it is all of it
+        double delayLonePullNs{50000};
         // Once locked, the path delay falls by at most this per second (a
         // fraction of it, plus timestamp noise): a forged ramp can't walk it
         // down faster. It rises at once, as queueing never lowers a delay.
@@ -257,7 +259,13 @@ public:
         double hullSlopeErrorPpm{2.0};
         double hullLiftNs{25000};
         double hullNewSyncs{8.0};  // in Sync intervals
-        double hullMinLiftNs{100000};  // the default lockThresholdNs, written out: g++ 13 crashes on a reference to it here
+        // The default lockThresholdNs, written out: g++ 13 crashes on a
+        // reference to it here. It stays the same when ptp.json changes the
+        // threshold. At 50 us, a new Sync can lift the line by twice the
+        // threshold, as far as a held lock still takes a Sync as good. At
+        // 250 us, a new Sync can leave the hull while the line it lifts is
+        // still within the threshold
+        double hullMinLiftNs{100000};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The

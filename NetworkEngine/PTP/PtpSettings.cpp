@@ -180,10 +180,8 @@ constexpr ServoSetting kServoSettings[] = {
     // Lowest: time to check another sender of the same grandmaster, which
     // takes 4 Delay_Req exchanges at about one a second, or for a link to
     // come back. Holdover itself starts after the Sync timeout, so this
-    // doesn't shorten that. Highest: after a gap longer than the window the
-    // servo has only new Syncs to work from (#342), so it stays under the
-    // longest window, as the default stays under the default window.
-    // PtpClockSource also waits this long after a lost lock before it lets go
+    // doesn't shorten that. Highest: just under the longest window, as it
+    // must be below the window in use (readServo). PtpClockSource also waits this long after a lost lock before it lets go
     // of the clock
     {"holdoverLimitSeconds", &Servo::Config::holdoverLimitSeconds, 10.0, 120.0},
     // Lowest: two clocks each 100 ppm off, in opposite directions. Highest:
@@ -193,7 +191,15 @@ constexpr ServoSetting kServoSettings[] = {
     {"maxRateErrorPpm", &Servo::Config::maxRateErrorPpm, 200.0, 800.0},
 };
 
-/// Reads the "servo" object into `servo`.
+// How far below the window the holdover limit goes when the file sets a
+// window too short for the default limit and no limit: as far as the default
+// limit (60 s) is below the default window (64 s)
+constexpr double kHoldoverBelowWindowSeconds = 4.0;
+
+/// Reads the "servo" object into `servo`. After a gap longer than the window
+/// the servo has only new Syncs to work from, and can then be Locked on a
+/// poor line (#342). So the holdover limit must be below the window: one the
+/// file sets is refused otherwise, and the default is lowered to fit.
 /// @return why it can't be used, or "".
 std::string readServo(const std::string& text, Servo::Config& servo) {
     std::string reason;
@@ -212,6 +218,16 @@ std::string readServo(const std::string& text, Servo::Config& servo) {
             return name + range;
         }
         servo.*setting.value = *number;
+    }
+    if (servo.holdoverLimitSeconds >= servo.windowSeconds) {
+        if (object->find("holdoverLimitSeconds")) {
+            char why[128];
+            std::snprintf(why, sizeof(why),
+                          "\"servo\": \"holdoverLimitSeconds\" (%g) must be below \"windowSeconds\" (%g)",
+                          servo.holdoverLimitSeconds, servo.windowSeconds);
+            return why;
+        }
+        servo.holdoverLimitSeconds = servo.windowSeconds - kHoldoverBelowWindowSeconds;
     }
     return "";
 }

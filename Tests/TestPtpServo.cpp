@@ -1705,6 +1705,9 @@ void testLocksAtTheEndsOfTheSettingRanges() {
         for (const double value : {s.lowest, s.highest}) {
             Servo::Config config;
             config.*s.value = value;
+            // As ptp.json has it: the holdover limit below the window
+            if (config.windowSeconds < 64.0) config.holdoverLimitSeconds = config.windowSeconds - 4.0;
+            if (config.holdoverLimitSeconds > 60.0) config.windowSeconds = 128.0;
             Simulation sim(Master{}, Network{}, 1.0, 1, config);
             sim.runUntil(180);
             const Run r = sim.measure();

@@ -392,7 +392,8 @@ void AES67Device::StartPtp() {
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::load(&path, &error);
     if (!error.empty()) {
-        AES67_LOGF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
+        // At notice level, as the settings below, so the log still has them later
+        AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
         return;
     }
     if (!settings.enabled) {
@@ -432,9 +433,9 @@ void AES67Device::StartPtp() {
                settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),
                static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast",
                static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space");
-    AES67_LOGF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
-               settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
-               settings.servo.maxRateErrorPpm);
+    AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
+                  settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
+                  settings.servo.maxRateErrorPpm);
 }
 
 void AES67Device::ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick) {

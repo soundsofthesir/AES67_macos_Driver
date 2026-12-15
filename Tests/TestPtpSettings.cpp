@@ -113,18 +113,18 @@ void testServoSettingsAreRead() {
         {"full", withServo(R"({"windowSeconds": 96.5, "lockThresholdNs": 1.5e5, "holdoverLimitSeconds": 30,
                                "maxRateErrorPpm": 250.0})"),
          {96.5, 150000.0, 30.0, 250.0}},
-        {"window only", withServo(R"({"windowSeconds": 32})"), {32.0, defaults.lock, defaults.holdover, defaults.rate}},
+        {"window only", withServo(R"({"windowSeconds": 80})"), {80.0, defaults.lock, defaults.holdover, defaults.rate}},
         {"lock only", withServo(R"({"lockThresholdNs": 50000})"),
          {defaults.window, 50000.0, defaults.holdover, defaults.rate}},
-        {"holdover only", withServo(R"({"holdoverLimitSeconds": 120})"),
-         {defaults.window, defaults.lock, 120.0, defaults.rate}},
+        {"holdover only", withServo(R"({"holdoverLimitSeconds": 20})"),
+         {defaults.window, defaults.lock, 20.0, defaults.rate}},
         {"rate only", withServo(R"({"maxRateErrorPpm": 800})"),
          {defaults.window, defaults.lock, defaults.holdover, 800.0}},
         {"unknown settings ignored, whatever they hold",
-         withServo(R"({"later": {"a": ["}", "\""], "b": null}, "windowSeconds": 40})"),
-         {40.0, defaults.lock, defaults.holdover, defaults.rate}},
-        {"the last of a repeated setting", withServo(R"({"windowSeconds": 5, "windowSeconds": 40})"),
-         {40.0, defaults.lock, defaults.holdover, defaults.rate}},
+         withServo(R"({"later": {"a": ["}", "\""], "b": null}, "windowSeconds": 80})"),
+         {80.0, defaults.lock, defaults.holdover, defaults.rate}},
+        {"the last of a repeated setting", withServo(R"({"windowSeconds": 5, "windowSeconds": 80})"),
+         {80.0, defaults.lock, defaults.holdover, defaults.rate}},
     };
     for (const auto& c : cases) {
         std::string error;
@@ -136,6 +136,44 @@ void testServoSettingsAreRead() {
         R"({"enabled": true, "servo": {"windowSeconds": 40}, "domain": 3, "interface": "en7"})", &error);
     CHECK(after.enabled && after.domain == 3 && after.networkInterface == "en7" && after.servo.windowSeconds == 40.0,
           "the fields after \"servo\" are read (" << error << ")");
+}
+
+// After a gap longer than the window the servo has only new Syncs (#342), so
+// the holdover limit must be below the window
+void testHoldoverLimitStaysBelowTheWindow() {
+    std::cout << "\"servo\": the holdover limit stays below the window" << std::endl;
+    const struct {
+        const char* servo;
+        double window, holdover;
+    } used[] = {
+        // Left out: the default where it fits, or 4 s below the window
+        {R"({})", 64.0, 60.0},
+        {R"({"windowSeconds": 60.5})", 60.5, 60.0},
+        {R"({"windowSeconds": 60})", 60.0, 56.0},
+        {R"({"windowSeconds": 32})", 32.0, 28.0},
+        {R"({"windowSeconds": 40, "lockThresholdNs": 150000})", 40.0, 36.0},
+        // Set: as it is, up to just below the window
+        {R"({"holdoverLimitSeconds": 63.9})", 64.0, 63.9},
+        {R"({"windowSeconds": 32, "holdoverLimitSeconds": 31.9})", 32.0, 31.9},
+        {R"({"holdoverLimitSeconds": 60, "windowSeconds": 60.5})", 60.5, 60.0},
+    };
+    for (const auto& c : used) {
+        std::string error;
+        const Settings s = Settings::parse(withServo(c.servo), &error);
+        CHECK(s.enabled && error.empty() && s.servo.windowSeconds == c.window &&
+                  s.servo.holdoverLimitSeconds == c.holdover,
+              c.servo << ": window " << s.servo.windowSeconds << " s, holdover limit "
+                      << s.servo.holdoverLimitSeconds << " s (" << error << ")");
+    }
+    for (const char* servo : {R"({"holdoverLimitSeconds": 64})", R"({"holdoverLimitSeconds": 120})",
+                              R"({"windowSeconds": 60, "holdoverLimitSeconds": 60})",
+                              R"({"holdoverLimitSeconds": 33, "windowSeconds": 32})"}) {
+        std::string error;
+        const Settings s = Settings::parse(withServo(servo), &error);
+        CHECK(!s.enabled && error.find("\"holdoverLimitSeconds\"") != std::string::npos &&
+                  error.find("must be below \"windowSeconds\"") != std::string::npos,
+              "off for: " << servo << " (error: '" << error << "')");
+    }
 }
 
 void testBadServoSettingsLeavePtpOff() {
@@ -184,7 +222,11 @@ void testBadServoSettingsLeavePtpOff() {
         }
         for (const char* value : {s.lowest, s.highest}) {
             std::string error;
-            CHECK(Settings::parse(json(value), &error).enabled && error.empty(),
+            // With the longest window, so the highest holdover limit fits below it
+            const std::string allowed = std::string(s.key) == "holdoverLimitSeconds"
+                ? withServo("{\"windowSeconds\": 128, \"holdoverLimitSeconds\": " + std::string(value) + "}")
+                : json(value);
+            CHECK(Settings::parse(allowed, &error).enabled && error.empty(),
                   s.key << " " << value << " is allowed (" << error << ")");
         }
     }
@@ -203,6 +245,8 @@ void testServoRangesFitTheFixedLimits() {
           "the shortest window holds twice the Syncs a lock needs, at one every 2 s");
     CHECK(low.lockThresholdNs >= low.lockAgreementNs && low.lockThresholdNs >= low.delayLonePullNs,
           "the lowest lock threshold is no tighter than the agreement or a lone exchange's pull");
+    CHECK(2.0 * low.lockThresholdNs >= low.hullMinLiftNs && high.lockThresholdNs >= high.hullMinLiftNs,
+          "a new Sync lifts the line no further than a held lock still takes as good");
     const double held = 2.0 * high.lockThresholdNs;
     CHECK(held <= high.spikeThresholdNs && held <= high.positiveStepThresholdNs && held <= high.downStepThresholdNs,
           "at the highest lock threshold, a Sync good enough to hold lock is no spike or step");
@@ -271,6 +315,7 @@ int main() {
     testDefaults();
     testRejectsBadFiles();
     testServoSettingsAreRead();
+    testHoldoverLimitStaysBelowTheWindow();
     testBadServoSettingsLeavePtpOff();
     testServoRangesFitTheFixedLimits();
     testLoadsFromTheOverridePath();

@@ -683,6 +683,8 @@ void testPtpServoSettingsReachTheServo() {
         {"full", R"({"enabled": true, "interface": "lo0", "servo": {"windowSeconds": 40, "lockThresholdNs": 150000,
                      "holdoverLimitSeconds": 30, "maxRateErrorPpm": 250}})",
          40.0, 150000.0, 30.0, 250.0},
+        {"short window only", R"({"enabled": true, "interface": "lo0", "servo": {"windowSeconds": 40}})", 40.0,
+         defaults.lockThresholdNs, 36.0, defaults.maxRateErrorPpm},
         {"absent", R"({"enabled": true, "interface": "lo0"})", defaults.windowSeconds, defaults.lockThresholdNs,
          defaults.holdoverLimitSeconds, defaults.maxRateErrorPpm},
     };
