@@ -110,6 +110,7 @@ std::vector<Finding> diagnose(const Facts& facts) {
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
+    static const std::string kNoMaster = "no master on domain ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
     PtpLog log;
     size_t from = 0;
@@ -121,12 +122,20 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         const size_t at = line.find(kPrefix);
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
+        const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
         if (message.rfind(kPathDelay, 0) == 0) {
-            log.pathDelay = message.substr(kPathDelay.size());
-            if (at > kDateTimeLength) log.pathDelay += ", logged " + line.substr(0, kDateTimeLength);
+            log.pathDelay = message.substr(kPathDelay.size()) + logged;
+            log.otherDomain.clear();  // logged only while there is a master
+        } else if (message.rfind(kNoMaster, 0) == 0) {
+            log.otherDomain = message + logged;
+            log.pathDelay.clear();
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
-            if (message.rfind("not locked (no master)", 0) == 0) log.pathDelay.clear();
+            if (message.rfind("not locked (no master)", 0) == 0) {
+                log.pathDelay.clear();
+            } else {
+                log.otherDomain.clear();
+            }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date
             const size_t via = message.find(" via ");
             if (message.rfind("locked", 0) == 0 && via != std::string::npos) {

@@ -186,6 +186,7 @@ void PtpClockSource::restartReceiver() {
         std::lock_guard<std::mutex> lock(statusMutex_);
         status_.active = false;
         status_.offset.reset();
+        status_.receiver.otherDomain.reset();  // nothing is heard on any domain now
     }
     publishLock(false, 0);
 }

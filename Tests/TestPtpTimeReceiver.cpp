@@ -124,6 +124,14 @@ struct TimeReceiverTestAccess {
         r.receive(bytes.data(), bytes.size(), 0, source);
         return r.silence_.lastHeardNs() != 1;
     }
+    /// As if the sockets were opened at nowNs (#321)
+    static void beginOtherDomains(TimeReceiver& r, uint64_t nowNs) { r.otherDomains_.begin(nowNs); }
+    /// What one pass of the thread does about other domains
+    static std::optional<OtherDomain> otherDomain(TimeReceiver& r, uint64_t nowNs) {
+        r.lookAtOtherDomains(nowNs);
+        r.publish();
+        return r.status().otherDomain;
+    }
     static void setLastRequestUnicast(TimeReceiver& r, bool unicast) { r.lastRequestUnicast_ = unicast; }
 };
 
@@ -1473,6 +1481,77 @@ void testNoRejoinWithoutAnInterface() {
     CHECK(Access::counters(receiver).rejoins == 0 && !Access::failureLogged(receiver), "no rejoin, and no failure logged");
 }
 
+// #321: which Announces from other domains reach the hint
+void testAnnouncesFromOtherDomains() {
+    std::cout << "#321: Announces from another domain are noted, if a master on ours could send them" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t here = inet_addr("192.168.1.20");
+    const uint32_t elsewhere = inet_addr("192.168.1.10");
+    AnnounceBody body;
+    body.grandmasterIdentity = ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x09}};
+    // The hint after two copies of one packet, in a receiver that has had no master for 11 s
+    const auto hintAfter = [&](const std::vector<uint8_t>& bytes, uint32_t source) {
+        TimeReceiver receiver(TimeReceiver::Config{});
+        Access::begin(receiver, self, here);
+        Access::beginOtherDomains(receiver, hostNanos() - 11000000000ULL);
+        for (int i = 0; i < 2; ++i) Access::receive(receiver, bytes, 0, source);
+        const auto hint = Access::otherDomain(receiver, hostNanos());
+        CHECK(!Access::master(receiver) && Access::counters(receiver).announces == 0, "never a master of ours");
+        return hint;
+    };
+    const auto good = buildAnnounce(master, 1, 1, 0, body);
+    const auto hint = hintAfter(good, elsewhere);
+    CHECK(hint && hint->domain == 1 && hint->grandmaster == body.grandmasterIdentity && hint->moreDomains == 0,
+          "a good Announce on domain 1 gives the domain and its grandmaster, not the sender");
+    CHECK(hintAfter(buildAnnounce(master, 255, 1, 0, body), elsewhere).has_value(), "also on the highest domain number");
+
+    CHECK(!hintAfter(buildAnnounce(self, 1, 1, 0, body), here), "not our own clock's");
+    CHECK(!hintAfter(buildSync(master, 1, 1, 0, true, Timestamp{}), elsewhere), "not a Sync");
+    CHECK(!hintAfter(std::vector<uint8_t>(good.begin(), good.end() - 1), elsewhere), "not one cut short");
+    auto shortLength = good;
+    shortLength[3] = 44;
+    CHECK(!hintAfter(shortLength, elsewhere), "not one whose length field is too short");
+    auto versionOne = good;
+    versionOne[1] = 1;
+    CHECK(!hintAfter(versionOne, elsewhere), "not another PTP version");
+    CHECK(!hintAfter(buildAnnounce(master, 1, 1, 5, body), elsewhere), "not with an interval over 16 s");
+    CHECK(!hintAfter(buildAnnounce(master, 1, 1, -4, body), elsewhere), "not with one under 1/8 s");
+    body.stepsRemoved = 255;
+    CHECK(!hintAfter(buildAnnounce(master, 1, 1, 0, body), elsewhere), "not 255 steps removed");
+}
+
+void testNamesAnotherDomain() {
+    std::cout << "#321: a master on domain 1 is named while domain 0 has none" << std::endl;
+    TimeReceiver::Config config = receiverConfig();
+    config.otherDomainAfterSeconds = 0.5;
+    ScriptedMaster::Settings other;
+    other.identityByte = 0x05;
+    other.domain = 1;
+    ScriptedMaster elsewhere(other);
+    TimeReceiver receiver(config);
+    CHECK(receiver.start(), "the receiver should start");
+    TimeReceiver::Status status;
+    CHECK(TestWait::waitUntil([&] { return (status = receiver.status()).otherDomain.has_value(); }, kStateTimeout),
+          "the status names another domain");
+    CHECK(status.otherDomain && status.otherDomain->domain == 1 &&
+              status.otherDomain->grandmaster == elsewhere.identity().clock,
+          "domain 1 and its grandmaster");
+    CHECK(!status.master && status.syncs == 0, "and the receiver does not follow it");
+
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  status = receiver.status();
+                  return status.master && !status.otherDomain;
+              },
+              kStateTimeout),
+          "a master on domain 0 clears it");
+    CHECK(follows(receiver, master), "and is the one followed");
+    receiver.stop();
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -1515,6 +1594,8 @@ int main(int argc, char** argv) {
         {"rejoinStart", testStartForgetsTheLastSilence},
         {"rejoinRouted", testRejoinsOnTheRoutedInterface},
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
+        {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
+        {"otherDomainNamed", testNamesAnotherDomain},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

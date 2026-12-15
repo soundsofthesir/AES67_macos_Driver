@@ -57,13 +57,14 @@ int BestMaster::compare(const Candidate& a, const Candidate& b) {
     return order(a.sender, b.sender);
 }
 
+bool BestMaster::usable(const Message& message) {
+    return message.header.type == MessageType::Announce && message.announce && message.announce->stepsRemoved < 255 &&
+           message.header.logMessageInterval >= kMinLogAnnounceInterval &&
+           message.header.logMessageInterval <= kMaxLogAnnounceInterval;
+}
+
 bool BestMaster::onAnnounce(const Message& message, double now) {
-    if (message.header.type != MessageType::Announce || !message.announce) {
-        return false;
-    }
-    if (message.header.domain != config_.domain || message.header.source.clock == config_.self ||
-        message.announce->stepsRemoved >= 255 || message.header.logMessageInterval < kMinLogAnnounceInterval ||
-        message.header.logMessageInterval > kMaxLogAnnounceInterval) {
+    if (!usable(message) || message.header.domain != config_.domain || message.header.source.clock == config_.self) {
         return false;
     }
 

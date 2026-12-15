@@ -300,6 +300,40 @@ void testRejoinsWhenItsInterfaceChanges() {
     source.stop();
 }
 
+// #321: with the interface gone nothing is heard on any domain, so the status
+// must not go on naming one
+void testInterfaceLossClearsTheOtherDomain() {
+    std::cout << "#321: its interface goes: the status names no other domain" << std::endl;
+    std::mutex stateMutex;
+    std::optional<NetworkInterfaceDetection::InterfaceState> state = NetworkInterfaceDetection::currentState("lo0");
+    CHECK(state.has_value(), "lo0 has a state");
+
+    Device device;
+    ScriptedMaster::Settings other;
+    other.domain = 1;
+    ScriptedMaster master(other);
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.receiver.otherDomainAfterSeconds = 0.5;
+    config.retryPeriod = std::chrono::milliseconds(100);
+    config.monitor.interval = std::chrono::milliseconds(100);
+    config.monitor.provider = [&](const std::string&) {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        return state;
+    };
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {});
+    source.start();
+    CHECK(waitFor([&] { return source.status().receiver.otherDomain.has_value(); }, 10), "domain 1 is named");
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        state.reset();
+    }
+    CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
+    // receiving() turns false before the status is changed: wait for it
+    CHECK(waitFor([&] { return !source.status().receiver.otherDomain; }, 2), "and no domain is named");
+    source.stop();
+}
+
 // An exception in its thread (an interface lookup, or the device's rate
 // writer) terminated the driver host (#113). It is logged, and the source
 // tries again: it still starts receiving, locks and steers the clock.
@@ -429,6 +463,7 @@ int main() {
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();
+    testInterfaceLossClearsTheOtherDomain();
     testSurvivesExceptionsInItsThread();
     testClockDomainRule();
     testKeepsTheDomainWhenAnnouncesStop();

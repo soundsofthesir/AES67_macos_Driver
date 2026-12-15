@@ -40,11 +40,13 @@ bool hasFailure(const std::vector<Finding>& findings);
 struct PtpLog {
     std::string lock;       ///< the last lock change ("locked to grandmaster ...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
+    std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.
 /// Left out, as it says nothing about now: a path delay message from before
-/// the log says there is no master, or from before a lock to another master.
+/// the log says there is no master, or from before a lock to another master,
+/// and a "no master on domain" message from before the log shows there is one.
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output.
