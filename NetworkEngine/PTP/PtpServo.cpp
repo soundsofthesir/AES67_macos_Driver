@@ -492,17 +492,19 @@ bool Servo::followSmallStep() {
         // Those since are now that much lower against the line
         for (size_t j = i; j < samples_.size(); ++j) samples_[j].arrivalNs -= rise;
         p0_ = samples_.front().master;
-        return true;
+        break;
     }
-    return false;
+    return true;
 }
 
 void Servo::judgeOutliers() {
     updateNeighbourReach();
-    followSmallStep();
-    const Fit before = fitLine(samples_.size());
-    slope_ = before.slope;
-    intercept_ = before.intercept;
+    if (followSmallStep()) {
+        const Fit fit = fitLine(samples_.size());
+        slope_ = fit.slope;
+        intercept_ = fit.intercept;
+    }
+    const Fit before{slope_, intercept_};
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are

@@ -403,7 +403,8 @@ private:
     Fit fitLine(size_t skip, size_t end = std::numeric_limits<size_t>::max());
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // If the recent Syncs show a small step up, moves the Syncs from before
-    // it up by the step, and returns true
+    // it up by the step. Returns whether the line must be fitted again: it
+    // made a trial fit, which replaces hull_, or moved Syncs
     bool followSmallStep();
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
     void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it

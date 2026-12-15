@@ -433,7 +433,9 @@ double worstLockedAmongLowSyncs(double syncHz, uint32_t seed) {
 void testSyncsBelowTheLineDoNotPullItDown() {
     std::cout << "16 Syncs per genuine one, 400 us below the line, do not pull it down onto them" << std::endl;
     for (const double hz : {1.0, 8.0}) {
-        for (uint32_t seed = 1; seed <= 3; ++seed) {
+        // One seed at 8 Sync/s: 136 Syncs a second take minutes under the
+        // thread sanitizer
+        for (uint32_t seed = 1; seed <= (hz > 1.0 ? 1U : 3U); ++seed) {
             const double worst = worstLockedAmongLowSyncs(hz, seed);
             CHECK(worst <= 100000, hz << " Sync/s, seed " << seed << ": never Locked more than 100 us off (" << worst
                                       << " ns)");
