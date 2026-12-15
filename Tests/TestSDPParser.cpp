@@ -292,7 +292,7 @@ std::string sdpWithRefclk(const std::string& refclk) {
            "a=mediaclk:direct=0\n";
 }
 
-// RFC 7273 spells the domain "domain-nmbr=0" (Riedel does); Dante devices
+// RFC 7273 first spelled the domain "domain-nmbr=0" (Riedel does); Dante devices
 // write a bare ":0", and some senders give no domain or a non-PTP reference.
 // None of these may reject an otherwise valid stream.
 void testTsRefclkForms() {
@@ -449,6 +449,135 @@ void testEncodingAndPayloadTypeValidation() {
     assert(!session("L24", 95).isValid());
     assert(!session("L24", 128).isValid());
     assert(!session("L24", 224).isValid());
+
+    std::cout << "PASSED\n";
+}
+
+// Which ts-refclk values name a grandmaster that can be compared (#311), and
+// that no other value refuses a stream
+void testTsRefclkVersions() {
+    std::cout << "Test: ts-refclk versions and odd forms... ";
+
+    struct Read { const char* value; const char* version; const char* identity; int domain; };
+    const Read read[] = {
+        {"ptp=IEEE1588-2008:39-A7-94-FF-FE-07-CB-D0:0", "IEEE1588-2008", "39-A7-94-FF-FE-07-CB-D0", 0},
+        {"ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:0", "IEEE1588-2019", "39-A7-94-FF-FE-07-CB-D0", 0},
+        {"ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:domain-nmbr=127", "IEEE1588-2019", "39-A7-94-FF-FE-07-CB-D0", 127},
+        {"ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0", "IEEE1588-2019", "39-A7-94-FF-FE-07-CB-D0", 0},
+        {"PTP=ieee1588-2019:39-a7-94-ff-fe-07-cb-d0:DOMAIN-NMBR=3 ", "IEEE1588-2019", "39-a7-94-ff-fe-07-cb-d0", 3},
+        {"ptp=IEEE1588-2019:39:A7:94:FF:FE:07:CB:D0", "IEEE1588-2019", "39-A7-94-FF-FE-07-CB-D0", 0},
+        {"ptp=IEEE1588-2019:39:A7:94:FF:FE:07:CB:D0:12", "IEEE1588-2019", "39-A7-94-FF-FE-07-CB-D0", 12},
+        {"ptp=IEEE1588-2019:39-A7-94-07-CB-D0:12", "IEEE1588-2019", "39-A7-94-07-CB-D0", 12},
+        {"ptp=IEEE1588-2019:39:A7:94:07:CB:D0", "IEEE1588-2019", "39-A7-94-07-CB-D0", 0},
+        {"ptp=IEEE1588-2019:39:A7:94:07:CB:D0:5", "IEEE1588-2019", "39-A7-94-07-CB-D0", 5},
+        {"ptp=IEEE1588-2019:39:A7:94:07:CB:D0:12", "IEEE1588-2019", "39-A7-94-07-CB-D0", 12},
+        {"ptp=IEEE1588-2019:39:A7:94:07:CB:D0:120", "IEEE1588-2019", "39-A7-94-07-CB-D0", 120},
+    };
+    int wrong = 0;
+    for (const auto& c : read) {
+        const auto session = SDPParser::parseString(sdpWithRefclk(std::string("a=ts-refclk:") + c.value + "\n"));
+        if (!session || session->ptpVersion != c.version || session->ptpMasterMAC != c.identity ||
+            session->ptpDomain != c.domain || !session->otherRefClocks.empty()) {
+            std::cerr << "\n  misread " << c.value;
+            ++wrong;
+            continue;
+        }
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        if (!again || again->ptpVersion != c.version || again->ptpMasterMAC != c.identity || again->ptpDomain != c.domain) {
+            std::cerr << "\n  changed in a round trip: " << c.value;
+            ++wrong;
+        }
+    }
+
+    // Accepted, kept as written, and no grandmaster read from them
+    const std::string unread[] = {
+        "ptp=IEEE802.1AS-2011:39-A7-94-FF-FE-07-CB-D0",
+        "ptp=IEEE802.1AS-2011:39-A7-94-FF-FE-07-CB-D0:0",
+        "ptp=IEEE1588-2002:39-A7-94-FF-FE-07-CB-D0:_DFLT",
+        "ptp=IEEE1588-2002:39-A7-94-FF-FE-07-CB-D0:domain-name=_DFLT",
+        "ptp=IEEE1588-2002:39-A7-94-FF-FE-07-CB-D0:0",
+        "ptp=IEEE1588-2008:traceable",
+        "ptp=IEEE1588-2019:traceable",
+        "ntp=/traceable/",
+        "ntp=203.0.113.10",
+        "gps",
+        "local",
+        "private:traceable",
+        "localmac=39-A7-94-07-CB-D0",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:999",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:256",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:-1",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0:",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB:0",
+        "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D0-11:0",
+        "ptp=IEEE1588-2019:39-A7:94-FF:FE-07:CB-D0:0",
+        "ptp=IEEE1588-2019:39A794FFFE07CBD0:0",
+        "ptp=IEEE1588-2019:",
+        "ptp=IEEE1588-2019",
+        "ptp=IEEE1588-2020:39-A7-94-FF-FE-07-CB-D0:0",
+        "ptp=IEEE1588-2008:39:A7:94:FF:FE:07:CB:D0:999",
+        "ptp=IEEE1588-2008:39-A7-94-FF-FE-07-CB-D0:1000",
+        "ptp=",
+        "",
+        "x" + std::string(100000, '-'),
+        "ptp=IEEE1588-2019:" + std::string(100000, 'A'),
+    };
+    for (const auto& value : unread) {
+        const auto session = SDPParser::parseString(sdpWithRefclk("a=ts-refclk:" + value + "\n"));
+        const std::vector<std::string> kept = {value};
+        if (!session || !session->ptpMasterMAC.empty() || session->ptpDomain != -1 || session->otherRefClocks != kept) {
+            std::cerr << "\n  refused or misread " << value.substr(0, 80);
+            ++wrong;
+            continue;
+        }
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        if (!again || again->ptpDomain != -1 || again->otherRefClocks != kept) {
+            std::cerr << "\n  changed in a round trip: " << value.substr(0, 80);
+            ++wrong;
+        }
+    }
+    if (wrong) std::cerr << "\n";
+    assert(wrong == 0);
+
+    std::cout << "PASSED\n";
+}
+
+// Several ts-refclk lines (RFC 7273 4.8): those of one level are all kept, up
+// to a limit, and the media section's replace the session's
+void testTsRefclkLevelsAndRepeats() {
+    std::cout << "Test: repeated ts-refclk lines, and session against media level... ";
+
+    const std::string a = "a=ts-refclk:ptp=IEEE1588-2008:39-A7-94-FF-FE-07-CB-D0:0\n";
+    const std::string b = "a=ts-refclk:ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0\n";
+    const std::string mac = "a=ts-refclk:localmac=39-A7-94-07-CB-D0\n";
+
+    const auto two = SDPParser::parseString(sdpWithRefclk(
+        mac + a + b + b + a + "a=ts-refclk:ptp=IEEE1588-2008:39-a7-94-ff-fe-07-cb-d0:domain-nmbr=0\n"));
+    assert(two && two->ptpMasterMAC == "39-A7-94-FF-FE-07-CB-D0" && two->ptpDomain == 0);
+    assert((two->otherRefClocks == std::vector<std::string>{"localmac=39-A7-94-07-CB-D0",
+                                                            "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0"}));
+    const auto again = SDPParser::parseString(SDPParser::generate(*two));
+    assert(again && again->ptpMasterMAC == two->ptpMasterMAC && again->otherRefClocks == two->otherRefClocks);
+
+    std::string many = a;
+    for (int i = 0; i < 1000; ++i) many += "a=ts-refclk:ntp=server" + std::to_string(i) + "\n";
+    const auto capped = SDPParser::parseString(sdpWithRefclk(many));
+    assert(capped && capped->ptpMasterMAC == "39-A7-94-FF-FE-07-CB-D0");
+    assert(capped->otherRefClocks.size() == kMaxOtherRefClocks);
+
+    const auto levels = [](const std::string& session, const std::string& media) {
+        std::string text = sdpWithRefclk(media);
+        return SDPParser::parseString(text.insert(text.find("m=audio"), session));
+    };
+    const auto sessionOnly = levels(b, "");
+    assert(sessionOnly && sessionOnly->ptpMasterMAC == "39-A7-94-FF-FE-07-CB-D1" &&
+           sessionOnly->ptpVersion == "IEEE1588-2019");
+    const auto mediaWins = levels(b + mac, a);
+    assert(mediaWins && mediaWins->ptpMasterMAC == "39-A7-94-FF-FE-07-CB-D0" &&
+           mediaWins->ptpVersion == "IEEE1588-2008" && mediaWins->otherRefClocks.empty());
+    const auto mediaLocal = levels(b, mac);
+    assert(mediaLocal && mediaLocal->ptpMasterMAC.empty() && mediaLocal->ptpDomain == -1 &&
+           mediaLocal->otherRefClocks.size() == 1);
 
     std::cout << "PASSED\n";
 }
@@ -828,6 +957,8 @@ void runAllTests() {
     testSDPGeneration();
     testOriginLineFromDefaults();
     testTsRefclkForms();
+    testTsRefclkVersions();
+    testTsRefclkLevelsAndRepeats();
     testFractionalPtime();
     testRtpmapWithoutChannelCount();
     testPacketTimingValidation();

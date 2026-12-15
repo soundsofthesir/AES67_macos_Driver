@@ -31,6 +31,7 @@
 #include "../Driver/AES67IOHandler.h"
 #include "../Driver/VolumeScale.h"
 #include "../NetworkEngine/StreamManager.h"
+#include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -1325,8 +1326,7 @@ void testTxStreamIsAnnounced() {
               "o= names this Mac's address (got " << sdp.originAddress << ")");
         CHECK(sdp.framecount == 48 && sdp.ptime == 1, "1 ms packets of 48 frames at 48 kHz");
         CHECK(sdp.ptpDomain == -1, "no PTP reference is claimed without PTP");
-        const auto refclk = sdp.customAttributes.find("ts-refclk");
-        CHECK(refclk != sdp.customAttributes.end() && refclk->second.rfind("localmac=", 0) == 0,
+        CHECK(sdp.otherRefClocks.size() == 1 && sdp.otherRefClocks[0].rfind("localmac=", 0) == 0,
               "the reference clock is signalled as this Mac's own (ts-refclk:localmac=)");
         // #118: without PTP the RTP timestamps start at a random value, so
         // no media clock offset is announced. Checked in the text: the parser
@@ -1769,6 +1769,176 @@ void testRxRefClockMismatchIsWarnedOnce() {
     CHECK(manager.getRefClockWarningCount() == 7, "the matching stream is not warned of ("
                                                        << manager.getRefClockWarningCount() << ")");
     CHECK(manager.getStreamCount() == 4, "no stream is refused or stopped");
+}
+
+// ---------------------------------------------------------------------------
+// The same check on SDP text, through SDPParser (#311). A form that can't be
+// compared is neither a match nor a mismatch, and is logged once per stream.
+// ---------------------------------------------------------------------------
+SDPSession parsedRxSDP(const char* group, uint16_t port, const std::string& refclkLines) {
+    const auto sdp = SDPParser::parseString(std::string("v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\ns=Refclk\r\n") +
+                                            "c=IN IP4 " + group + "/0\r\nt=0 0\r\n" +
+                                            "m=audio " + std::to_string(port) + " RTP/AVP 97\r\n" +
+                                            "a=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n" + refclkLines);
+    CHECK(sdp.has_value(), "the SDP should parse with " << refclkLines);
+    return sdp.value_or(makeRxSDP(group, port, 2));
+}
+
+void testParsedRefClockForms() {
+    std::cout << "#311: each ts-refclk form, parsed and compared with the followed grandmaster" << std::endl;
+    using Check = StreamManager::RefClockCheck;
+    const StreamManager::PtpGrandmaster ours{"39-A7-94-FF-FE-07-CB-D0", 0};
+    const std::string is = "a=ts-refclk:ptp=IEEE1588-";
+    const std::string gptp = "a=ts-refclk:ptp=IEEE802.1AS-2011:";
+    std::string manyOthers;
+    for (int i = 0; i < 40; ++i) manyOthers += is + "2008:39-A7-94-FF-FE-07-CB-D1:" + std::to_string(i) + "\r\n";
+
+    const struct { std::string lines; Check expected; } cases[] = {
+        {"", Check::None},
+        {is + "2008:39-A7-94-FF-FE-07-CB-D0:0\r\n", Check::Same},
+        {is + "2008:39-A7-94-FF-FE-07-CB-D1:0\r\n", Check::Differs},
+        {is + "2019:39-A7-94-FF-FE-07-CB-D0:0\r\n", Check::Same},
+        {is + "2019:39-a7-94-ff-fe-07-cb-d0:domain-nmbr=0\r\n", Check::Same},
+        {is + "2019:39:A7:94:FF:FE:07:CB:D0:0\r\n", Check::Same},
+        {is + "2019:39-A7-94-07-CB-D0\r\n", Check::Same},
+        {is + "2019:39-A7-94-FF-FE-07-CB-D1:0\r\n", Check::Differs},
+        {is + "2019:39-A7-94-FF-FE-07-CB-D0:1\r\n", Check::Differs},
+        // gPTP: not the same for our grandmaster's identity, nor another for a different one
+        {gptp + "39-A7-94-FF-FE-07-CB-D0\r\n", Check::Uncheckable},
+        {gptp + "39-A7-94-FF-FE-07-CB-D0:0\r\n", Check::Uncheckable},
+        {gptp + "39-A7-94-FF-FE-07-CB-D1\r\n", Check::Uncheckable},
+        {is + "2002:39-A7-94-FF-FE-07-CB-D0:_DFLT\r\n", Check::Uncheckable},
+        {is + "2002:39-A7-94-FF-FE-07-CB-D1:0\r\n", Check::Uncheckable},
+        {is + "2008:traceable\r\n", Check::Uncheckable},
+        {is + "2019:traceable\r\n", Check::Uncheckable},
+        {"a=ts-refclk:localmac=39-A7-94-07-CB-D0\r\n", Check::Uncheckable},
+        {is + "2019:39-A7-94-FF-FE-07-CB-D0:999\r\n", Check::Uncheckable},
+        // Listed together they are equivalent: ours may be any of them
+        {is + "2008:39-A7-94-FF-FE-07-CB-D1:0\r\n" + is + "2019:39-A7-94-FF-FE-07-CB-D0:0\r\n", Check::Same},
+        {is + "2008:39-A7-94-FF-FE-07-CB-D0:0\r\n" + is + "2008:39-A7-94-FF-FE-07-CB-D1:0\r\n", Check::Same},
+        {is + "2008:39-A7-94-FF-FE-07-CB-D1:0\r\n" + is + "2008:39-A7-94-FF-FE-07-CB-D2:0\r\n", Check::Differs},
+        {"a=ts-refclk:localmac=39-A7-94-07-CB-D0\r\n" + is + "2008:39-A7-94-FF-FE-07-CB-D0:0\r\n", Check::Same},
+        {manyOthers, Check::Uncheckable},  // more than are kept: ours may be among the rest
+    };
+    for (const auto& c : cases) {
+        const SDPSession sdp = parsedRxSDP("239.69.99.235", testPort(25410), c.lines);
+        const Check got = StreamManager::compareRefClock(sdp, ours);
+        CHECK(got == c.expected, "expected " << static_cast<int>(c.expected) << ", got " << static_cast<int>(got)
+                                             << " for " << c.lines.substr(0, 160));
+    }
+}
+
+void testRefClockLogText() {
+    std::cout << "#311: what the log says of a clock reference" << std::endl;
+    const StreamManager::PtpGrandmaster ours{"39-A7-94-FF-FE-07-CB-D0", 0};
+    SDPSession sdp = makeRxSDP("239.69.99.238", testPort(25416), 2);
+    CHECK(!StreamManager::namedGrandmaster(sdp), "no reference names no grandmaster");
+
+    // Only the other references name one: the warning must still have a name
+    sdp.ptpDomain = -1;
+    sdp.otherRefClocks = {"localmac=39-A7-94-07-CB-D0", "ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:3"};
+    CHECK(StreamManager::compareRefClock(sdp, ours) == StreamManager::RefClockCheck::Differs, "it differs from ours");
+    const auto named = StreamManager::namedGrandmaster(sdp);
+    CHECK(named && named->identity == "39-A7-94-FF-FE-07-CB-D1" && named->domain == 3, "the warning names it");
+    sdp.ptpMasterMAC = "39-A7-94-FF-FE-07-CB-D2";
+    sdp.ptpDomain = 1;
+    const auto first = StreamManager::namedGrandmaster(sdp);
+    CHECK(first && first->identity == "39-A7-94-FF-FE-07-CB-D2" && first->domain == 1, "the first one otherwise");
+
+    const std::string end = " against the PTP grandmaster the device follows";
+    const auto textFor = [](const std::string& lines) {
+        return StreamManager::uncheckableRefClockText(parsedRxSDP("239.69.99.238", testPort(25416), lines));
+    };
+    const auto checkText = [](const std::string& got, const std::string& expected) {
+        CHECK(got == expected, "expected <" << expected << ">, got <" << got << ">");
+    };
+    const std::string traceable = "a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n";
+    checkText(textFor(traceable), "its clock reference (ts-refclk:ptp=IEEE1588-2008:traceable) can't be checked" + end);
+    checkText(textFor(traceable + "a=ts-refclk:gps\r\na=ts-refclk:local\r\n"),
+              "its clock reference (ts-refclk:ptp=IEEE1588-2008:traceable, and 2 more) can't be checked" + end);
+    std::string servers;
+    std::string grandmasters;
+    for (int i = 0; i < 40; ++i) {
+        servers += "a=ts-refclk:ntp=server" + std::to_string(i) + "\r\n";
+        grandmasters += "a=ts-refclk:ptp=IEEE1588-2008:39-A7-94-FF-FE-07-CB-D1:" + std::to_string(i) + "\r\n";
+    }
+    checkText(textFor(servers), "its clock reference (ts-refclk:ntp=server0, and at least 15 more) can't be checked" + end);
+    checkText(textFor(grandmasters), "it lists too many clock references (17 or more) to check" + end);
+}
+
+void testUncheckableRefClockIsLoggedOnce() {
+    std::cout << "#311: a clock reference that can't be checked is logged once per stream" << std::endl;
+    useEmptyConfig("refclk_uncheckable");
+    RxHarness harness;
+    TxRouting txRouting;
+    const StreamManager::PtpGrandmaster ours{"39-A7-94-FF-FE-07-CB-D0", 0};
+    const std::string traceable = "a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n";
+    const std::string localmac = "a=ts-refclk:localmac=39-A7-94-07-CB-D0\r\n";
+    const char* const group = "239.69.99.236";
+    const uint16_t port = testPort(25412);
+    {
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        const auto logged = [&] { return manager.getRefClockUncheckableCount(); };
+
+        StreamID id = manager.addStream(parsedRxSDP(group, port, traceable), makeMapping(2, 0));
+        CHECK(!id.isNull(), "the stream is added");
+        CHECK(logged() == 0, "nothing is logged before a grandmaster is followed");
+        manager.setPtpGrandmaster(ours);
+        CHECK(logged() == 1, "logged once a grandmaster is followed (" << logged() << ")");
+        manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"39-A7-94-FF-FE-07-CB-D1", 0});
+        manager.setPtpGrandmaster(ours);
+        CHECK(logged() == 1, "not again when the grandmaster changes (" << logged() << ")");
+
+        // Announced again, with a new session version
+        const auto replace = [&](const std::string& lines, uint64_t version) {
+            CHECK(manager.removeStream(id), "the stream is removed");
+            SDPSession sdp = parsedRxSDP(group, port, lines);
+            sdp.sessionVersion = version;
+            id = manager.addStream(sdp, makeMapping(2, 0));
+            CHECK(!id.isNull(), "the stream is added again");
+        };
+        for (uint64_t version = 2; version < 6; ++version) replace(traceable, version);
+        CHECK(logged() == 1, "not again when the stream is announced again (" << logged() << ")");
+
+        replace(localmac, 6);
+        CHECK(logged() == 2, "a changed reference is logged (" << logged() << ")");
+        replace(traceable, 7);
+        CHECK(logged() == 2, "going back to one already logged is not (" << logged() << ")");
+        for (int i = 0; i < 20; ++i) replace("a=ts-refclk:ntp=server" + std::to_string(i) + "\r\n", 8);
+        CHECK(logged() == StreamManager::kMaxRefClockNotesPerStream,
+              "a reference that keeps changing is logged a few times only (" << logged() << ")");
+
+        const StreamID other =
+            manager.addStream(parsedRxSDP("239.69.99.237", testPort(25414), localmac), makeMapping(2, 2));
+        CHECK(!other.isNull() && logged() == StreamManager::kMaxRefClockNotesPerStream + 1,
+              "another stream gets its own line (" << logged() << ")");
+        CHECK(manager.getRefClockWarningCount() == 0, "none is warned of as a mismatch");
+
+        const StreamID elsewhere = manager.addStream(
+            parsedRxSDP("239.69.99.239", testPort(25418), "a=ts-refclk:ptp=IEEE1588-2019:39-A7-94-FF-FE-07-CB-D1:0\r\n"),
+            makeMapping(2, 4));
+        CHECK(!elsewhere.isNull() && manager.getRefClockWarningCount() == 1, "a 2019 grandmaster that isn't ours is");
+        CHECK(manager.saveAllStreams(), "the streams are saved");
+    }
+
+    // streams.json keeps the grandmaster and domain, not the other references
+    StreamManager reloaded(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 3, "the streams load again");
+    reloaded.setPtpGrandmaster(ours);
+    CHECK(reloaded.getRefClockWarningCount() == 1, "the mismatch is warned of again after a reload ("
+                                                       << reloaded.getRefClockWarningCount() << ")");
+    CHECK(reloaded.getRefClockUncheckableCount() == 0, "a reference that can't be checked is not known after one ("
+                                                           << reloaded.getRefClockUncheckableCount() << ")");
+}
+
+void testNetworkTextInLogLines() {
+    std::cout << "#311: control characters and long text from the network stay out of the log" << std::endl;
+    CHECK(forLog("Studio A", 64) == "Studio A", "plain text is unchanged");
+    CHECK(forLog("B\xC3\xBChne \xC3\x9C", 64) == "B\xC3\xBChne \xC3\x9C", "letters in UTF-8 are unchanged");
+    CHECK(forLog("a\x1B[2Jb\tc\nd\x7F", 64) == "a?[2Jb?c?d?", "control characters are replaced");
+    CHECK(forLog("a\xC2\x9B" "2Jb\x9B", 64) == "a??2Jb?", "so are U+0080 to U+009F");
+    CHECK(forLog(std::string(1000, 'x'), 8) == "xxxxxxxx...", "long text is cut");
+    CHECK(forLog("abc\xC3\x9C" "def", 4) == "abc...", "and never inside a character");
 }
 
 // ---------------------------------------------------------------------------
@@ -3853,6 +4023,10 @@ int main() {
     testTxAnnouncesThePtpGrandmaster();
     testRefClockComparison();
     testRxRefClockMismatchIsWarnedOnce();
+    testParsedRefClockForms();
+    testRefClockLogText();
+    testUncheckableRefClockIsLoggedOnce();
+    testNetworkTextInLogLines();
     testTxWithoutAddressIsWithdrawn();
     testStoppedTxIsNotAnnouncedOnGrandmasterChange();
     testTxNewAddressGetsANewVersion();

@@ -5,6 +5,7 @@
 //
 
 #include "StreamManager.h"
+#include "LogText.h"
 #include "NetworkUtils.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
@@ -73,6 +74,9 @@ std::string normalisedClockIdentity(const std::string& text) {
     }
     return hex;
 }
+
+constexpr size_t kMaxLoggedName = 64;
+constexpr size_t kMaxLoggedRefClock = 96;
 
 /// A string member of a member of an entry's raw JSON ("" if absent or not a string).
 std::string rawText(const JsonValue& raw, const char* object, const char* key) {
@@ -992,11 +996,14 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     sdp.sourceAddress = managed.networkInterface.empty() ? std::string{} : address;
     sdp.framecount = managed.transmitter->framesPerPacket();
 
+    // Our own clock reference only, whatever the saved stream held
+    sdp.customAttributes.erase("ts-refclk");
+    sdp.otherRefClocks.clear();
+    sdp.ptpVersion = SDPSession{}.ptpVersion;
     if (ptpGrandmaster_) {
         // RTP timestamps are the grandmaster's time plus the mediaclk offset
         sdp.ptpMasterMAC = ptpGrandmaster_->identity;
         sdp.ptpDomain = ptpGrandmaster_->domain;
-        sdp.customAttributes.erase("ts-refclk");
         if (sdp.mediaClockType.empty()) {
             sdp.mediaClockType = "direct=0";
         }
@@ -1008,7 +1015,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
         const std::string mac = NetworkInterfaceDetection::getInterfaceMACAddress(
             NetworkInterfaceDetection::getInterfaceForIPAddress(address));
         if (!mac.empty()) {
-            sdp.customAttributes["ts-refclk"] = "localmac=" + mac;
+            sdp.otherRefClocks.push_back("localmac=" + mac);
         }
         // Without PTP the RTP timestamps start at a random value, so no
         // media clock offset can be announced (#118)
@@ -1082,12 +1089,33 @@ void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
     }
 }
 
-bool StreamManager::refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours) {
-    if (sdp.ptpMasterMAC.empty() || sdp.ptpDomain < 0) {
-        return false;  // no PTP refclk (none, localmac=, traceable)
+std::optional<SdpPtpClock> StreamManager::namedGrandmaster(const SDPSession& sdp) {
+    if (!sdp.ptpMasterMAC.empty() && sdp.ptpDomain >= 0) {
+        return SdpPtpClock{sdp.ptpVersion, sdp.ptpMasterMAC, sdp.ptpDomain};
     }
-    return normalisedClockIdentity(sdp.ptpMasterMAC) != normalisedClockIdentity(ours.identity) ||
-           sdp.ptpDomain != static_cast<int>(ours.domain);
+    // The parser puts the first one in ptpMasterMAC, but a session can be
+    // made without it
+    for (const auto& value : sdp.otherRefClocks) {
+        if (auto reference = SDPParser::parsePtpReference(value)) return reference;
+    }
+    return std::nullopt;
+}
+
+StreamManager::RefClockCheck StreamManager::compareRefClock(const SDPSession& sdp, const PtpGrandmaster& ours) {
+    const std::string ourIdentity = normalisedClockIdentity(ours.identity);
+    const auto isOurs = [&](const std::string& identity, int domain) {
+        return normalisedClockIdentity(identity) == ourIdentity && domain == static_cast<int>(ours.domain);
+    };
+
+    const auto named = namedGrandmaster(sdp);
+    if (named && isOurs(named->identity, named->domain)) return RefClockCheck::Same;
+    for (const auto& value : sdp.otherRefClocks) {
+        const auto reference = SDPParser::parsePtpReference(value);
+        if (reference && isOurs(reference->identity, reference->domain)) return RefClockCheck::Same;
+    }
+    const bool mayBeIncomplete = sdp.otherRefClocks.size() >= kMaxOtherRefClocks;
+    if (named && !mayBeIncomplete) return RefClockCheck::Differs;
+    return sdp.otherRefClocks.empty() ? RefClockCheck::None : RefClockCheck::Uncheckable;
 }
 
 // An RX stream timed to another grandmaster or domain is placed wrongly, so
@@ -1096,8 +1124,12 @@ void StreamManager::checkRefClock(ManagedStream& managed) {
     if (managed.isTransmit || !ptpGrandmaster_) {
         return;  // not following PTP yet
     }
-    if (!refClockDiffers(managed.sdp, *ptpGrandmaster_)) {
+    const RefClockCheck check = compareRefClock(managed.sdp, *ptpGrandmaster_);
+    if (check != RefClockCheck::Differs) {
         managed.refClockWarnedFor.reset();
+        if (check == RefClockCheck::Uncheckable) {
+            noteUncheckableRefClock(managed.sdp);
+        }
         return;
     }
     if (managed.refClockWarnedFor == ptpGrandmaster_) {
@@ -1105,10 +1137,49 @@ void StreamManager::checkRefClock(ManagedStream& managed) {
     }
     managed.refClockWarnedFor = ptpGrandmaster_;
     refClockWarnings_.fetch_add(1);
+    const SdpPtpClock named = namedGrandmaster(managed.sdp).value_or(SdpPtpClock{});  // it has one if it differs
     AES67_LOGF("StreamManager: warning: RX stream '%s' is timed to PTP grandmaster %s, domain %d, but the device "
                "follows grandmaster %s, domain %u; its audio may play at the wrong latency or not at all",
-               managed.sdp.sessionName.c_str(), managed.sdp.ptpMasterMAC.c_str(), managed.sdp.ptpDomain,
+               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(),
+               forLog(named.identity, kMaxLoggedName).c_str(), named.domain,
                ptpGrandmaster_->identity.c_str(), static_cast<unsigned>(ptpGrandmaster_->domain));
+}
+
+std::string StreamManager::uncheckableRefClockText(const SDPSession& sdp) {
+    const std::string against = " against the PTP grandmaster the device follows";
+    const auto& others = sdp.otherRefClocks;
+    const bool mayBeIncomplete = others.size() >= kMaxOtherRefClocks;
+    if (others.empty()) return {};  // nothing uncheckable
+    if (mayBeIncomplete && namedGrandmaster(sdp)) {
+        // It names grandmasters that can be compared, but ours may be among
+        // those the parser dropped
+        const size_t listed = others.size() + (sdp.ptpMasterMAC.empty() ? 0 : 1);
+        return "it lists too many clock references (" + std::to_string(listed) + " or more) to check" + against;
+    }
+    std::string text = "its clock reference (ts-refclk:" + forLog(others.front(), kMaxLoggedRefClock);
+    if (others.size() > 1) {
+        text += std::string(", and ") + (mayBeIncomplete ? "at least " : "") + std::to_string(others.size() - 1) + " more";
+    }
+    return text + ") can't be checked" + against;
+}
+
+void StreamManager::noteUncheckableRefClock(const SDPSession& sdp) {
+    const std::string stream = sdp.connectionAddress + ":" + std::to_string(sdp.port);
+    if (refClockNotes_.size() >= kMaxRefClockNoteStreams && refClockNotes_.count(stream) == 0) {
+        refClockNotes_.clear();
+    }
+
+    std::string references = sdp.ptpMasterMAC + ":" + std::to_string(sdp.ptpDomain) + "\n";
+    for (const auto& value : sdp.otherRefClocks) {
+        references += value + "\n";
+    }
+    auto& logged = refClockNotes_[stream];
+    if (logged.size() >= kMaxRefClockNotesPerStream || !logged.insert(std::hash<std::string>{}(references)).second) {
+        return;
+    }
+    refClockUncheckable_.fetch_add(1);
+    AES67_LOGF("StreamManager: RX stream '%s' (%s): %s", forLog(sdp.sessionName, kMaxLoggedName).c_str(),
+               forLog(stream, kMaxLoggedName).c_str(), uncheckableRefClockText(sdp).c_str());
 }
 
 std::optional<StreamManager::PtpGrandmaster> StreamManager::ptpGrandmaster() const {
