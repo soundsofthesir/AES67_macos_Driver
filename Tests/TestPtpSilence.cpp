@@ -31,11 +31,13 @@ int checksFailed = 0;
 constexpr uint64_t kSecond = 1000000000ULL;
 
 // Runs the watch in steps of a tenth of a second, as the receive thread does
-// every 20 ms, with a packet every `packetEvery` seconds (0: none)
+// every 20 ms, with a packet every `packetEvery` seconds (0: none). As in the
+// receiver, the group is joined a second after it is left, and 30 s run from then
 struct Run {
     SilenceWatch watch{10 * kSecond, 30 * kSecond};
     uint64_t nowNs{100 * kSecond};
-    uint64_t lastRejoinNs{0};
+    std::optional<uint64_t> joinDueNs;
+    uint64_t lastRejoinNs{0};  // when the group was left
     uint64_t shortestGapNs{UINT64_MAX};
     int rejoins{0};
     int lines{0};
@@ -51,7 +53,13 @@ struct Run {
                 watch.heard(nowNs, logInterval);
                 if (fromTheMaster) watch.masterHeard();
             }
+            if (joinDueNs) {
+                if (nowNs < *joinDueNs) continue;
+                joinDueNs.reset();
+                watch.rejoined(nowNs);
+            }
             if (!watch.rejoinDue(nowNs)) continue;
+            joinDueNs = nowNs + kSecond;
             if (rejoins > 0 && nowNs - lastRejoinNs < shortestGapNs) shortestGapNs = nowNs - lastRejoinNs;
             lastRejoinNs = nowNs;
             ++rejoins;
@@ -68,7 +76,7 @@ void testNothingWhilePtpFlows() {
 }
 
 void testOneSilence() {
-    std::cout << "A silence: after 10 s, then every 30 s, one line" << std::endl;
+    std::cout << "A silence: after 10 s, then 30 s after each join, one line" << std::endl;
     Run r;
     r.run(20, 1, 0, true);
     r.run(9);
@@ -87,12 +95,12 @@ void testOneSilence() {
 }
 
 void testNoPtpAtAll() {
-    std::cout << "A network without PTP: one line, and 30 s between rejoins" << std::endl;
+    std::cout << "A network without PTP: one line, and a rejoin every 31 s" << std::endl;
     Run r;
     r.run(3600);
     CHECK(r.lines == 1, "one line in an hour (" << r.lines << ")");
-    CHECK(r.rejoins == 120, "a rejoin every 30 s (" << r.rejoins << ")");
-    CHECK(r.shortestGapNs == 30 * kSecond, "never sooner (" << r.shortestGapNs << " ns)");
+    CHECK(r.rejoins == 116, "a rejoin every 31 s (" << r.rejoins << ")");
+    CHECK(r.shortestGapNs == 31 * kSecond, "never sooner (" << r.shortestGapNs << " ns)");
 }
 
 void testPacketsNowAndThen() {
@@ -100,7 +108,7 @@ void testPacketsNowAndThen() {
     Run r;
     r.run(3600, 11);
     CHECK(r.lines == 1, "one line in an hour (" << r.lines << ")");
-    CHECK(r.rejoins > 0 && r.shortestGapNs >= 30 * kSecond, "at least 30 s apart (" << r.shortestGapNs << " ns)");
+    CHECK(r.rejoins > 0 && r.shortestGapNs >= 31 * kSecond, "at least 31 s apart (" << r.shortestGapNs << " ns)");
 
     Run often;
     often.run(3600, 9);
@@ -161,6 +169,22 @@ void testReopened() {
     CHECK(r.rejoins == 1, "no rejoin before 30 s (" << r.rejoins << ")");
     r.run(3);
     CHECK(r.rejoins == 2 && r.lines == 1, "then one, in the same silence (" << r.lines << " lines)");
+
+    Run slow;
+    slow.watch.heard(slow.nowNs, 4);
+    slow.watch.begin(slow.nowNs);
+    slow.run(11);
+    CHECK(slow.rejoins == 1, "and 10 s again, also after a slow master (" << slow.rejoins << ")");
+}
+
+void testReset() {
+    std::cout << "A new start forgets the last rejoin and that the silence was logged" << std::endl;
+    Run r;
+    r.run(11);
+    r.watch.reset();
+    r.watch.begin(r.nowNs);
+    r.run(11);
+    CHECK(r.rejoins == 2 && r.lines == 2, "a rejoin and a line after 10 s (" << r.rejoins << ", " << r.lines << ")");
 }
 
 void testJoinedLate() {
@@ -186,6 +210,7 @@ int main() {
     testTheFasterSenderCounts();
     testOddIntervals();
     testReopened();
+    testReset();
     testJoinedLate();
 
     std::cout << "\nPTP silence: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
