@@ -532,6 +532,7 @@ target_compile_features(TestPtpClockControl PRIVATE cxx_std_17)
 add_executable(TestPtpSettings
     TestPtpSettings.cpp
     ../NetworkEngine/PTP/PtpSettings.cpp
+    ../NetworkEngine/Json.cpp
 )
 
 target_include_directories(TestPtpSettings PRIVATE

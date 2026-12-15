@@ -96,6 +96,8 @@ public:
                                     uint32_t current);
 
 private:
+    friend struct PtpClockSourceTestAccess;  // Tests/TestCriticalPathRegressions.cpp
+
     void run();
     void step();
     bool interfaceExists() const;

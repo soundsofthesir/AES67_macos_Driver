@@ -1687,9 +1687,60 @@ void testSimulationHoldsAtTheFloorAboveJitter() {
           "the path delay includes the whole floor (" << sim.servo.pathDelayNs() << ")");
 }
 
+// #196: ptp.json can set each of these to either end of its range
+// (PtpSettings.cpp). At each end the servo still locks and stays right
+void testLocksAtTheEndsOfTheSettingRanges() {
+    std::cout << "Each setting at either end of its ptp.json range: locks at 1 Sync/s" << std::endl;
+    const struct {
+        const char* name;
+        double Servo::Config::* value;
+        double lowest, highest;
+    } settings[] = {
+        {"window", &Servo::Config::windowSeconds, 32.0, 128.0},
+        {"lock threshold", &Servo::Config::lockThresholdNs, 50000.0, 250000.0},
+        {"holdover limit", &Servo::Config::holdoverLimitSeconds, 10.0, 120.0},
+        {"max rate error", &Servo::Config::maxRateErrorPpm, 200.0, 800.0},
+    };
+    for (const auto& s : settings) {
+        for (const double value : {s.lowest, s.highest}) {
+            Servo::Config config;
+            config.*s.value = value;
+            Simulation sim(Master{}, Network{}, 1.0, 1, config);
+            sim.runUntil(180);
+            const Run r = sim.measure();
+            std::cout << "  " << s.name << " " << value << ": phase error " << r.phaseErrorNs / 1000 << " us"
+                      << std::endl;
+            CHECK(r.state == Servo::State::Locked && std::fabs(r.phaseErrorNs) < 50000,
+                  s.name << " " << value << ": locked within 50 us (" << r.phaseErrorNs << " ns)");
+        }
+    }
+}
+
+// #196: maxRateErrorPpm decides which master is too far off to be a clock,
+// and at the top of its range a step at 1 Sync/s is still followed
+void testMaxRateErrorSetting() {
+    std::cout << "A master 750 ppm off locks only with a higher max rate error" << std::endl;
+    Master fast;
+    fast.skewPpm = 750.0;
+    Servo::Config config;
+    config.maxRateErrorPpm = 800.0;
+    Simulation refused(fast, Network{}, 1.0, 1);
+    Simulation followed(fast, Network{}, 1.0, 1, config);
+    refused.runUntil(120);
+    followed.runUntil(120);
+    CHECK(refused.servo.state() == Servo::State::Acquiring, "never locked at the default 500 ppm");
+    CHECK(followed.servo.state() == Servo::State::Locked, "locked at 800 ppm");
+    const uint32_t generation = followed.servo.generation();
+    followed.master().stepNs = 1000000000;
+    followed.runUntil(130);
+    CHECK(followed.servo.generation() == generation + 1, "a 1 s step starts one new timeline");
+}
+
 } // namespace
 
 int main() {
+    testLocksAtTheEndsOfTheSettingRanges();
+    testMaxRateErrorSetting();
     testLocksAtOneSyncPerSecond();
     testFasterSyncLocksSooner();
     testEpochsAndSkews();

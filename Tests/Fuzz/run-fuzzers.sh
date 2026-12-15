@@ -75,7 +75,8 @@ fuzz FuzzJson            json         Tests/Fuzz/FuzzJson.cpp NetworkEngine/Json
 fuzz FuzzStreamConfig    streamconfig Tests/Fuzz/FuzzStreamConfig.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/Json.cpp \
                                       NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
-fuzz FuzzPtpSettings     ptpsettings  Tests/Fuzz/FuzzPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp
+fuzz FuzzPtpSettings     ptpsettings  Tests/Fuzz/FuzzPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp \
+                                      NetworkEngine/Json.cpp
 
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"

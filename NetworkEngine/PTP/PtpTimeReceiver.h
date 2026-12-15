@@ -288,7 +288,7 @@ private:
 
     static ClockIdentity identityFor(const std::string& interfaceName);
 
-    friend struct TimeReceiverTestAccess;  // Tests/TestPtpTimeReceiver.cpp
+    friend struct TimeReceiverTestAccess;  // Tests/TestPtpTimeReceiver.cpp, Tests/TestCriticalPathRegressions.cpp
 
     const Config config_;
     PortIdentity self_;

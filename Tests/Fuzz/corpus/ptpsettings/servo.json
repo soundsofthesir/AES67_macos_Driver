@@ -1,0 +1,1 @@
+{"enabled": true, "domain": 0, "servo": {"windowSeconds": 96.5, "lockThresholdNs": 1.5e5, "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500.0}}

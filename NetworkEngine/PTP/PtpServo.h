@@ -295,6 +295,7 @@ public:
     /// the least-queued of the rest; one confirmed is never alone).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
+    const Config& config() const { return config_; }
     double lockThresholdNs() const { return config_.lockThresholdNs; }
 
     /// The master has gone: keep a locked line until it (or another) returns.
