@@ -453,6 +453,45 @@ void Servo::markOnTheLockedLine() {
     }
 }
 
+void Servo::moveHistoryUp(size_t first, double riseNs, const Fit& before) {
+    const auto rise = static_cast<uint64_t>(std::llround(riseNs));
+    const uint64_t stepHost = samples_[first].host;
+    const auto beforeStep = [stepHost](uint64_t host) { return static_cast<int64_t>(host - stepHost) < 0; };
+    // The Syncs on the line or below it move up with it. One above the line
+    // already shows the new time (it came after the step, queued) or is an
+    // early timestamp, and stays
+    for (size_t j = 0; j < first; ++j) {
+        if (residual(j, before) <= config_.hullOnLineNs) samples_[j].master += rise;
+    }
+    // Everything measured against the line since the step is that much lower
+    for (size_t j = first; j < samples_.size(); ++j) samples_[j].arrivalNs -= riseNs;
+    const size_t since = std::min(samples_.size() - first, predictionErrors_.size());
+    for (size_t k = predictionErrors_.size() - since; k < predictionErrors_.size(); ++k) predictionErrors_[k] -= riseNs;
+    for (Estimate& e : estimates_) e.masterAnchorNs += rise;
+    // Step down detection compares Syncs and Delay_Reqs from before and
+    // after, so both move too. A Delay_Req from before was measured
+    // correctly against the old line; one from since, against a line too low
+    for (RecentSync& r : recent_) {
+        r.line.intercept += riseNs;
+        if (beforeStep(r.sample.host)) r.sample.master += rise;
+        else r.error -= riseNs;
+    }
+    if (downStep_) downStep_->line.intercept += riseNs;
+    for (DelayPair& d : delays_) {
+        if (beforeStep(d.hostSend)) d.masterReceive += rise;
+        else if (d.twiceDelay) *d.twiceDelay -= riseNs;
+    }
+    p0_ = samples_.front().master;
+}
+
+void Servo::remeasureDelays(uint64_t sinceHostNs) {
+    for (DelayPair& d : delays_) {
+        if (d.twiceDelay && static_cast<int64_t>(d.measuredAtNs - sinceHostNs) >= 0) {
+            d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+        }
+    }
+}
+
 bool Servo::followSmallStep() {
     // The first recent Sync that arrived above the line (infinity: before the
     // first lock, so not known to have)
@@ -466,6 +505,15 @@ bool Servo::followSmallStep() {
     // The line as it was before that Sync, and the first Sync above it that
     // has company after it at its height
     const Fit before = fitLine(samples_.size(), first);  // replaces hull_
+    // A line with a wrong slope has run away from the Syncs: the unqueued
+    // ones land away from it together, which looks like a step. Before a
+    // step they land on it
+    size_t onLineBefore = 0;
+    for (size_t j = first; j-- > 0 && onLineBefore < config_.hullSupportSyncs;) {
+        if (nanosBetween(samples_[first].host, samples_[j].host) > kStepHistoryReaches * neighbourReachNs_) break;
+        if (!samples_[j].outlier && std::fabs(residual(j, before)) <= config_.hullOnLineNs) ++onLineBefore;
+    }
+    if (onLineBefore < config_.hullSupportSyncs) return true;
     for (size_t i = first; i + config_.hullSupportSyncs < samples_.size(); ++i) {
         const double height = residual(i, before);
         if (!arrivedAbove(samples_[i]) || height <= config_.hullOutlierNs) continue;
@@ -482,16 +530,7 @@ bool Servo::followSmallStep() {
             }
         }
         if (atHeight < config_.hullSupportSyncs || atHeight <= onLine) continue;
-        // One already above the line before this one came after the step too,
-        // queued, or is an early timestamp: it stays where it is
-        for (size_t j = 0; j < i; ++j) {
-            if (residual(j, before) <= config_.hullOnLineNs) {
-                samples_[j].master += static_cast<uint64_t>(std::llround(rise));
-            }
-        }
-        // Those since are now that much lower against the line
-        for (size_t j = i; j < samples_.size(); ++j) samples_[j].arrivalNs -= rise;
-        p0_ = samples_.front().master;
+        moveHistoryUp(i, rise, before);
         break;
     }
     return true;
@@ -505,6 +544,13 @@ void Servo::judgeOutliers() {
         intercept_ = fit.intercept;
     }
     const Fit before{slope_, intercept_};
+    // The oldest Sync that came back or was left out: the path delays
+    // measured since then were measured against a line that was wrong
+    std::optional<uint64_t> changedSince;
+    const auto changed = [this, &changedSince](size_t index) {
+        const uint64_t host = samples_[index].host;
+        if (!changedSince || static_cast<int64_t>(host - *changedSince) < 0) changedSince = host;
+    };
     // Syncs left out that now have company at their height come back: the
     // line follows a small step up once its unqueued Syncs gather, however
     // sparse they are
@@ -512,6 +558,7 @@ void Servo::judgeOutliers() {
     for (size_t i = 0; i < samples_.size(); ++i) {
         if (samples_[i].outlier && agreeingNeighbours(i, before) >= config_.hullSupportSyncs) {
             samples_[i].outlier = false;
+            changed(i);
             readmitted = true;
         }
     }
@@ -536,8 +583,9 @@ void Servo::judgeOutliers() {
         // is judged when it arrives, however many older ones were kept
         for (auto v = hull_.rbegin(); v != hull_.rend(); ++v) {
             // A Sync that came on the line is never left out, however many
-            // sit below it
-            if (std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
+            // sit below it. Nor is one well below the line: it does not hold
+            // the line up
+            if (residual(v->index, current) >= -config_.hullLiftNs && std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
                 agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
                 outlierCandidates_.push_back(v->index);
             }
@@ -550,13 +598,15 @@ void Servo::judgeOutliers() {
             if (agreeingNeighbours(candidate, without) >= config_.hullSupportSyncs) continue;
             if (!restsOnEnoughSyncs(candidate, without)) continue;
             samples_[candidate].outlier = true;
+            changed(candidate);
             slope_ = without.slope;
             intercept_ = without.intercept;
             dropped = true;
             break;  // hull_ is the hull without it: judge the new line's vertices
         }
-        if (!dropped) return;
+        if (!dropped) break;
     }
+    if (changedSince) remeasureDelays(*changedSince);
 }
 
 bool Servo::onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs) {
@@ -688,7 +738,10 @@ bool Servo::updatePathDelay(bool newExchange) {
     for (size_t i = 0; i < delays_.size(); ++i) {
         DelayPair& d = delays_[i];
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
-        if (fix && !d.twiceDelay) d.twiceDelay = newest;
+        if (fix && !d.twiceDelay) {
+            d.twiceDelay = newest;
+            d.measuredAtNs = samples_.back().host;
+        }
         if (newest > 0.0) twice.push_back(TwiceDelay{newest, i});
     }
     if (twice.empty()) return false;

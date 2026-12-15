@@ -54,7 +54,7 @@ namespace Ptp {
 /// line can only be a jump up; one alone, too small to be a step candidate,
 /// is a broken timestamp and is dropped (spikeThresholdNs). One nearer the
 /// line that sits alone above the Syncs around it leaves the hull
-/// (hullOutlierNs). Syncs below it, by however much, may be
+/// (hullLiftNs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
 /// below the line confirm a jump down on their own, once they have stayed
@@ -351,8 +351,11 @@ private:
         uint64_t masterReceive;
         // t4 - E(t3), fixed against the line as it stood when the pair
         // arrived (accurate near its recent end); until the servo has
-        // first locked, re-measured against each new line
+        // first locked, re-measured against each new line. Measured again
+        // when a Sync that was on that line is left out of the hull (#337):
+        // a line too high makes the delay too low
         std::optional<double> twiceDelay;
+        uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
         // Used with another low exchange near it: never skipped as alone
         // while it stays in the history (#331)
         bool confirmed{false};
@@ -406,6 +409,11 @@ private:
     // it up by the step. Returns whether the line must be fitted again: it
     // made a trial fit, which replaces hull_, or moved Syncs
     bool followSmallStep();
+    // The master's time stepped up by riseNs at the Sync first: moves all
+    // that is kept from before it, measured against the line before
+    void moveHistoryUp(size_t first, double riseNs, const Fit& before);
+    // Path delays measured since then, again, against the line as it is now
+    void remeasureDelays(uint64_t sinceHostNs);
     void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
     void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
     // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
@@ -416,8 +424,9 @@ private:
     // hullMaxNeighbourSyncs either side. Indices into samples_, [from, to]
     std::pair<size_t, size_t> neighbourRange(size_t index) const;
     // How far above the line without it a Sync must be to leave the hull:
-    // hullOutlierNs, plus hullSlopeErrorPpm of the time to its furthest
-    // neighbour on either side
+    // hullLiftNs, plus hullSlopeErrorPpm of the time to its furthest
+    // neighbour on either side. At least hullMinLiftNs for a new Sync, or
+    // one that arrived below the line
     double outlierToleranceNs(size_t index) const;
     size_t agreeingNeighbours(size_t index, const Fit& fit) const;
     double envelopeOffsetAt(uint64_t hostNs) const;  // E(h) - p0, in ns
@@ -435,6 +444,10 @@ private:
     bool downStepEvidence() const;  // a Delay_Req moved down too, ruling out Sync queueing
     static double delayResidual(const LineSnapshot& line, const DelayPair& delay);
     void judgeLock();
+
+    // How far back, in neighbour spans, Syncs on the line show it was right
+    // when a small step up came
+    static constexpr double kStepHistoryReaches = 4.0;
 
     const Config config_;
 

@@ -537,6 +537,70 @@ void testAnEarlySyncConfirmingAStepIsJudged() {
     CHECK(std::fabs(ratePpm) < 0.5, "rate within 0.5 ppm (" << ratePpm << " ppm)");
 }
 
+// #337 review: a Delay_Req is measured against the line when it comes. While
+// an early timestamp holds the line too high, the path delay comes out too
+// low, and used to stay so for the whole history (64 exchanges) after the
+// Sync was left out: the phase went from half the lift early to half the
+// lift late. Syncs 8 per second over a 300 us path, every third unqueued
+// and the rest held 20-119 us, a Delay_Req after each Sync. A Sync 90 us
+// early at 5 s is on the line the servo first locks on
+void testLeavingASyncOutCorrectsThePathDelay() {
+    std::cout << "Leaving out an early Sync also corrects the path delays measured against it" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    double worstLocked = 0.0;
+    uint64_t at = 0;
+    for (int i = 1; i <= 160; ++i) {
+        at = static_cast<uint64_t>(i) * kInterval;
+        const uint64_t queued = i % 3 == 0 || i == 40 ? 0 : 20000 + static_cast<uint64_t>(i * 37 % 100) * 1000;
+        servo.onSync(at + kDelay + queued - (i == 40 ? 90000 : 0), m.at(at), 0.0);
+        const uint64_t sent = at + kDelay + 1000000;
+        servo.onDelay(sent, m.at(sent + kDelay), 0.0);
+        const auto e = servo.estimate();
+        if (i > 120 && e) {  // from 15 s
+            const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at) - m.at(at)));
+            worstLocked = std::max(worstLocked, std::fabs(phase));
+        }
+    }
+    CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
+    CHECK(std::fabs(servo.pathDelayNs() - kDelay) < 10000, "path delay within 10 us (" << servo.pathDelayNs() << " ns)");
+    CHECK(worstLocked < 20000, "phase within 20 us from 15 s (" << worstLocked << " ns)");
+}
+
+// #337 review: a small step up moves the Syncs from before it. The history a
+// step down is told from has to move with them, or a step down soon after
+// would be hidden: the Delay_Reqs from before the step up looked late by it.
+// The master steps up 0.3 ms at 40 s and down 0.6 ms at 55 s
+void testAStepDownAfterASmallStepUpIsFollowed() {
+    std::cout << "A 0.6 ms step down 15 s after a 0.3 ms step up is followed" << std::endl;
+    Servo servo;
+    Master m;
+    constexpr uint64_t kInterval = 125000000ULL;
+    constexpr uint64_t kDelay = 300000;
+    double wrongSeconds = 0.0;
+    uint64_t at = 0;
+    for (int i = 1; i <= 640; ++i) {
+        if (i == 320) m.stepNs = 300000;
+        if (i == 440) m.stepNs = -300000;
+        at = static_cast<uint64_t>(i) * kInterval;
+        const uint64_t queued = i % 3 == 0 ? 0 : 20000 + static_cast<uint64_t>(i * 37 % 100) * 1000;
+        servo.onSync(at + kDelay + queued, m.at(at), 0.0);
+        if (i % 8 == 4) servo.onDelay(at + kDelay + 1000000, m.at(at + 2 * kDelay + 1000000), 0.0);
+        const auto e = servo.estimate();
+        if (i < 440 || !e || servo.state() != Servo::State::Locked) continue;
+        const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at) - m.at(at)));
+        if (std::fabs(phase) > 100000) wrongSeconds += 0.125;
+    }
+    const auto e = servo.estimate();
+    const double phase = e ? static_cast<double>(static_cast<int64_t>(e->masterAt(at) - m.at(at))) : 1e18;
+    CHECK(servo.generation() == 2, "one new timeline (generation " << servo.generation() << ")");
+    CHECK(servo.state() == Servo::State::Locked, "locked (state " << int(servo.state()) << ")");
+    CHECK(wrongSeconds <= 2.0, "at most 2 s Locked on the old time (" << wrongSeconds << " s)");
+    CHECK(std::fabs(phase) < 20000, "phase within 20 us at the end (" << phase << " ns)");
+}
+
 // #211: sustained receive queueing creates a negative Sync bias, but cannot
 // move the reciprocal Delay_Req measurements down like a master-time step.
 void testSustainedQueueBurstsAreNotSteps() {
@@ -1590,6 +1654,8 @@ int main() {
     testSyncsBelowTheLineDoNotPullItDown();
     testALoneUnqueuedSyncOnASparsePathIsKept();
     testAnEarlySyncConfirmingAStepIsJudged();
+    testLeavingASyncOutCorrectsThePathDelay();
+    testAStepDownAfterASmallStepUpIsFollowed();
     testSustainedQueueBurstsAreNotSteps();
     testQueueRecoveryAfterStartupBurstIsNotAStep();
     testStepDownWithoutDelayResponsesIsFollowed();

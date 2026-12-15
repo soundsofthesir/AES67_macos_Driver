@@ -25,6 +25,7 @@
 #include "PtpServoSimulation.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -581,7 +582,18 @@ std::vector<Scenario> scenarios() {
 
 }  // namespace
 
-int main() {
+// With no arguments, every scenario with the seeds above, as CI runs it. With
+// a first and a last seed, every scenario with those, to see how the servo
+// does on seeds nobody tuned it to. That takes minutes under a sanitizer
+int main(int argc, char** argv) {
+    std::vector<uint32_t> seeds(std::begin(kSeeds), std::end(kSeeds));
+    if (argc == 3) {
+        seeds.clear();
+        const unsigned long last = std::strtoul(argv[2], nullptr, 10);
+        for (unsigned long seed = std::strtoul(argv[1], nullptr, 10); seed <= last; ++seed) {
+            seeds.push_back(static_cast<uint32_t>(seed));
+        }
+    }
     int passed = 0;
     int failed = 0;
     int gapsOpen = 0;
@@ -589,7 +601,7 @@ int main() {
         std::printf("%s%s\n", s.name.c_str(), s.gap ? (" (known gap " + s.gap->issue + ")").c_str() : "");
         bool meetsLimits = true;
         bool meetsTarget = true;
-        for (uint32_t seed : kSeeds) {
+        for (uint32_t seed : seeds) {
             const Result r = run(s, seed);
             std::printf("  seed %u: %u restarts, locked %.0f%%, wrong while locked %.3f s (worst %.1f us), "
                         "final %.1f us, %.3f ppm, first lock %.3f s\n",
