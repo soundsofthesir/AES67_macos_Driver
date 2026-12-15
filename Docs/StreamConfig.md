@@ -136,13 +136,28 @@ The defaults are what the driver is tested with. Change these only when the log 
 
 | Setting | Default | Range | What it does | When to change it |
 |---|---|---|---|---|
-| `windowSeconds` | 64 | 32 to 128 | How many seconds of Syncs the driver works out the master's time and rate from. | Lower it on a clean wired network if the master's rate drifts and the driver should follow sooner. Raise it if few packets arrive undelayed. Longer takes more memory and processor time. |
+| `windowSeconds` | 64 | 32 to 128 | How many seconds of Syncs the driver works out the master's time and rate from. | Lower it on a clean wired network if the master's rate drifts and the driver should follow sooner. Raise it if few packets arrive undelayed. Longer takes more memory and processor time, and a step in the master's time under 0.5 ms can take longer to follow ([#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339)). |
 | `lockThresholdNs` | 100000 | 50000 to 250000 | How close, in nanoseconds, a Sync must be to the time the driver expected to count as good. A quarter of the last 16 must be good to lock. To stay locked, an eighth of the last 64 must be within twice this. | Raise it on Wi-Fi or in a virtual machine if PTP doesn't lock or keeps losing lock. The clock can then be further off while the driver reports it as locked. Lower it on a clean wired network to lose lock sooner when timing gets worse. |
-| `holdoverLimitSeconds` | 60 | 10 to 120 | How long the driver carries on with the last known time after the master goes quiet, or after it loses lock, before it lets go of the clock. | Raise it to ride out longer gaps. The clock drifts for as long as the gap lasts. Lower it to let a received stream steer the clock sooner. |
-| `maxRateErrorPpm` | 500 | 200 to 800 | The most the master's clock rate may differ from this Mac's, in parts per million. Beyond it the driver never locks. | Raise it only if the master's clock, or a virtual machine's, is known to be that far off. |
+| `holdoverLimitSeconds` | 60 | 10 to 120, and below `windowSeconds` | How long the driver carries on with the last known time after the master goes quiet, or after it loses lock, before it lets go of the clock. | Raise it to ride out longer gaps. The clock drifts for as long as the gap lasts. Lower it to let a received stream steer the clock sooner. |
+| `maxRateErrorPpm` | 500 | 200 to 800 | The most the master's clock rate may differ from this Mac's, in parts per million. Beyond it the driver never locks. | Raise it only if the master's clock, or a virtual machine's, is known to be that far off. Above 500, a step in the master's time may not be confirmed if it sends only one Sync every 2 s. |
 
-Keep `holdoverLimitSeconds` below `windowSeconds`. After a gap longer than the window the driver has only new Syncs to work from, and can be wrong about the time for a while after it locks again ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
+`holdoverLimitSeconds` must be below `windowSeconds`, whether the window is set or left at 64. If it isn't, PTP stays off. If you leave `holdoverLimitSeconds` out and set a window of 60 or less, the driver uses a limit 4 s below the window, so 36 for a window of 40. After a gap longer than the window the driver has only new Syncs to work from, and can be wrong about the time for a while after it locks again. Staying below the window makes that less likely but doesn't rule it out ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
 
-`lockThresholdNs` isn't the only test for lock. The driver's last 16 estimates must also agree within 50 µs, and no setting changes that, so a higher threshold may not be enough on a very noisy network. The driver also uses the threshold when the same grandmaster starts arriving through another device: it keeps its clock only if the new path agrees with the old one to within it.
+`lockThresholdNs` isn't the only test for lock. The driver's last 16 estimates must also agree within 50 µs, and no setting changes that, so a higher threshold may not be enough on a very noisy network. The driver also uses the threshold when the same grandmaster starts arriving through another device: it starts a new timeline unless the new path agrees with the old one to within the threshold and the path delay is no more than the threshold. At 50000, any path delay over 50 µs starts a new one.
 
-When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. A setting whose name is misspelled is ignored, so check that line after a change. `aes67ctl setup` keeps the `servo` object when it writes `ptp.json`. It refuses to change a `ptp.json` that isn't valid JSON or has a `servo` object the driver wouldn't accept.
+When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. If it refuses the file, it logs `PTP: off` with the reason. A setting whose name is misspelled is ignored, so check after a change:
+
+```bash
+sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
+```
+
+### What `aes67ctl setup` does with the file
+
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+
+- isn't valid JSON, or is empty
+- is a symlink
+- can't be read
+- has a `dscp`, `kernelSendTime` or `servo` value the driver wouldn't accept
+
+Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

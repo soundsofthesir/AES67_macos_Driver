@@ -18,7 +18,7 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 
 CI builds and tests every change on macOS (universal Release, AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer) and on Linux. A nightly run repeats the timing-sensitive tests on the newest macOS runner and executes the Intel slice through Rosetta.
 
-The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, PTP state has fixed limits so a flood of Announce or Sync messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. CI replays a fuzz corpus on every change and fuzzes each parser nightly. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
+The driver reads stream announcements, RTP and PTP packets from any device on the network inside the Mac's audio system. The SDP, RTP and PTP parsers refuse malformed fields, the number of PTP masters tracked has a fixed limit so a flood of Announce messages can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. Syncs from the master being followed have no such limit: the driver keeps each one until it is older than the servo's window (64 s by default), so a flood of them does grow memory. CI replays a fuzz corpus on every change and fuzzes each parser nightly. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
 
 ## Done
 
