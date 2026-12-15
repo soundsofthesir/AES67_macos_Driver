@@ -88,7 +88,7 @@ struct SDPSession {
 constexpr size_t kMaxOtherRefClocks = 16;
 
 /// A grandmaster named by a=ts-refclk:ptp=.
-struct PtpReference {
+struct SdpPtpClock {
     std::string version;   // "IEEE1588-2008" or "IEEE1588-2019"
     std::string identity;  // dash-separated EUI-64, or the 6-byte MAC some senders write
     int domain{0};
@@ -187,7 +187,7 @@ public:
     // other form: IEEE1588-2002, IEEE802.1AS, traceable, localmac=, ntp= and
     // anything malformed
     //
-    static std::optional<PtpReference> parsePtpReference(const std::string& value);
+    static std::optional<SdpPtpClock> parsePtpReference(const std::string& value);
 
     //
     // Create default SDP session for transmit

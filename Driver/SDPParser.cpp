@@ -607,7 +607,7 @@ bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession&
     return false;
 }
 
-std::optional<PtpReference> SDPParser::parsePtpReference(const std::string& value) {
+std::optional<SdpPtpClock> SDPParser::parsePtpReference(const std::string& value) {
     // RFC 7273 4.8 with erratum 4450: ptp=<version>:<grandmaster>[:<domain>].
     //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:0
     //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:domain-nmbr=0
@@ -620,7 +620,7 @@ std::optional<PtpReference> SDPParser::parsePtpReference(const std::string& valu
     // protocol) and IEEE802.1AS (gPTP has its own domain 0 and elects its own
     // grandmaster, so neither a different nor an equal one says anything).
     std::string text = trim(value);
-    PtpReference reference;
+    SdpPtpClock reference;
     for (const char* version : {"IEEE1588-2008", "IEEE1588-2019"}) {
         const std::string prefix = std::string("ptp=") + version + ":";
         if (startsWithIgnoringCase(text, prefix)) {
