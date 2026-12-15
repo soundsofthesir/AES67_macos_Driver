@@ -59,6 +59,7 @@ bool TimeReceiver::openSockets() {
     if (const auto state = NetworkInterfaceDetection::currentState(config_.networkInterface)) {
         interfaceName = state->name;
     }
+    interfaceName_ = interfaceName;
     self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
     selfAddress_ = 0;
     if (const auto address = NetworkInterfaceDetection::getInterfaceIPAddress(interfaceName); !address.empty()) {
@@ -80,6 +81,8 @@ bool TimeReceiver::openSockets() {
         return false;
     }
     startFailure_.clear();
+    joinDueNs_.reset();  // opening them joined the group
+    silence_.begin(nowNanos());
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
@@ -221,6 +224,7 @@ void TimeReceiver::run() {
             }
             servo_->tick(now);
             sendDelayRequestIfDue(now);
+            rejoinAfterSilence(now);
             publish();
         });
         if (!passed) {
@@ -241,6 +245,13 @@ void TimeReceiver::drain(Socket& socket) {
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {
     const auto message = parse(data, size);
+    if (isFromNetwork(message, sourceAddress)) {
+        std::optional<int8_t> logInterval;
+        if (message && (message->header.type == MessageType::Announce || message->header.type == MessageType::Sync)) {
+            logInterval = message->header.logMessageInterval;
+        }
+        silence_.heard(nowNanos(), logInterval);
+    }
     if (!message) return;
     if (message->header.type == MessageType::DelayReq && message->header.source == self_) {
         // Our own Delay_Req looped back: its kernel stamp may give t3 (#122).
@@ -252,6 +263,75 @@ void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks,
     }
     const uint64_t receiveNs = hostTicks != 0 ? HostTimebase::current().ticksToNanos(hostTicks) : nowNanos();
     handle(*message, receiveNs, sourceAddress);
+}
+
+bool TimeReceiver::isFromNetwork(const std::optional<Message>& message, uint32_t sourceAddress) const {
+    // Whether a packet ends a silence. Any does, in any domain and even if it
+    // is not PTP, except those that say nothing about the PTP group:
+    if (message) {
+        const Header& header = message->header;
+        // our own Delay_Req looped back,
+        if (header.source.clock == self_.clock) return false;
+        // the answer to a unicast Delay_Req, which a switch forwards to us
+        // whether or not it forwards the group,
+        if (header.type == MessageType::DelayResp && lastRequestUnicast_ && message->requestingPort == self_) {
+            return false;
+        }
+        const bool fromAMaster = header.type == MessageType::Announce || header.type == MessageType::Sync ||
+                                 header.type == MessageType::FollowUp || header.type == MessageType::DelayResp;
+        if (fromAMaster) return true;
+    }
+    // and what another program on this Mac sends, unless it is a master
+    return selfAddress_ == 0 || sourceAddress != selfAddress_;
+}
+
+void TimeReceiver::rejoinAfterSilence(uint64_t nowNs) {
+    if (joinDueNs_) {
+        // Also when PTP is heard again meanwhile: a socket may still be out of the group
+        if (nowNs >= *joinDueNs_) joinGroupAgain(nowNs);
+    } else if (silence_.rejoinDue(nowNs)) {
+        leaveGroup(nowNs);
+    }
+}
+
+void TimeReceiver::leaveGroup(uint64_t nowNs) {
+    const double quiet = seconds(nowNs - silence_.lastHeardNs());
+    if (silence_.rejoining(nowNs)) {
+        AES67_NOTICEF("PTP: no PTP multicast from the network on '%s' for %.0f s: joining %s again, at most every "
+                      "%.0f s until some comes. If this repeats, run aes67ctl doctor --interface %s",
+                      interfaceName_.c_str(), quiet, config_.group.c_str(), config_.rejoinEverySeconds,
+                      interfaceName_.c_str());
+    }
+    // Both leave before either joins: the kernel reports nothing while one of
+    // them is in the group. They join on a later pass (Socket::leaveGroup)
+    joinDueNs_ = nowNs + nanos(config_.rejoinGapSeconds);
+    std::string failure;
+    const bool eventLeft = event_.leaveGroup(&failure);
+    const bool generalLeft = general_.leaveGroup(&failure);
+    leftGroup_ = eventLeft && generalLeft;
+    if (!leftGroup_) logRejoinFailure(failure);
+}
+
+void TimeReceiver::joinGroupAgain(uint64_t nowNs) {
+    std::string failure;
+    const bool eventJoined = event_.joinGroup(&failure);
+    const bool generalJoined = general_.joinGroup(&failure);
+    if (!eventJoined || !generalJoined) {
+        joinDueNs_ = nowNs + nanos(config_.rejoinGapSeconds);
+        logRejoinFailure(failure);
+        return;
+    }
+    joinDueNs_.reset();
+    silence_.rejoined(nowNs);
+    if (!leftGroup_) return;  // one never left, so nothing was reported: the next rejoin tries again
+    ++counters_.rejoins;
+    rejoinFailureLogged_ = false;
+}
+
+void TimeReceiver::logRejoinFailure(const std::string& failure) {
+    if (rejoinFailureLogged_) return;
+    rejoinFailureLogged_ = true;
+    AES67_NOTICEF("PTP: cannot %s (on '%s'), retrying", failure.c_str(), interfaceName_.c_str());
 }
 
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
@@ -277,6 +357,7 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     } else if (master_ && message.header.source == *master_) {
         grandmasterChanged();
     }
+    if (fromSelectedMaster(message)) silence_.masterHeard();
 }
 
 void TimeReceiver::masterChanged() {
@@ -473,6 +554,7 @@ bool TimeReceiver::fromSelectedMaster(const Message& message) const {
 void TimeReceiver::onSync(const Message& message, uint64_t hostReceiveNs) {
     if (!fromSelectedMaster(message)) return;
     ++counters_.syncs;
+    silence_.masterHeard();
     pathDelayMonitor_.syncReceived(nowNanos());
     servo_->setSyncInterval(message.header.logMessageInterval);
     const double correction = message.header.correctionNanoseconds();

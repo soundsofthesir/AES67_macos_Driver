@@ -8,6 +8,7 @@
 #include "PtpMessages.h"
 #include "PtpPathDelayMonitor.h"
 #include "PtpServo.h"
+#include "PtpSilence.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
 #include <atomic>
@@ -153,6 +154,11 @@ private:
 /// late t3 makes the delay look shorter, and the minimum filter keeps such
 /// values. It stays off by default until it is measured on hardware (#143).
 ///
+/// When nothing has come from the network for a while, the thread leaves the
+/// PTP group and joins it again, in case a switch has stopped forwarding it
+/// (SilenceWatch, #197). The servo, the master and the sockets stay, so the
+/// timeline goes on if the same master comes back while the servo holds over.
+///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
 public:
@@ -166,6 +172,9 @@ public:
         std::size_t unicastFallbackAfter{4};  // unanswered unicast Delay_Reqs before multicast; 0 never
         double unicastFallbackSeconds{4.0};   // and for at least this long
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
+        double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
+        double rejoinEverySeconds{30.0};   // at least this long from one rejoin to the next
+        double rejoinGapSeconds{1.0};      // from leaving to joining, and between tries while joining fails
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
@@ -188,6 +197,7 @@ public:
         uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
+        uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
     };
@@ -290,7 +300,13 @@ private:
     void scheduleDelayRequest(uint64_t fromNs);
     bool fromSelectedMaster(const Message& message) const;
     void publish();
+    bool isFromNetwork(const std::optional<Message>& message, uint32_t sourceAddress) const;
+    void rejoinAfterSilence(uint64_t nowNs);
+    void leaveGroup(uint64_t nowNs);
+    void joinGroupAgain(uint64_t nowNs);
+    void logRejoinFailure(const std::string& failure);
 
+    static uint64_t nanos(double seconds) { return static_cast<uint64_t>(seconds * 1e9); }
     static ClockIdentity identityFor(const std::string& interfaceName);
 
     friend struct TimeReceiverTestAccess;  // Tests/TestPtpTimeReceiver.cpp, Tests/TestCriticalPathRegressions.cpp
@@ -300,6 +316,7 @@ private:
     uint32_t selfAddress_{0};  // our interface's IPv4 address (network byte order), 0 if it has none
     Socket event_;
     Socket general_;
+    std::string interfaceName_;  // the one the sockets were opened on, for logs
     std::string startFailure_;  // set by start() on the calling thread
 
     // Thread-owned state
@@ -349,6 +366,10 @@ private:
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
     int8_t logDelayInterval_{0};
     uint64_t nextDelayNs_{0};
+    SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
+    std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
+    bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
+    bool rejoinFailureLogged_{false};    // since the last rejoin that worked
     std::mt19937_64 random_;
     Status counters_;
 

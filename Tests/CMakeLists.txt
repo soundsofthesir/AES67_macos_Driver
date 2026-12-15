@@ -489,6 +489,17 @@ target_include_directories(TestPtpPathDelayMonitor PRIVATE
 
 target_compile_features(TestPtpPathDelayMonitor PRIVATE cxx_std_17)
 
+# Test: when the PTP group is joined again after a silence (#197)
+add_executable(TestPtpSilence
+    TestPtpSilence.cpp
+)
+
+target_include_directories(TestPtpSilence PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpSilence PRIVATE cxx_std_17)
+
 # Test: the PTP servo, in simulation
 add_executable(TestPtpServo
     TestPtpServo.cpp
@@ -617,6 +628,7 @@ add_test(NAME PtpBestMaster COMMAND TestPtpBestMaster)
 add_test(NAME PtpSyncPairer COMMAND TestPtpSyncPairer)
 add_test(NAME PtpDelayReqTimes COMMAND TestPtpDelayReqTimes)
 add_test(NAME PtpPathDelayMonitor COMMAND TestPtpPathDelayMonitor)
+add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoScenarios COMMAND TestPtpServoScenarios)
 add_test(NAME PtpTimeReceiver COMMAND TestPtpTimeReceiver)

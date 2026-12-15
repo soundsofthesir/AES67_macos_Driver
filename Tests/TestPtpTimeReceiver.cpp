@@ -34,6 +34,12 @@ using namespace AES67::PtpTest;
 namespace AES67 {
 namespace Ptp {
 
+/// Changes what an open Socket takes its group and interface to be, so that
+/// leaving or joining fails as it does when the interface goes away (#197)
+struct SocketTestAccess {
+    static Socket::Options& options(Socket& s) { return s.options_; }
+};
+
 /// Drives one TimeReceiver's packet handling without sockets or a thread,
 /// so the Delay_Req loopback wiring (#122) can be checked exactly
 struct TimeReceiverTestAccess {
@@ -93,6 +99,23 @@ struct TimeReceiverTestAccess {
     static bool checkingPath(const TimeReceiver& r) { return r.pathCheck_.has_value(); }
     static bool fallenBack(const TimeReceiver& r) { return r.route_.fallenBack(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
+    /// As start() leaves it, with its sockets open, without a thread (#197)
+    static bool open(TimeReceiver& r, uint64_t nowNs) {
+        if (!r.openSockets()) return false;
+        r.silence_.begin(nowNs);
+        return true;
+    }
+    static Socket& event(TimeReceiver& r) { return r.event_; }
+    static Socket& general(TimeReceiver& r) { return r.general_; }
+    static void rejoinAfterSilence(TimeReceiver& r, uint64_t nowNs) { r.rejoinAfterSilence(nowNs); }
+    static bool failureLogged(const TimeReceiver& r) { return r.rejoinFailureLogged_; }
+    /// Whether a packet counts as heard from the network
+    static bool hears(TimeReceiver& r, const std::vector<uint8_t>& bytes, uint32_t source) {
+        r.silence_.begin(1);
+        r.receive(bytes.data(), bytes.size(), 0, source);
+        return r.silence_.lastHeardNs() != 1;
+    }
+    static void setLastRequestUnicast(TimeReceiver& r, bool unicast) { r.lastRequestUnicast_ = unicast; }
 };
 
 } // namespace Ptp
@@ -1150,6 +1173,180 @@ void testReportsDelayReqsThatCannotBeSent() {
     CHECK(TimeReceiverTestAccess::counters(receiver).delayRequests == 0 && report.requests == 0, "none counted as sent");
 }
 
+// #197: PTP goes quiet, as when a switch stops forwarding the group. The
+// receiver joins it again and keeps its line for the master's return
+void testRejoinsAfterASilence() {
+    std::cout << "#197: the master goes quiet: one rejoin, and the same timeline when it returns" << std::endl;
+    ScriptedMaster::Settings s;
+    auto master = std::make_unique<ScriptedMaster>(s);
+    TimeReceiver::Config config = receiverConfig();
+    config.rejoinAfterSeconds = 3.0;    // a loaded machine can hold the master up for a second
+    config.rejoinEverySeconds = 300.0;  // one at most in this test
+    config.rejoinGapSeconds = 0.2;
+    TimeReceiver receiver(config);
+    CHECK(receiver.start(), "the receiver should start");
+    const Result before = waitForLock(receiver, *master, 20);
+    CHECK(before.locked, "locks");
+    CHECK(before.status.rejoins == 0, "no rejoin while PTP flows (" << before.status.rejoins << ")");
+    master->stop();
+    CHECK(TestWait::waitUntil([&] { return receiver.status().rejoins == 1; }, kStateTimeout), "one rejoin");
+    const TimeReceiver::Status quiet = receiver.status();
+    CHECK(quiet.state == Servo::State::Holdover && quiet.generation == before.status.generation,
+          "the servo holds its line (state " << int(quiet.state) << ")");
+    master = std::make_unique<ScriptedMaster>(s);
+    const Result after = waitForLock(receiver, *master, 20);
+    CHECK(after.locked && after.status.generation == before.status.generation,
+          "hears the master and goes on with the same timeline (generation " << after.status.generation << ")");
+    CHECK(after.status.rejoins == 1, "still one rejoin (" << after.status.rejoins << ")");
+    receiver.stop();
+}
+
+// #197: our own packets come back by multicast loopback whatever the switch does
+void testOurOwnPacketsDoNotHideASilence() {
+    std::cout << "#197: the receiver's own looped-back Delay_Req does not count as PTP" << std::endl;
+    TimeReceiver::Config config = receiverConfig();
+    config.rejoinAfterSeconds = 1.0;
+    config.rejoinEverySeconds = 300.0;
+    config.rejoinGapSeconds = 0.2;
+    TimeReceiver receiver(config);
+    CHECK(receiver.start(), "the receiver should start");
+    Socket sender;
+    CHECK(sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0}), "opens a socket to send from");
+    uint16_t sequence = 0;
+    const bool rejoined = TestWait::waitUntil(
+        [&] {
+            const auto request = buildDelayReq(receiver.identity(), 0, sequence++, false);
+            sender.sendTo(kGroup, config.eventPort, request.data(), request.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return receiver.status().rejoins == 1;
+        },
+        kStateTimeout);
+    CHECK(rejoined, "a rejoin, although they come 50 times a second");
+    receiver.stop();
+}
+
+void testWhatCountsAsHeard() {
+    std::cout << "#197: what counts as PTP from the network" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity other{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x03}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t here = inet_addr("192.168.1.20");
+    const uint32_t elsewhere = inet_addr("192.168.1.10");
+    TimeReceiver receiver(TimeReceiver::Config{});
+    Access::begin(receiver, self, here);
+    const std::vector<uint8_t> junk{1, 2, 3};
+
+    CHECK(!Access::hears(receiver, buildDelayReq(self, 0, 1, false), here), "not our own Delay_Req");
+    CHECK(!Access::hears(receiver, buildDelayReq(other, 0, 1, false), here), "nor another program's on this Mac");
+    CHECK(!Access::hears(receiver, junk, here), "nor what else this Mac sends");
+    CHECK(Access::hears(receiver, buildSync(master, 0, 1, 0, true, Timestamp{}), here), "a master on this Mac does");
+    CHECK(Access::hears(receiver, buildSync(master, 0, 1, 0, true, Timestamp{}), elsewhere), "a master's Sync does");
+    CHECK(Access::hears(receiver, buildSync(master, 5, 1, 0, true, Timestamp{}), elsewhere), "in any domain");
+    CHECK(Access::hears(receiver, buildDelayReq(other, 0, 1, false), elsewhere), "another receiver's Delay_Req does");
+    CHECK(Access::hears(receiver, junk, elsewhere), "and so does junk from the network");
+
+    const auto answer = buildDelayResp(master, 0, 1, 0, Timestamp{100, 0}, self);
+    CHECK(Access::hears(receiver, answer, elsewhere), "the answer to a multicast Delay_Req does");
+    Access::setLastRequestUnicast(receiver, true);
+    CHECK(!Access::hears(receiver, answer, elsewhere), "the answer to a unicast one does not");
+    CHECK(Access::hears(receiver, buildDelayResp(master, 0, 1, 0, Timestamp{100, 0}, other), elsewhere),
+          "another receiver's answer does");
+}
+
+// #197: with real sockets on lo0 in simulated time, as the receive thread runs it
+void testLeavesThenJoins() {
+    std::cout << "#197: both sockets leave, wait, and join; a failure is tried again" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver receiver(receiverConfig());  // the default 10 s, 30 s and 1 s
+    const uint64_t start = 1000 * kOneSecond;
+    const auto at = [&](double seconds) {
+        Access::rejoinAfterSilence(receiver, start + static_cast<uint64_t>(seconds * 1e9));
+    };
+    const auto rejoins = [&] { return Access::counters(receiver).rejoins; };
+    if (!Access::open(receiver, start)) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    Socket& event = Access::event(receiver);
+    Socket& general = Access::general(receiver);
+    Socket sender;
+    CHECK(sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0}), "opens a socket to send from");
+    const auto arrives = [&](Socket& socket, uint16_t port, std::chrono::milliseconds timeout) {
+        const uint8_t byte = 1;
+        sender.sendTo(kGroup, port, &byte, 1);
+        uint8_t buffer[16];
+        uint64_t ticks = 0;
+        uint32_t source = 0;
+        return TestWait::waitUntil([&] { return socket.receive(buffer, sizeof(buffer), ticks, source) > 0; }, timeout);
+    };
+    const auto bothHear = [&] {
+        return arrives(event, testEventPort(), kStateTimeout) && arrives(general, testGeneralPort(), kStateTimeout);
+    };
+    const std::chrono::milliseconds quiet{200};
+
+    CHECK(event.inGroup() && general.inGroup() && bothHear(), "both start in the group");
+    at(9.9);
+    CHECK(event.inGroup() && general.inGroup(), "and stay for 10 s");
+    at(10);
+    CHECK(!event.inGroup() && !general.inGroup(), "then both leave");
+    CHECK(!arrives(event, testEventPort(), quiet) && !arrives(general, testGeneralPort(), quiet), "really");
+    at(10.9);
+    CHECK(!event.inGroup() && !general.inGroup() && rejoins() == 0, "and wait a second");
+    at(11);
+    CHECK(event.inGroup() && general.inGroup() && rejoins() == 1, "before they join (" << rejoins() << ")");
+    CHECK(bothHear(), "and hear the group again");
+    at(40.9);
+    CHECK(event.inGroup(), "no other rejoin within 30 s");
+
+    // The event socket cannot join: an interface index that does not exist
+    at(41);
+    CHECK(!event.inGroup() && !general.inGroup(), "the next one");
+    const unsigned lo0 = SocketTestAccess::options(event).interfaceIndex;
+    SocketTestAccess::options(event).interfaceIndex = 0x7FFFFFFF;
+    at(42);
+    CHECK(!event.inGroup() && general.inGroup() && rejoins() == 1, "one cannot join: not counted");
+    CHECK(Access::failureLogged(receiver), "and logged");
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    CHECK(Access::hears(receiver, buildFollowUp(master, 0, 1, 0, Timestamp{}), inet_addr("127.0.0.1")),
+          "PTP comes in on the other");
+    at(43);
+    CHECK(!event.inGroup(), "still failing");
+    SocketTestAccess::options(event).interfaceIndex = lo0;
+    at(43.5);
+    CHECK(!event.inGroup(), "tried once a second");
+    at(44);
+    CHECK(event.inGroup() && general.inGroup() && rejoins() == 2, "joined at last (" << rejoins() << ")");
+    CHECK(!Access::failureLogged(receiver), "so the next failure is logged");
+    CHECK(bothHear(), "and both hear the group");
+}
+
+// #197: a socket that cannot leave stays in the group, and nothing is counted
+void testALeaveThatFails() {
+    std::cout << "#197: a leave that fails keeps both sockets in the group" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver receiver(receiverConfig());
+    const uint64_t start = 1000 * kOneSecond;
+    if (!Access::open(receiver, start)) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    Socket& event = Access::event(receiver);
+    Socket& general = Access::general(receiver);
+    const std::string group = SocketTestAccess::options(event).group;
+    SocketTestAccess::options(event).group = "1.2.3.4";  // not multicast: refused
+    Access::rejoinAfterSilence(receiver, start + 10 * kOneSecond);
+    CHECK(event.inGroup() && !general.inGroup(), "one leaves, one cannot");
+    CHECK(Access::failureLogged(receiver), "which is logged");
+    SocketTestAccess::options(event).group = group;
+    Access::rejoinAfterSilence(receiver, start + 11 * kOneSecond);
+    CHECK(event.inGroup() && general.inGroup(), "the other joins again");
+    CHECK(Access::counters(receiver).rejoins == 0, "no rejoin counted");
+    Access::rejoinAfterSilence(receiver, start + 41 * kOneSecond);
+    Access::rejoinAfterSilence(receiver, start + 42 * kOneSecond);
+    CHECK(event.inGroup() && general.inGroup() && Access::counters(receiver).rejoins == 1, "the next one works");
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -1184,6 +1381,11 @@ int main(int argc, char** argv) {
         {"delayPathCheck", testSilenceDuringThePathCheck},
         {"delayFallback", testFallbackStartsTheCountAgain},
         {"delayCannotSend", testReportsDelayReqsThatCannotBeSent},
+        {"rejoinSilence", testRejoinsAfterASilence},
+        {"rejoinOwnPackets", testOurOwnPacketsDoNotHideASilence},
+        {"rejoinHeard", testWhatCountsAsHeard},
+        {"rejoinLeaveJoin", testLeavesThenJoins},
+        {"rejoinLeaveFails", testALeaveThatFails},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();
