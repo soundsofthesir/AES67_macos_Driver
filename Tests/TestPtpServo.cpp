@@ -199,9 +199,18 @@ void testABurstConfirmsAStepOnce() {
             }
         }
     }
-    // A gap makes the average interval in the window long; the carried one is right
-    const int syncs = syncsToConfirmAJump(8.0, int8_t{-3}, 8, 55.0);
-    CHECK(syncs == 3, "after a 55 s gap the third interval confirms the jump (" << syncs << ")");
+    // A 55 s gap in the window must not count toward the average interval,
+    // which is all there is when the Syncs carry none, or 16 s
+    for (const double hz : {1.0, 8.0}) {
+        const auto right = static_cast<int8_t>(hz == 1.0 ? 0 : -3);
+        for (const std::optional<int8_t> log :
+             {std::optional<int8_t>{}, std::optional<int8_t>{right}, std::optional<int8_t>{int8_t{4}}}) {
+            const int syncs = syncsToConfirmAJump(hz, log, 8, 55.0);
+            CHECK(syncs == 3, "after a 55 s gap, " << hz << " Sync/s, log interval "
+                                                   << (log ? std::to_string(*log) : "none")
+                                                   << ": the third interval confirms the jump (" << syncs << ")");
+        }
+    }
 }
 
 // #138: a step of a few ms is below the 10 ms step threshold; it must be

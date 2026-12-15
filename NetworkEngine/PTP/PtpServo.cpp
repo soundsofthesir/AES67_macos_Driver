@@ -249,12 +249,18 @@ bool Servo::spike(double error) const {
 }
 
 bool Servo::inBurstOfLastCandidate(uint64_t hostNs) const {
-    if (samples_.size() < 2) return false;  // no interval to judge by
-    // The average interval over the window, or the one the Syncs carry if that
-    // is shorter. A carried interval that is too long, or a gap in the window,
-    // then can't make Syncs one interval apart look like a burst
-    double intervalNs = nanosBetween(samples_.back().host, samples_.front().host) /
-                        static_cast<double>(samples_.size() - 1);
+    if (samples_.size() < 3) return false;  // too few gaps to judge by
+    // The average gap between the Syncs in the window, or the interval they
+    // carry if that is shorter: the carried one may be missing or too long.
+    // The longest gap is left out, or one outage would make Syncs one
+    // interval apart look like a burst. Several outages in one window still
+    // raise the average
+    double longestNs = 0.0;
+    for (size_t i = 1; i < samples_.size(); ++i) {
+        longestNs = std::max(longestNs, nanosBetween(samples_[i].host, samples_[i - 1].host));
+    }
+    double intervalNs = (nanosBetween(samples_.back().host, samples_.front().host) - longestNs) /
+                        static_cast<double>(samples_.size() - 2);
     if (syncIntervalNs_) intervalNs = std::min(intervalNs, *syncIntervalNs_);
     return std::fabs(nanosBetween(hostNs, stepCandidates_.back().host)) < config_.stepBurstIntervals * intervalNs;
 }
