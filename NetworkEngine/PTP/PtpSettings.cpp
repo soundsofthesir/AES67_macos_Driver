@@ -1,8 +1,10 @@
 /// @file PtpSettings.cpp
 
 #include "PtpSettings.h"
+#include "../Json.h"
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -18,9 +20,15 @@ namespace Ptp {
 
 namespace {
 
-using Value = std::variant<std::string, long long, bool>;
+/// The text of the "servo" object, read on its own by readServo().
+struct ObjectText {
+    std::string text;
+};
 
-/// A flat JSON object of strings, integers and booleans: all ptp.json holds.
+using Value = std::variant<std::string, long long, bool, ObjectText>;
+
+/// A flat JSON object of strings, integers and booleans, and the "servo"
+/// object: all ptp.json holds.
 class FlatObjectParser {
 public:
     explicit FlatObjectParser(const std::string& text) : text_(text) {}
@@ -39,7 +47,9 @@ public:
             if (!take(':')) return fail(error, "expected ':' after \"" + key + "\"");
             skipSpace();
             Value value;
-            if (!readValue(value)) return fail(error, "unsupported value for \"" + key + "\"");
+            const bool isServo = key == "servo" && pos_ < text_.size() && text_[pos_] == '{';
+            const bool read = isServo ? readObjectText(value) : readValue(value);
+            if (!read) return fail(error, "unsupported value for \"" + key + "\"");
             fields[key] = value;
             skipSpace();
             if (take(',')) continue;
@@ -89,6 +99,30 @@ private:
         return false;
     }
 
+    /// The text from '{' to the '}' that closes it. Only finds the end:
+    /// whether what is between is valid JSON is for whoever reads it.
+    bool readObjectText(Value& out) {
+        const size_t start = pos_;
+        size_t depth = 0;
+        bool inString = false;
+        for (; pos_ < text_.size(); ++pos_) {
+            const char c = text_[pos_];
+            if (inString) {
+                if (c == '\\') ++pos_;
+                else if (c == '"') inString = false;
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                ++depth;
+            } else if (c == '}' && --depth == 0) {
+                ++pos_;
+                out = ObjectText{text_.substr(start, pos_ - start)};
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool readValue(Value& out) {
         if (pos_ >= text_.size()) return false;
         if (text_[pos_] == '"') {
@@ -118,6 +152,85 @@ private:
     const std::string& text_;
     size_t pos_{0};
 };
+
+struct ServoSetting {
+    const char* key;
+    double Servo::Config::* value;
+    double lowest;
+    double highest;
+};
+
+// The servo's other limits are fixed, so each range stays where they still
+// hold. TestPtpSettings checks the ranges against them.
+constexpr ServoSetting kServoSettings[] = {
+    // Lowest: at 1 Sync per second with one in five unqueued, 32 s holds
+    // about the 6 Syncs on the line that hullLineSyncs asks for, and at the
+    // slowest usual rate (one every 2 s) twice minSamples, so a lost Sync
+    // doesn't cost the lock. Highest: the servo keeps every Sync in the window
+    // and goes through all of them for each new one, so memory and work grow
+    // with it. 128 s is twice what the default takes
+    {"windowSeconds", &Servo::Config::windowSeconds, 32.0, 128.0},
+    // Lowest: lockAgreementNs and delayLonePullNs, both 50 us. Under that, the
+    // estimates may differ by more than the threshold while acquiring lock,
+    // and one forged Delay_Resp could move the path delay by more than it.
+    // Highest: a held lock takes Syncs within twice this as good. Over 250 us
+    // that would pass the 0.5 ms at which a Sync counts as a spike or a step
+    // (spikeThresholdNs, positiveStepThresholdNs, downStepThresholdNs)
+    {"lockThresholdNs", &Servo::Config::lockThresholdNs, 50000.0, 250000.0},
+    // Lowest: time to check another sender of the same grandmaster, which
+    // takes 4 Delay_Req exchanges at about one a second, or for a link to
+    // come back. Holdover itself starts after the Sync timeout, so this
+    // doesn't shorten that. Highest: just under the longest window, as it
+    // must be below the window in use (readServo). PtpClockSource also waits this long after a lost lock before it lets go
+    // of the clock
+    {"holdoverLimitSeconds", &Servo::Config::holdoverLimitSeconds, 10.0, 120.0},
+    // Lowest: two clocks each 100 ppm off, in opposite directions. Highest:
+    // the Syncs that confirm a step must agree within stepAgreementNs (1 ms,
+    // plus the queueing seen on the path). The rate counts against that: at 1
+    // Sync per second, 800 ppm takes 0.8 ms of it
+    {"maxRateErrorPpm", &Servo::Config::maxRateErrorPpm, 200.0, 800.0},
+};
+
+// How far below the window the holdover limit goes when the file sets a
+// window too short for the default limit and no limit: as far as the default
+// limit (60 s) is below the default window (64 s)
+constexpr double kHoldoverBelowWindowSeconds = 4.0;
+
+/// Reads the "servo" object into `servo`. After a gap longer than the window
+/// the servo has only new Syncs to work from, and can then be Locked on a
+/// poor line (#342). So the holdover limit must be below the window: one the
+/// file sets is refused otherwise, and the default is lowered to fit.
+/// @return why it can't be used, or "".
+std::string readServo(const std::string& text, Servo::Config& servo) {
+    std::string reason;
+    const auto object = JsonValue::parse(text, &reason);
+    if (!object) return "\"servo\" is not valid JSON " + reason;
+    for (const ServoSetting& setting : kServoSettings) {
+        const JsonValue* const value = object->find(setting.key);
+        if (!value) continue;
+        const std::string name = std::string("\"servo\": \"") + setting.key + "\"";
+        if (value->type() != JsonValue::Type::Number) return name + " must be a number";
+        // Empty for a number too large for a double
+        const auto number = value->asDouble();
+        if (!number || !(*number >= setting.lowest && *number <= setting.highest)) {
+            char range[64];
+            std::snprintf(range, sizeof(range), " must be %.0f to %.0f", setting.lowest, setting.highest);
+            return name + range;
+        }
+        servo.*setting.value = *number;
+    }
+    if (servo.holdoverLimitSeconds >= servo.windowSeconds) {
+        if (object->find("holdoverLimitSeconds")) {
+            char why[128];
+            std::snprintf(why, sizeof(why),
+                          "\"servo\": \"holdoverLimitSeconds\" (%g) must be below \"windowSeconds\" (%g)",
+                          servo.holdoverLimitSeconds, servo.windowSeconds);
+            return why;
+        }
+        servo.holdoverLimitSeconds = servo.windowSeconds - kHoldoverBelowWindowSeconds;
+    }
+    return "";
+}
 
 std::string homeDirectory() {
     if (const char* home = std::getenv("HOME"); home && home[0] != '\0') return home;
@@ -160,6 +273,10 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         } else if (key == "kernelSendTime") {
             if (!std::holds_alternative<bool>(value)) return fail("\"kernelSendTime\" must be true or false");
             s.kernelSendTime = std::get<bool>(value);
+        } else if (key == "servo") {
+            if (!std::holds_alternative<ObjectText>(value)) return fail("\"servo\" must be an object");
+            const std::string why = readServo(std::get<ObjectText>(value).text, s.servo);
+            if (!why.empty()) return fail(why);
         }
         // Other keys are ignored, so a newer file still works here
     }

@@ -148,10 +148,6 @@ bool checkInterface(const std::string& name) {
     return false;
 }
 
-/// The streams file's entries ({} if there is none). Read here rather than
-/// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
-/// and as root in a directory _coreaudiod can write, a planted .bak symlink
-/// would aim that copy anywhere. Symlinks are refused.
 /// Groups go to `route` as arguments: only plain multicast addresses pass.
 bool checkGroups(const std::vector<std::string>& groups) {
     for (const auto& group : groups) {
@@ -163,22 +159,45 @@ bool checkGroups(const std::vector<std::string>& groups) {
     return true;
 }
 
-std::optional<std::vector<SavedStreamEntry>> loadStreams() {
-    const std::string path = streamsPath();
+/// Reads a config file into `text`, which has no value if there is no file.
+/// Symlinks are refused.
+/// @return false, with the reason printed, if the file can't be read.
+bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
-        if (errno == ENOENT) return std::vector<SavedStreamEntry>{};
-        std::cerr << "can't read " << path << ": " << std::strerror(errno) << std::endl;
-        return std::nullopt;
+        if (errno == ENOENT) return true;
+        if (errno == ELOOP) {
+            std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
+        } else {
+            std::cerr << "can't read " << path << ": " << std::strerror(errno) << "; fix or remove it" << std::endl;
+        }
+        return false;
     }
-    std::string text;
+    text.emplace();
     char buffer[4096];
     ssize_t n = 0;
     while ((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) text.append(buffer, static_cast<size_t>(n));
+        if (n > 0) text->append(buffer, static_cast<size_t>(n));
     }
+    const int readError = n < 0 ? errno : 0;
     close(fd);
-    auto entries = StreamConfigManager::fromJSON(text);
+    if (readError != 0) {
+        std::cerr << "can't read " << path << ": " << std::strerror(readError) << "; fix or remove it" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+/// The streams file's entries ({} if there is none). Read here rather than
+/// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
+/// and as root in a directory _coreaudiod can write, a planted .bak symlink
+/// would aim that copy anywhere. Symlinks are refused.
+std::optional<std::vector<SavedStreamEntry>> loadStreams() {
+    const std::string path = streamsPath();
+    std::optional<std::string> text;
+    if (!readConfigFile(path, text)) return std::nullopt;
+    if (!text) return std::vector<SavedStreamEntry>{};
+    auto entries = StreamConfigManager::fromJSON(*text);
     if (!entries) {
         std::cerr << path << " is not a streams file; fix or remove it" << std::endl;
         return std::nullopt;
@@ -447,7 +466,14 @@ int setup(const Args& args) {
     // the driver sends has been written
     const bool ptpOn = !args.has("--no-ptp");
     if (ptpOn) {
-        if (!writeFile(ptpPath(), Setup::ptpFileText(name, ptpDomain, args.has("--ptp-hybrid")), &error)) {
+        std::optional<std::string> existing;
+        if (!readConfigFile(ptpPath(), existing)) return kFailed;
+        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
+        if (!text) {
+            std::cerr << ptpPath() << ": " << error << "; fix or remove it" << std::endl;
+            return kFailed;
+        }
+        if (!writeFile(ptpPath(), *text, &error)) {
             std::cerr << error << std::endl;
             return kFailed;
         }

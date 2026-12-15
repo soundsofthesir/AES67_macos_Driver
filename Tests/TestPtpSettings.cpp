@@ -84,6 +84,178 @@ void testRejectsBadFiles() {
           "kernelSendTime true turns the kernel t3 on");
 }
 
+// The four settings ptp.json can change, in the order it lists them
+struct Tuning {
+    double window, lock, holdover, rate;
+    bool operator==(const Tuning& o) const {
+        return window == o.window && lock == o.lock && holdover == o.holdover && rate == o.rate;
+    }
+};
+
+Tuning tuningOf(const Servo::Config& c) {
+    return {c.windowSeconds, c.lockThresholdNs, c.holdoverLimitSeconds, c.maxRateErrorPpm};
+}
+
+std::string withServo(const std::string& servo) { return R"({"enabled": true, "servo": )" + servo + "}"; }
+
+void testServoSettingsAreRead() {
+    std::cout << "\"servo\": each setting present is used, each one absent keeps its default" << std::endl;
+    const Tuning defaults = tuningOf(Servo::Config{});
+    CHECK((defaults == Tuning{64.0, 100000.0, 60.0, 500.0}), "the defaults are the ones in Docs/StreamConfig.md");
+    const struct {
+        const char* name;
+        std::string json;
+        Tuning expected;
+    } cases[] = {
+        {"absent", R"({"enabled": true})", defaults},
+        {"empty", withServo("{}"), defaults},
+        {"empty, spaced", withServo("{ \n }"), defaults},
+        {"full", withServo(R"({"windowSeconds": 96.5, "lockThresholdNs": 1.5e5, "holdoverLimitSeconds": 30,
+                               "maxRateErrorPpm": 250.0})"),
+         {96.5, 150000.0, 30.0, 250.0}},
+        {"window only", withServo(R"({"windowSeconds": 80})"), {80.0, defaults.lock, defaults.holdover, defaults.rate}},
+        {"lock only", withServo(R"({"lockThresholdNs": 50000})"),
+         {defaults.window, 50000.0, defaults.holdover, defaults.rate}},
+        {"holdover only", withServo(R"({"holdoverLimitSeconds": 20})"),
+         {defaults.window, defaults.lock, 20.0, defaults.rate}},
+        {"rate only", withServo(R"({"maxRateErrorPpm": 800})"),
+         {defaults.window, defaults.lock, defaults.holdover, 800.0}},
+        {"unknown settings ignored, whatever they hold",
+         withServo(R"({"later": {"a": ["}", "\""], "b": null}, "windowSeconds": 80})"),
+         {80.0, defaults.lock, defaults.holdover, defaults.rate}},
+        {"the last of a repeated setting", withServo(R"({"windowSeconds": 5, "windowSeconds": 80})"),
+         {80.0, defaults.lock, defaults.holdover, defaults.rate}},
+    };
+    for (const auto& c : cases) {
+        std::string error;
+        const Settings s = Settings::parse(c.json, &error);
+        CHECK(s.enabled && error.empty() && tuningOf(s.servo) == c.expected, c.name << " (" << error << ")");
+    }
+    std::string error;
+    const Settings after = Settings::parse(
+        R"({"enabled": true, "servo": {"windowSeconds": 40}, "domain": 3, "interface": "en7"})", &error);
+    CHECK(after.enabled && after.domain == 3 && after.networkInterface == "en7" && after.servo.windowSeconds == 40.0,
+          "the fields after \"servo\" are read (" << error << ")");
+}
+
+// After a gap longer than the window the servo has only new Syncs (#342), so
+// the holdover limit must be below the window
+void testHoldoverLimitStaysBelowTheWindow() {
+    std::cout << "\"servo\": the holdover limit stays below the window" << std::endl;
+    const struct {
+        const char* servo;
+        double window, holdover;
+    } used[] = {
+        // Left out: the default where it fits, or 4 s below the window
+        {R"({})", 64.0, 60.0},
+        {R"({"windowSeconds": 60.5})", 60.5, 60.0},
+        {R"({"windowSeconds": 60})", 60.0, 56.0},
+        {R"({"windowSeconds": 32})", 32.0, 28.0},
+        {R"({"windowSeconds": 40, "lockThresholdNs": 150000})", 40.0, 36.0},
+        // Set: as it is, up to just below the window
+        {R"({"holdoverLimitSeconds": 63.9})", 64.0, 63.9},
+        {R"({"windowSeconds": 32, "holdoverLimitSeconds": 31.9})", 32.0, 31.9},
+        {R"({"holdoverLimitSeconds": 60, "windowSeconds": 60.5})", 60.5, 60.0},
+    };
+    for (const auto& c : used) {
+        std::string error;
+        const Settings s = Settings::parse(withServo(c.servo), &error);
+        CHECK(s.enabled && error.empty() && s.servo.windowSeconds == c.window &&
+                  s.servo.holdoverLimitSeconds == c.holdover,
+              c.servo << ": window " << s.servo.windowSeconds << " s, holdover limit "
+                      << s.servo.holdoverLimitSeconds << " s (" << error << ")");
+    }
+    for (const char* servo : {R"({"holdoverLimitSeconds": 64})", R"({"holdoverLimitSeconds": 120})",
+                              R"({"windowSeconds": 60, "holdoverLimitSeconds": 60})",
+                              R"({"holdoverLimitSeconds": 33, "windowSeconds": 32})"}) {
+        std::string error;
+        const Settings s = Settings::parse(withServo(servo), &error);
+        CHECK(!s.enabled && error.find("\"holdoverLimitSeconds\"") != std::string::npos &&
+                  error.find("must be below \"windowSeconds\"") != std::string::npos,
+              "off for: " << servo << " (error: '" << error << "')");
+    }
+}
+
+void testBadServoSettingsLeavePtpOff() {
+    std::cout << "\"servo\": a bad setting leaves PTP off, with a reason, as for the other fields" << std::endl;
+    const auto refused = [](const std::string& json, const std::string& reason) {
+        std::string error;
+        const Settings s = Settings::parse(json, &error);
+        CHECK(!s.enabled && error.find(reason) != std::string::npos && tuningOf(s.servo) == tuningOf(Servo::Config{}),
+              "off and all defaults for: " << json << " (error: '" << error << "')");
+    };
+    for (const char* servo : {"5", "true", "\"fast\""}) refused(withServo(servo), "\"servo\" must be an object");
+    for (const char* servo : {"null", "[]", "[{}]", "{\"a\": \"}", "{\"a\\"}) {
+        refused(withServo(servo), "unsupported value for \"servo\"");
+    }
+    refused(withServo("{"), "expected ',' or '}'");  // its '}' closes "servo", and the file has none
+    for (const char* servo : {"{windowSeconds: 64}", "{\"windowSeconds\" 64}", "{\"windowSeconds\": 64,}"}) {
+        refused(withServo(servo), "\"servo\" is not valid JSON");
+    }
+    const struct {
+        const char* key;
+        const char* range;
+        const char* below;
+        const char* above;
+        const char* lowest;
+        const char* highest;
+    } settings[] = {
+        {"windowSeconds", "32 to 128", "31.999", "128.001", "32", "128"},
+        {"lockThresholdNs", "50000 to 250000", "49999", "250001", "50000", "250000"},
+        {"holdoverLimitSeconds", "10 to 120", "9.99", "120.01", "10", "120"},
+        {"maxRateErrorPpm", "200 to 800", "199.9", "800.1", "200", "800"},
+    };
+    for (const auto& s : settings) {
+        const auto json = [&s](const std::string& value) {
+            return withServo("{\"" + std::string(s.key) + "\": " + value + "}");
+        };
+        const std::string name = "\"servo\": \"" + std::string(s.key) + "\"";
+        for (const char* value : {"\"64\"", "true", "null", "[64]", "{}"}) {
+            refused(json(value), name + " must be a number");
+        }
+        for (const char* value : {"-1", "-0.0", "0", "1e999", "-1e999", "1e-999", "1e300", s.below, s.above}) {
+            refused(json(value), name + " must be " + s.range);
+        }
+        // Not JSON numbers
+        for (const char* value : {"NaN", "nan", "Infinity", "-Infinity", "inf", "+64", "064", "0x40", "64.", ""}) {
+            refused(json(value), "\"servo\" is not valid JSON");
+        }
+        for (const char* value : {s.lowest, s.highest}) {
+            std::string error;
+            // With the longest window, so the highest holdover limit fits below it
+            const std::string allowed = std::string(s.key) == "holdoverLimitSeconds"
+                ? withServo("{\"windowSeconds\": 128, \"holdoverLimitSeconds\": " + std::string(value) + "}")
+                : json(value);
+            CHECK(Settings::parse(allowed, &error).enabled && error.empty(),
+                  s.key << " " << value << " is allowed (" << error << ")");
+        }
+    }
+}
+
+// The ranges were chosen against limits the servo keeps fixed. If one of
+// those changes, the range it bounds has to be looked at again
+void testServoRangesFitTheFixedLimits() {
+    std::cout << "\"servo\": the ranges fit the servo's fixed limits" << std::endl;
+    const Servo::Config low = Settings::parse(withServo(
+        R"({"windowSeconds": 32, "lockThresholdNs": 50000, "holdoverLimitSeconds": 10, "maxRateErrorPpm": 200})")).servo;
+    const Servo::Config high = Settings::parse(withServo(
+        R"({"windowSeconds": 128, "lockThresholdNs": 250000, "holdoverLimitSeconds": 120, "maxRateErrorPpm": 800})")).servo;
+    CHECK(low.windowSeconds / 2.0 >= 2.0 * static_cast<double>(low.minSamples) &&
+              low.windowSeconds >= 2.0 * low.minSpanSeconds,
+          "the shortest window holds twice the Syncs a lock needs, at one every 2 s");
+    CHECK(low.lockThresholdNs >= low.lockAgreementNs && low.lockThresholdNs >= low.delayLonePullNs,
+          "the lowest lock threshold is no tighter than the agreement or a lone exchange's pull");
+    CHECK(2.0 * low.lockThresholdNs >= low.hullMinLiftNs && high.lockThresholdNs >= high.hullMinLiftNs,
+          "a new Sync lifts the line no further than a held lock still takes as good");
+    const double held = 2.0 * high.lockThresholdNs;
+    CHECK(held <= high.spikeThresholdNs && held <= high.positiveStepThresholdNs && held <= high.downStepThresholdNs,
+          "at the highest lock threshold, a Sync good enough to hold lock is no spike or step");
+    CHECK(low.holdoverLimitSeconds > low.minSyncReceiptTimeoutSeconds, "the shortest holdover outlasts the Sync timeout");
+    CHECK(high.holdoverLimitSeconds < high.windowSeconds, "the longest holdover fits in the longest window");
+    CHECK(high.maxRateErrorPpm * 1e-6 * 1e9 < high.stepAgreementNs,
+          "Syncs 1 s apart at the highest rate error still agree on a step");
+}
+
 void testLoadsFromTheOverridePath() {
     std::cout << "Loading: the AES67_PTP_CONFIG_PATH file first; none found means off" << std::endl;
     char path[] = "/tmp/aes67-ptp-settings-XXXXXX";
@@ -142,6 +314,10 @@ int main() {
     testParsesAllFields();
     testDefaults();
     testRejectsBadFiles();
+    testServoSettingsAreRead();
+    testHoldoverLimitStaysBelowTheWindow();
+    testBadServoSettingsLeavePtpOff();
+    testServoRangesFitTheFixedLimits();
     testLoadsFromTheOverridePath();
     testUnreadableFileIsReported();
     testEventPortOverride();

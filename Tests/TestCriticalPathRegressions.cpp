@@ -65,6 +65,22 @@
 #include <thread>
 #include <vector>
 
+namespace AES67 {
+namespace Ptp {
+struct TimeReceiverTestAccess {
+    /// The running servo's settings. start() makes the servo, and they never
+    /// change after that, so any thread may read them once it has returned
+    static const Servo::Config& servoConfig(const TimeReceiver& r) { return r.servo_->config(); }
+};
+}  // namespace Ptp
+struct PtpClockSourceTestAccess {
+    /// Only once receiving()
+    static const Ptp::Servo::Config& servoConfig(const PtpClockSource& s) {
+        return Ptp::TimeReceiverTestAccess::servoConfig(s.receiver_);
+    }
+};
+}  // namespace AES67
+
 using namespace AES67;
 using namespace AES67::TestSupport;
 
@@ -650,6 +666,42 @@ void testPtpIsOffByDefault() {
     auto disabled = std::make_shared<AES67Device>(context);
     disabled->Initialize();
     CHECK(disabled->GetPtpClockSource() == nullptr, "nor with enabled false");
+    noPtpSettings();
+}
+
+// #196: the servo settings in ptp.json reach the servo of the device's own
+// time receiver, and without them it runs on the defaults
+void testPtpServoSettingsReachTheServo() {
+    std::cout << "PTP: the servo settings in ptp.json reach the device's servo" << std::endl;
+    useEmptyConfig("ptp-servo-settings");
+    const Ptp::Servo::Config defaults;
+    const struct {
+        const char* name;
+        const char* json;
+        double window, lock, holdover, rate;
+    } cases[] = {
+        {"full", R"({"enabled": true, "interface": "lo0", "servo": {"windowSeconds": 40, "lockThresholdNs": 150000,
+                     "holdoverLimitSeconds": 30, "maxRateErrorPpm": 250}})",
+         40.0, 150000.0, 30.0, 250.0},
+        {"short window only", R"({"enabled": true, "interface": "lo0", "servo": {"windowSeconds": 40}})", 40.0,
+         defaults.lockThresholdNs, 36.0, defaults.maxRateErrorPpm},
+        {"absent", R"({"enabled": true, "interface": "lo0"})", defaults.windowSeconds, defaults.lockThresholdNs,
+         defaults.holdoverLimitSeconds, defaults.maxRateErrorPpm},
+    };
+    for (const auto& c : cases) {
+        usePtpSettings(c.json);
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        const PtpClockSource* const source = device->GetPtpClockSource();
+        const bool receiving = source && TestWait::waitUntil([&] { return source->receiving(); });
+        CHECK(receiving, c.name << ": the time receiver runs");
+        if (!receiving) continue;
+        const Ptp::Servo::Config& used = PtpClockSourceTestAccess::servoConfig(*source);
+        CHECK(used.windowSeconds == c.window && used.lockThresholdNs == c.lock &&
+                  used.holdoverLimitSeconds == c.holdover && used.maxRateErrorPpm == c.rate,
+              c.name << ": window " << used.windowSeconds << " s, lock " << used.lockThresholdNs << " ns, holdover "
+                     << used.holdoverLimitSeconds << " s, rate " << used.maxRateErrorPpm << " ppm");
+    }
     noPtpSettings();
 }
 
@@ -3780,6 +3832,7 @@ int main() {
     testIOStartStopLeavesStreamActivityToHAL();
     testDeviceClockFollowsReceivedStream();
     testPtpIsOffByDefault();
+    testPtpServoSettingsReachTheServo();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
     testPtpTakesTheDeviceClock();

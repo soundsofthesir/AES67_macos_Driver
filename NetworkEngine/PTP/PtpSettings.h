@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../Dscp.h"
+#include "PtpServo.h"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,6 +24,12 @@ namespace Ptp {
 /// 63) marks every PTP packet sent; "kernelSendTime" (optional, default
 /// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which
 /// is not yet measured on hardware (#122, #143).
+/// "servo" (optional) changes the servo's tuning. Each setting in it is
+/// optional, and one left out keeps its Servo::Config default:
+///   "servo": { "windowSeconds": 64, "lockThresholdNs": 100000,
+///              "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500 }
+/// The ranges are in PtpSettings.cpp. "holdoverLimitSeconds" must be below
+/// "windowSeconds"; left out with a window of 60 s or less, it is 4 s below it.
 struct Settings {
     bool enabled{false};
     std::string networkInterface;
@@ -30,6 +37,7 @@ struct Settings {
     bool unicastDelayRequests{false};
     uint8_t dscp{kDscpPtp};
     bool kernelSendTime{false};
+    Servo::Config servo;
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);

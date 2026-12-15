@@ -10,6 +10,7 @@ add_executable(aes67ctl
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamConfig.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Json.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/PTP/PtpSettings.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/NetworkUtils.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamChannelMapper.cpp
     ${CMAKE_SOURCE_DIR}/Driver/SDPParser.cpp
