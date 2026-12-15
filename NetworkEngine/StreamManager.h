@@ -13,7 +13,9 @@
 #include "Discovery/SAPAnnouncer.h"
 #include "NetworkMonitor.h"
 #include "RTP/RTPTransmitter.h"
+#include <cstddef>
 #include <map>
+#include <set>
 #include <optional>
 #include <random>
 #include <memory>
@@ -61,14 +63,38 @@ public:
     void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
 
-    /// True when an SDP names a PTP grandmaster or domain (ts-refclk:ptp=)
-    /// other than `ours`. A 6-byte MAC matches the EUI-64 made from it, and
-    /// case is ignored. False for no PTP refclk (none, or localmac=).
-    static bool refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours);
+    /// An RX stream's clock reference (ts-refclk) against the grandmaster followed.
+    enum class RefClockCheck {
+        None,         ///< the SDP gives no reference
+        Same,         ///< one of the grandmasters it names is ours
+        Differs,      ///< it names grandmasters, and none is ours
+        Uncheckable,  ///< its form can't be compared (SDPParser::parsePtpReference())
+    };
+
+    /// Compare an SDP's clock references with `ours`, by grandmaster and
+    /// domain. A 6-byte MAC matches the EUI-64 made from it, and case is
+    /// ignored. References listed together are equivalent (RFC 7273 4.8), so
+    /// one match is enough. Where the parser may have dropped some, no match
+    /// is Uncheckable rather than Differs.
+    static RefClockCheck compareRefClock(const SDPSession& sdp, const PtpGrandmaster& ours);
+    static bool refClockDiffers(const SDPSession& sdp, const PtpGrandmaster& ours) {
+        return compareRefClock(sdp, ours) == RefClockCheck::Differs;
+    }
 
     /// RX streams warned of as timed to another grandmaster or domain than
     /// the one followed: once per stream for each grandmaster followed.
     uint64_t getRefClockWarningCount() const { return refClockWarnings_.load(); }
+
+    /// Log lines saying an RX stream's clock reference can't be checked: one
+    /// per stream (group and port) and reference while a grandmaster is
+    /// followed, also when the stream is removed and added again. At most
+    /// kMaxRefClockNotesPerStream for one stream, however often its
+    /// reference changes.
+    uint64_t getRefClockUncheckableCount() const { return refClockUncheckable_.load(); }
+    static constexpr size_t kMaxRefClockNotesPerStream = 4;
+    /// Streams remembered for that. One more and all are forgotten, so a
+    /// stream may then be logged again.
+    static constexpr size_t kMaxRefClockNoteStreams = 256;
 
     /// @param rxContext Device state receivers place audio against (clock, routing, link offset).
     /// @param txContext Device state transmitters send from (clock, routing the IO thread writes).
@@ -330,6 +356,7 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
+    void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP, or withdraw it when it isn't
@@ -388,6 +415,10 @@ private:
     std::atomic<bool> ioActive_{false};
     std::atomic<uint64_t> networkRestarts_{0};
     std::atomic<uint64_t> refClockWarnings_{0};
+    std::atomic<uint64_t> refClockUncheckable_{0};
+    // By "group:port", hashes of the references logged as uncheckable. Kept
+    // after a stream is removed; guarded by streamsMutex_
+    std::map<std::string, std::set<size_t>> refClockNotes_;
 
     // Last member: destroyed first, so no change is handled mid-destruction
     std::unique_ptr<NetworkMonitor> networkMonitor_;
