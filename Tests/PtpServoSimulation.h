@@ -108,6 +108,18 @@ struct Forgery {
     double rampFactor{1.0};
 };
 
+// Runs of noisy Delay_Resps (#194): count in a row, each with t4 off by minNs
+// to maxNs from that of an unqueued exchange. Below zero the delay looks
+// shorter than it is, which queueing never does. t4 holds the path delay
+// twice over, so the path delay it claims is off by half as much
+struct NoisyDelayResps {
+    double startSeconds{0.0};
+    double everySeconds{0.0};  // 0: none
+    unsigned count{0};
+    double minNs{0.0};
+    double maxNs{0.0};
+};
+
 struct Run {
     double rateErrorPpm{1e9};
     double phaseErrorNs{1e18};
@@ -119,7 +131,7 @@ struct Run {
 class Simulation {
 public:
     Simulation(Master master, Network network, double syncHz, uint32_t seed = 1, Servo::Config config = {})
-        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed) {
+        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed), noisyRng_(seed) {
         const SyncBursts& b = network_.bursts;
         if (b.everySeconds > 0) burstEndNs_ = static_cast<uint64_t>((b.startSeconds + b.seconds) * 1e9);
     }
@@ -127,6 +139,7 @@ public:
     Servo servo;
     double delayReqHz{1.0};  // 0: no Delay_Reqs are answered, not even the first
     Forgery forgery;
+    NoisyDelayResps noisyDelayResps;
     std::optional<int8_t> logSyncInterval;  // what the Syncs say their interval is, if anything
 
     // Advance to `seconds`, exchanging Syncs at syncHz and Delay_Reqs at delayReqHz
@@ -162,6 +175,12 @@ public:
                     // Drawn as above either way, so forging changes no other packet
                     if (forged(t3)) t4 = master_.at(t3) - static_cast<uint64_t>(network_.delayNs) +
                                          static_cast<uint64_t>(std::llround(2.0 * claimedNs_));
+                    if (within(t3, noisyDelayResps.everySeconds, noisyDelayResps.count / delayReqHz,
+                               noisyDelayResps.startSeconds)) {
+                        std::uniform_real_distribution<double> off(noisyDelayResps.minNs, noisyDelayResps.maxNs);
+                        t4 = master_.at(t3 + static_cast<uint64_t>(network_.delayNs)) +
+                             static_cast<uint64_t>(std::llround(off(noisyRng_)));
+                    }
                     servo.onDelay(t3, t4, 0.0);
                 }
                 nextDelayNs_ += static_cast<uint64_t>(1e9 / delayReqHz);
@@ -184,6 +203,7 @@ public:
     }
 
     Master& master() { return master_; }
+    Network& network() { return network_; }
     uint64_t nowNs() const { return nowNs_; }
     void skipTo(double seconds) {  // nothing exchanged meanwhile (master lost, Mac asleep)
         nowNs_ = static_cast<uint64_t>(seconds * 1e9);
@@ -296,6 +316,7 @@ private:
     Network network_;
     double syncHz_;
     std::mt19937 rng_;
+    std::mt19937 noisyRng_;  // its own, so noisy Delay_Resps change no other packet
     uint64_t nowNs_{0};
     uint64_t delayResps_{0};
     unsigned delayReqs_{0};  // Delay_Reqs sent, counted only with a fixed clean schedule
