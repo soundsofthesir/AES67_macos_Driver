@@ -29,9 +29,10 @@ bool Socket::changeGroup(bool join) {
     // By interface index when one is given, so a new address on the
     // interface leaves the membership intact; index 0 needs the
     // address-based calls (MCAST_JOIN_GROUP requires a real index)
-    if (options_.interfaceIndex != 0) {
+    const unsigned index = options_.groupInterfaceIndex != 0 ? options_.groupInterfaceIndex : options_.interfaceIndex;
+    if (index != 0) {
         group_req request{};
-        request.gr_interface = options_.interfaceIndex;
+        request.gr_interface = index;
         auto* group = reinterpret_cast<sockaddr_in*>(&request.gr_group);
         group->sin_family = AF_INET;
         group->sin_len = sizeof(sockaddr_in);

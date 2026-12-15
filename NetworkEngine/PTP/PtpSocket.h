@@ -29,6 +29,9 @@ public:
         // to the master cannot leave by another route on a multi-homed Mac.
         // macOS only: ignored where IP_BOUND_IF does not exist
         bool boundToInterface{false};
+        // Join the group on this interface, 0 for interfaceIndex. Sending
+        // still goes by interfaceIndex
+        unsigned groupInterfaceIndex{0};
     };
 
     Socket() = default;

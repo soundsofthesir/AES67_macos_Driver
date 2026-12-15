@@ -11,6 +11,7 @@
 #include "PtpTestMaster.h"
 #include "TestWait.h"
 #include "../NetworkEngine/Clock/HostTime.h"
+#include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <atomic>
@@ -24,6 +25,8 @@
 #include <string>
 #include <utility>
 #include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <thread>
 #include <vector>
 
@@ -69,12 +72,14 @@ struct TimeReceiverTestAccess {
     static void begin(TimeReceiver& r, const PortIdentity& self, uint32_t selfAddress) {
         r.self_ = self;
         r.selfAddress_ = selfAddress;
+        r.groupAddress_ = selfAddress;
         BestMaster::Config bestMaster = r.config_.bestMaster;
         bestMaster.domain = r.config_.domain;
         bestMaster.self = self.clock;
         r.bestMaster_.emplace(bestMaster);
         r.servo_.emplace(r.config_.servo);
     }
+    static unsigned& groupInterface(TimeReceiver& r) { return r.groupInterface_; }
     static const Servo& servo(const TimeReceiver& r) { return *r.servo_; }
     static void tick(TimeReceiver& r, uint64_t nowNs) { r.servo_->tick(nowNs); }
     static std::optional<PortIdentity> master(const TimeReceiver& r) { return r.master_; }
@@ -1302,8 +1307,8 @@ void testLeavesThenJoins() {
     // The event socket cannot join: an interface index that does not exist
     at(41);
     CHECK(!event.inGroup() && !general.inGroup(), "the next one");
-    const unsigned lo0 = SocketTestAccess::options(event).interfaceIndex;
-    SocketTestAccess::options(event).interfaceIndex = 0x7FFFFFFF;
+    const unsigned lo0 = SocketTestAccess::options(event).groupInterfaceIndex;
+    SocketTestAccess::options(event).groupInterfaceIndex = 0x7FFFFFFF;
     at(42);
     CHECK(!event.inGroup() && general.inGroup() && rejoins() == 1, "one cannot join: not counted");
     CHECK(Access::failureLogged(receiver), "and logged");
@@ -1312,7 +1317,7 @@ void testLeavesThenJoins() {
           "PTP comes in on the other");
     at(43);
     CHECK(!event.inGroup(), "still failing");
-    SocketTestAccess::options(event).interfaceIndex = lo0;
+    SocketTestAccess::options(event).groupInterfaceIndex = lo0;
     at(43.5);
     CHECK(!event.inGroup(), "tried once a second");
     at(44);
@@ -1345,6 +1350,59 @@ void testALeaveThatFails() {
     Access::rejoinAfterSilence(receiver, start + 41 * kOneSecond);
     Access::rejoinAfterSilence(receiver, start + 42 * kOneSecond);
     CHECK(event.inGroup() && general.inGroup() && Access::counters(receiver).rejoins == 1, "the next one works");
+}
+
+// #197: with no interface named, the group is left and joined on the one the
+// kernel chose for the first join
+void testRejoinsOnTheRoutedInterface() {
+    std::cout << "#197: no interface named: rejoins stay on the one joined first" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = receiverConfig();
+    config.networkInterface = "";
+    const uint64_t start = 1000 * kOneSecond;
+
+    // Whether the socket is in the group on that interface: joining there again is refused
+    const auto isMemberOn = [](int fd, unsigned index) {
+        group_req request{};
+        request.gr_interface = index;
+        auto* group = reinterpret_cast<sockaddr_in*>(&request.gr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(sockaddr_in);
+        group->sin_addr.s_addr = inet_addr(kGroup);
+        return setsockopt(fd, IPPROTO_IP, MCAST_JOIN_GROUP, &request, sizeof(request)) < 0 && errno == EADDRINUSE;
+    };
+
+    const auto routed = NetworkInterfaceDetection::routedInterface(kGroup);
+    if (routed) {
+        std::cout << "  the group is routed by " << routed->name << std::endl;
+        Socket kernelsChoice;  // joined with no interface given
+        CHECK(kernelsChoice.open(Socket::Options{0, "", kGroup, 0, 0}), "joins by the routing table");
+        CHECK(isMemberOn(kernelsChoice.fd(), routed->index), "which is the interface we looked up");
+
+        TimeReceiver receiver(config);
+        CHECK(Access::open(receiver, start), "opens its sockets");
+        Socket& event = Access::event(receiver);
+        Socket& general = Access::general(receiver);
+        CHECK(Access::groupInterface(receiver) == routed->index, "the receiver keeps its index");
+        Access::rejoinAfterSilence(receiver, start + 10 * kOneSecond);
+        CHECK(!event.inGroup() && !general.inGroup(), "leaves");
+        // As if the route had moved meanwhile: only the kept index counts
+        const unsigned lo0 = if_nametoindex("lo0");
+        SocketTestAccess::options(event).groupInterfaceIndex = lo0;
+        Access::rejoinAfterSilence(receiver, start + 11 * kOneSecond);
+        CHECK(isMemberOn(event.fd(), lo0), "joins by the kept index, not by the route");
+        CHECK(isMemberOn(general.fd(), routed->index), "and so on the first interface again");
+        CHECK(Access::counters(receiver).rejoins == 1, "a rejoin");
+    } else {
+        std::cout << "  no route to the group on this machine: only the case without one is checked" << std::endl;
+    }
+
+    TimeReceiver unknown(receiverConfig());
+    CHECK(Access::open(unknown, start), "opens its sockets");
+    Access::groupInterface(unknown) = 0;
+    Access::rejoinAfterSilence(unknown, start + 100 * kOneSecond);
+    CHECK(Access::event(unknown).inGroup() && Access::general(unknown).inGroup(),
+          "an interface that could not be found: no rejoin");
 }
 
 int main(int argc, char** argv) {
@@ -1386,6 +1444,7 @@ int main(int argc, char** argv) {
         {"rejoinHeard", testWhatCountsAsHeard},
         {"rejoinLeaveJoin", testLeavesThenJoins},
         {"rejoinLeaveFails", testALeaveThatFails},
+        {"rejoinRouted", testRejoinsOnTheRoutedInterface},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

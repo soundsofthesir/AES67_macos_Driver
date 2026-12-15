@@ -316,7 +316,12 @@ private:
     uint32_t selfAddress_{0};  // our interface's IPv4 address (network byte order), 0 if it has none
     Socket event_;
     Socket general_;
-    std::string interfaceName_;  // the one the sockets were opened on, for logs
+    // The interface the PTP group is joined on. With none named in the
+    // configuration it is looked up once, when the sockets open: a rejoin that
+    // left it to the routing table could move to another, such as a VPN's
+    unsigned groupInterface_{0};  // its index, 0 if it could not be found: then there are no rejoins
+    uint32_t groupAddress_{0};    // our IPv4 address on it (network byte order), 0 if none
+    std::string interfaceName_;   // for logs
     std::string startFailure_;  // set by start() on the calling thread
 
     // Thread-owned state

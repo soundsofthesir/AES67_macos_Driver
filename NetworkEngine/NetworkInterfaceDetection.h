@@ -47,6 +47,14 @@ public:
     static bool socketInterfaceIndex(const std::string& setting, unsigned& index, std::string& description);
 
     /**
+     * The interface the routing table sends an IPv4 address by now. It is the
+     * one the kernel joins a multicast group on when no interface is given.
+     * Looked up by connecting a UDP socket, which sends nothing.
+     * @return The interface's state, or nullopt if there is no route to it
+     */
+    static std::optional<InterfaceState> routedInterface(const std::string& destination);
+
+    /**
      * Get the primary ethernet interface
      * @return Name of the primary ethernet interface (e.g., "en0", "en1"), or empty string if not found
      */

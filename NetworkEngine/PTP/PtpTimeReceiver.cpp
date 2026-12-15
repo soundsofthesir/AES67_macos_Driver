@@ -59,7 +59,6 @@ bool TimeReceiver::openSockets() {
     if (const auto state = NetworkInterfaceDetection::currentState(config_.networkInterface)) {
         interfaceName = state->name;
     }
-    interfaceName_ = interfaceName;
     self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
     selfAddress_ = 0;
     if (const auto address = NetworkInterfaceDetection::getInterfaceIPAddress(interfaceName); !address.empty()) {
@@ -67,10 +66,23 @@ bool TimeReceiver::openSockets() {
         if (::inet_pton(AF_INET, address.c_str(), &parsed) == 1) selfAddress_ = parsed.s_addr;
     }
 
+    groupInterface_ = index;
+    groupAddress_ = selfAddress_;
+    interfaceName_ = interfaceName;
+    if (index == 0) {
+        if (const auto routed = NetworkInterfaceDetection::routedInterface(config_.group)) {
+            in_addr parsed{};
+            groupInterface_ = routed->index;
+            groupAddress_ = ::inet_pton(AF_INET, routed->ipv4.c_str(), &parsed) == 1 ? parsed.s_addr : 0;
+            interfaceName_ = routed->name;
+        }
+    }
+
     // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
     // cannot leave by another route on a multi-homed Mac
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
     event.boundToInterface = config_.unicastDelayRequests;
+    event.groupInterfaceIndex = groupInterface_;
     Socket::Options general = event;
     general.port = config_.generalPort;
     std::string failure;
@@ -282,10 +294,11 @@ bool TimeReceiver::isFromNetwork(const std::optional<Message>& message, uint32_t
         if (fromAMaster) return true;
     }
     // and what another program on this Mac sends, unless it is a master
-    return selfAddress_ == 0 || sourceAddress != selfAddress_;
+    return groupAddress_ == 0 || sourceAddress != groupAddress_;
 }
 
 void TimeReceiver::rejoinAfterSilence(uint64_t nowNs) {
+    if (groupInterface_ == 0) return;  // unknown: joining again could land on another one
     if (joinDueNs_) {
         // Also when PTP is heard again meanwhile: a socket may still be out of the group
         if (nowNs >= *joinDueNs_) joinGroupAgain(nowNs);

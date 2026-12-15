@@ -183,6 +183,29 @@ bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting,
     return true;
 }
 
+std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetection::routedInterface(
+    const std::string& destination) {
+    constexpr uint16_t kAnyPort = 9;  // connect() refuses port 0; nothing is sent to it
+    struct sockaddr_in remote {};
+    remote.sin_family = AF_INET;
+    remote.sin_port = htons(kAnyPort);
+    if (inet_pton(AF_INET, destination.c_str(), &remote.sin_addr) != 1) {
+        return std::nullopt;
+    }
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        return std::nullopt;
+    }
+    // connect() picks the route, and with it our address on its interface
+    struct sockaddr_in local {};
+    socklen_t length = sizeof(local);
+    const bool found = connect(fd, reinterpret_cast<const struct sockaddr*>(&remote), sizeof(remote)) == 0 &&
+                       getsockname(fd, reinterpret_cast<struct sockaddr*>(&local), &length) == 0 &&
+                       local.sin_addr.s_addr != htonl(INADDR_ANY);
+    close(fd);
+    return found ? currentState(ipv4String(reinterpret_cast<const struct sockaddr*>(&local))) : std::nullopt;
+}
+
 std::string NetworkInterfaceDetection::resolveIPv4Address(const std::string& interfaceSetting) {
     const auto state = currentState(interfaceSetting);
     return state ? state.value().ipv4 : std::string{};
