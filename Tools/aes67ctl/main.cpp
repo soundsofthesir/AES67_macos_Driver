@@ -260,6 +260,7 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
 int status() {
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
     std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
     const auto entries = loadStreams();

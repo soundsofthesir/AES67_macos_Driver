@@ -181,6 +181,18 @@ void testPtpLog() {
     const std::string other = "2026-12-15 13:00:00.123" + prefix + "path delay: being measured, N answers\n";
     CHECK(parsePtpLog(waiting + locked + other).pathDelay.rfind("being measured, N", 0) == 0,
           "a newer line about another master than the lock's is kept");
+
+    // #321: another domain has a master and ours has none
+    const std::string hint = "2026-12-15 14:00:00.123" + prefix + "no master on domain 0; Announces on domain 1 from grandmaster G\n";
+    log = parsePtpLog(waiting + locked + hint);
+    CHECK(log.otherDomain == "no master on domain 0; Announces on domain 1 from grandmaster G, logged 2026-12-15 14:00:00",
+          "the other domain and the time (" << log.otherDomain << ")");
+    CHECK(log.lock.rfind("locked", 0) == 0 && log.pathDelay.empty(), "the lock line stays, the path delay goes");
+    CHECK(!parsePtpLog(hint + lost).otherDomain.empty(), "kept when the lock is lost for want of a master");
+    CHECK(parsePtpLog(hint + locked).otherDomain.empty(), "gone once locked");
+    CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
+    CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
+    CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 

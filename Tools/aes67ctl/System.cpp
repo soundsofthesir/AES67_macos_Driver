@@ -297,7 +297,8 @@ PtpLog lastPtpLog(const std::string& start) {
     run({"/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate",
          "subsystem == \"com.aes67driver\" AND "
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
-         "composedMessage BEGINSWITH \"PTP: path delay\")"},
+         "composedMessage BEGINSWITH \"PTP: path delay\" OR "
+         "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return parsePtpLog(output);
 }
