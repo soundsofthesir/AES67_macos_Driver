@@ -70,6 +70,22 @@ check "the receive stream is written before the send parts (got: $listed)" '[ "$
 "$CTL" remove 239.69.251.41 --no-restart >/dev/null
 check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
 
+# setup rewrites ptp.json: the servo settings in it stay (#196)
+rm -f "$AES67_CONFIG_PATH"
+ptpSetupRun() { "$CTL" setup --interface lo0 --send 239.69.251.50 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+ptpSetupRun
+check "setup writes a new ptp.json without servo settings" '[ $? -eq 0 ] && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && ! grep -q servo "$AES67_PTP_CONFIG_PATH"'
+echo '{"enabled": false, "servo": {"windowSeconds": 40.5}}' >"$AES67_PTP_CONFIG_PATH"
+ptpSetupRun --ptp-domain 7
+check "setup keeps the servo settings" '[ $? -eq 0 ] && grep -q "\"windowSeconds\": 40.5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 7" "$AES67_PTP_CONFIG_PATH"'
+for bad in 'not json' '{"servo": {"windowSeconds": 1}}'; do
+    echo "$bad" >"$AES67_PTP_CONFIG_PATH"
+    rm -f "$AES67_CONFIG_PATH"
+    ptpSetupRun
+    check "setup refuses to rewrite a ptp.json holding $bad" '[ $? -eq 1 ] && grep -q "fix or remove it" "$DIR/err" && [ "$(cat "$AES67_PTP_CONFIG_PATH")" = "$bad" ] && [ ! -e "$AES67_CONFIG_PATH" ]'
+done
+rm "$AES67_PTP_CONFIG_PATH"
+
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" add send 239.69.250.5 --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "a corrupt file is left alone" '[ $? -eq 1 ] && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ]'

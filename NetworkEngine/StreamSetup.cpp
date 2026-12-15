@@ -2,6 +2,7 @@
 /// @brief Builds and merges streams.json entries.
 
 #include "StreamSetup.h"
+#include "PTP/PtpSettings.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <random>
@@ -425,13 +426,31 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries) {
     return StreamConfigManager::toJSON({}, raw);
 }
 
-std::string ptpFileText(const std::string& networkInterface, uint8_t domain, bool hybrid) {
+std::optional<std::string> ptpFileText(const std::string& existing, const std::string& networkInterface,
+                                       uint8_t domain, bool hybrid, std::string* error) {
+    std::optional<JsonValue> old;
+    if (!existing.empty()) {
+        std::string reason;
+        old = JsonValue::parse(existing, &reason);
+        if (!old || !old->asObject()) {
+            fail(error, old ? "not a JSON object" : "not valid JSON " + reason);
+            return std::nullopt;
+        }
+    }
     JsonValue settings = JsonValue::object();
     settings.add("enabled", JsonValue::boolean(true))
         .add("interface", JsonValue::string(networkInterface))
         .add("domain", JsonValue::number(static_cast<uint64_t>(domain)))
         .add("hybrid", JsonValue::boolean(hybrid));
-    return settings.dump() + "\n";
+    if (const JsonValue* const servo = old ? old->find("servo") : nullptr) settings.add("servo", *servo);
+    const std::string text = settings.dump() + "\n";
+    std::string refused;
+    Ptp::Settings::parse(text, &refused);
+    if (!refused.empty()) {
+        fail(error, refused);
+        return std::nullopt;
+    }
+    return text;
 }
 
 }  // namespace Setup
