@@ -29,10 +29,16 @@ struct OtherDomain {
 /// A domain counts once two Announces on it have named the same grandmaster,
 /// the second while the first is recent, so one stray packet gives no hint.
 /// Recent means 10 s, or three of the sender's Announce intervals if that is
-/// longer: a master may announce only every 16 s. A domain keeps the first
-/// grandmaster named on it for as long as Announces naming that one are
-/// recent. One that is replaced is therefore shown for up to 48 s more, but
-/// two senders that name different ones do not make the hint alternate.
+/// longer: a master may announce only every 16 s. That grandmaster is the
+/// domain's for as long as Announces naming it are recent, so two senders that
+/// name different ones do not make the hint alternate. Another one counts only
+/// after that, once it has been named twice itself.
+///
+/// Until one counts, two that were named once are kept: the first, while its
+/// Announce is recent, and the latest other one. The first lets masters that
+/// take turns count. The second lets a real master count after one forged
+/// Announce that stays recent for 48 s. Other grandmasters that keep coming
+/// between a master's Announces can still keep it from counting.
 ///
 /// With several domains, the hint is the one heard for the longest without a
 /// break (the lowest number if equal), and how many more there are. Domains
@@ -57,7 +63,7 @@ public:
     /// The sockets were opened at nowNs, perhaps on another network: forget
     /// all but when the last line was logged, and wait afterNs again
     void begin(uint64_t nowNs) {
-        entries_ = {};
+        entries_.fill(Entry{});
         hint_.reset();
         logged_.reset();
         lastMasterNs_ = nowNs;
@@ -66,16 +72,23 @@ public:
     /// An Announce on another domain that would do for a master on ours (BestMaster::usable).
     void heard(uint8_t domain, const ClockIdentity& grandmaster, int8_t logInterval, uint64_t nowNs) {
         Entry& entry = entries_[domain];
-        if (entry.announces == 0 || !recent(entry, nowNs)) {
-            entry = Entry{};
-            entry.grandmaster = grandmaster;
-            entry.sinceNs = nowNs;
-        } else if (entry.grandmaster != grandmaster) {
+        const uint64_t recentNs =
+            std::max(kRecentNs, static_cast<uint64_t>(std::ldexp(kIntervals * 1e9, logInterval)));
+        if (recent(entry.counted, nowNs)) {
+            if (entry.counted.grandmaster == grandmaster) {
+                entry.counted.lastNs = nowNs;
+                entry.counted.recentNs = recentNs;
+            }
             return;
         }
-        entry.lastNs = nowNs;
-        entry.recentNs = std::max(kRecentNs, static_cast<uint64_t>(std::ldexp(kIntervals * 1e9, logInterval)));
-        if (entry.announces < kAnnounces) ++entry.announces;
+        for (const Heard& once : {entry.first, entry.other}) {
+            if (recent(once, nowNs) && once.grandmaster == grandmaster) {
+                entry = Entry{};
+                entry.counted = Heard{grandmaster, once.sinceNs, nowNs, recentNs};
+                return;
+            }
+        }
+        (recent(entry.first, nowNs) ? entry.other : entry.first) = Heard{grandmaster, nowNs, nowNs, recentNs};
     }
 
     /// Call regularly. @param hasMaster Whether our domain has a master now.
@@ -102,30 +115,36 @@ public:
     const std::optional<OtherDomain>& hint() const { return hint_; }
 
 private:
-    static constexpr int kAnnounces = 2;       // as many as qualify a master on our domain
     static constexpr double kIntervals = 3.0;  // as many as BestMaster waits for an Announce
 
-    struct Entry {
+    /// A grandmaster named on a domain
+    struct Heard {
         ClockIdentity grandmaster;
-        int announces{0};      // naming it, counted up to kAnnounces
-        uint64_t sinceNs{0};   // the first of them without a break
+        uint64_t sinceNs{0};   // the first Announce naming it, without a break
         uint64_t lastNs{0};    // and the latest
-        uint64_t recentNs{0};  // how long that one stays recent
+        uint64_t recentNs{0};  // how long that one stays recent; 0: none
+    };
+    struct Entry {
+        Heard counted;  // named twice
+        Heard first;    // named once: the first, and the latest other one
+        Heard other;
     };
 
-    static bool recent(const Entry& entry, uint64_t nowNs) { return nowNs <= entry.lastNs + entry.recentNs; }
+    static bool recent(const Heard& heard, uint64_t nowNs) {
+        return heard.recentNs != 0 && nowNs <= heard.lastNs + heard.recentNs;
+    }
 
     std::optional<OtherDomain> choose(uint64_t nowNs) const {
         std::optional<std::size_t> longest;
         std::size_t count = 0;
         for (std::size_t domain = 0; domain < entries_.size(); ++domain) {
-            const Entry& entry = entries_[domain];
-            if (entry.announces < kAnnounces || !recent(entry, nowNs)) continue;
+            const Heard& heard = entries_[domain].counted;
+            if (!recent(heard, nowNs)) continue;
             ++count;
-            if (!longest || entry.sinceNs < entries_[*longest].sinceNs) longest = domain;
+            if (!longest || heard.sinceNs < entries_[*longest].counted.sinceNs) longest = domain;
         }
         if (!longest) return std::nullopt;
-        return OtherDomain{static_cast<uint8_t>(*longest), entries_[*longest].grandmaster, count - 1};
+        return OtherDomain{static_cast<uint8_t>(*longest), entries_[*longest].counted.grandmaster, count - 1};
     }
 
     uint64_t afterNs_;

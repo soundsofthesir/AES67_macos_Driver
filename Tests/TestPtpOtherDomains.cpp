@@ -142,6 +142,37 @@ void testGrandmasterChange() {
     CHECK(two.shows(1, 7) && two.lines == 1, "two at once do not alternate (" << two.lines << " lines)");
 }
 
+void testBeforeOneCounts() {
+    std::cout << "Grandmasters named once do not hide one that is named again" << std::endl;
+    Run forged;
+    forged.others.heard(1, clockOf(99), 4, forged.nowNs);  // recent for 48 s
+    forged.master(1, 7, 10);
+    CHECK(forged.shows(1, 7) && forged.lines == 1, "one Announce at a 16 s interval does not hide a real master");
+    forged.others.heard(1, clockOf(99), 4, forged.nowNs);
+    forged.others.heard(1, clockOf(99), 4, forged.nowNs);
+    forged.master(1, 7, 100);
+    CHECK(forged.shows(1, 7) && forged.lines == 1, "nor displaces it once it counts");
+
+    // Two, then four, that take turns from the start, one Announce a second
+    for (const uint32_t masters : {2U, 4U}) {
+        Run turns;
+        turns.run(600, false, [&](uint64_t second) {
+            turns.others.heard(1, clockOf(7 + static_cast<uint32_t>(second) % masters), 0, turns.nowNs);
+        });
+        CHECK(turns.shows(1, 7) && turns.lines == 1, masters << " that take turns: the first (" << turns.lines << " lines)");
+    }
+
+    // The limit: a new grandmaster between any two Announces of the real one
+    Run flood;
+    uint32_t next = 1000;
+    flood.others.heard(1, clockOf(99), 4, flood.nowNs);
+    flood.run(40, false, [&](uint64_t) {
+        flood.others.heard(1, clockOf(7), 0, flood.nowNs);
+        flood.others.heard(1, clockOf(next++), 0, flood.nowNs);
+    });
+    CHECK(!flood.others.hint() && flood.lines == 0, "a flood of new ones can hide it");
+}
+
 void testSeveralDomains() {
     std::cout << "Several domains: the one heard longest, and how many more" << std::endl;
     Run r;
@@ -234,6 +265,7 @@ int main() {
     testNothingHeard();
     testRecent();
     testGrandmasterChange();
+    testBeforeOneCounts();
     testSeveralDomains();
     testFloods();
     testBeginAgain();
