@@ -287,8 +287,7 @@ public:
         // The step is followed once upStepPileSyncs of them lie within
         // hullOutlierNs of each other. The Syncs from before it are dropped,
         // and the line keeps its rate from before the step until the new
-        // Syncs give a trusted line of their own, or fill the window, or half
-        // a window has passed without a lock. The
+        // Syncs give a trusted line of their own, or fill the window. The
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step under upStepMinNs, and one that comes
