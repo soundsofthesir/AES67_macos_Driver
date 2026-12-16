@@ -151,25 +151,29 @@ void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
     }
 }
 
-// The same on 20 seeds. Some are still Locked over 100 us off for a few
-// seconds, at most 3 when this was written, where they were 8 to 64 without
-// the Syncs from before the gap. With 13 or more queued in a row the servo can
-// be wrong for a minute: those from before the gap are dropped after 24 new
-// ones, and too few of the 24 were unqueued
+// The same on 20 seeds, and with more queued Syncs in a row. The line must not
+// follow them, and the Syncs from before the gap must stay until enough of the
+// new ones were unqueued. With 13 or more queued in a row the servo can still
+// be wrong for a minute: those from before the gap are dropped after 32 new
+// ones at the latest
 void testQueuedSyncsAfterAGapOnManySeeds() {
-    std::cout << "The same on 20 seeds" << std::endl;
-    for (uint32_t seed = 1; seed <= 20; ++seed) {
-        SlowMaster run({}, seed), off(withoutGapHandling(), seed);
-        for (SlowMaster* r : {&run, &off}) {
-            r->run(120);
-            r->silence(55);
-            r->clear();
-            r->run(8, 250000);
-            r->run(128);
+    for (const int gapSeconds : {40, 55}) {
+        for (const int queued : {8, 10, 12}) {
+            std::cout << gapSeconds << " s without Syncs, then " << queued << " queued ones, on 20 seeds" << std::endl;
+            for (uint32_t seed = 1; seed <= 20; ++seed) {
+                SlowMaster run({}, seed), off(withoutGapHandling(), seed);
+                for (SlowMaster* r : {&run, &off}) {
+                    r->run(120);
+                    r->silence(gapSeconds);
+                    r->clear();
+                    r->run(queued, 250000);
+                    r->run(128);
+                }
+                CHECK(run.lockedWrongSeconds == 0 && off.lockedWrongSeconds > 0,
+                      "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
+                              << off.lockedWrongSeconds << " s");
+            }
         }
-        CHECK(run.lockedWrongSeconds <= 5 && run.lockedWrongSeconds < off.lockedWrongSeconds,
-              "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
-                      << off.lockedWrongSeconds << " s");
     }
 }
 
@@ -388,6 +392,28 @@ void testAChangeDuringALongGapIsFollowed() {
     }
 }
 
+// The path gets shorter a few seconds after a gap. The new Syncs then lie above
+// the line from before it, and the servo must not keep the old Syncs for the
+// few that came before the change. It takes 13 s on average to follow. With the
+// old ones kept for 32 new Syncs all the same it would take 18 s
+void testAShorterPathJustAfterAGapIsFollowed() {
+    std::cout << "The path gets 200 us shorter 5 s after a gap of 30 s" << std::endl;
+    constexpr uint32_t kSeeds = 20;
+    int total = 0;
+    for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(30);
+        run.run(5);
+        run.pathNs -= 200000;
+        run.clear();
+        run.run(100);
+        total += run.lockedWrongSeconds;
+    }
+    const double meanSeconds = static_cast<double>(total) / kSeeds;
+    CHECK(meanSeconds < 16.0, "Locked over 100 us off for " << meanSeconds << " s on average");
+}
+
 // The master's rate changes in a gap with plenty of Syncs on both sides. The
 // gap then counts in the way across the window. Left out of it, the Syncs from
 // before the gap would hold the old rate for about a minute
@@ -494,6 +520,7 @@ int main() {
     testDelaysFromTheGapAreMeasuredAgain();
     testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut();
     testAChangeDuringALongGapIsFollowed();
+    testAShorterPathJustAfterAGapIsFollowed();
     testARateChangeInAGapBetweenManySyncsIsFollowed();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();

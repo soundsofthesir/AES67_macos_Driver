@@ -403,16 +403,28 @@ std::optional<uint64_t> Servo::trackGap() {
         if (height > toleranceNs) ++gap_->above;
     }
 
-    const std::optional<uint64_t> fromNs = gapHolds() ? std::optional<uint64_t>(gap_->remeasureFromNs) : std::nullopt;
+    std::optional<uint64_t> fromNs;
+    if (gap_->old != SyncGap::Old::Gone) fromNs = gap_->remeasureFromNs;
     const size_t judged = newestSyncs(config_.gapContradictSyncs);
     if (gapHolds() && judged > 0 && gap_->syncsInRow >= config_.gapContradictSyncs &&
         highestFrom(judged) < -toleranceNs) {
         lowerDelaysAfterGap(samples_[judged - 1].host);
         gap_->old = SyncGap::Old::Wrong;
     }
-    if (gap_->syncs < config_.gapKeepSyncs) return std::nullopt;
+    if (!enoughSinceGap()) return std::nullopt;
     gap_.reset();
     return fromNs;
+}
+
+bool Servo::enoughSinceGap() const {
+    if (gap_->syncs < config_.gapKeepSyncs) return false;
+    if (!gapHolds() || gap_->syncs >= config_.gapKeepNearSyncs || gap_->above >= config_.gapAboveSyncs) return true;
+    // A line through the new Syncs alone is easily tilted when few of them
+    // came unqueued. The old ones do no harm while new ones come on their line
+    for (size_t i = newestSyncs(config_.gapContradictSyncs); i < samples_.size(); ++i) {
+        if (std::fabs(syncResidual(gap_->line, samples_[i])) <= config_.hullLiftNs) return false;
+    }
+    return true;
 }
 
 double Servo::gapToleranceNs() const {
