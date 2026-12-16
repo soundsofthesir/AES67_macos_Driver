@@ -640,9 +640,12 @@ private:
     std::optional<uint64_t> dropOldSyncs();
     bool waitsAfterGap() const;  // not Locked until the new Syncs agree with the line, or replace it
     void refit();
+    void listWindow();  // sets windowSyncs_
     // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_
+    // their upper convex hull, which is left in hull_. Only during a refit:
+    // it reads windowSyncs_
     Fit fitLine(size_t skip);
+    std::optional<double> buildHull(size_t skip);  // sets hull_. The mean x of its Syncs, or empty for none
     // Sets unqueued_. before: that line, or the servo's own, at the last refit
     void findUnqueuedLine(const LineSnapshot& before);
     bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
@@ -737,11 +740,12 @@ private:
     // line's hull; judgeOutliers' trial fits without one Sync overwrite it.
     // Not kept between Syncs: each refit builds it anew
     std::vector<HullPoint> hull_;
+    std::vector<HullPoint> hullPoints_;            // buildHull's working list
+    std::vector<UnqueuedLine::Sync> windowSyncs_;  // samples_ from h0_ and p0_, as of the last refit
     std::optional<Unqueued> unqueued_;    // empty when not known, or when no Sync can have come too early
     std::optional<uint64_t> searchedNs_;  // the last search for it that found none
     uint64_t cameAboveNs_{0};             // the last Sync that came above the line, or the first lock
     double newSyncLiftNs_{0.0};           // added to the estimate
-    std::vector<UnqueuedLine::Sync> windowSyncs_;  // findUnqueuedLine's working list: samples_, from h0_ and p0_
     std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
     double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 

@@ -485,6 +485,7 @@ void Servo::refit() {
     const LineSnapshot before = unqueued_ ? unqueued_->line : LineSnapshot{h0_, p0_, slope_, intercept_};
     h0_ = samples_.front().host;
     p0_ = samples_.front().master;
+    listWindow();
     haveLine_ = true;
     releaseSlope();
     // Before the first lock, the Syncs to leave out are chosen anew each time
@@ -514,10 +515,6 @@ void Servo::findUnqueuedLine(const LineSnapshot& before) {
     // The same line from h0_ and p0_
     const Fit lineBefore{before.slope, before.intercept + before.slope * nanosBetween(h0_, before.hostOrigin) -
                                            nanosBetween(p0_, before.masterOrigin)};
-    windowSyncs_.clear();
-    for (const Sample& s : samples_) {
-        windowSyncs_.push_back({nanosBetween(s.host, h0_), nanosBetween(s.master, p0_), s.repeated});
-    }
     const UnqueuedLine finder(config_.unqueuedLine, windowSyncs_, burstGapNs(), config_.maxRateErrorPpm);
     const uint64_t nowNs = samples_.back().host;
     const bool search = !searchedNs_ || std::fabs(nanosBetween(nowNs, *searchedNs_)) >= config_.unqueuedSearchNs;
@@ -568,30 +565,49 @@ void Servo::liftForNewSync() {
     }
 }
 
-Servo::Fit Servo::fitLine(size_t skip) {
-    // Upper convex hull of (x, y) = (host - h0, master - p0), x increasing
-    std::vector<HullPoint>& hull = hull_;
-    hull.clear();
-    double meanX = 0.0;
+void Servo::listWindow() {
+    windowSyncs_.resize(samples_.size());
+    UnqueuedLine::Sync* next = windowSyncs_.data();
+    for (const Sample& s : samples_) *next++ = {nanosBetween(s.host, h0_), nanosBetween(s.master, p0_), s.repeated};
+}
+
+std::optional<double> Servo::buildHull(size_t skip) {
+    // Upper convex hull of (x, y) = (host - h0, master - p0), x increasing.
+    // This goes over the whole window up to several times for each Sync, so it
+    // works on plain arrays
+    const size_t samples = samples_.size();
+    if (hullPoints_.size() < samples) hullPoints_.resize(samples);
+    HullPoint* const hull = hullPoints_.data();
+    const UnqueuedLine::Sync* const window = windowSyncs_.data();
+    size_t size = 0;
+    double sumX = 0.0;
     size_t count = 0;
-    for (size_t i = 0; i < samples_.size(); ++i) {
+    for (size_t i = 0; i < samples; ++i) {
         if (i == skip || samples_[i].outlier) continue;
-        const HullPoint p{nanosBetween(samples_[i].host, h0_), nanosBetween(samples_[i].master, p0_), i};
-        meanX += p.x;
+        const HullPoint p{window[i].host, window[i].master, i};
+        sumX += p.x;
         ++count;
-        while (hull.size() >= 2) {
-            const HullPoint& o = hull[hull.size() - 2];
-            const HullPoint& a = hull.back();
+        while (size >= 2) {
+            const HullPoint& o = hull[size - 2];
+            const HullPoint& a = hull[size - 1];
             // Drop `a` unless it lies strictly above the segment o -> p
             const long double cross = static_cast<long double>(a.x - o.x) * (p.y - o.y) -
                                       static_cast<long double>(a.y - o.y) * (p.x - o.x);
-            if (cross >= 0) hull.pop_back();
+            if (cross >= 0) --size;
             else break;
         }
-        hull.push_back(p);
+        hull[size++] = p;
     }
-    if (count == 0) return Fit{1.0, 0.0};
-    meanX /= static_cast<double>(count);
+    hull_.assign(hull, hull + size);
+    if (count == 0) return std::nullopt;
+    return sumX / static_cast<double>(count);
+}
+
+Servo::Fit Servo::fitLine(size_t skip) {
+    const std::optional<double> mean = buildHull(skip);
+    if (!mean) return Fit{1.0, 0.0};
+    const double meanX = *mean;
+    const std::vector<HullPoint>& hull = hull_;
     const auto restingOnHull = [&hull](double slope) {
         double intercept = hull.front().y - slope * hull.front().x;
         for (const auto& p : hull) intercept = std::max(intercept, p.y - slope * p.x);
