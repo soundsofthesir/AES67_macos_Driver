@@ -30,10 +30,11 @@ namespace Ptp {
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
 /// least-queued of the rest, so one forged reply moves it by at most that or
-/// half the isolation margin, whichever is more. An exchange once used with
+/// half the isolation margin, whichever is more. A small step up that is
+/// missed is an exception: see delayLonePullNs. An exchange once used with
 /// another near it stays used after that one leaves the history, until it
-/// leaves too (#331). Once locked it
-/// falls only a little per second, and a new timeline of the same master
+/// leaves too (#331) or, measured again, reads far lower than before. Once
+/// locked it falls only a little per second, and a new timeline of the same master
 /// keeps it as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
 /// forgery still walks it down at the capped rate (#312).
@@ -124,7 +125,8 @@ public:
         // line turns out to have been wrong, keeps its confirmation unless it
         // then reads lower by more than the margin above: one forged reply
         // could otherwise be confirmed on the old line and used outright on
-        // the new one.
+        // the new one. That is all the check does: one that reads higher than
+        // before, or lower by less than the margin, stays confirmed.
         //
         // What is left: the first lone exchange on such a path, or one
         // delaySamples or more exchanges after the last, still leaves the
@@ -146,6 +148,13 @@ public:
         // replies, each within the margin of the one before while that one is
         // still in the history, walks the path delay down at the capped rate,
         // as it did before #331 (#312).
+        //
+        // The exception is a small step up that is missed (upStepSyncs). Its
+        // Syncs lift the line later, and the exchanges measured since are
+        // measured again. One forged reply then moved the path delay by up to
+        // 65 us in the cases tried, on top of what the missed step moves it
+        // (#356). No bound is known.
+        //
         // Half the default lock threshold. It stays the same when ptp.json
         // changes the threshold: at the lowest one, 50 us, it is all of it
         double delayLonePullNs{50000};
@@ -441,8 +450,8 @@ private:
         std::optional<double> twiceDelay;
         uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
         // Used with another low exchange near it: never skipped as alone
-        // while it stays in the history (#331) and reads about what it read
-        // then, which is kept here (#339)
+        // while it stays in the history (#331) and does not read far lower
+        // than it did then, which is kept here (#339)
         std::optional<double> confirmedTwiceDelay;
     };
     struct TwiceDelay {
