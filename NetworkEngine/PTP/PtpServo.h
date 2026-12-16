@@ -226,14 +226,16 @@ public:
         // spacing: the last of a burst may be the one on time. 0: off
         double stepBurstIntervals{0.25};
         // A Sync sent, and received, less than this after another is the
-        // master repeating it, not the next one (#341): a quarter of the
-        // shortest Sync interval, 1/128 s. Syncs that the network holds and
-        // then delivers together were sent an interval apart, so they are
-        // not repeats. Repeats travel together, so they can't confirm what
-        // the first one says: together they count once as a step candidate
-        // and once among the estimates that must agree to acquire lock, and
-        // give no rate while they are all there is. Repeats further apart
-        // than this count as Syncs of their own. 0: off
+        // master repeating it, not the next one (#341): about a quarter of
+        // the shortest Sync interval, 1/128 s. It is measured from the first
+        // Sync of the group. Syncs that the network holds and then delivers
+        // together were sent an interval apart, so they are not repeats,
+        // unless their correction carries the wait. Repeats travel together,
+        // so they can't confirm what the first one says: together they count
+        // once as a step candidate and once among the estimates that must
+        // agree to acquire lock, and give no rate while they are all there
+        // is. Repeats further apart than this count as Syncs of their own.
+        // 0: off
         double repeatGapNs{2e6};
         // A Sync this far above the line, once the line has two Syncs, and
         // not a step candidate, is held until the next Sync (#192). Queueing
@@ -372,7 +374,8 @@ public:
     /// @return false if the exchange does not count toward the path delay (yet):
     /// a delay of zero or less, or alone far below every other exchange (one
     /// alone may still lower the path delay, by at most delayLonePullNs below
-    /// the least-queued of the rest; one confirmed is never alone).
+    /// the least-queued of the rest; one confirmed is never alone, unless,
+    /// measured again, it reads far lower than before).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     const Config& config() const { return config_; }
