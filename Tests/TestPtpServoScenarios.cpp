@@ -649,8 +649,9 @@ std::vector<Scenario> scenarios() {
     addBursts("the master stalls 3 s every 20 s, then sends 24 Syncs at once", 8, {0, 20, 3, Cause::MasterStalled},
               0.85);
     // Nothing for a while, and no burst after it. Few Syncs are then left in
-    // the window. Before #342 the first ones back could tilt the line: these
-    // extra seeds were Locked and over 100 us off for 3 to 19 s
+    // the window, and without those from before the gap the first ones back
+    // can tilt the line (#342): these extra seeds were then Locked and over
+    // 100 us off for 3 to 19 s
     addBursts("no Syncs for 5 s every 20 s", 8, {5, 20, 5, Cause::Dropped}, 0.75);
     addBursts("no Syncs for 10 s every 20 s, 1 Sync/s", 1, {5, 20, 10, Cause::Dropped}, 0.5, 0, 0, {5010, 5028});
     addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5028});
