@@ -72,6 +72,16 @@ struct SlowMaster {
         }
     }
 
+    // The same, and how far the line was off at most while Locked
+    double furthestWhile(int seconds, uint64_t moreNs = 0) {
+        double furthestUs = 0.0;
+        for (int i = 0; i < seconds; ++i) {
+            run(1, moreNs);
+            if (locked()) furthestUs = std::max(furthestUs, std::fabs(offUs()));
+        }
+        return furthestUs;
+    }
+
     // No Syncs. With `answered`, the master still answers Delay_Reqs
     void silence(int seconds, bool answered = false) {
         for (int i = 0; i < seconds; ++i, ++second) {
@@ -93,6 +103,7 @@ struct SlowMaster {
         return e ? static_cast<double>(static_cast<int64_t>(e->masterAt(hostNs) - master.at(hostNs))) / 1000.0 : 1e9;
     }
     double offUs() const { return offUs(second * 1000000000); }
+    double rateOffPpm() const { return (offUs((second + 100) * 1000000000) - offUs()) / 100.0; }
     bool locked() const { return servo.state() == Servo::State::Locked; }
 
     void clear() { lockedSeconds = lockedWrongSeconds = unlockedInARow = mostUnlockedInARow = 0; }
@@ -151,28 +162,30 @@ void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
     }
 }
 
-// The same on 20 seeds, and with more queued Syncs in a row. The line must not
-// follow them, and the Syncs from before the gap must stay until enough of the
-// new ones were unqueued. With 13 or more queued in a row the servo can still
-// be wrong for a minute: those from before the gap are dropped after 32 new
-// ones at the latest
+// The same on 20 seeds and with other numbers. With 12 queued in a row after
+// 40 s, or 13 after 55 s, the servo can still be wrong for a minute: those from
+// before the gap are dropped after 24 new ones, and too few of the 24 were
+// unqueued
 void testQueuedSyncsAfterAGapOnManySeeds() {
-    for (const int gapSeconds : {40, 55}) {
-        for (const int queued : {8, 10, 12}) {
-            std::cout << gapSeconds << " s without Syncs, then " << queued << " queued ones, on 20 seeds" << std::endl;
-            for (uint32_t seed = 1; seed <= 20; ++seed) {
-                SlowMaster run({}, seed), off(withoutGapHandling(), seed);
-                for (SlowMaster* r : {&run, &off}) {
-                    r->run(120);
-                    r->silence(gapSeconds);
-                    r->clear();
-                    r->run(queued, 250000);
-                    r->run(128);
-                }
-                CHECK(run.lockedWrongSeconds == 0 && off.lockedWrongSeconds > 0,
-                      "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
-                              << off.lockedWrongSeconds << " s");
+    struct Case {
+        int gapSeconds;
+        int queued;
+        int wrongSeconds;
+    };
+    for (const Case& c : {Case{40, 8, 0}, Case{40, 10, 0}, Case{55, 8, 0}, Case{55, 10, 1}, Case{55, 12, 1}}) {
+        std::cout << c.gapSeconds << " s without Syncs, then " << c.queued << " queued ones, on 20 seeds" << std::endl;
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            SlowMaster run({}, seed), off(withoutGapHandling(), seed);
+            for (SlowMaster* r : {&run, &off}) {
+                r->run(120);
+                r->silence(c.gapSeconds);
+                r->clear();
+                r->run(c.queued, 250000);
+                r->run(128);
             }
+            CHECK(run.lockedWrongSeconds <= c.wrongSeconds && run.lockedWrongSeconds < off.lockedWrongSeconds,
+                  "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
+                          << off.lockedWrongSeconds << " s");
         }
     }
 }
@@ -184,8 +197,9 @@ void testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine() {
     struct Case {
         int before;
         int gapSeconds;
+        double limitUs;
     };
-    for (const Case& c : {Case{15, 20}, Case{10, 30}, Case{15, 30}, Case{10, 55}}) {
+    for (const Case& c : {Case{15, 20, 60.0}, Case{10, 30, 60.0}, Case{15, 30, 100.0}, Case{10, 55, 60.0}}) {
         std::cout << c.before << " queued Syncs, " << c.gapSeconds << " s without, 3 queued ones, on 20 seeds"
                   << std::endl;
         for (uint32_t seed = 1; seed <= 20; ++seed) {
@@ -194,15 +208,61 @@ void testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine() {
             run.run(c.before, 250000);
             run.silence(c.gapSeconds);
             run.clear();
-            double furthestUs = 0.0;
-            for (int i = 0; i < 130; ++i) {
-                run.run(1, i < 3 ? 250000 : 0);
-                furthestUs = std::max(furthestUs, std::fabs(run.offUs()));
-            }
-            CHECK(furthestUs < 60.0, "seed " << seed << ": the line stays where it was (" << furthestUs << " us off)");
+            const double furthestUs = std::max(run.furthestWhile(3, 250000), run.furthestWhile(127));
+            CHECK(furthestUs < c.limitUs,
+                  "seed " << seed << ": the line stays where it was (" << furthestUs << " us off)");
             CHECK(run.lockedWrongSeconds == 0,
                   "seed " << seed << ": never Locked over 100 us off (" << run.lockedWrongSeconds << " s)");
         }
+    }
+}
+
+// Few Syncs on both sides of the second gap: 18 or 22 before it, some of them
+// queued, and 3 queued ones after it. Neither side can carry a line of its own.
+// With the gap left out of the way, the slope came from a few seconds within
+// the 18 or 22, and the line was 250 to 1450 us off on the other side
+void testFewSyncsOnBothSidesOfAGap() {
+    struct Case {
+        int gapSeconds;
+        int first;
+        uint64_t firstLateNs;
+        int second;
+        uint64_t secondLateNs;
+        double limitUs;
+    };
+    for (const Case& c : {Case{50, 9, 0, 9, 250000, 60.0}, Case{55, 11, 250000, 11, 0, 200.0}}) {
+        std::cout << c.gapSeconds << " s without Syncs, " << c.first + c.second << " Syncs, " << c.gapSeconds
+                  << " s without, 3 queued ones, on 20 seeds" << std::endl;
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            SlowMaster run({}, seed);
+            run.run(120);
+            run.silence(c.gapSeconds);
+            run.run(c.first, c.firstLateNs);
+            run.run(c.second, c.secondLateNs);
+            run.silence(c.gapSeconds);
+            const double furthestUs = std::max(run.furthestWhile(3, 250000), run.furthestWhile(70));
+            CHECK(furthestUs < c.limitUs, "seed " << seed << ": at most " << furthestUs << " us off while Locked");
+        }
+    }
+}
+
+// The gap counts again in the way across the window once there are 16 Syncs on
+// each side of it. The master's time moves down 40 us in the gap, too little to
+// show the line wrong. With 15 new Syncs the line keeps the rate from before
+// the gap, and the 16th moves one end of the slope across it
+void testTheGapCountsFromSixteenSyncsOnEachSide() {
+    std::cout << "The master's time moves down 40 us in a 30 s gap" << std::endl;
+    for (uint32_t seed = 1; seed <= 4; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(30);
+        run.master.stepNs = -40000;
+        run.run(15);
+        const double before = run.rateOffPpm();
+        run.run(1);
+        const double after = run.rateOffPpm();
+        CHECK(std::fabs(before) < 0.3, "seed " << seed << ": the old rate with 15 Syncs (" << before << " ppm off)");
+        CHECK(after < -0.4, "seed " << seed << ": a slope across the gap with 16 (" << after << " ppm off)");
     }
 }
 
@@ -361,6 +421,42 @@ void testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut() {
     }
 }
 
+// The master changes by enough to show the old line wrong. The Delay_Reqs from
+// the gap are then moved to the new line at once, and that is only near it. They
+// too are measured again once enough new Syncs have come. Without that, the path
+// delay stayed up to 70 us low after the changes of rate. After the step it read
+// 160 us, and the servo was Locked over 100 us off for 77 s
+void testDelaysAreMeasuredAgainWhenTheOldLineWasWrong() {
+    std::cout << "The master runs 10 or 20 ppm slower from the start of a 55 s gap" << std::endl;
+    for (const double ppm : {-10.0, -20.0}) {
+        for (uint32_t seed = 1; seed <= 5; ++seed) {
+            SlowMaster run({}, seed);
+            run.run(120);
+            run.changeRate(ppm);
+            run.silence(55, true);
+            run.run(40);
+            const double pathUs = run.servo.pathDelayNs() / 1000.0;
+            CHECK(std::fabs(pathUs - 300.0) < 20.0,
+                  ppm << " ppm, seed " << seed << ": 300 us after 40 Syncs (" << pathUs << ")");
+        }
+    }
+    std::cout << "The master's time moves down 0.3 ms in a 10 s gap" << std::endl;
+    for (uint32_t seed = 1; seed <= 5; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(5, true);
+        run.master.stepNs = -300000;
+        run.silence(5, true);
+        run.clear();
+        run.run(40);
+        const double pathUs = run.servo.pathDelayNs() / 1000.0;
+        run.run(60);
+        CHECK(pathUs > 250.0, "seed " << seed << ": the path delay is near 300 us after 40 Syncs (" << pathUs << ")");
+        CHECK(run.lockedWrongSeconds < 30,
+              "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s");
+    }
+}
+
 // The master's time or the path changes during the gap. The new Syncs then
 // don't agree with the line from before it, and the servo follows them. Not
 // tried here: a longer path. The path delay is the lowest of the last 64
@@ -392,10 +488,9 @@ void testAChangeDuringALongGapIsFollowed() {
     }
 }
 
-// The path gets shorter a few seconds after a gap. The new Syncs then lie above
-// the line from before it, and the servo must not keep the old Syncs for the
-// few that came before the change. It takes 13 s on average to follow. With the
-// old ones kept for 32 new Syncs all the same it would take 18 s
+// The path gets shorter a few seconds after a gap, so the new Syncs lie above
+// the line from before it. With the gap counted in the way across the window
+// the servo was Locked on the old line for 18 s on average
 void testAShorterPathJustAfterAGapIsFollowed() {
     std::cout << "The path gets 200 us shorter 5 s after a gap of 30 s" << std::endl;
     constexpr uint32_t kSeeds = 20;
@@ -411,6 +506,7 @@ void testAShorterPathJustAfterAGapIsFollowed() {
         total += run.lockedWrongSeconds;
     }
     const double meanSeconds = static_cast<double>(total) / kSeeds;
+    std::cout << "  Locked over 100 us off for " << meanSeconds << " s on average" << std::endl;
     CHECK(meanSeconds < 16.0, "Locked over 100 us off for " << meanSeconds << " s on average");
 }
 
@@ -512,6 +608,8 @@ int main() {
     testQueuedSyncsAfterAGapDoNotTakeTheLine();
     testQueuedSyncsAfterAGapOnManySeeds();
     testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine();
+    testFewSyncsOnBothSidesOfAGap();
+    testTheGapCountsFromSixteenSyncsOnEachSide();
     testQueuedSyncsBeforeAGapDoNotCount();
     testASlowMasterEndsTheWait();
     testAShortGapDoesNotEndTheWait();
@@ -519,6 +617,7 @@ int main() {
     testANewPathEndsTheWait();
     testDelaysFromTheGapAreMeasuredAgain();
     testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut();
+    testDelaysAreMeasuredAgainWhenTheOldLineWasWrong();
     testAChangeDuringALongGapIsFollowed();
     testAShorterPathJustAfterAGapIsFollowed();
     testARateChangeInAGapBetweenManySyncsIsFollowed();

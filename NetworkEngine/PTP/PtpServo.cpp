@@ -567,7 +567,10 @@ void Servo::listHeard() {
     // vertex can be one of a few Syncs just after the gap, or just before it,
     // and those may all be queued. So a gap with few Syncs on one side is left
     // out of the way. One with enough on both sides is not: if the master's
-    // rate changed, the Syncs from before it would hold the old rate for longer
+    // rate changed, the Syncs from before it would hold the old rate for
+    // longer. Nor is one without enough on either side for a line of their
+    // own: the slope would come from a few seconds within one of two small
+    // groups, and the gap would stretch its error
     const size_t count = windowSyncs_.size();
     windowHeard_.resize(count);
     const UnqueuedLine::Sync* const window = windowSyncs_.data();
@@ -581,7 +584,10 @@ void Servo::listHeard() {
     double leftOutNs = 0.0;
     for (size_t i = 0; i < count; ++i) {
         const double ns = i > 0 ? window[i].host - window[i - 1].host : 0.0;
-        if (on && ns > limitNs && std::min(before, after) < config_.gapContradictSyncs) leftOutNs += ns;
+        if (on && ns > limitNs && std::min(before, after) < config_.gapContradictSyncs &&
+            std::max(before, after) >= config_.gapKeepSyncs) {
+            leftOutNs += ns;
+        }
         if (!window[i].repeated) {
             ++before;
             --after;
