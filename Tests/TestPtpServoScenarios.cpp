@@ -385,8 +385,9 @@ std::vector<Scenario> scenarios() {
     // #337: early timestamps that land less than 0.5 ms above the line are
     // neither step candidates nor held (#192), and went onto the hull. One
     // in 40 here is 0.2-1 ms early, on a quiet network, during congestion
-    // and at 1 Sync/s. Judged against the Syncs around them, each alone at
-    // its height leaves the hull
+    // and at 1 Sync/s. Those well above the line the unqueued Syncs lie on
+    // leave the hull, and so does each that is alone among the Syncs around it.
+    // TestPtpServoEarlySyncs has them from before the first lock
     for (const bool busy : {false, true}) {
         Scenario s;
         s.name = busy ? "all packets held 1.5-3 ms for 2 s every 20 s, 1 Sync in 40 timestamped 0.2-1 ms early"

@@ -84,6 +84,8 @@ run TestPtpPathDelayMonitor Tests/TestPtpPathDelayMonitor.cpp
 run TestPtpSilence      Tests/TestPtpSilence.cpp
 run TestPtpOtherDomains Tests/TestPtpOtherDomains.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp
+run TestPtpServoEarlySyncs Tests/TestPtpServoEarlySyncs.cpp NetworkEngine/PTP/PtpServo.cpp
+run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)
 run TestPtpClockControl Tests/TestPtpClockControl.cpp NetworkEngine/Clock/PtpClockControl.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpSettings     Tests/TestPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp NetworkEngine/Json.cpp

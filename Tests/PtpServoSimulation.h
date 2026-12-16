@@ -96,6 +96,11 @@ struct Network {
     // delayReqQueueFloorNs to jitterNs. 0: off
     unsigned delayReqCleanFirst{0};
     unsigned delayReqCleanEvery{0};
+    // Syncs that see queueing are held at least this long, up to jitterNs
+    double syncQueueFloorNs{0.0};
+    // Every nth Sync sees no queueing, and no other, instead of at random. The
+    // first one depends on the seed. 0: off
+    unsigned syncCleanEvery{0};
     SyncBursts bursts;
 };
 
@@ -131,7 +136,7 @@ struct Run {
 class Simulation {
 public:
     Simulation(Master master, Network network, double syncHz, uint32_t seed = 1, Servo::Config config = {})
-        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed), noisyRng_(seed) {
+        : servo(config), master_(master), network_(network), syncHz_(syncHz), rng_(seed), noisyRng_(seed), syncs_(seed) {
         const SyncBursts& b = network_.bursts;
         if (b.everySeconds > 0) burstEndNs_ = static_cast<uint64_t>((b.startSeconds + b.seconds) * 1e9);
     }
@@ -297,7 +302,10 @@ private:
         const bool towardMaster = !towardHost;
         const double clean = towardMaster && network_.delayReqCleanFraction >= 0 ? network_.delayReqCleanFraction
                                                                                 : network_.cleanFraction;
-        const double floor = towardMaster ? network_.delayReqQueueFloorNs : 0.0;
+        const double floor = towardMaster ? network_.delayReqQueueFloorNs : network_.syncQueueFloorNs;
+        if (towardHost && network_.syncCleanEvery > 0) {
+            return ++syncs_ % network_.syncCleanEvery == 0 ? 0.0 : floor + u * heldAbove(floor);
+        }
         if (scheduled) {
             const bool unqueued = n >= network_.delayReqCleanFirst &&
                                   (n - network_.delayReqCleanFirst) % network_.delayReqCleanEvery == 0;
@@ -320,6 +328,7 @@ private:
     uint64_t nowNs_{0};
     uint64_t delayResps_{0};
     unsigned delayReqs_{0};  // Delay_Reqs sent, counted only with a fixed clean schedule
+    uint32_t syncs_{0};      // Syncs sent, counted only with syncCleanEvery
     double claimedNs_{0.0};
     uint64_t nextSyncNs_{1000000};
     uint64_t nextDelayNs_{500000000};

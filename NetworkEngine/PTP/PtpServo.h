@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "PtpUnqueuedLine.h"
+
 namespace AES67 {
 namespace Ptp {
 
@@ -56,7 +58,9 @@ namespace Ptp {
 /// line can only be a jump up; one alone, too small to be a step candidate,
 /// is a broken timestamp and is dropped (spikeThresholdNs). One nearer the
 /// line that sits alone above the Syncs around it leaves the hull
-/// (hullLiftNs). Several nearer the line are a small step up, if the line
+/// (hullLiftNs). So does one well above the line the unqueued Syncs lie on,
+/// where there are enough of those to show it, and that before the first lock
+/// too (UnqueuedLine). Several nearer the line are a small step up, if the line
 /// before them was sound: it is followed on the same timeline, at the same
 /// rate (upStepSyncs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
@@ -256,15 +260,25 @@ public:
         // unqueued Sync without that being a step candidate. 0: off
         double spikeThresholdNs{0.5e6};
         // Nearer the line than that, a broken timestamp goes onto the hull.
-        // The line would rest on it for a whole window (#337). So Syncs are
-        // judged against the Syncs around them, from the first lock of a
-        // timeline on. Before it there is no checked line to judge against.
+        // The line would rest on it for a whole window (#337). Where enough
+        // Syncs are unqueued to show the line they lie on, one more than
+        // earlyNs above that line leaves the hull, before the first lock too.
+        // See UnqueuedLine
+        UnqueuedLine::Config unqueuedLine{};
+        // Trying the lines through the highest Syncs costs more than the rest
+        // of a Sync, so when none is right, not again for this long
+        double unqueuedSearchNs{1e9};
+        // Syncs nearer that line, or where there are too few unqueued ones to
+        // show it, are judged against the Syncs around them, from the first
+        // lock of a timeline on. Before it there is no checked line to judge
+        // against.
         // A Sync is judged if it arrived more than hullLiftNs from the line
         // as it stood then, above or below. When the timeline first locks,
         // the Syncs already within hullLiftNs of the line count as arrived on
-        // it, unless one is a hull vertex alone at its height. An early
-        // timestamp on a queued Sync can land just above the line: a wider
-        // limit lets several of them lift it one after the other.
+        // it, unless one is a hull vertex alone at its height, or is more than
+        // that above the line of the unqueued Syncs. An early timestamp on a
+        // queued Sync can land just above the line: a wider limit lets several
+        // of them lift it one after the other.
         // A judged Sync leaves the hull when all of these hold:
         // - fewer than hullSupportSyncs Syncs within hullNeighbourSyncs Sync
         //   intervals of it lie within hullOutlierNs of its height;
@@ -482,21 +496,22 @@ private:
     struct Sample {
         uint64_t host;
         uint64_t master;
-        bool outlier{false};  // alone above the line: kept in the window, not on the hull (#337)
+        bool outlier{false};  // too early, or alone above the line: kept in the window, not on the hull (#337)
         // Signed distance above the line when the Sync came. Infinity until
         // the timeline's first lock, also for Syncs a confirmed step re-adds
         double arrivalNs{std::numeric_limits<double>::infinity()};
         bool repeated{false};  // the master sent it before, less than repeatGapNs ago (#341)
+        // Taken as on the line, until the line of the unqueued Syncs can
+        // tell: near the line at the first lock, when that one was not known,
+        // or the second in a row above that one (#337)
+        bool assumedOnLine{false};
     };
     struct HullPoint {
         double x;      // host - h0
         double y;      // master - p0
         size_t index;  // into samples_
     };
-    struct Fit {
-        double slope;
-        double intercept;
-    };
+    using Fit = UnqueuedLine::Line;  // from h0_ and p0_
     struct DelayPair {
         uint64_t hostSend;
         uint64_t masterReceive;
@@ -536,6 +551,13 @@ private:
         uint64_t cutoffHostNs;  // the last Sync on the line: Delay_Reqs sent before are the baseline
         uint64_t firstBelowHostNs;  // the first Sync below it
         std::optional<double> baselineMinNs;
+    };
+
+    // The line the unqueued Syncs lie on, as the last refit found it (#337)
+    struct Unqueued {
+        LineSnapshot line;
+        std::vector<size_t> early;  // into samples_, in order: those that came too early
+        size_t waiting;             // as in UnqueuedLine::Early
     };
 
     // A step up that is suspected (#339), from the first Sync above the line
@@ -612,14 +634,22 @@ private:
     std::optional<uint64_t> dropOldSyncs();
     bool waitsAfterGap() const;  // not Locked until the new Syncs agree with the line, or replace it
     void refit();
+    void listWindow();  // sets windowSyncs_
     // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_
+    // their upper convex hull, which is left in hull_. Only during a refit:
+    // it reads windowSyncs_
     Fit fitLine(size_t skip);
+    std::optional<double> buildHull(size_t skip);  // sets hull_. The mean x of its Syncs, or empty for none
+    // Sets unqueued_. before: that line, or the servo's own, at the last refit
+    void findUnqueuedLine(const LineSnapshot& before);
+    bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
+    void leaveOutEarly();                // those leave the hull
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
-    void updateNeighbourReach();  // hullNeighbourSyncs Sync intervals, for neighbourRange
-    void markOnTheLockedLine();   // at a timeline's first lock: Syncs on the line count as arrived on it
+    void updateNeighbourReach();     // hullNeighbourSyncs Sync intervals, for neighbourRange and isNew
+    bool isNew(size_t index) const;  // under hullNewSyncs Sync intervals old
+    void markOnTheLockedLine();      // at a timeline's first lock: Syncs on the line count as arrived on it
     // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
     // within hullOutlierNs of it
     bool restsOnEnoughSyncs(size_t skip, const Fit& fit) const;
@@ -703,6 +733,12 @@ private:
     // line's hull; judgeOutliers' trial fits without one Sync overwrite it.
     // Not kept between Syncs: each refit builds it anew
     std::vector<HullPoint> hull_;
+    std::vector<HullPoint> hullPoints_;            // buildHull's working list
+    std::vector<UnqueuedLine::Sync> windowSyncs_;  // samples_ from h0_ and p0_, as of the last refit
+    std::optional<Unqueued> unqueued_;    // empty when not known, or when no Sync can have come too early
+    std::optional<uint64_t> searchedNs_;  // the last search for it that found none
+    uint64_t cameAboveNs_{0};             // the last Sync that came above the line, or the first lock
+    uint64_t firstLockNs_{0};             // of this timeline
     std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
     double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 
