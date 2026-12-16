@@ -268,12 +268,6 @@ public:
         // Trying the lines through the highest Syncs costs more than the rest
         // of a Sync, so when none is right, not again for this long
         double unqueuedSearchNs{1e9};
-        // A Sync that has just left the hull, at most this far above the line
-        // of the unqueued ones, may be the first of a step up hardly over the
-        // lock threshold. Until it is hullNewSyncs Sync intervals old, the
-        // estimate is half way between the two, so that it is within the
-        // threshold either way. 0: off
-        double newSyncMaxLiftNs{120000};
         // Syncs nearer that line, or where there are too few unqueued ones to
         // show it, are judged against the Syncs around them, from the first
         // lock of a timeline on. Before it there is no checked line to judge
@@ -650,7 +644,6 @@ private:
     void findUnqueuedLine(const LineSnapshot& before);
     bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
     void leaveOutEarly();                // those leave the hull
-    void liftForNewSync();               // sets newSyncLiftNs_, see newSyncMaxLiftNs
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
@@ -745,7 +738,6 @@ private:
     std::optional<Unqueued> unqueued_;    // empty when not known, or when no Sync can have come too early
     std::optional<uint64_t> searchedNs_;  // the last search for it that found none
     uint64_t cameAboveNs_{0};             // the last Sync that came above the line, or the first lock
-    double newSyncLiftNs_{0.0};           // added to the estimate
     std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
     double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 

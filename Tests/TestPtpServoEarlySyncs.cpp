@@ -191,6 +191,49 @@ void testSecondEarlySyncDoesNotStay() {
     }
 }
 
+// One Sync 100 to 120 us early on a servo that is Locked: it may be the first
+// of a small step up. Checks how far the estimate moves and for how long, with
+// more Syncs after it, and when none comes any more
+void testSyncHardlyOverTheThreshold() {
+    std::cout << "One Sync 100 to 120 us early while Locked" << std::endl;
+    Simulation warm(Master{}, Network{}, 8.0, 5);
+    warm.runUntil(120);
+    constexpr double kTickSeconds = 0.02;
+    struct Case {
+        double earlyUs;
+        bool thenSilence;
+        double mayMoveNs;
+        double maySeconds;
+    };
+    // At 100 us it is not over the threshold with the noise, so the line rests
+    // on it until it is 8 Sync intervals old and judged
+    for (const Case& c : {Case{100, false, kOffLimitNs, 1.2}, Case{105, false, 10000, 0}, Case{110, false, 10000, 0},
+                          Case{115, false, 10000, 0}, Case{120, false, 10000, 0}, Case{105, true, 10000, 0},
+                          Case{110, true, 10000, 0}, Case{115, true, 10000, 0}, Case{120, true, 10000, 0}}) {
+        Simulation sim = warm;
+        const double start = static_cast<double>(sim.nowNs()) / 1e9 + 0.06;  // between two Syncs
+        sim.runUntil(start);
+        const double before = sim.measure().phaseErrorNs;
+        const auto host = static_cast<uint64_t>(std::llround(start * 1e9));
+        sim.servo.onSync(host + 300000 - static_cast<uint64_t>(c.earlyUs * 1000), sim.master().at(host), 0.0);
+        double furthest = 0.0, movedSeconds = 0.0;
+        for (int tick = 1; tick <= 500; ++tick) {  // 10 s
+            const double t = start + tick * kTickSeconds;
+            if (c.thenSilence) sim.skipTo(t);
+            else sim.runUntil(t);
+            const double moved = std::fabs(sim.measure().phaseErrorNs - before);
+            furthest = std::max(furthest, moved);
+            if (moved > 10000) movedSeconds += kTickSeconds;
+        }
+        const char* then = c.thenSilence ? ", then no Syncs" : "";
+        std::cout << "  " << c.earlyUs << " us early" << then << ": moved by at most " << furthest / 1000
+                  << " us, over 10 us for " << movedSeconds << " s" << std::endl;
+        CHECK(furthest <= c.mayMoveNs && movedSeconds <= c.maySeconds,
+              c.earlyUs << " us early" << then << ": the estimate moves by at most " << c.mayMoveNs << " ns, over 10 us for "
+                        << c.maySeconds << " s (" << furthest << " ns, " << movedSeconds << " s)");
+    }
+}
+
 // How far the path delay falls below where it was before, and how far off the
 // servo is while Locked, when a Sync is `earlyNs` early (and `copies` - 1 more
 // at 1 s apart, about as early) and a forged Delay_Resp claims `claimNs` of
@@ -276,6 +319,7 @@ int main() {
     testUnqueuedLine();
     testEarlySyncsFromTheStart();
     testSecondEarlySyncDoesNotStay();
+    testSyncHardlyOverTheThreshold();
     testForgedReplyWithEarlySyncStaysBounded();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -77,7 +77,6 @@ void Servo::startTimeline() {
     lonePullNs_ = 0.0;
     unqueued_.reset();
     searchedNs_.reset();
-    newSyncLiftNs_ = 0.0;
     transitionTo(State::Acquiring);
 }
 
@@ -496,7 +495,6 @@ void Servo::refit() {
     slope_ = fit.slope;
     intercept_ = fit.intercept;
     unqueued_.reset();
-    newSyncLiftNs_ = 0.0;
     if (config_.hullOutlierNs <= 0.0 || !settled()) return;
     // Once Locked, no Sync has come too early unless one came above the line
     if (!lockedOnce_ || nanosBetween(cameAboveNs_, h0_) >= 0.0) findUnqueuedLine(before);
@@ -506,7 +504,6 @@ void Servo::refit() {
     // of queued ones is as alone as an early timestamp above a clean line
     if (!lockedOnce_) return;
     judgeOutliers();
-    if (unqueued_) liftForNewSync();
 }
 
 void Servo::findUnqueuedLine(const LineSnapshot& before) {
@@ -555,14 +552,6 @@ void Servo::leaveOutEarly() {
     slope_ = fit.slope;
     intercept_ = fit.intercept;
     if (lockedOnce_) remeasureDelays(*since);
-}
-
-void Servo::liftForNewSync() {
-    for (size_t i = samples_.size(); i-- > 0 && isNew(i);) {
-        if (!samples_[i].outlier) continue;
-        if (syncResidual(unqueued_->line, samples_[i]) > config_.newSyncMaxLiftNs) continue;
-        newSyncLiftNs_ = std::max(newSyncLiftNs_, residual(i, Fit{slope_, intercept_}) / 2.0);
-    }
 }
 
 void Servo::listWindow() {
@@ -1287,7 +1276,7 @@ std::optional<Servo::Estimate> Servo::estimate() const {
     }
     Estimate e;
     e.hostAnchorNs = samples_.back().host;
-    const double offset = envelopeOffsetAt(e.hostAnchorNs) + pathDelayNs_ + newSyncLiftNs_;
+    const double offset = envelopeOffsetAt(e.hostAnchorNs) + pathDelayNs_;
     e.masterAnchorNs = p0_ + static_cast<uint64_t>(std::llround(offset));
     e.rate = slope_;
     return e;
