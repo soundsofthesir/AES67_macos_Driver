@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Experimental.** Updated 15 December 2026.
+> **Experimental.** Updated 16 December 2026.
 
 A free, open-source AES67 driver for the Mac. The goal is to get a console's network audio onto a Mac without a licence, and to send the Mac's apps back out to the network as separate streams.
 
@@ -41,10 +41,9 @@ Needed before stereo and 8-channel streams can be tested on hardware. The driver
 Needed for several senders to stay sample-aligned. The measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
 
 1. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs. Left: at some seeds, and where timestamps come early, the servo can still be Locked on the old time for 20 s to over 2 minutes.
-2. [#341](https://github.com/soundsofthesir/AES67_macos_Driver/issues/341): PTP: a master that repeats each Sync can cause an early lock, and perhaps restarts, at start-up.
-3. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: an early Sync timestamp under 0.5 ms can still lift the line at some seeds in simulation. [#338](https://github.com/soundsofthesir/AES67_macos_Driver/pull/338) fixed part of it.
-4. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: the servo can be Locked over 100 µs off when few Syncs are left after a gap.
-5. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
+2. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: an early Sync timestamp under 0.5 ms can still lift the line at some seeds in simulation. [#338](https://github.com/soundsofthesir/AES67_macos_Driver/pull/338) fixed part of it.
+3. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: the servo can be Locked over 100 µs off when few Syncs are left after a gap.
+4. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
 
