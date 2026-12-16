@@ -208,7 +208,8 @@ void testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine() {
             run.run(c.before, 250000);
             run.silence(c.gapSeconds);
             run.clear();
-            const double furthestUs = std::max(run.furthestWhile(3, 250000), run.furthestWhile(127));
+            const double queuedUs = run.furthestWhile(3, 250000);
+            const double furthestUs = std::max(queuedUs, run.furthestWhile(127));
             CHECK(furthestUs < c.limitUs,
                   "seed " << seed << ": the line stays where it was (" << furthestUs << " us off)");
             CHECK(run.lockedWrongSeconds == 0,
@@ -240,7 +241,8 @@ void testFewSyncsOnBothSidesOfAGap() {
             run.run(c.first, c.firstLateNs);
             run.run(c.second, c.secondLateNs);
             run.silence(c.gapSeconds);
-            const double furthestUs = std::max(run.furthestWhile(3, 250000), run.furthestWhile(70));
+            const double queuedUs = run.furthestWhile(3, 250000);
+            const double furthestUs = std::max(queuedUs, run.furthestWhile(70));
             CHECK(furthestUs < c.limitUs, "seed " << seed << ": at most " << furthestUs << " us off while Locked");
         }
     }
