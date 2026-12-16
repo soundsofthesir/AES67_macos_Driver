@@ -579,22 +579,25 @@ void Servo::listHeard() {
     // and those may all be queued. So a gap with few Syncs on one side is left
     // out of the way. One with enough on both sides is not: if the master's
     // rate changed, the Syncs from before it would hold the old rate for longer
-    size_t before = 0, after = 0;  // counting a Sync and its repeats once
-    for (const UnqueuedLine::Sync& s : windowSyncs_) {
-        if (!s.repeated) ++after;
-    }
-    const double limitNs = gapLimitNs();
+    const size_t count = windowSyncs_.size();
+    windowHeard_.resize(count);
+    const UnqueuedLine::Sync* const window = windowSyncs_.data();
+    double* const heard = windowHeard_.data();
     const bool on = config_.gapKeepSyncs > 0 && lockedOnce_;
+    const double limitNs = gapLimitNs();
+    size_t before = 0, after = 0;  // counting a Sync and its repeats once
+    for (size_t i = 0; i < count; ++i) {
+        if (!window[i].repeated) ++after;
+    }
     double leftOutNs = 0.0;
-    windowHeard_.resize(windowSyncs_.size());
-    for (size_t i = 0; i < windowSyncs_.size(); ++i) {
-        const double ns = i > 0 ? windowSyncs_[i].host - windowSyncs_[i - 1].host : 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        const double ns = i > 0 ? window[i].host - window[i - 1].host : 0.0;
         if (on && ns > limitNs && std::min(before, after) < config_.gapContradictSyncs) leftOutNs += ns;
-        if (!windowSyncs_[i].repeated) {
+        if (!window[i].repeated) {
             ++before;
             --after;
         }
-        windowHeard_[i] = windowSyncs_[i].host - leftOutNs;
+        heard[i] = window[i].host - leftOutNs;
     }
 }
 
@@ -606,12 +609,13 @@ std::optional<double> Servo::buildHull(size_t skip) {
     if (hullPoints_.size() < samples) hullPoints_.resize(samples);
     HullPoint* const hull = hullPoints_.data();
     const UnqueuedLine::Sync* const window = windowSyncs_.data();
+    const double* const heard = windowHeard_.data();
     size_t size = 0;
     double sumHeard = 0.0;
     size_t count = 0;
     for (size_t i = 0; i < samples; ++i) {
         if (i == skip || samples_[i].outlier) continue;
-        const HullPoint p{window[i].host, windowHeard_[i], window[i].master, i};
+        const HullPoint p{window[i].host, heard[i], window[i].master, i};
         sumHeard += p.heard;
         ++count;
         while (size >= 2) {
