@@ -68,6 +68,13 @@ namespace Ptp {
 /// further from the host clock's rate than any real clock could be never
 /// locks.
 ///
+/// After a gap in the Syncs, few of them may be left in the window, and a line
+/// on few Syncs is easily tilted. So the Syncs from before the gap are kept
+/// longer than the window, until enough new ones have come or those show that
+/// the line from before the gap is wrong (gapKeepSyncs, #342). After a long
+/// gap the servo also stops being Locked while the new Syncs don't agree with
+/// that line.
+///
 /// Holdover keeps a locked line when the master goes (its Announces time
 /// out) or its Syncs stop; an unlocked line is never held over. Holdover
 /// ends on the first accepted Sync, judged as a held lock (back to Locked
@@ -226,14 +233,16 @@ public:
         // spacing: the last of a burst may be the one on time. 0: off
         double stepBurstIntervals{0.25};
         // A Sync sent, and received, less than this after another is the
-        // master repeating it, not the next one (#341): a quarter of the
-        // shortest Sync interval, 1/128 s. Syncs that the network holds and
-        // then delivers together were sent an interval apart, so they are
-        // not repeats. Repeats travel together, so they can't confirm what
-        // the first one says: together they count once as a step candidate
-        // and once among the estimates that must agree to acquire lock, and
-        // give no rate while they are all there is. Repeats further apart
-        // than this count as Syncs of their own. 0: off
+        // master repeating it, not the next one (#341): about a quarter of
+        // the shortest Sync interval, 1/128 s. It is measured from the first
+        // Sync of the group. Syncs that the network holds and then delivers
+        // together were sent an interval apart, so they are not repeats,
+        // unless their correction carries the wait. Repeats travel together,
+        // so they can't confirm what the first one says: together they count
+        // once as a step candidate and once among the estimates that must
+        // agree to acquire lock, and give no rate while they are all there
+        // is. Repeats further apart than this count as Syncs of their own.
+        // 0: off
         double repeatGapNs{2e6};
         // A Sync this far above the line, once the line has two Syncs, and
         // not a step candidate, is held until the next Sync (#192). Queueing
@@ -338,6 +347,53 @@ public:
         // A gap longer than this fraction of the window leaves the line
         // untrusted (#342)
         double trustMaxGapFraction{0.125};
+        // After a gap in the Syncs (#342), from the first lock of a timeline
+        // on. A gap is longer than three Sync intervals and than a sixteenth
+        // of the window: at 1 Sync/s just over 4 s from one Sync to the next,
+        // so 3 lost in a row can be one. Syncs older than the window are then
+        // kept, the newest first, as many as make nine tenths of a window with
+        // those in it, not counting gaps. None is kept past two windows, and
+        // none past one window any more once:
+        // - this many Syncs have come since the latest gap; or
+        // - the newest gapContradictSyncs Syncs all lie further below the line
+        //   from before the gap than gapLineNs, plus gapLinePpm of the time
+        //   since the gap began. Then the master's time or rate, or the path,
+        //   most likely changed in the gap. Queueing can look the same, more
+        //   often the fewer Syncs come unqueued. Only Syncs since the gap
+        //   count for this. When gaps come in a row, with fewer than
+        //   gapKeepSyncs Syncs from one to the next, those since the first of
+        //   them count: there may never be enough since the last.
+        //
+        // The Delay_Reqs sent since the gap began were measured against a line
+        // that may have been too high, which makes the path delay too low.
+        // They are measured again when the new Syncs take over: once there are
+        // gapKeepSyncs of them, or none from before the gap is left. With gaps
+        // in a row, all since the first of them are. When the newest Syncs show
+        // the line wrong, it is only those sent since the Sync before them, and
+        // a gap after that starts afresh. 0 gapKeepSyncs: off, and the settings
+        // below with it. All of them count a Sync and its repeats once
+        // (repeatGapNs)
+        size_t gapKeepSyncs{24};
+        size_t gapContradictSyncs{16};
+        double gapLineNs{75000};
+        double gapLinePpm{1.0};
+        // After a gap of at least this fraction of the window, the servo is
+        // not Locked while gapMissSyncs Syncs or more have come and none was
+        // within the limit above of the line from before the gap, nor once
+        // gapAboveSyncs were above it by more than that. When a Sync comes that
+        // near (if not too many were above), it goes back to Locked as from
+        // holdover. It can also lock again, by the test to acquire lock, once
+        // the new Syncs take over or show the line wrong. A shorter gap that
+        // comes before any Sync near the line doesn't end this: the servo
+        // waits on for one, or counts on to gapMissSyncs. Only the Syncs above
+        // the line are counted afresh. If one had come near and the servo
+        // waited because of those above, the shorter gap ends the wait. On
+        // their own, shorter gaps start no wait: they can come every few
+        // seconds, and at 1 Sync/s the servo could stay unlocked from one to
+        // the next, for 2 minutes in one simulated run
+        double gapWaitFraction{0.5};
+        size_t gapMissSyncs{4};
+        size_t gapAboveSyncs{2};
         double maxRejectedFraction{0.25};
         double maxRateErrorPpm{500.0};     // a line further from the host clock is not a real clock
         // Sync intervals without a Sync before Locked drops to Holdover. The
@@ -372,7 +428,8 @@ public:
     /// @return false if the exchange does not count toward the path delay (yet):
     /// a delay of zero or less, or alone far below every other exchange (one
     /// alone may still lower the path delay, by at most delayLonePullNs below
-    /// the least-queued of the rest; one confirmed is never alone).
+    /// the least-queued of the rest; one confirmed is never alone, unless,
+    /// measured again, it reads far lower than before).
     bool onDelay(uint64_t hostSendNs, uint64_t masterReceiveNs, double correctionNs);
 
     const Config& config() const { return config_; }
@@ -429,6 +486,7 @@ private:
         // Signed distance above the line when the Sync came. Infinity until
         // the timeline's first lock, also for Syncs a confirmed step re-adds
         double arrivalNs{std::numeric_limits<double>::infinity()};
+        bool repeated{false};  // the master sent it before, less than repeatGapNs ago (#341)
     };
     struct HullPoint {
         double x;      // host - h0
@@ -495,6 +553,27 @@ private:
         std::optional<double> heightNs;  // where enough of them agree
     };
 
+    // A gap in the Syncs, until gapKeepSyncs have come since (#342). A Sync
+    // and its repeats count once (#341)
+    struct SyncGap {
+        // The Syncs from before it: they hold the line, or none is left, or
+        // the new ones showed their line wrong
+        enum class Old { Hold, Gone, Wrong };
+        LineSnapshot line;         // from before it
+        uint64_t startNs;          // the last Sync before it
+        uint64_t remeasureFromNs;  // startNs, or that of the first of several gaps in a row
+        bool waits;                // it is long, or came after a long one and before a Sync near the line
+        Old old{Old::Hold};
+        size_t syncs{0};           // since it
+        size_t syncsInRow{0};      // since the first of several gaps in a row
+        // Until one came within gapToleranceNs of the line. Those before a
+        // shorter gap count on, as gapMissSyncs or more if the servo waited
+        size_t missed{0};
+        size_t above{0};           // above the line by more than gapToleranceNs
+        bool reached{false};       // one came within gapToleranceNs of the line
+        bool wasHeld{false};       // the line was held until the servo had to wait
+    };
+
     // The only writer of state_. False, with nothing changed, for a
     // transition that is not allowed (Holdover other than from Locked, so
     // also Holdover again)
@@ -509,6 +588,29 @@ private:
     void markRejected();
     bool spike(double error) const;  // far enough above the line to be held
     void addSample(const Sample& sample);
+    double gapLimitNs() const;  // a time without Syncs longer than this is a gap
+    void startGap(uint64_t lastSyncNs, bool isLong);
+    bool gapHolds() const { return gap_ && gap_->old == SyncGap::Old::Hold; }  // the line rests on Syncs from before it
+    // Call with the new Sync in samples_, before dropOldSyncs. When enough
+    // Syncs have come since a gap: from when to measure Delay_Reqs again
+    std::optional<uint64_t> trackGap();
+    double gapToleranceNs() const;  // how far from the line before the gap a Sync may be
+    // Where the newest count Syncs begin in samples_, counting a Sync and its
+    // repeats once. 0 also when there are fewer
+    size_t newestSyncs(size_t count) const;
+    // The highest of the Syncs from this index on, above the line from before the gap
+    double highestFrom(size_t index) const;
+    // Delay_Reqs sent since then, measured again: against the line from before
+    // the gap moved down to the new Syncs, or where the new line puts them higher
+    void lowerDelaysAfterGap(uint64_t sinceHostNs);
+    void raiseDelays(uint64_t sinceHostNs);
+    // Those older than the window, unless kept after a gap. That goes on for
+    // those since the gap when none from before it is left, until there are
+    // gapKeepSyncs of them: with a slow master they take longer than a window.
+    // When the last from before the gap goes: from when to measure Delay_Reqs
+    // again
+    std::optional<uint64_t> dropOldSyncs();
+    bool waitsAfterGap() const;  // not Locked until the new Syncs agree with the line, or replace it
     void refit();
     // The line through samples_ other than outliers and skip, resting on
     // their upper convex hull, which is left in hull_
@@ -550,6 +652,7 @@ private:
     bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
     void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
     void releaseSlope();  // once the Syncs since a small step up give a trusted line
+    double syncIntervalNs() const;   // the one Syncs carry, or recentSyncGapNs if that is longer
     double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
@@ -558,6 +661,7 @@ private:
     bool congested() const;  // the median of recent errors is well below the line
     void trackDownStep();
     bool downStepEvidence() const;  // a Delay_Req moved down too, ruling out Sync queueing
+    static double syncResidual(const LineSnapshot& line, const Sample& sample);  // above the line
     static double delayResidual(const LineSnapshot& line, const DelayPair& delay);
     void judgeLock();
 
@@ -577,6 +681,7 @@ private:
     std::vector<Sample> stepCandidates_;
     std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
     std::optional<Sample> burstStart_;     // the last accepted Sync that was not a repeat (#341)
+    std::optional<SyncGap> gap_;           // after a gap in the Syncs
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
     // host h, less the path delay

@@ -327,9 +327,10 @@ void testOneSyncAndItsRepeatsConfirmNoStepOnAYoungLine() {
     }
 }
 
-// Syncs sent once are never taken for repeats, also when the network holds
+// Syncs sent once are not taken for repeats, also when the network holds
 // them and then delivers them together: the servo does the same as without
-// the check
+// the check. A master that stalls and then sends many at once is the
+// exception, as those are sent close together too
 void testSyncsSentOnceAreNotRepeats() {
     std::cout << "Syncs sent once: the same with and without looking for repeats" << std::endl;
     Servo::Config off;

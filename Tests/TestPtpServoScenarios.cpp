@@ -627,10 +627,12 @@ std::vector<Scenario> scenarios() {
     // #193: Syncs that do not come one interval apart
     using Cause = SyncBursts::Cause;
     const auto addBursts = [&all](const char* name, double hz, const SyncBursts& bursts, double minLocked,
-                                  double wrongSeconds = 0.0, double wrongInWarmupSeconds = 0.0) {
+                                  double wrongSeconds = 0.0, double wrongInWarmupSeconds = 0.0,
+                                  const std::vector<uint32_t>& moreSeeds = {}) {
         Scenario s;
         s.name = name;
         s.syncHz = hz;
+        s.moreSeeds = moreSeeds;
         s.network.bursts = bursts;
         s.limits.minLockedFraction = minLocked;
         s.limits.maxWrongWhileLockedSeconds = wrongSeconds;
@@ -646,12 +648,14 @@ std::vector<Scenario> scenarios() {
     addBursts("Syncs held 4 s every 20 s, then 4 at once, 1 Sync/s", 1, {0, 20, 4, Cause::HeldByNetwork}, 0.85);
     addBursts("the master stalls 3 s every 20 s, then sends 24 Syncs at once", 8, {0, 20, 3, Cause::MasterStalled},
               0.85);
-    // Nothing for a while, and no burst after it. After 55 s few Syncs are
-    // left in the window, and the first ones back can tilt the line for a
-    // second
+    // Nothing for a while, and no burst after it. Few Syncs are then left in
+    // the window, and without those from before the gap the first ones back
+    // can tilt the line (#342): these extra seeds were then Locked and over
+    // 100 us off for 3 to 19 s
     addBursts("no Syncs for 5 s every 20 s", 8, {5, 20, 5, Cause::Dropped}, 0.75);
-    addBursts("no Syncs for 10 s every 20 s, 1 Sync/s", 1, {5, 20, 10, Cause::Dropped}, 0.5);
-    addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 1.25);
+    addBursts("no Syncs for 10 s every 20 s, 1 Sync/s", 1, {5, 20, 10, Cause::Dropped}, 0.5, 0, 0, {5010, 5028});
+    addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5028});
+    addBursts("no Syncs for 55 s every 120 s, 1 Sync/s", 1, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5034, 5035});
     {
         // 8 of 9 Syncs come late, up to 1 s. The line rests on the latest of
         // them, and the on-time Syncs are rejected. The servo can't do better

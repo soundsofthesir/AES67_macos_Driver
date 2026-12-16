@@ -138,8 +138,8 @@ void testServoSettingsAreRead() {
           "the fields after \"servo\" are read (" << error << ")");
 }
 
-// After a gap longer than the window the servo has only new Syncs (#342), so
-// the holdover limit must be below the window
+// The longer a gap, the fewer Syncs from before it the servo can still use
+// (#342), so the holdover limit must be below the window
 void testHoldoverLimitStaysBelowTheWindow() {
     std::cout << "\"servo\": the holdover limit stays below the window" << std::endl;
     const struct {

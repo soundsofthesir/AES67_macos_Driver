@@ -1,0 +1,420 @@
+//
+// TestPtpServoGaps.cpp
+// AES67 macOS Driver
+// The PTP servo after a gap in the Syncs (#342). Few Syncs are then left in
+// the window, and a line through few Syncs is easily tilted. Deterministic
+// (fixed seeds).
+//
+
+#include "PtpServoSimulation.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <random>
+
+using namespace AES67::Ptp;
+
+namespace {
+
+int checksPassed = 0;
+int checksFailed = 0;
+
+#define CHECK(condition, message)                                              \
+    do {                                                                       \
+        if (condition) {                                                       \
+            ++checksPassed;                                                    \
+        } else {                                                               \
+            ++checksFailed;                                                    \
+            std::cerr << "  FAIL: " << message << " (" << __FILE__ << ":"      \
+                      << __LINE__ << ")" << std::endl;                         \
+        }                                                                      \
+    } while (0)
+
+using namespace PtpServoSim;
+
+Servo::Config withoutGapHandling() {
+    Servo::Config config;
+    config.gapKeepSyncs = 0;
+    return config;
+}
+
+// 1 Sync/s, unless `every` says otherwise, and 1 Delay_Req/s over a 300 us path. Every fourth of each is
+// unqueued, the others are held 100 to 200 us. Every timestamp has up to 5 us
+// of noise either way, the same on every platform
+struct SlowMaster {
+    Servo servo;
+    Master master;
+    uint64_t pathNs{300000};
+    int copies{1};      // how often the master sends each Sync, 20 us apart
+    uint64_t every{1};  // seconds from one Sync to the next
+    uint64_t second{1};
+    int lockedSeconds{0};       // since clear()
+    int lockedWrongSeconds{0};  // of them, over 100 us off
+    int unlockedInARow{0};
+    int mostUnlockedInARow{0};
+    std::mt19937 rng;
+
+    explicit SlowMaster(Servo::Config config = {}, uint32_t seed = 342) : servo(config), rng(seed) {}
+
+    static uint64_t heldNs(uint64_t n) { return n % 4 == 0 ? 0 : 50000 + (n % 4) * 50000; }
+
+    // With moreNs, every Sync is held that much longer, so none is unqueued
+    void run(int seconds, uint64_t moreNs = 0) {
+        for (int i = 0; i < seconds; ++i, ++second) {
+            const uint64_t t = second * 1000000000;
+            for (int copy = 0; second % every == 0 && copy < copies; ++copy) {
+                const uint64_t sent = t + static_cast<uint64_t>(copy) * 20000;
+                servo.onSync(noisy(sent + pathNs + heldNs(second / every) + moreNs), master.at(sent), 0.0);
+            }
+            exchangeDelay();
+            judge(t + 500000000);
+        }
+    }
+
+    // No Syncs. With `answered`, the master still answers Delay_Reqs
+    void silence(int seconds, bool answered = false) {
+        for (int i = 0; i < seconds; ++i, ++second) {
+            if (answered) exchangeDelay();
+            judge(second * 1000000000 + 500000000);
+        }
+    }
+
+    // The master's rate changes now, and its time doesn't jump
+    void changeRate(double ppm) {
+        const uint64_t nowNs = second * 1000000000;
+        const uint64_t before = master.at(nowNs);
+        master.skewPpm += ppm;
+        master.stepNs += static_cast<int64_t>(before - master.at(nowNs));
+    }
+
+    double offUs(uint64_t hostNs) const {
+        const auto e = servo.estimate();
+        return e ? static_cast<double>(static_cast<int64_t>(e->masterAt(hostNs) - master.at(hostNs))) / 1000.0 : 1e9;
+    }
+    double offUs() const { return offUs(second * 1000000000); }
+    bool locked() const { return servo.state() == Servo::State::Locked; }
+
+    void clear() { lockedSeconds = lockedWrongSeconds = unlockedInARow = mostUnlockedInARow = 0; }
+
+private:
+    void exchangeDelay() {
+        const uint64_t t3 = second * 1000000000 + 500000000;
+        servo.onDelay(t3, master.at(noisy(t3 + pathNs + heldNs(second + 2))), 0.0);
+    }
+
+    uint64_t noisy(uint64_t atNs) { return atNs - 5000 + rng() % 10001; }
+
+    void judge(uint64_t hostNs) {
+        servo.tick(hostNs);
+        if (locked()) {
+            ++lockedSeconds;
+            if (std::fabs(offUs(hostNs)) > 100.0) ++lockedWrongSeconds;
+            unlockedInARow = 0;
+        } else {
+            mostUnlockedInARow = std::max(mostUnlockedInARow, ++unlockedInARow);
+        }
+    }
+};
+
+// 55 s of the 64 s window without Syncs, then 8 that are all queued. The
+// Syncs from before the gap are older than the window from 9 s after it
+void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
+    for (const int copies : {1, 4}) {
+        std::cout << "55 s without Syncs, then 8 queued ones, each sent " << copies << " times" << std::endl;
+        SlowMaster run, off(withoutGapHandling());
+        for (SlowMaster* r : {&run, &off}) {
+            r->copies = copies;
+            r->run(120);
+            CHECK(r->locked(), "locked before the gap");
+            r->silence(55);
+            CHECK(r->servo.state() == Servo::State::Holdover, "held over through the gap");
+            r->clear();
+        }
+        run.run(3, 250000);
+        CHECK(run.locked(), "back to Locked on the first Sync, as after any gap");
+        run.run(1, 250000);
+        CHECK(!run.locked(), "not Locked once 4 Syncs have come and none is near the line");
+        run.run(4, 250000);
+        CHECK(!run.locked(), "still not after 8");
+        CHECK(std::fabs(run.offUs()) < 30.0, "the line stays where it was (" << run.offUs() << " us off)");
+        run.run(4);
+        CHECK(run.locked(), "Locked again by the first unqueued Sync");
+        run.run(124);
+        CHECK(run.locked() && run.lockedWrongSeconds == 0,
+              "never Locked over 100 us off (" << run.lockedWrongSeconds << " s)");
+        CHECK(run.servo.generation() == 1, "on the same timeline");
+
+        off.run(8, 250000);
+        off.run(128);
+        CHECK(off.lockedWrongSeconds > 0, "without the Syncs from before the gap, the queued ones take the line");
+    }
+}
+
+// The same on 20 seeds. Some are still Locked over 100 us off for a few
+// seconds, at most 3 when this was written, where they were 8 to 64 without
+// the Syncs from before the gap. With 13 or more queued in a row the servo can
+// be wrong for a minute: those from before the gap are dropped after 24 new
+// ones, and too few of the 24 were unqueued
+void testQueuedSyncsAfterAGapOnManySeeds() {
+    std::cout << "The same on 20 seeds" << std::endl;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        SlowMaster run({}, seed), off(withoutGapHandling(), seed);
+        for (SlowMaster* r : {&run, &off}) {
+            r->run(120);
+            r->silence(55);
+            r->clear();
+            r->run(8, 250000);
+            r->run(128);
+        }
+        CHECK(run.lockedWrongSeconds <= 5 && run.lockedWrongSeconds < off.lockedWrongSeconds,
+              "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
+                      << off.lockedWrongSeconds << " s");
+    }
+}
+
+// Queued Syncs from before the gap say nothing about the time since. Together
+// with the first queued ones after it they must not count as the 16 that show
+// the line wrong
+void testQueuedSyncsBeforeAGapDoNotCount() {
+    std::cout << "15 queued Syncs, a gap, then 5 queued ones" << std::endl;
+    for (const int gapSeconds : {20, 30, 55}) {
+        SlowMaster run;
+        run.run(120);
+        run.run(15, 250000);
+        run.silence(gapSeconds);
+        CHECK(run.locked() || run.servo.state() == Servo::State::Holdover, gapSeconds << " s: held through the gap");
+        run.clear();
+        run.run(5, 250000);
+        CHECK(std::fabs(run.offUs()) < 50.0,
+              gapSeconds << " s: the line stays where it was (" << run.offUs() << " us off)");
+        CHECK(run.lockedWrongSeconds == 0,
+              gapSeconds << " s: never Locked over 100 us off (" << run.lockedWrongSeconds << " s)");
+    }
+}
+
+// With a slow master the Syncs from before the gap are two windows old before
+// 24 new ones have come. The servo doesn't wait any longer then. After this
+// 55 s gap it is Locked again no later than without them. That is not so after
+// every gap: after one of 40 s, with a Sync every 4 s, it took 111 s on average
+// over 20 seeds when this was written, and 88 s without them
+void testASlowMasterEndsTheWait() {
+    std::cout << "A slow master's time moves up 0.3 ms in a 55 s gap" << std::endl;
+    for (const uint64_t every : {4, 8}) {
+        SlowMaster run, off(withoutGapHandling());
+        for (SlowMaster* r : {&run, &off}) {
+            r->every = every;
+            r->run(800);
+            CHECK(r->locked(), every << " s between Syncs: locked before the gap");
+            r->silence(55);
+            r->master.stepNs = 300000;
+            r->clear();
+            r->run(400);
+            CHECK(r->locked() && std::fabs(r->offUs()) < 30.0, every << " s between Syncs: on the new line at the end");
+        }
+        std::cout << "  " << every << " s between Syncs: not Locked for " << run.mostUnlockedInARow << " s, without "
+                  << off.mostUnlockedInARow << " s" << std::endl;
+        CHECK(run.mostUnlockedInARow <= off.mostUnlockedInARow, every << " s between Syncs: Locked again no later");
+    }
+}
+
+// While the servo waits for a Sync near the line, a short gap doesn't end the
+// wait. With fewer than 4 Syncs before the short gap it doesn't wait yet, and
+// those count on
+void testAShortGapDoesNotEndTheWait() {
+    std::cout << "A 55 s gap, queued Syncs, a 6 s gap, queued Syncs" << std::endl;
+    for (const int queued : {1, 2, 3, 4, 5, 6, 7}) {
+        SlowMaster run;
+        run.run(120);
+        run.silence(55);
+        run.run(queued, 250000);
+        CHECK(run.locked() == (queued < 4), queued << " queued: waits after the long gap from the 4th on");
+        run.silence(6);
+        if (queued < 4) run.run(3 - queued, 250000);
+        run.clear();
+        run.run(5, 250000);
+        CHECK(run.lockedSeconds == 0, queued << " queued: still waits after the short one (Locked for "
+                                             << run.lockedSeconds << " s)");
+        run.run(4);
+        CHECK(run.locked(), queued << " queued: Locked again by the first unqueued Sync");
+    }
+}
+
+// The same when the servo waits because the first 2 Syncs were above the line
+void testAShortGapAfterSyncsAboveTheLine() {
+    std::cout << "The master's time moves up 0.3 ms in a 55 s gap, 2 Syncs, a 6 s gap" << std::endl;
+    for (uint32_t seed = 1; seed <= 5; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(55);
+        run.master.stepNs = 300000;
+        run.run(2);
+        CHECK(!run.locked(), "seed " << seed << ": waits with 2 Syncs above the line");
+        run.silence(6);
+        run.clear();
+        run.run(60);
+        CHECK(run.lockedWrongSeconds == 0,
+              "seed " << seed << ": not Locked on the old line again (" << run.lockedWrongSeconds << " s)");
+        CHECK(run.locked() && std::fabs(run.offUs()) < 30.0,
+              "seed " << seed << ": on the new line a minute later (" << run.offUs() << " us off)");
+    }
+}
+
+// A new path ends the wait and everything else a gap left behind. After
+// another gap, the line is not judged as held because it once was: with 14 of
+// the last 16 Syncs queued, one on the line is enough to stay Locked, but not
+// to lock
+void testANewPathEndsTheWait() {
+    std::cout << "A 55 s gap, queued Syncs, a new path, a 6 s gap, an unqueued Sync" << std::endl;
+    SlowMaster run;
+    run.run(120);
+    run.silence(55);
+    run.run(14, 250000);
+    CHECK(!run.locked(), "waits after the long gap");
+    run.servo.changePath(static_cast<double>(run.pathNs));
+    run.silence(6);
+    CHECK(SlowMaster::heldNs(run.second) == 0, "the next Sync is unqueued");
+    run.run(1);
+    CHECK(!run.locked(), "not Locked again by one Sync on the line");
+}
+
+// The master slows down during the gap, by too little to show the line wrong,
+// and still answers Delay_Reqs. Measured against the old line they read low.
+// They are measured again once the new Syncs take over, also when a short gap
+// came in between
+void testDelaysFromTheGapAreMeasuredAgain() {
+    std::cout << "The master runs 1.5 ppm slower from the start of a 55 s gap" << std::endl;
+    for (const bool another : {false, true}) {
+        SlowMaster run;
+        run.run(120);
+        run.changeRate(-1.5);
+        run.silence(55, true);
+        if (another) {
+            run.run(10);
+            run.silence(6, true);
+        }
+        run.run(23);
+        const double beforeUs = run.servo.pathDelayNs() / 1000.0;
+        run.run(3);
+        const double afterUs = run.servo.pathDelayNs() / 1000.0;
+        std::cout << "  " << (another ? "another gap: " : "") << "path delay " << beforeUs << " us, then " << afterUs
+                  << " us" << std::endl;
+        CHECK(std::fabs(afterUs - 300.0) < 20.0, "300 us after 24 Syncs (" << afterUs << ")");
+    }
+}
+
+// The master's time or the path changes during the gap. The new Syncs then
+// don't agree with the line from before it, and the servo follows them. Not
+// tried here: a longer path. The path delay is the lowest of the last 64
+// Delay_Req exchanges, so it rises only once those from before have left
+void testAChangeDuringALongGapIsFollowed() {
+    std::cout << "The master's time or the path changes in a 55 s gap" << std::endl;
+    struct Change {
+        const char* name;
+        int64_t stepNs;
+        int64_t pathNs;
+    };
+    for (const Change& c : {Change{"-1 ms", -1000000, 0}, Change{"-0.3 ms", -300000, 0}, Change{"+0.3 ms", 300000, 0},
+                            Change{"a 200 us shorter path", 0, -200000}}) {
+        SlowMaster run;
+        run.run(120);
+        run.silence(55);
+        run.master.stepNs = c.stepNs;
+        run.pathNs = static_cast<uint64_t>(static_cast<int64_t>(run.pathNs) + c.pathNs);
+        run.clear();
+        run.run(60);
+        std::cout << "  " << c.name << ": Locked and over 100 us off for " << run.lockedWrongSeconds
+                  << " s, not Locked for " << run.mostUnlockedInARow << " s" << std::endl;
+        CHECK(run.lockedWrongSeconds <= 5, c.name << ": Locked on the old line for at most 5 s ("
+                                                  << run.lockedWrongSeconds << ")");
+        CHECK(run.mostUnlockedInARow < 60, c.name << ": Locked again before holdover would run out ("
+                                                  << run.mostUnlockedInARow << " s)");
+        CHECK(run.locked() && std::fabs(run.offUs()) < 30.0, c.name << ": on the new line a minute later ("
+                                                                    << run.offUs() << " us off)");
+    }
+}
+
+// After gaps shorter than half the window the servo doesn't wait for a Sync
+// near the line: that would keep it from being Locked most of the time
+void testShortGapsDoNotDelayLock() {
+    std::cout << "10 s of every 20 s without Syncs, the next ones queued" << std::endl;
+    SlowMaster run;
+    run.run(120);
+    run.clear();
+    for (int i = 0; i < 12; ++i) {
+        run.silence(10);
+        run.run(5, 250000);
+        CHECK(run.locked(), "gap " << i + 1 << ": Locked while the first Syncs back are queued");
+        run.run(5);
+    }
+    CHECK(run.mostUnlockedInARow <= 10, "never unlocked for longer than a gap (" << run.mostUnlockedInARow << " s)");
+    CHECK(run.lockedWrongSeconds == 0, "never Locked over 100 us off (" << run.lockedWrongSeconds << " s)");
+}
+
+bool same(const Run& a, const Run& b) {
+    return a.state == b.state && a.generation == b.generation && a.phaseErrorNs == b.phaseErrorNs &&
+           a.rateErrorPpm == b.rateErrorPpm && a.pathDelayNs == b.pathDelayNs;
+}
+
+// Without gaps nothing changes: first lock, a quiet network, lost packets and
+// steps are as they are without any of this
+void testWithoutGapsNothingChanges() {
+    std::cout << "No gaps: the same with and without" << std::endl;
+    for (const double hz : {1.0, 8.0}) {
+        for (const double lost : {0.0, 0.1}) {
+            for (const int64_t stepNs : {-1000000, 0, 300000}) {
+                Network network;
+                network.lossFraction = hz > 1.0 ? lost : 0.0;  // at 1 Sync/s, 3 lost in a row can be a gap
+                Simulation with(Master{}, network, hz, 342), without(Master{}, network, hz, 342, withoutGapHandling());
+                int differ = 0;
+                for (double t = 0.5; t <= 180.0; t += 0.5) {
+                    if (t == 90.0) with.master().stepNs = without.master().stepNs = stepNs;
+                    with.runUntil(t);
+                    without.runUntil(t);
+                    if (!same(with.measure(), without.measure())) ++differ;
+                }
+                CHECK(differ == 0, hz << " Sync/s, " << 100 * network.lossFraction << "% lost, a step of "
+                                      << stepNs / 1000 << " us: " << differ << " times");
+            }
+        }
+    }
+}
+
+// A line that was never locked is not worth keeping
+void testAGapBeforeTheFirstLockChangesNothing() {
+    std::cout << "A gap before the first lock: the first lock is the same with and without" << std::endl;
+    for (uint32_t seed = 1; seed <= 10; ++seed) {
+        Network network;
+        network.bursts = SyncBursts{7, 1e6, 6, SyncBursts::Cause::Dropped};
+        Simulation with(Master{}, network, 1.0, seed), without(Master{}, network, 1.0, seed, withoutGapHandling());
+        bool sameUntilLock = true;
+        double t = 0.0;
+        while (t < 120.0 && with.measure().state != Servo::State::Locked) {
+            t += 0.5;
+            with.runUntil(t);
+            without.runUntil(t);
+            sameUntilLock = sameUntilLock && same(with.measure(), without.measure());
+        }
+        CHECK(sameUntilLock && t < 120.0, "seed " << seed << ": locked at " << t << " s");
+    }
+}
+
+} // namespace
+
+int main() {
+    testQueuedSyncsAfterAGapDoNotTakeTheLine();
+    testQueuedSyncsAfterAGapOnManySeeds();
+    testQueuedSyncsBeforeAGapDoNotCount();
+    testASlowMasterEndsTheWait();
+    testAShortGapDoesNotEndTheWait();
+    testAShortGapAfterSyncsAboveTheLine();
+    testANewPathEndsTheWait();
+    testDelaysFromTheGapAreMeasuredAgain();
+    testAChangeDuringALongGapIsFollowed();
+    testShortGapsDoNotDelayLock();
+    testWithoutGapsNothingChanges();
+    testAGapBeforeTheFirstLockChangesNothing();
+
+    std::cout << "\nPTP servo, gaps: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
+    return checksFailed == 0 ? 0 : 1;
+}

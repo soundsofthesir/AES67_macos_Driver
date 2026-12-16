@@ -196,10 +196,11 @@ constexpr ServoSetting kServoSettings[] = {
 // limit (60 s) is below the default window (64 s)
 constexpr double kHoldoverBelowWindowSeconds = 4.0;
 
-/// Reads the "servo" object into `servo`. After a gap longer than the window
-/// the servo has only new Syncs to work from, and can then be Locked on a
-/// poor line (#342). So the holdover limit must be below the window: one the
-/// file sets is refused otherwise, and the default is lowered to fit.
+/// Reads the "servo" object into `servo`. The longer a gap, the fewer Syncs
+/// from before it the servo can still use, and the more easily it is Locked on
+/// a poor line afterwards (#342). So the holdover limit must be below the
+/// window: one the file sets is refused otherwise, and the default is lowered
+/// to fit.
 /// @return why it can't be used, or "".
 std::string readServo(const std::string& text, Servo::Config& servo) {
     std::string reason;

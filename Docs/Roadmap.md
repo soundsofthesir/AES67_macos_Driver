@@ -42,7 +42,7 @@ Needed for several senders to stay sample-aligned. The measured path delay moved
 
 1. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs. Left: at some seeds, and where timestamps come early, the servo can still be Locked on the old time for 20 s to over 2 minutes.
 2. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: an early Sync timestamp under 0.5 ms can still lift the line at some seeds in simulation. [#338](https://github.com/soundsofthesir/AES67_macos_Driver/pull/338) fixed part of it.
-3. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: the servo can be Locked over 100 µs off when few Syncs are left after a gap.
+3. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. Left: at some seeds in simulation it can still be Locked over 100 µs off after a gap, mostly at 1 Sync a second, and for longer when the master's time or rate changes while Syncs stop and start every few seconds.
 4. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
 
 ### Phase 4: Pre-release fixes, StreamManager split
@@ -88,6 +88,8 @@ Before the driver is used on networks other people control.
 7. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
 8. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
 9. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Receive streams do not rejoin their multicast group after a silence, as PTP does. PTP closes its sockets and joins again without a gap when its interface changes, so with IGMPv3 the Mac may send no new report. Also the check of the PTP rejoin on a bridged interface and on a switch with IGMP snooping, which needs hardware.
+10. [#354](https://github.com/soundsofthesir/AES67_macos_Driver/issues/354): `aes67ctl doctor`: check the interfaces in `ptp.json` and `streams.json` for a bridge.
+11. [#358](https://github.com/soundsofthesir/AES67_macos_Driver/issues/358): PTP: the sender check and the holdover timeout still count a Sync and its repeats separately.
 
 ### Phase 6: Manager app and control channel
 
