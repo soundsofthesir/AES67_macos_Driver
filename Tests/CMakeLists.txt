@@ -535,6 +535,17 @@ target_include_directories(TestPtpServoGaps PRIVATE
 
 target_compile_features(TestPtpServoGaps PRIVATE cxx_std_17)
 
+add_executable(TestPtpServoEarlySyncs
+    TestPtpServoEarlySyncs.cpp
+    ../NetworkEngine/PTP/PtpServo.cpp
+)
+
+target_include_directories(TestPtpServoEarlySyncs PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpServoEarlySyncs PRIVATE cxx_std_17)
+
 add_executable(TestPtpServoScenarios
     TestPtpServoScenarios.cpp
     ../NetworkEngine/PTP/PtpServo.cpp
@@ -655,6 +666,7 @@ add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoGaps COMMAND TestPtpServoGaps)
+add_test(NAME PtpServoEarlySyncs COMMAND TestPtpServoEarlySyncs)
 add_test(NAME PtpServoScenarios COMMAND TestPtpServoScenarios)
 add_test(NAME PtpTimeReceiver COMMAND TestPtpTimeReceiver)
 add_test(NAME PtpClockControl COMMAND TestPtpClockControl)

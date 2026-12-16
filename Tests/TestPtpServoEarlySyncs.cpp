@@ -1,0 +1,282 @@
+//
+// TestPtpServoEarlySyncs.cpp
+// AES67 macOS Driver
+// The PTP servo with Syncs whose timestamps are 0.2 to 1 ms too early now and
+// then (#337). They land above the line the servo fits, where queueing never
+// puts a Sync. Deterministic (fixed seeds).
+//
+
+#include "PtpServoSimulation.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <vector>
+
+using namespace AES67::Ptp;
+
+namespace {
+
+int checksPassed = 0;
+int checksFailed = 0;
+
+#define CHECK(condition, message)                                              \
+    do {                                                                       \
+        if (condition) {                                                       \
+            ++checksPassed;                                                    \
+        } else {                                                               \
+            ++checksFailed;                                                    \
+            std::cerr << "  FAIL: " << message << " (" << __FILE__ << ":"      \
+                      << __LINE__ << ")" << std::endl;                         \
+        }                                                                      \
+    } while (0)
+
+using namespace PtpServoSim;
+
+constexpr double kOffLimitNs = 100000;  // the lock threshold
+
+// 1 Sync in 40 with a timestamp 0.2 to 1 ms early
+Network withEarlySyncs() {
+    Network network;
+    network.spikeFraction = 1.0 / 40;
+    network.spikeMinNs = 0.2e6;
+    network.spikeMaxNs = 1e6;
+    return network;
+}
+
+// Runs the simulation to `seconds` in steps of `stepSeconds`, and keeps what
+// the servo reported
+struct Watch {
+    double firstLock{-1.0};
+    double lockedSeconds{0.0};
+    double wrongSeconds{0.0};  // Locked, over kOffLimitNs off
+    double worstLockedNs{0.0};
+    double lowestPathNs{1e18};
+
+    void run(Simulation& sim, double from, double to, double stepSeconds) {
+        for (double t = from + stepSeconds; t <= to; t += stepSeconds) {
+            sim.runUntil(t);
+            const Run r = sim.measure();
+            lowestPathNs = std::min(lowestPathNs, r.pathDelayNs);
+            if (r.state != Servo::State::Locked) continue;
+            if (firstLock < 0) firstLock = t;
+            lockedSeconds += stepSeconds;
+            worstLockedNs = std::max(worstLockedNs, std::fabs(r.phaseErrorNs));
+            if (std::fabs(r.phaseErrorNs) > kOffLimitNs) wrongSeconds += stepSeconds;
+        }
+    }
+};
+
+// A window of 64 Syncs at 1 Sync/s, the line at height 0 and rate 1. Every
+// `every`th is on it, the rest are up to heldNs below
+std::vector<UnqueuedLine::Sync> windowOfSyncs(size_t every, double heldNs, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> held(20000, heldNs);
+    std::normal_distribution<double> noise(0.0, 3000);
+    std::vector<UnqueuedLine::Sync> syncs;
+    for (size_t i = 0; i < 64; ++i) {
+        const double host = static_cast<double>(i) * 1e9;
+        syncs.push_back({host, host + noise(rng) - (i % every == 0 ? 0.0 : held(rng)), false});
+    }
+    return syncs;
+}
+
+// The line starts out lifted by 300 us, as the servo's own is by early Syncs
+std::optional<UnqueuedLine::Line> findLine(const std::vector<UnqueuedLine::Sync>& syncs) {
+    const UnqueuedLine::Config config;
+    return UnqueuedLine(config, syncs, 0.0, 200.0).find({UnqueuedLine::Line{1.0, 300000}}, true);
+}
+
+bool contains(const std::vector<size_t>& syncs, size_t index) {
+    return std::find(syncs.begin(), syncs.end(), index) != syncs.end();
+}
+
+void testUnqueuedLine() {
+    std::cout << "The line of the unqueued Syncs" << std::endl;
+    const UnqueuedLine::Config config;
+    size_t found = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        std::vector<UnqueuedLine::Sync> syncs = windowOfSyncs(4, 2e6, seed);
+        syncs[9].master = syncs[9].host + 900000;
+        syncs[31].master = syncs[31].host + 250000;
+        syncs[32].master = syncs[32].host + 400000;
+        syncs[55].master = syncs[55].host + 60000;
+        const std::optional<UnqueuedLine::Line> line = findLine(syncs);
+        if (!line) continue;
+        ++found;
+        const double off = std::max(std::fabs(line->intercept), std::fabs(line->intercept + (line->slope - 1.0) * 63e9));
+        CHECK(off <= 10000, "seed " << seed << ": found within 10 us at both ends (" << off << " ns)");
+        const UnqueuedLine::Early early = UnqueuedLine(config, syncs, 0.0, 200.0).early(*line);
+        for (const size_t i : {size_t{9}, size_t{31}, size_t{32}}) {
+            CHECK(contains(early.syncs, i), "seed " << seed << ": Sync " << i << " came early");
+        }
+        CHECK(early.syncs.size() == 3, "seed " << seed << ": and no other, nor the one 60 us above");
+        CHECK(early.waiting == 0, "seed " << seed << ": the Syncs above the line are over");
+
+        // Two at the newest end may be a step up: nothing is said of them
+        std::vector<UnqueuedLine::Sync> step = syncs;
+        step[61].master = step[61].host + 300000;
+        step[62].master = step[62].host + 300000;
+        step[63].master = step[63].host - 500000;
+        const UnqueuedLine::Early after = UnqueuedLine(config, step, 0.0, 200.0).early(*line);
+        CHECK(after.waiting == 2 && after.syncs == early.syncs,
+              "seed " << seed << ": two Syncs above the line at the newest end are not called early");
+        // One alone is called early
+        step[62].master = step[62].host - 500000;
+        const UnqueuedLine::Early lone = UnqueuedLine(config, step, 0.0, 200.0).early(*line);
+        CHECK(contains(lone.syncs, 61), "seed " << seed << ": one Sync above it there is");
+    }
+    CHECK(found >= 38, "found on at least 38 of 40 seeds with 1 Sync in 4 unqueued (" << found << ")");
+
+    // No unqueued Syncs, so no line, though queued ones gather by chance
+    size_t wrong = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) wrong += findLine(windowOfSyncs(100, 2e6, seed)).has_value();
+    CHECK(wrong == 0, "no line where every Sync is queued (" << wrong << " of 40 seeds)");
+}
+
+// Early timestamps from the first second on. The seeds are ones on which the
+// servo did not lock for a minute or more, or locked on the wrong line, when
+// nothing was judged before the first lock
+void testEarlySyncsFromTheStart() {
+    std::cout << "1 Sync in 40 timestamped 0.2-1 ms early from the start" << std::endl;
+    struct Case {
+        double syncHz;
+        uint32_t seed;
+        double lockWithin;
+    };
+    for (const Case& c : {Case{8.0, 1003, 30.0}, Case{8.0, 1031, 30.0}, Case{8.0, 3031, 30.0}, Case{1.0, 50156, 90.0}}) {
+        Simulation sim(Master{}, withEarlySyncs(), c.syncHz, c.seed);
+        Watch w;
+        w.run(sim, 0.0, 180.0, 0.125);
+        std::cout << "  " << c.syncHz << " Sync/s, seed " << c.seed << ": Locked after " << w.firstLock << " s, for "
+                  << w.lockedSeconds << " s, " << w.wrongSeconds << " s of it over 100 us off (worst "
+                  << w.worstLockedNs / 1000 << " us)" << std::endl;
+        CHECK(w.firstLock >= 0 && w.firstLock <= c.lockWithin,
+              c.syncHz << " Sync/s, seed " << c.seed << ": Locked within " << c.lockWithin << " s (" << w.firstLock << ")");
+        CHECK(w.wrongSeconds <= 0.0, c.syncHz << " Sync/s, seed " << c.seed << ": never Locked over 100 us off ("
+                                              << w.wrongSeconds << " s)");
+        CHECK(w.lockedSeconds >= 0.9 * (180.0 - w.firstLock),
+              c.syncHz << " Sync/s, seed " << c.seed << ": stays Locked (" << w.lockedSeconds << " s)");
+    }
+}
+
+// The first of two early Syncs may lift the line by up to 100 us: it may be a
+// small step up. The second then comes on the lifted line. Once Syncs come on
+// the old line again, neither may hold the line up
+void testSecondEarlySyncDoesNotStay() {
+    std::cout << "Two early Syncs after each other do not hold the line up" << std::endl;
+    Simulation warm(Master{}, Network{}, 8.0, 5);
+    warm.runUntil(120);
+    constexpr double kFirstUs = 95.0;
+    for (const double secondUs : {110.0, 120.0, 200.0}) {
+        for (const double apart : {0.25, 0.5, 1.0}) {
+            Simulation sim = warm;
+            const double firstAt = static_cast<double>(sim.nowNs()) / 1e9 + 0.06;  // between two Syncs
+            for (const bool second : {false, true}) {
+                const double t = firstAt + (second ? apart : 0.0);
+                sim.runUntil(t);
+                const auto host = static_cast<uint64_t>(std::llround(t * 1e9));
+                const auto early = static_cast<uint64_t>((second ? secondUs : kFirstUs) * 1000);
+                sim.servo.onSync(host + 300000 - early, sim.master().at(host), 0.0);
+            }
+            sim.runUntil(firstAt + 12.0);
+            const Run r = sim.measure();
+            CHECK(r.state == Servo::State::Locked && std::fabs(r.phaseErrorNs) <= 30000,
+                  kFirstUs << " and " << secondUs << " us early, " << apart << " s apart: within 30 us after 12 s ("
+                          << r.phaseErrorNs << " ns)");
+        }
+    }
+}
+
+// How far the path delay falls below where it was before, and how far off the
+// servo is while Locked, when a Sync is `earlyNs` early (and `copies` - 1 more
+// at 1 s apart, about as early) and a forged Delay_Resp claims `claimNs` of
+// path delay `afterSeconds` later, or before if negative. `warm` is a servo
+// Locked on 300 us of path delay
+struct Moved {
+    double pathNs{0.0};
+    double worstLockedNs{0.0};
+    bool stayedLocked{true};
+};
+
+Moved forgedReplyWithEarlySync(Simulation sim, double claimNs, double earlyNs, int copies, double afterSeconds) {
+    sim.delayReqHz = 0;  // the exchanges are fed below, at 300 us
+    const double start = static_cast<double>(sim.nowNs()) / 1e9;
+    const double steady = sim.servo.pathDelayNs();
+    const double firstEarly = start + 2.06;  // between two Syncs
+    const double forgedAt = firstEarly + afterSeconds;
+    Moved m;
+    double lowest = steady;
+    int sent = 0;
+    bool forged = false;
+    for (int tick = 1; tick <= 80 * 50; ++tick) {  // 80 s: past the 64 exchanges in the history
+        const double t = start + tick * 0.02;
+        sim.runUntil(t);
+        const auto host = static_cast<uint64_t>(std::llround(t * 1e9));
+        if (sent < copies && t >= firstEarly + sent) {
+            const double more = 10000.0 * sent;
+            sim.servo.onSync(host + 300000 - static_cast<uint64_t>(earlyNs + more), sim.master().at(host), 0.0);
+            ++sent;
+        }
+        if (!forged && t >= forgedAt) {
+            sim.servo.onDelay(host, sim.master().at(host) - 300000 + static_cast<uint64_t>(2.0 * claimNs), 0.0);
+            forged = true;
+        } else if (tick % 50 == 25) {
+            sim.servo.onDelay(host, sim.master().at(host + 300000), 0.0);
+        }
+        lowest = std::min(lowest, sim.servo.pathDelayNs());
+        const Run r = sim.measure();
+        if (r.state == Servo::State::Locked) m.worstLockedNs = std::max(m.worstLockedNs, std::fabs(r.phaseErrorNs));
+        else m.stayedLocked = false;
+    }
+    m.pathNs = steady - lowest;
+    return m;
+}
+
+// #314 and #331: one forged reply moves the path delay by at most 50 us plus
+// noise. A Delay_Resp is measured against the line as it stands, so an early
+// Sync that lifts the line at that moment could add to what the reply moves
+void testForgedReplyWithEarlySyncStaysBounded() {
+    std::cout << "A forged Delay_Resp next to early Syncs moves the path delay no further than one alone" << std::endl;
+    const Servo::Config config;
+    const double margin = (config.delayIsolationFraction * 600000 + config.delayIsolationNs) / 2.0;
+    const double bound = std::max(config.delayLonePullNs, margin) + 5000;
+    Simulation warm(Master{}, Network{}, 8.0, 5);
+    warm.runUntil(120);
+    CHECK(warm.servo.state() == Servo::State::Locked, "Locked to begin with");
+    double furthest = 0.0, worst = 0.0;
+    for (const double claimUs : {30.0, 150.0, 222.5, 280.0}) {
+        for (const double earlyUs : {200.0, 450.0, 950.0}) {
+            for (const int copies : {1, 3}) {
+                for (const double afterSeconds : {-0.5, 0.02, 2.1}) {
+                    const Moved m = forgedReplyWithEarlySync(warm, claimUs * 1000, earlyUs * 1000, copies, afterSeconds);
+                    furthest = std::max(furthest, m.pathNs);
+                    worst = std::max(worst, m.worstLockedNs);
+                    CHECK(m.pathNs <= bound, "claiming " << claimUs << " us, " << copies << " Syncs " << earlyUs
+                                                         << " us early, " << afterSeconds << " s apart: the path delay moves at most "
+                                                         << bound << " ns (" << m.pathNs << ")");
+                    CHECK(m.worstLockedNs <= kOffLimitNs,
+                          "claiming " << claimUs << " us, " << copies << " Syncs " << earlyUs << " us early, " << afterSeconds
+                                      << " s apart: never Locked over 100 us off (" << m.worstLockedNs << " ns)");
+                }
+            }
+        }
+    }
+    std::cout << "  the path delay moved at most " << furthest / 1000 << " us, Locked at worst " << worst / 1000 << " us off"
+              << std::endl;
+}
+
+}  // namespace
+
+int main() {
+    std::cout << "=== PTP servo, early Syncs ===" << std::endl;
+    testUnqueuedLine();
+    testEarlySyncsFromTheStart();
+    testSecondEarlySyncDoesNotStay();
+    testForgedReplyWithEarlySyncStaysBounded();
+    std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
+    return checksFailed == 0 ? 0 : 1;
+}
