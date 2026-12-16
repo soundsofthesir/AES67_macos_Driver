@@ -303,6 +303,31 @@ void testDelaysFromTheGapAreMeasuredAgain() {
     }
 }
 
+// The same with a slow master. Its Syncs from before the gap are two windows
+// old before enough new ones have come, so the Delay_Reqs are measured again
+// when the last of those goes
+void testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut() {
+    std::cout << "The same with a slow master" << std::endl;
+    for (const uint64_t every : {4, 8}) {
+        for (uint32_t seed = 1; seed <= 5; ++seed) {
+            SlowMaster run({}, seed);
+            run.every = every;
+            run.run(800);
+            run.changeRate(-1.5);
+            run.silence(55, true);
+            run.run(56);
+            const double beforeUs = run.servo.pathDelayNs() / 1000.0;
+            run.run(16);
+            const double afterUs = run.servo.pathDelayNs() / 1000.0;
+            CHECK(beforeUs < 270.0, every << " s between Syncs, seed " << seed << ": reads low against the old line ("
+                                          << beforeUs << " us)");
+            CHECK(std::fabs(afterUs - 300.0) < 20.0, every << " s between Syncs, seed " << seed
+                                                           << ": 300 us once the old Syncs are gone (" << afterUs
+                                                           << ")");
+        }
+    }
+}
+
 // The master's time or the path changes during the gap. The new Syncs then
 // don't agree with the line from before it, and the servo follows them. Not
 // tried here: a longer path. The path delay is the lowest of the last 64
@@ -410,6 +435,7 @@ int main() {
     testAShortGapAfterSyncsAboveTheLine();
     testANewPathEndsTheWait();
     testDelaysFromTheGapAreMeasuredAgain();
+    testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut();
     testAChangeDuringALongGapIsFollowed();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();
