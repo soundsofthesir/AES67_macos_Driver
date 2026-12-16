@@ -75,9 +75,11 @@ namespace Ptp {
 /// After a gap in the Syncs, few of them may be left in the window, and a line
 /// on few Syncs is easily tilted. So the Syncs from before the gap are kept
 /// longer than the window, until enough new ones have come or those show that
-/// the line from before the gap is wrong (gapKeepSyncs, #342). After a long
-/// gap the servo also stops being Locked while the new Syncs don't agree with
-/// that line.
+/// the line from before the gap is wrong (gapKeepSyncs, #342). With few Syncs
+/// on one side of the gap, the way across the window is measured without it.
+/// The chord could otherwise end on one of those few, which may all be queued
+/// (listHeard). After a long gap the servo also stops being Locked while the
+/// new Syncs don't agree with the line from before it.
 ///
 /// Holdover keeps a locked line when the master goes (its Announces time
 /// out) or its Syncs stop; an unlocked line is never held over. Holdover
@@ -521,6 +523,7 @@ private:
     };
     struct HullPoint {
         double x;      // host - h0
+        double heard;  // the same, less the gaps listHeard leaves out
         double y;      // master - p0
         size_t index;  // into samples_
     };
@@ -648,12 +651,13 @@ private:
     std::optional<uint64_t> dropOldSyncs();
     bool waitsAfterGap() const;  // not Locked until the new Syncs agree with the line, or replace it
     void refit();
-    void listWindow();  // sets windowSyncs_
+    void listWindow();  // sets windowSyncs_ and windowHeard_
+    void listHeard();   // the latter
     // The line through samples_ other than outliers and skip, resting on
     // their upper convex hull, which is left in hull_. Only during a refit:
-    // it reads windowSyncs_
+    // it reads windowSyncs_ and windowHeard_
     Fit fitLine(size_t skip);
-    std::optional<double> buildHull(size_t skip);  // sets hull_. The mean x of its Syncs, or empty for none
+    std::optional<double> buildHull(size_t skip);  // sets hull_. The mean heard time of its Syncs, or empty for none
     // Sets unqueued_. before: that line, or the servo's own, at the last refit
     void findUnqueuedLine(const LineSnapshot& before);
     bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
@@ -749,6 +753,7 @@ private:
     std::vector<HullPoint> hull_;
     std::vector<HullPoint> hullPoints_;            // buildHull's working list
     std::vector<UnqueuedLine::Sync> windowSyncs_;  // samples_ from h0_ and p0_, as of the last refit
+    std::vector<double> windowHeard_;              // HullPoint::heard of each of them
     std::optional<Unqueued> unqueued_;    // empty when not known, or when no Sync can have come too early
     std::optional<uint64_t> searchedNs_;  // the last search for it that found none
     uint64_t cameAboveNs_{0};             // the last Sync that came above the line, or the first lock

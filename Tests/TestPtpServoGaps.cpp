@@ -173,6 +173,35 @@ void testQueuedSyncsAfterAGapOnManySeeds() {
     }
 }
 
+// Queued Syncs on both sides of a gap. The slope comes from the Syncs near a
+// quarter and three quarters of the way across the window. The gap must not
+// put one of those ends on a queued Sync beside it
+void testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine() {
+    struct Case {
+        int before;
+        int gapSeconds;
+    };
+    for (const Case& c : {Case{15, 20}, Case{10, 30}, Case{15, 30}, Case{10, 55}}) {
+        std::cout << c.before << " queued Syncs, " << c.gapSeconds << " s without, 3 queued ones, on 20 seeds"
+                  << std::endl;
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            SlowMaster run({}, seed);
+            run.run(120);
+            run.run(c.before, 250000);
+            run.silence(c.gapSeconds);
+            run.clear();
+            double furthestUs = 0.0;
+            for (int i = 0; i < 130; ++i) {
+                run.run(1, i < 3 ? 250000 : 0);
+                furthestUs = std::max(furthestUs, std::fabs(run.offUs()));
+            }
+            CHECK(furthestUs < 60.0, "seed " << seed << ": the line stays where it was (" << furthestUs << " us off)");
+            CHECK(run.lockedWrongSeconds == 0,
+                  "seed " << seed << ": never Locked over 100 us off (" << run.lockedWrongSeconds << " s)");
+        }
+    }
+}
+
 // Queued Syncs from before the gap say nothing about the time since. Together
 // with the first queued ones after it they must not count as the 16 that show
 // the line wrong
@@ -359,6 +388,33 @@ void testAChangeDuringALongGapIsFollowed() {
     }
 }
 
+// The master's rate changes in a gap with plenty of Syncs on both sides. The
+// gap then counts in the way across the window. Left out of it, the Syncs from
+// before the gap would hold the old rate for about a minute
+void testARateChangeInAGapBetweenManySyncsIsFollowed() {
+    std::cout << "The master's rate falls by 10 ppm in a gap of 30 s, 8 Syncs/s" << std::endl;
+    constexpr uint32_t kSeeds = 5;
+    double total = 0.0;
+    for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+        Network network;
+        network.bursts = SyncBursts{100, 1e6, 30, SyncBursts::Cause::Dropped};
+        Simulation run(Master{}, network, 8, seed);
+        run.runUntil(115);
+        Master& master = run.master();
+        const uint64_t now = 115ull * 1000000000;
+        const uint64_t before = master.at(now);
+        master.skewPpm -= 10;
+        master.stepNs += static_cast<int64_t>(before - master.at(now));
+        for (double t = 115; t <= 260; t += 0.25) {
+            run.runUntil(t);
+            const Run measured = run.measure();
+            if (measured.state == Servo::State::Locked && std::fabs(measured.phaseErrorNs) > 100000) total += 0.25;
+        }
+    }
+    const double meanSeconds = total / kSeeds;
+    CHECK(meanSeconds < 25.0, "Locked over 100 us off for " << meanSeconds << " s on average");
+}
+
 // After gaps shorter than half the window the servo doesn't wait for a Sync
 // near the line: that would keep it from being Locked most of the time
 void testShortGapsDoNotDelayLock() {
@@ -429,6 +485,7 @@ void testAGapBeforeTheFirstLockChangesNothing() {
 int main() {
     testQueuedSyncsAfterAGapDoNotTakeTheLine();
     testQueuedSyncsAfterAGapOnManySeeds();
+    testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine();
     testQueuedSyncsBeforeAGapDoNotCount();
     testASlowMasterEndsTheWait();
     testAShortGapDoesNotEndTheWait();
@@ -437,6 +494,7 @@ int main() {
     testDelaysFromTheGapAreMeasuredAgain();
     testDelaysAreMeasuredAgainWhenTheOldSyncsRunOut();
     testAChangeDuringALongGapIsFollowed();
+    testARateChangeInAGapBetweenManySyncsIsFollowed();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();
     testAGapBeforeTheFirstLockChangesNothing();
