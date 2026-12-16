@@ -383,12 +383,14 @@ public:
         // gapAboveSyncs were above it by more than that. When a Sync comes that
         // near (if not too many were above), it goes back to Locked as from
         // holdover. It can also lock again, by the test to acquire lock, once
-        // the new Syncs take over or show the line wrong. A shorter gap
-        // meanwhile doesn't end the wait for a Sync near the line, but the
-        // Syncs above it are counted afresh. On their own, shorter gaps start
-        // no wait: they can come every few seconds, and at 1 Sync/s the servo
-        // could stay unlocked from one to the next, for 2 minutes in one
-        // simulated run
+        // the new Syncs take over or show the line wrong. A shorter gap that
+        // comes before any Sync near the line doesn't end this: the servo
+        // waits on for one, or counts on to gapMissSyncs. Only the Syncs above
+        // the line are counted afresh. If one had come near and the servo
+        // waited because of those above, the shorter gap ends the wait. On
+        // their own, shorter gaps start no wait: they can come every few
+        // seconds, and at 1 Sync/s the servo could stay unlocked from one to
+        // the next, for 2 minutes in one simulated run
         double gapWaitFraction{0.5};
         size_t gapMissSyncs{4};
         size_t gapAboveSyncs{2};
@@ -560,11 +562,13 @@ private:
         LineSnapshot line;         // from before it
         uint64_t startNs;          // the last Sync before it
         uint64_t remeasureFromNs;  // startNs, or that of the first of several gaps in a row
-        bool waits;                // it is long, or came while the servo waited for a Sync near the line
+        bool waits;                // it is long, or came after a long one and before a Sync near the line
         Old old{Old::Hold};
         size_t syncs{0};           // since it
         size_t syncsInRow{0};      // since the first of several gaps in a row
-        size_t missed{0};          // until one came within gapToleranceNs of the line. If waits, also before this gap
+        // Until one came within gapToleranceNs of the line. Those before a
+        // shorter gap count on, as gapMissSyncs or more if the servo waited
+        size_t missed{0};
         size_t above{0};           // above the line by more than gapToleranceNs
         bool reached{false};       // one came within gapToleranceNs of the line
         bool wasHeld{false};       // the line was held until the servo had to wait

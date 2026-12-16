@@ -216,22 +216,45 @@ void testASlowMasterEndsTheWait() {
     }
 }
 
-// While the servo waits for a Sync near the line, a short gap doesn't end the wait
+// While the servo waits for a Sync near the line, a short gap doesn't end the
+// wait. With fewer than 4 Syncs before the short gap it doesn't wait yet, and
+// those count on
 void testAShortGapDoesNotEndTheWait() {
     std::cout << "A 55 s gap, queued Syncs, a 6 s gap, queued Syncs" << std::endl;
-    for (const int queued : {4, 5, 6, 7}) {
+    for (const int queued : {1, 2, 3, 4, 5, 6, 7}) {
         SlowMaster run;
         run.run(120);
         run.silence(55);
         run.run(queued, 250000);
-        CHECK(!run.locked(), queued << " queued: waits after the long gap");
+        CHECK(run.locked() == (queued < 4), queued << " queued: waits after the long gap from the 4th on");
         run.silence(6);
+        if (queued < 4) run.run(3 - queued, 250000);
         run.clear();
         run.run(5, 250000);
         CHECK(run.lockedSeconds == 0, queued << " queued: still waits after the short one (Locked for "
                                              << run.lockedSeconds << " s)");
         run.run(4);
         CHECK(run.locked(), queued << " queued: Locked again by the first unqueued Sync");
+    }
+}
+
+// The same when the servo waits because the first 2 Syncs were above the line
+void testAShortGapAfterSyncsAboveTheLine() {
+    std::cout << "The master's time moves up 0.3 ms in a 55 s gap, 2 Syncs, a 6 s gap" << std::endl;
+    for (uint32_t seed = 1; seed <= 5; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(55);
+        run.master.stepNs = 300000;
+        run.run(2);
+        CHECK(!run.locked(), "seed " << seed << ": waits with 2 Syncs above the line");
+        run.silence(6);
+        run.clear();
+        run.run(60);
+        CHECK(run.lockedWrongSeconds == 0,
+              "seed " << seed << ": not Locked on the old line again (" << run.lockedWrongSeconds << " s)");
+        CHECK(run.locked() && std::fabs(run.offUs()) < 30.0,
+              "seed " << seed << ": on the new line a minute later (" << run.offUs() << " us off)");
     }
 }
 
@@ -379,6 +402,7 @@ int main() {
     testQueuedSyncsBeforeAGapDoNotCount();
     testASlowMasterEndsTheWait();
     testAShortGapDoesNotEndTheWait();
+    testAShortGapAfterSyncsAboveTheLine();
     testANewPathEndsTheWait();
     testDelaysFromTheGapAreMeasuredAgain();
     testAChangeDuringALongGapIsFollowed();

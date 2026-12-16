@@ -358,9 +358,11 @@ void Servo::startGap(uint64_t lastSyncNs, bool isLong) {
     if (gapHolds()) {
         next.remeasureFromNs = gap_->remeasureFromNs;
         next.wasHeld = gap_->wasHeld;
-        if (gap_->waits && !gap_->reached && gap_->missed >= config_.gapMissSyncs) {
+        if (gap_->waits && !gap_->reached) {
+            // If it waits already, maybe only for Syncs above the line, it
+            // waits on from the first Sync after this gap
             next.waits = true;
-            next.missed = gap_->missed;
+            next.missed = waitsAfterGap() ? std::max(gap_->missed, config_.gapMissSyncs) : gap_->missed;
         }
     }
     gap_ = next;
