@@ -652,11 +652,14 @@ std::vector<Scenario> scenarios() {
     // Nothing for a while, and no burst after it. Few Syncs are then left in
     // the window, and without those from before the gap the first ones back
     // can tilt the line (#342): these extra seeds were then Locked and over
-    // 100 us off for 3 to 19 s
+    // 100 us off for 3 to 19 s. Those over 45000 were so for 1 to 21 s before
+    // the gap was left out of the way across the window
     addBursts("no Syncs for 5 s every 20 s", 8, {5, 20, 5, Cause::Dropped}, 0.75);
     addBursts("no Syncs for 10 s every 20 s, 1 Sync/s", 1, {5, 20, 10, Cause::Dropped}, 0.5, 0, 0, {5010, 5028});
-    addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5028});
-    addBursts("no Syncs for 55 s every 120 s, 1 Sync/s", 1, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5034, 5035});
+    addBursts("no Syncs for 30 s every 60 s, 1 Sync/s", 1, {60, 60, 30, Cause::Dropped}, 0.4, 0, 0, {45120, 45126});
+    addBursts("no Syncs for 55 s every 120 s", 8, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0, {5028, 45038});
+    addBursts("no Syncs for 55 s every 120 s, 1 Sync/s", 1, {60, 120, 55, Cause::Dropped}, 0.4, 0, 0,
+              {5034, 5035, 45008, 45155});
     {
         // 8 of 9 Syncs come late, up to 1 s. The line rests on the latest of
         // them, and the on-time Syncs are rejected. The servo can't do better

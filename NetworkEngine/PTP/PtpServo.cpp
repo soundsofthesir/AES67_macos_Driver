@@ -403,7 +403,8 @@ std::optional<uint64_t> Servo::trackGap() {
         if (height > toleranceNs) ++gap_->above;
     }
 
-    const std::optional<uint64_t> fromNs = gapHolds() ? std::optional<uint64_t>(gap_->remeasureFromNs) : std::nullopt;
+    std::optional<uint64_t> fromNs;
+    if (gap_->old != SyncGap::Old::Gone) fromNs = gap_->remeasureFromNs;
     const size_t judged = newestSyncs(config_.gapContradictSyncs);
     if (gapHolds() && judged > 0 && gap_->syncsInRow >= config_.gapContradictSyncs &&
         highestFrom(judged) < -toleranceNs) {
@@ -557,6 +558,42 @@ void Servo::listWindow() {
     windowSyncs_.resize(samples_.size());
     UnqueuedLine::Sync* next = windowSyncs_.data();
     for (const Sample& s : samples_) *next++ = {nanosBetween(s.host, h0_), nanosBetween(s.master, p0_), s.repeated};
+    listHeard();
+}
+
+void Servo::listHeard() {
+    // fitLine takes the slope between the hull's vertices near a quarter and
+    // three quarters of the way across the window. With a gap there, such a
+    // vertex can be one of a few Syncs just after the gap, or just before it,
+    // and those may all be queued. So a gap with few Syncs on one side is left
+    // out of the way. One with enough on both sides is not: if the master's
+    // rate changed, the Syncs from before it would hold the old rate for
+    // longer. Nor is one without enough on either side for a line of their
+    // own: the slope would come from a few seconds within one of two small
+    // groups, and the gap would stretch its error
+    const size_t count = windowSyncs_.size();
+    windowHeard_.resize(count);
+    const UnqueuedLine::Sync* const window = windowSyncs_.data();
+    double* const heard = windowHeard_.data();
+    const bool on = config_.gapKeepSyncs > 0 && lockedOnce_;
+    const double limitNs = gapLimitNs();
+    size_t before = 0, after = 0;  // counting a Sync and its repeats once
+    for (size_t i = 0; i < count; ++i) {
+        if (!window[i].repeated) ++after;
+    }
+    double leftOutNs = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        const double ns = i > 0 ? window[i].host - window[i - 1].host : 0.0;
+        if (on && ns > limitNs && std::min(before, after) < config_.gapContradictSyncs &&
+            std::max(before, after) >= config_.gapKeepSyncs) {
+            leftOutNs += ns;
+        }
+        if (!window[i].repeated) {
+            ++before;
+            --after;
+        }
+        heard[i] = window[i].host - leftOutNs;
+    }
 }
 
 std::optional<double> Servo::buildHull(size_t skip) {
@@ -567,13 +604,14 @@ std::optional<double> Servo::buildHull(size_t skip) {
     if (hullPoints_.size() < samples) hullPoints_.resize(samples);
     HullPoint* const hull = hullPoints_.data();
     const UnqueuedLine::Sync* const window = windowSyncs_.data();
+    const double* const heard = windowHeard_.data();
     size_t size = 0;
-    double sumX = 0.0;
+    double sumHeard = 0.0;
     size_t count = 0;
     for (size_t i = 0; i < samples; ++i) {
         if (i == skip || samples_[i].outlier) continue;
-        const HullPoint p{window[i].host, window[i].master, i};
-        sumX += p.x;
+        const HullPoint p{window[i].host, heard[i], window[i].master, i};
+        sumHeard += p.heard;
         ++count;
         while (size >= 2) {
             const HullPoint& o = hull[size - 2];
@@ -588,13 +626,13 @@ std::optional<double> Servo::buildHull(size_t skip) {
     }
     hull_.assign(hull, hull + size);
     if (count == 0) return std::nullopt;
-    return sumX / static_cast<double>(count);
+    return sumHeard / static_cast<double>(count);
 }
 
 Servo::Fit Servo::fitLine(size_t skip) {
     const std::optional<double> mean = buildHull(skip);
     if (!mean) return Fit{1.0, 0.0};
-    const double meanX = *mean;
+    const double meanHeard = *mean;
     const std::vector<HullPoint>& hull = hull_;
     const auto restingOnHull = [&hull](double slope) {
         double intercept = hull.front().y - slope * hull.front().x;
@@ -613,7 +651,7 @@ Servo::Fit Servo::fitLine(size_t skip) {
     // The hull edge spanning the mean time is the line closest to the
     // samples on average while above all of them
     size_t edge = 0;
-    while (edge + 2 < hull.size() && hull[edge + 1].x <= meanX) ++edge;
+    while (edge + 2 < hull.size() && hull[edge + 1].heard <= meanHeard) ++edge;
     if (hull.size() < 2 || hull[edge + 1].x == hull[edge].x) {
         return Fit{1.0, hull.back().y - hull.back().x};
     }
@@ -622,12 +660,12 @@ Servo::Fit Servo::fitLine(size_t skip) {
     // A longer baseline where the hull allows: the chord between the
     // vertices nearest a quarter and three quarters of the way across (the
     // ends of the hull are the oldest and newest Syncs, queued or not)
-    const double first = hull.front().x;
-    const double span = hull.back().x - first;
-    auto nearest = [&hull](double x) {
+    const double first = hull.front().heard;
+    const double span = hull.back().heard - first;
+    auto nearest = [&hull](double heard) {
         size_t best = 0;
         for (size_t i = 1; i < hull.size(); ++i) {
-            if (std::fabs(hull[i].x - x) < std::fabs(hull[best].x - x)) best = i;
+            if (std::fabs(hull[i].heard - heard) < std::fabs(hull[best].heard - heard)) best = i;
         }
         return best;
     };
@@ -648,7 +686,7 @@ Servo::Fit Servo::fitLine(size_t skip) {
             }
         }
         if (sag <= config_.maxChordSagNs) break;
-        if (hull[top].x - hull[a].x < hull[b].x - hull[top].x) a = top;
+        if (hull[top].heard - hull[a].heard < hull[b].heard - hull[top].heard) a = top;
         else b = top;
     }
     if (a + 1 < b && a > 0 && b + 1 < hull.size() && hull[b].x > hull[a].x) {
