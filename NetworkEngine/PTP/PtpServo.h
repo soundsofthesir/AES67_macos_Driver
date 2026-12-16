@@ -383,31 +383,27 @@ public:
         // kept, the newest first, as many as make nine tenths of a window with
         // those in it, not counting gaps. None is kept past two windows, and
         // none past one window any more once:
-        // - gapKeepSyncs Syncs have come since the latest gap. They stay up to
-        //   gapKeepNearSyncs while the new ones agree with the line from
-        //   before the gap: one of the newest gapContradictSyncs is within
-        //   hullLiftNs of it, and fewer than gapAboveSyncs of those since the
-        //   gap were above it by more than the limit below; or
+        // - this many Syncs have come since the latest gap; or
         // - the newest gapContradictSyncs Syncs all lie further below the line
         //   from before the gap than gapLineNs, plus gapLinePpm of the time
         //   since the gap began. Then the master's time or rate, or the path,
         //   most likely changed in the gap. Queueing can look the same, more
         //   often the fewer Syncs come unqueued. Only Syncs since the gap
-        //   count for this. When gaps come in a row, with too few Syncs from
-        //   one to the next to end it by their number, those since the first
-        //   of them count: there may never be enough since the last.
+        //   count for this. When gaps come in a row, with fewer than
+        //   gapKeepSyncs Syncs from one to the next, those since the first of
+        //   them count: there may never be enough since the last.
         //
         // The Delay_Reqs sent since the gap began were measured against a line
         // that may have been too high, which makes the path delay too low.
-        // They are measured again when the new Syncs take over: once enough of
-        // them have come, or none from before the gap is left. With gaps in a
-        // row, all since the first of them are. When the newest Syncs show the
-        // line wrong, those sent since the Sync before them are measured again
-        // at that point as well, and a gap after it starts afresh.
+        // They are measured again when the new Syncs take over: once there are
+        // gapKeepSyncs of them, or none from before the gap is left. With gaps
+        // in a row, all since the first of them are. When the newest Syncs show
+        // the line wrong, those sent since the Sync before them are moved to
+        // the new line at once, and a gap after that starts afresh.
+        //
         // 0 gapKeepSyncs: off, and the settings below with it. All of them
         // count a Sync and its repeats once (repeatGapNs)
         size_t gapKeepSyncs{24};
-        size_t gapKeepNearSyncs{32};
         size_t gapContradictSyncs{16};
         double gapLineNs{75000};
         double gapLinePpm{1.0};
@@ -597,8 +593,8 @@ private:
         std::optional<double> heightNs;  // where enough of them agree
     };
 
-    // A gap in the Syncs, until enough have come since (#342). A Sync and its
-    // repeats count once (#341)
+    // A gap in the Syncs, until gapKeepSyncs have come since (#342). A Sync
+    // and its repeats count once (#341)
     struct SyncGap {
         // The Syncs from before it: they hold the line, or none is left, or
         // the new ones showed their line wrong
@@ -638,7 +634,6 @@ private:
     // Call with the new Sync in samples_, before dropOldSyncs. When enough
     // Syncs have come since a gap: from when to measure Delay_Reqs again
     std::optional<uint64_t> trackGap();
-    bool enoughSinceGap() const;    // the Syncs from before it are no longer needed
     double gapToleranceNs() const;  // how far from the line before the gap a Sync may be
     // Where the newest count Syncs begin in samples_, counting a Sync and its
     // repeats once. 0 also when there are fewer
@@ -651,7 +646,7 @@ private:
     void raiseDelays(uint64_t sinceHostNs);
     // Those older than the window, unless kept after a gap. That goes on for
     // those since the gap when none from before it is left, until there are
-    // enough of them: with a slow master they take longer than a window.
+    // gapKeepSyncs of them: with a slow master they take longer than a window.
     // When the last from before the gap goes: from when to measure Delay_Reqs
     // again
     std::optional<uint64_t> dropOldSyncs();
