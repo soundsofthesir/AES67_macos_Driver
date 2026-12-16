@@ -295,11 +295,15 @@ Scenario smallDownJump(double stepMs, double syncHz = 8.0) {
     return s;
 }
 
-// #339: a step up under positiveStepThresholdNs starts no new timeline. The
-// Syncs from before it tilt the line between the two heights until they leave
-// the 64 s window, and the servo stays Locked all that time. The limit,
-// lockedSeconds, is what it takes at the worst seed, rounded up; the target is
-// a new timeline's
+// #339: a step up under positiveStepThresholdNs starts no new timeline. Over
+// upStepMinNs, the servo stops being Locked once enough Syncs lie above a
+// line it trusts, and follows the step once enough of them agree. The limit,
+// lockedSeconds, is how long it stays Locked on the old time at the worst of
+// the seeds here, rounded up; the target is the time that confirms a larger
+// step. The queued Syncs after a small step lie below the old line or near
+// it, so it takes more Syncs to see. At about 1 in 50 of 2320 other seeds
+// at 1 Sync/s the step is missed or seen late, and the servo stays Locked on
+// the old time for 20 to 94 s
 Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     Scenario s = jump(stepMs, syncHz);
     s.limits.minRestarts = 0;
@@ -414,21 +418,15 @@ std::vector<Scenario> scenarios() {
     all.push_back(jump(-20));
     for (double ms : {+1.0, +3.0}) all.push_back(jump(ms));
     for (double ms : {-1.0, -3.0}) all.push_back(smallDownJump(ms));
-    // #337 review: a step up under positiveStepThresholdNs, on a busy and a
-    // sparse path. After one of 0.1 ms the line rests on the first unqueued
-    // Sync at once (hullMinLiftNs). After one of 0.3 ms the first is left out
-    // until two more land at its height, and the line then tilts (#339).
-    // That makes the three 0.3 ms ones SLOWER than before #337. Locked over
-    // 100 us off at the worst seed here, before and now: 63.6 and 65.4 s,
-    // 74.0 and 79.0 s, 69.1 and 70.1 s (5% unqueued). The 0.1 ms ones are the
-    // same on these seeds, but at 1 Sync/s slower over 40 others (1001-1040):
-    // 2.0 and 2.6 s on average
+    // #337, #339: a step up under positiveStepThresholdNs, on a busy and a
+    // sparse path. One of 0.1 ms is under upStepMinNs: the line rests on the
+    // first unqueued Sync after it at once (hullMinLiftNs)
     all.push_back(smallUpJump(+0.1, 8.0, 0.0));
-    all.push_back(smallUpJump(+0.3, 8.0, 66.0));
+    all.push_back(smallUpJump(+0.3, 8.0, 2.0));
     all.push_back(smallUpJump(+0.1, 1.0, 0.125));
-    all.push_back(smallUpJump(+0.3, 1.0, 80.0));
+    all.push_back(smallUpJump(+0.3, 1.0, 7.0));
     {
-        Scenario s = smallUpJump(+0.3, 8.0, 71.0);
+        Scenario s = smallUpJump(+0.3, 8.0, 2.0);
         s.name += ", 5% of Syncs unqueued";
         s.network.cleanFraction = 0.05;
         all.push_back(s);
@@ -745,9 +743,16 @@ std::vector<Scenario> scenarios() {
     // The limits are what it does today at the worst of these three seeds,
     // rounded up to the next 5 s. They catch a change that follows these much
     // later, not one that is slower at a few other seeds
-    struct PathChange { double us, hz, wrongSeconds, settleSeconds; };
-    for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 35, 100},
-                               PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 30, 120}}) {
+    // At -200 us the Syncs come in above the line, as after a small step up
+    // (#339), and the line follows them within a few Syncs. The path delay
+    // falls at a capped rate, so the phase stays off until it has caught up.
+    // At 8 Sync/s the servo is Locked again after about 2 s, and then over
+    // 100 us off for about 14 s. At 1 Sync/s the 16 Syncs it takes to lock
+    // mostly last until the path delay is close, and are over a tenth of the
+    // run with the time before
+    struct PathChange { double us, hz, wrongSeconds, settleSeconds, minLocked{0.9}; };
+    for (const PathChange c : {PathChange{-80, 8, 0, 95}, PathChange{+80, 8, 0, 95}, PathChange{-200, 8, 15, 40},
+                               PathChange{+200, 8, 35, 100}, PathChange{-200, 1, 0, 45, 0.8}}) {
         Scenario s;
         char name[96];
         std::snprintf(name, sizeof name, "the path delay changes %+g us, %g Sync/s", c.us, c.hz);
@@ -756,6 +761,7 @@ std::vector<Scenario> scenarios() {
         s.pathEvent = [c](Network& n) { n.delayNs += c.us * 1000.0; };
         s.limits.maxWrongWhileLockedSeconds = c.wrongSeconds;
         s.limits.maxPathDelaySettleSeconds = c.settleSeconds;
+        s.limits.minLockedFraction = c.minLocked;
         all.push_back(s);
     }
 
