@@ -354,7 +354,7 @@ public:
         // kept, the newest first, as many as make nine tenths of a window with
         // those in it, not counting gaps. None is kept past two windows, and
         // none past one window any more once:
-        // - this many Syncs have come since the gap; or
+        // - this many Syncs have come since the latest gap; or
         // - the newest gapContradictSyncs Syncs all lie further below the line
         //   from before the gap than gapLineNs, plus gapLinePpm of the time
         //   since the gap began. Then the master's time or rate, or the path,
@@ -604,8 +604,11 @@ private:
     // the gap moved down to the new Syncs, or where the new line puts them higher
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
-    // Those older than the window, unless kept after a gap. When the last from
-    // before the gap goes: from when to measure Delay_Reqs again
+    // Those older than the window, unless kept after a gap. That goes on for
+    // those since the gap when none from before it is left, until there are
+    // gapKeepSyncs of them: with a slow master they take longer than a window.
+    // When the last from before the gap goes: from when to measure Delay_Reqs
+    // again
     std::optional<uint64_t> dropOldSyncs();
     bool waitsAfterGap() const;  // not Locked until the new Syncs agree with the line, or replace it
     void refit();

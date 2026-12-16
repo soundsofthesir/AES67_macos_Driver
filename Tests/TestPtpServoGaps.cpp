@@ -194,8 +194,10 @@ void testQueuedSyncsBeforeAGapDoNotCount() {
 }
 
 // With a slow master the Syncs from before the gap are two windows old before
-// 24 new ones have come. The servo doesn't wait any longer then, so it is
-// Locked again no later than without them
+// 24 new ones have come. The servo doesn't wait any longer then. After this
+// 55 s gap it is Locked again no later than without them. That is not so after
+// every gap: after one of 40 s, with a Sync every 4 s, it took 111 s on average
+// over 20 seeds when this was written, and 88 s without them
 void testASlowMasterEndsTheWait() {
     std::cout << "A slow master's time moves up 0.3 ms in a 55 s gap" << std::endl;
     for (const uint64_t every : {4, 8}) {
@@ -259,18 +261,21 @@ void testAShortGapAfterSyncsAboveTheLine() {
 }
 
 // A new path ends the wait and everything else a gap left behind. After
-// another gap, the line is not judged as held because it once was
+// another gap, the line is not judged as held because it once was: with 14 of
+// the last 16 Syncs queued, one on the line is enough to stay Locked, but not
+// to lock
 void testANewPathEndsTheWait() {
-    std::cout << "A 55 s gap, queued Syncs, a new path, a 6 s gap, queued Syncs" << std::endl;
+    std::cout << "A 55 s gap, queued Syncs, a new path, a 6 s gap, an unqueued Sync" << std::endl;
     SlowMaster run;
     run.run(120);
     run.silence(55);
-    run.run(7, 250000);
+    run.run(14, 250000);
     CHECK(!run.locked(), "waits after the long gap");
     run.servo.changePath(static_cast<double>(run.pathNs));
     run.silence(6);
-    run.run(1, 250000);
-    CHECK(!run.locked(), "not Locked by a queued Sync");
+    CHECK(SlowMaster::heldNs(run.second) == 0, "the next Sync is unqueued");
+    run.run(1);
+    CHECK(!run.locked(), "not Locked again by one Sync on the line");
 }
 
 // The master slows down during the gap, by too little to show the line wrong,
