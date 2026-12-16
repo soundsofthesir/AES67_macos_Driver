@@ -320,15 +320,27 @@ public:
         // the master's time moved up, or that the line was too low. The line
         // from before the first of them tells which: it is trusted only if it
         // rests on a pile of unqueued Syncs (trustedLine). A line that is
-        // tilted, or rests on queued Syncs, has no such pile.
+        // tilted, or rests on queued Syncs, has no such pile. Nor is it
+        // trusted while a Sync in the window is left out. Where timestamps
+        // come early now and then, that is nearly always. The line of the
+        // unqueued Syncs (UnqueuedLine) is used then, if one is known and the
+        // Syncs span at least half a window.
         //
         // From the first Sync more than hullLiftNs above a trusted line, each
         // Sync is measured against that line. One more than upStepMinNs above
         // it counts for a step. One within hullLiftNs of it counts half as
         // much against. The servo stops being Locked once those for it reach
         // upStepSyncs, plus one for each Sync in the last window that was
-        // above the line without a step: where timestamps come early now and
-        // then, two close together are no step.
+        // above the line without a step, or that is left out as early if
+        // those are more: where timestamps come early now and then, two close
+        // together are no step.
+        //
+        // They must also be at least upStepShare of all Syncs since the first
+        // of them. After a step, every unqueued Sync counts for it. After a
+        // small change down, no Sync reaches the old line any more, so none
+        // counts against a step up. At 8 Sync/s, enough early timestamps then
+        // come in half a minute to look like one. Shares of 3% to 8% did about
+        // equally well in simulation.
         //
         // The step is followed once upStepPileSyncs of them lie within
         // hullOutlierNs of each other. The Syncs from before it are dropped,
@@ -338,10 +350,11 @@ public:
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step of upStepMinNs or less, and one that comes
-        // while the line is not trusted. The Syncs from before it then tilt
+        // while neither line is trusted. The Syncs from before it then tilt
         // the line until they leave the window. 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
+        double upStepShare{0.05};
         double upStepMinNs{120000};
         // A step is at its full height at once. After a change of rate the
         // Syncs rise a little at a time. So one of the Syncs in the first half
@@ -569,6 +582,7 @@ private:
         };
         LineSnapshot line;  // before that Sync
         std::vector<Counted> syncs;
+        size_t counted{0};  // of them
         size_t above{0};    // by more than upStepMinNs
         size_t onLine{0};   // within hullLiftNs
         bool rising{false}; // a little at a time, as after a change of rate

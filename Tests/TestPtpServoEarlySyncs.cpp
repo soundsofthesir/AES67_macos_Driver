@@ -14,6 +14,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <string>
 #include <vector>
 
 using namespace AES67::Ptp;
@@ -210,6 +211,71 @@ void testEarlySyncsFromTheStart() {
     }
 }
 
+// #339: with 1 Sync in 40 early, one of them is nearly always left out of the
+// window, and then the servo's own line is never trusted. A small step up was
+// missed for that reason, and hidden for up to a minute or more
+void checkSmallStepUp(const Network& network, double stepUs, uint32_t seed, const char* early) {
+    Simulation sim(Master{}, network, 8.0, seed);
+    sim.runUntil(120.0);
+    const uint32_t timeline = sim.measure().generation;
+    sim.master().stepNs = static_cast<int64_t>(stepUs * 1000);
+    Watch w;
+    w.run(sim, 120.0, 220.0, 0.125);
+    const std::string name = std::to_string(static_cast<int>(stepUs)) + " us, Syncs " + early + " ms early, seed " + std::to_string(seed);
+    std::cout << "  " << name << ": Locked for " << w.lockedSeconds << " of 100 s, " << w.wrongSeconds
+              << " s of it over 100 us off" << std::endl;
+    CHECK(w.wrongSeconds <= 3.0, name << ": Locked over 100 us off for at most 3 s (" << w.wrongSeconds << " s)");
+    CHECK(w.lockedSeconds >= 90.0, name << ": Locked for at least 90 of 100 s (" << w.lockedSeconds << " s)");
+    CHECK(sim.measure().generation == timeline, name << ": no new timeline");
+}
+
+void testSmallStepUpAmongEarlySyncs() {
+    std::cout << "A step up of 0.2 to 0.4 ms is followed with 1 Sync in 40 early" << std::endl;
+    for (const double stepUs : {200.0, 300.0, 400.0}) {
+        for (uint32_t seed = 1; seed <= 4; ++seed) checkSmallStepUp(withEarlySyncs(), stepUs, seed, "0.2-1");
+    }
+    // All about as early as each other, and as the step is high. On these
+    // seeds they lifted the line again after the step, when the line of the
+    // unqueued Syncs was not looked for while the rate was held
+    Network alike = withEarlySyncs();
+    alike.spikeMinNs = 0.28e6;
+    alike.spikeMaxNs = 0.32e6;
+    for (const uint32_t seed : {14U, 24U, 46U}) checkSmallStepUp(alike, 300.0, seed, "0.28-0.32");
+}
+
+// Early Syncs that gather are not a step up. The seeds are ones on which they
+// were taken for one, and the servo then Locked on them, without upStepShare
+// in the first case, and without counting those left out in the second
+void testEarlySyncsAreNotASmallStepUp() {
+    std::cout << "Early Syncs are not taken for a small step up" << std::endl;
+    const auto check = [](Simulation& sim, double from, const std::string& name) {
+        Watch w;
+        w.run(sim, from, 360.0, 0.125);
+        std::cout << "  " << name << ": " << w.wrongSeconds << " s Locked over 100 us off" << std::endl;
+        CHECK(w.wrongSeconds <= 10.0, name << ": Locked over 100 us off for at most 10 s (" << w.wrongSeconds << " s)");
+    };
+    // After a small step down no Sync reaches the old line, so none speaks
+    // against a step up
+    for (const uint32_t seed : {150012U, 150050U, 150083U}) {
+        Simulation sim(Master{}, withEarlySyncs(), 8.0, seed);
+        sim.runUntil(120.0);
+        sim.master().stepNs = -100000;
+        check(sim, 120.0, "after a step 0.1 ms down, seed " + std::to_string(seed));
+    }
+    // 1 Sync in 16 unqueued and the rest held for about the same time: few
+    // reach the line, and just after the first lock none has come above it yet
+    for (const uint32_t seed : {150015U, 150022U}) {
+        Network network = withEarlySyncs();
+        network.cleanFraction = 1.0 / 16;
+        network.delayReqCleanFraction = 0.2;
+        network.syncCleanEvery = 16;
+        network.syncQueueFloorNs = 115000;
+        network.jitterNs = 125000;
+        Simulation sim(Master{}, network, 8.0, seed);
+        check(sim, 0.0, "15 Syncs in 16 held 115 to 125 us, seed " + std::to_string(seed));
+    }
+}
+
 // The first of two early Syncs may lift the line by up to 100 us: it may be a
 // small step up. The second then comes on the lifted line. Once Syncs come on
 // the old line again, neither may hold the line up
@@ -367,6 +433,8 @@ int main() {
     testHeldSyncsAreNotTheLine();
     testEarlyInOneDelivery();
     testEarlySyncsFromTheStart();
+    testSmallStepUpAmongEarlySyncs();
+    testEarlySyncsAreNotASmallStepUp();
     testSecondEarlySyncDoesNotStay();
     testSyncHardlyOverTheThreshold();
     testForgedReplyWithEarlySyncStaysBounded();
