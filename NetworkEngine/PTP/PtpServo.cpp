@@ -507,8 +507,6 @@ void Servo::refit() {
 }
 
 void Servo::findUnqueuedLine(const LineSnapshot& before) {
-    // After a small step up there are few Syncs yet, and the rate is known
-    if (heldSlope_) return;
     // The same line from h0_ and p0_
     const Fit lineBefore{before.slope, before.intercept + before.slope * nanosBetween(h0_, before.hostOrigin) -
                                            nanosBetween(p0_, before.masterOrigin)};
@@ -1015,9 +1013,18 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (!upStep_) {
         // Long after the newest Sync, a small error in the rate is a large
         // one in the line
-        const bool afterGap = nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs;
-        if (error <= config_.hullLiftNs || afterGap || !trustedLine(Fit{slope_, intercept_})) return;
-        upStep_ = UpStep{LineSnapshot{h0_, p0_, slope_, intercept_}, {}, 0, 0, false, std::nullopt};
+        if (nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs) return;
+        LineSnapshot line{h0_, p0_, slope_, intercept_};
+        if (error <= config_.hullLiftNs || !trustedLine(Fit{slope_, intercept_})) {
+            // With a Sync left out, the servo's own line is never trusted. The
+            // line of the unqueued Syncs can do, but not just after the first
+            // lock: it may be that of Syncs all held for about the same time
+            const double span = nanosBetween(samples_.back().host, samples_.front().host);
+            if (!unqueued_ || span < kTrustedSpanFraction * windowNs) return;
+            line = unqueued_->line;
+            if (syncResidual(line, sample) <= config_.hullLiftNs) return;
+        }
+        upStep_ = UpStep{line, {}, 0, 0, 0, false, std::nullopt};
     }
     UpStep& step = *upStep_;
     const double above = syncResidual(step.line, sample);
@@ -1026,6 +1033,7 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     const bool counts = last == step.syncs.rend() || nanosBetween(sample.host, last->sample.host) >= burstGapNs();
     step.syncs.push_back(UpStep::Counted{sample, above, counts});
     if (!counts) return;
+    ++step.counted;
     if (above > config_.upStepMinNs) ++step.above;
     else if (std::fabs(above) <= config_.hullLiftNs) ++step.onLine;
     if (step.onLine >= 2 * (std::max<size_t>(step.above, 1) + 1)) {
@@ -1065,8 +1073,10 @@ void Servo::judgeUpStep() {
 bool Servo::upStepSuspected() const {
     if (!upStep_ || upStep_->rising) return false;
     // Where early timestamps are common, a few close together are no step
-    const size_t needed = config_.upStepSyncs + loneAbove_.size();
-    return 2 * upStep_->above >= 2 * needed + upStep_->onLine;
+    const size_t early = std::max(loneAbove_.size(), unqueued_ ? unqueued_->early.size() : 0);
+    const size_t needed = config_.upStepSyncs + early;
+    return 2 * upStep_->above >= 2 * needed + upStep_->onLine &&
+           static_cast<double>(upStep_->above) >= config_.upStepShare * static_cast<double>(upStep_->counted);
 }
 
 void Servo::followUpStep() {

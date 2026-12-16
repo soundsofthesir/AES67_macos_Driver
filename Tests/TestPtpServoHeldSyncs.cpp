@@ -74,6 +74,28 @@ void testHeldAboutTheSame(const Held& h) {
     }
 }
 
+// #339: held 1 ms, with 1 Sync in 4 unqueued, the servo can lock on the line of
+// the held ones. The unqueued ones above it then show it wrong. They are
+// judged only once the Syncs span half a window. Judged from the first seconds
+// after the lock on, they counted as lone early ones two at a time, and on
+// these seeds the servo never left the line
+void testHeldOneMillisecondIsLeft() {
+    std::cout << "8 Sync/s, 1 in 4 unqueued at regular places, the rest held 1000 +/- 15 us" << std::endl;
+    Network network;
+    network.delayReqCleanFraction = 0.2;
+    network.syncCleanEvery = 4;
+    network.syncQueueFloorNs = 985000;
+    network.jitterNs = 1015000;
+    for (const uint32_t seed : {13U, 16U}) {
+        Simulation sim(Master{}, network, 8.0, seed);
+        sim.runUntil(180.0);
+        const Run r = sim.measure();
+        std::cout << "  seed " << seed << ": " << r.phaseErrorNs / 1000 << " us off after 180 s" << std::endl;
+        CHECK(std::fabs(r.phaseErrorNs) <= kOffLimitNs, "seed " << seed << ": within 100 us after 180 s ("
+                                                                << r.phaseErrorNs << " ns)");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -82,6 +104,7 @@ int main() {
     testHeldAboutTheSame({1.0, 4, false, 240.0, 120.0});
     testHeldAboutTheSame({8.0, 10, true, 120.0, 0.0});
     testHeldAboutTheSame({8.0, 10, false, 120.0, 60.0});
+    testHeldOneMillisecondIsLeft();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
