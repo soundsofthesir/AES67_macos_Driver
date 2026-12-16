@@ -4,7 +4,8 @@
 // The PTP servo on the networks it will meet: busy switches, lost packets,
 // an asymmetric path, a grandmaster that jumps or is replaced. Each scenario
 // runs 5 minutes of virtual time with three seeds (a few with one) and measures:
-//   - restarts: new timelines the servo starts after the first lock
+//   - restarts: new timelines the servo starts after the first minute, and
+//     in it
 //   - locked: the share of time the servo reports Locked
 //   - wrong while locked: how long it reports Locked while its phase is
 //     off by more than the servo's lock threshold (100 us)
@@ -56,6 +57,7 @@ double downJumpSeconds(double syncHz) { return 1.0 + 1.0 / syncHz; }
 struct Limits {
     uint32_t minRestarts{0};
     uint32_t maxRestarts{0};
+    uint32_t maxWarmupRestarts{std::numeric_limits<uint32_t>::max()};  // in the first minute
     double minLockedFraction{0.9};
     double maxWrongWhileLockedSeconds{0.0};
     double maxWorstWhileLockedUs{std::numeric_limits<double>::infinity()};  // most bound only the time over 100 us
@@ -88,11 +90,13 @@ struct Scenario {
     double expectedPhaseBiasUs{0.0};  // a phase offset PTP cannot see (an asymmetric path)
     std::optional<KnownGap> gap;
     std::vector<uint32_t> moreSeeds{};  // run as well as kSeeds: seeds that once went wrong
+    bool carriesInterval{true};  // with bursts: the Syncs carry their interval, as the receiver passes on
     bool oneSeed{false};  // only the first of kSeeds, to save time: every seed gives about the same
 };
 
 struct Result {
     uint32_t restarts{0};
+    uint32_t warmupRestarts{0};
     double lockedFraction{0.0};
     double worstWhileLockedUs{0.0};
     double worstSettledUs{0.0};  // the furthest off while Locked from the limits' settledFromSeconds
@@ -135,7 +139,7 @@ Result run(const Scenario& s, uint32_t seed) {
     sim.forgery = s.forgery;
     sim.noisyDelayResps = s.noisyDelayResps;
     const bool bursts = s.network.bursts.everySeconds > 0;
-    if (bursts) sim.logSyncInterval = static_cast<int8_t>(std::lround(-std::log2(s.syncHz)));
+    if (bursts && s.carriesInterval) sim.logSyncInterval = static_cast<int8_t>(std::lround(-std::log2(s.syncHz)));
     const double lockThresholdUs = Servo::Config{}.lockThresholdNs / 1000.0;
     // Stepped through, which exchanges the same packets as one call
     for (double t = kSampleSeconds; t <= kWarmupSeconds; t += kSampleSeconds) {
@@ -150,6 +154,7 @@ Result run(const Scenario& s, uint32_t seed) {
     }
     sim.runUntil(kWarmupSeconds);
     const uint32_t startGeneration = sim.measure().generation;
+    r.warmupRestarts = startGeneration - 1;
     int samples = 0;
     int locked = 0;
     bool eventDone = false;
@@ -206,6 +211,11 @@ std::vector<std::string> failures(const Result& r, const Limits& l) {
     }
     if (r.restarts < l.minRestarts || r.restarts > l.maxRestarts) {
         std::snprintf(buf, sizeof buf, "%u restarts, expected %u to %u", r.restarts, l.minRestarts, l.maxRestarts);
+        f.emplace_back(buf);
+    }
+    if (r.warmupRestarts > l.maxWarmupRestarts) {
+        std::snprintf(buf, sizeof buf, "%u restarts in the first minute, expected at most %u", r.warmupRestarts,
+                      l.maxWarmupRestarts);
         f.emplace_back(buf);
     }
     if (r.lockedFraction < l.minLockedFraction) {
@@ -651,26 +661,34 @@ std::vector<Scenario> scenarios() {
         all.back().limits.maxFinalPhaseUs = std::numeric_limits<double>::infinity();
         all.back().limits.maxFinalRatePpm = std::numeric_limits<double>::infinity();
     }
-    // The master sends each Sync 4 times in quick succession. At 1 Sync/s the
-    // servo locks on fewer intervals than it does on single Syncs, and can be
-    // over 100 us off for a few seconds after the first lock
-    const double kEarlyLockSeconds = 4.0;
+    // The master sends each Sync 4 times in quick succession. Before #341 a
+    // line through the first burst took its rate from timestamp noise, and
+    // the next bursts started new timelines, up to 48 in the first minute on
+    // 200 other seeds. And 4 bursts gave the 16 estimates it takes to lock,
+    // so at 1 Sync/s the servo could lock over 100 us off. Now a burst counts
+    // as one Sync for both, whether the Syncs carry their interval or not
     const auto sentFourTimes = [](double hz) { return SyncBursts{0, 1.0 / hz, 0.01, Cause::MasterStalled, 3}; };
-    addBursts("each Sync sent 4 times, 1 Sync/s", 1, sentFourTimes(1), 0.9, 0.0, kEarlyLockSeconds);
+    for (const bool carried : {true, false}) {
+        addBursts("each Sync sent 4 times, 1 Sync/s", 1, sentFourTimes(1), 0.9);
+        if (!carried) all.back().name += ", no interval carried";
+        all.back().carriesInterval = carried;
+        all.back().limits.maxWarmupRestarts = 0;
+    }
     // A jump then starts one new timeline, confirmed by three bursts. One
     // confirmed by three Syncs of the same burst has a line with a slope made
     // of timestamp noise, and the next bursts start more timelines
-    const auto addJump = [&](Scenario s, double wrongInWarmupSeconds) {
+    const auto addJump = [&](Scenario s) {
         s.name += ", each Sync sent 4 times";
         s.network.bursts = sentFourTimes(s.syncHz);
-        s.limits.maxWrongInWarmupSeconds = wrongInWarmupSeconds;
+        s.limits.maxWrongInWarmupSeconds = 0.0;
+        s.limits.maxWarmupRestarts = 0;
         all.push_back(s);
     };
-    for (const double ms : {+20.0, -20.0, +1.0}) addJump(jump(ms, 1.0), kEarlyLockSeconds);
-    addJump(smallDownJump(-1.0, 1.0), kEarlyLockSeconds);
+    for (const double ms : {+20.0, -20.0, +1.0}) addJump(jump(ms, 1.0));
+    addJump(smallDownJump(-1.0, 1.0));
     // One at 8 Sync/s: 32 Syncs a second take most of a minute under the
     // thread sanitizer
-    addJump(jump(+1.0), 0.0);
+    addJump(jump(+1.0));
 
     // #194: noisy Delay_Resps while Locked. A run every 80 s, so that one has
     // left the 64-exchange history before the next comes. t4 holds the path
@@ -806,9 +824,10 @@ int main(int argc, char** argv) {
         for (uint32_t seed : seeds) {
             const Result r = run(s, seed);
             std::printf("  seed %u: %u restarts, locked %.0f%%, wrong while locked %.3f s (worst %.1f us), "
-                        "final %.1f us, %.3f ppm, first lock %.3f s, wrong in the first minute %.3f s\n",
+                        "final %.1f us, %.3f ppm, first lock %.3f s, in the first minute wrong %.3f s, "
+                        "%u restarts\n",
                         seed, r.restarts, 100 * r.lockedFraction, r.wrongWhileLockedSeconds, r.worstWhileLockedUs,
-                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds, r.wrongInWarmupSeconds);
+                        r.finalPhaseUs, r.finalRatePpm, r.firstLockSeconds, r.wrongInWarmupSeconds, r.warmupRestarts);
             if (s.pathEvent) {
                 std::printf("  seed %u: path delay within %.0f us from %.3f s after the event\n", seed,
                             kPathDelaySettledUs, r.pathDelaySettleSeconds);

@@ -60,6 +60,7 @@ void Servo::startTimeline() {
     rejected_.clear();
     stepCandidates_.clear();
     heldSpike_.reset();
+    burstStart_.reset();
     haveLine_ = false;
     slope_ = 1.0;
     intercept_ = 0.0;
@@ -221,7 +222,9 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
                 std::fabs(nanosBetween(sample.master, stepCandidates_.back().master) -
                           nanosBetween(sample.host, stepCandidates_.back().host)) < tolerance;
             if (!agrees) stepCandidates_.clear();
-            if (!stepPending() || !inBurstOfLastCandidate(sample.host)) stepCandidates_.push_back(sample);
+            if (!stepPending() || !(inBurstOfLastCandidate(sample.host) || repeats(sample, stepCandidates_.back()))) {
+                stepCandidates_.push_back(sample);
+            }
             markRejected();
             if (stepCandidates_.size() >= config_.stepConfirmSamples) {
                 const std::vector<Sample> confirmed = stepCandidates_;
@@ -281,7 +284,7 @@ double Servo::burstGapNs() const {
     // longest gap, is missing.
     // This needs Syncs from more than two intervals in the window. Before
     // that the average is the spacing within a burst, or there is none, and
-    // one burst can still confirm a step alone, as before #193 (#341)
+    // only repeats() tells the Syncs of a burst
     double longestNs = 0.0;
     for (size_t i = 1; i < samples_.size(); ++i) {
         longestNs = std::max(longestNs, nanosBetween(samples_[i].host, samples_[i - 1].host));
@@ -290,6 +293,11 @@ double Servo::burstGapNs() const {
                         static_cast<double>(samples_.size() - 2);
     if (syncIntervalNs_) intervalNs = std::min(intervalNs, *syncIntervalNs_);
     return config_.stepBurstIntervals * intervalNs;
+}
+
+bool Servo::repeats(const Sample& later, const Sample& earlier) const {
+    return std::fabs(nanosBetween(later.host, earlier.host)) < config_.repeatGapNs &&
+           std::fabs(nanosBetween(later.master, earlier.master)) < config_.repeatGapNs;
 }
 
 void Servo::markRejected() {
@@ -321,6 +329,11 @@ void Servo::addSample(const Sample& sample) {
     }
     refit();
     updatePathDelay(false);
+    // The estimates after a Sync and after its repeats agree whether the line
+    // is right or not, so only the last of them is kept (#341)
+    const bool repeated = burstStart_ && repeats(sample, *burstStart_);
+    if (!repeated) burstStart_ = sample;
+    if (repeated && !estimates_.empty()) estimates_.pop_back();
     estimates_.push_back(*estimate());
     if (estimates_.size() > config_.lockHistory) estimates_.pop_front();
     judgeLock();
@@ -370,6 +383,13 @@ Servo::Fit Servo::fitLine(size_t skip) {
         return Fit{slope, intercept};
     };
     if (heldSlope_) return restingOnHull(*heldSlope_);
+    // Only one Sync and its repeats so far (#341): as with one Sync alone,
+    // there is no rate yet. The slope between them is timestamp noise, and
+    // the next Sync, an interval later, would look like a step
+    if (hull.back().x - hull.front().x < config_.repeatGapNs &&
+        std::fabs(hull.back().y - hull.front().y) < config_.repeatGapNs) {
+        return restingOnHull(1.0);
+    }
 
     // The hull edge spanning the mean time is the line closest to the
     // samples on average while above all of them
@@ -837,6 +857,7 @@ void Servo::followUpStep() {
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = step.line.slope;
     samples_.assign(since.begin(), since.end());
+    burstStart_ = samples_.back();
     predictionErrors_.clear();
     estimates_.clear();
     recent_.clear();

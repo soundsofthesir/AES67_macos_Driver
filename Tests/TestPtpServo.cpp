@@ -213,6 +213,148 @@ void testABurstConfirmsAStepOnce() {
     }
 }
 
+// #341: a master that sends each Sync `copies` times, 20 us apart, each with
+// its own send time or all with the first one's. The path takes 300 us, and
+// every timestamp has 5 us of noise either way
+struct RepeatingMaster {
+    Servo servo;
+    Master master;
+    double syncHz{1.0};
+    std::optional<int8_t> logInterval;  // what the Syncs carry, if anything
+    int copies{4};
+    bool sameSendTime{false};
+    uint64_t lateNs{0};  // how long the network holds a Sync and its repeats
+    uint64_t at{1000000000};
+    std::mt19937 rng{341};
+
+    RepeatingMaster(Servo::Config config, double hz, std::optional<int8_t> carried)
+        : servo(config), syncHz(hz), logInterval(carried) {}
+
+    void sync() {
+        std::uniform_int_distribution<int64_t> noise(-5000, 5000);
+        for (int copy = 0; copy < copies; ++copy) {
+            const uint64_t sent = at + static_cast<uint64_t>(copy) * 20000;
+            if (logInterval) servo.setSyncInterval(*logInterval);
+            servo.onSync(sent + 300000 + lateNs + static_cast<uint64_t>(noise(rng)), master.at(sameSendTime ? at : sent),
+                         0.0);
+        }
+        at += static_cast<uint64_t>(1e9 / syncHz);
+    }
+    // For this long. Returns how many new timelines the servo started
+    uint32_t run(double seconds) {
+        const uint32_t before = servo.generation();
+        const uint64_t end = at + static_cast<uint64_t>(seconds * 1e9);
+        while (at < end) sync();
+        return servo.generation() - before;
+    }
+};
+
+// A line through one Sync and its repeats took its rate from timestamp noise,
+// and the next Sync and its repeats then confirmed a step, over and over
+void testRepeatedSyncsStartNoNewTimeline() {
+    std::cout << "Each Sync sent 4 times starts no new timeline: at start-up, on a new master, after holdover"
+              << std::endl;
+    for (const double hz : {1.0, 8.0}) {
+        const auto right = static_cast<int8_t>(hz == 1.0 ? 0 : -3);
+        for (const std::optional<int8_t> log : {std::optional<int8_t>{}, std::optional<int8_t>{right}}) {
+            for (const bool sameSendTime : {false, true}) {
+                RepeatingMaster m(Servo::Config{}, hz, log);
+                m.sameSendTime = sameSendTime;
+                const std::string name = std::to_string(static_cast<int>(hz)) + " Sync/s, " +
+                                         (log ? "interval carried" : "no interval carried") +
+                                         (sameSendTime ? ", the same send time" : "");
+                const uint32_t atStart = m.run(40);
+                CHECK(atStart == 0, name << ": none at start-up (" << atStart << ")");
+                CHECK(m.servo.state() == Servo::State::Locked, name << ": locked after 40 s");
+                m.servo.reset();
+                m.master.epochNs = kWingEpochNs;
+                const uint32_t afterReset = m.run(40);
+                CHECK(afterReset == 0, name << ": none on a new master (" << afterReset << ")");
+                // The master goes for longer than the holdover limit
+                m.servo.holdover(m.at);
+                m.at += 70000000000ULL;
+                const uint32_t before = m.servo.generation();
+                m.servo.tick(m.at);
+                CHECK(m.servo.generation() == before + 1, name << ": holdover that runs out starts one");
+                const uint32_t afterHoldover = m.run(40);
+                CHECK(afterHoldover == 0, name << ": and none after that (" << afterHoldover << ")");
+            }
+        }
+    }
+}
+
+// Lock needs 16 estimates that agree. The ones a Sync and its repeats give
+// agree with each other, and 4 Syncs sent 4 times gave all 16
+void testRepeatedSyncsCountOnceTowardLock() {
+    std::cout << "At 1 Sync/s it takes 16 Syncs to lock, however many times each is sent" << std::endl;
+    for (const int copies : {1, 2, 4, 8}) {
+        RepeatingMaster m(Servo::Config{}, 1.0, std::nullopt);
+        m.copies = copies;
+        int syncs = 0;
+        while (m.servo.state() != Servo::State::Locked && syncs < 60) {
+            m.sync();
+            ++syncs;
+        }
+        std::cout << "  sent " << copies << " times: locked after " << syncs << " Syncs" << std::endl;
+        CHECK(syncs >= 16 && syncs <= 25, "each sent " << copies << " times: locked after " << syncs << " Syncs");
+    }
+}
+
+// Until the window holds a few intervals, the gaps in it don't tell the Syncs
+// of a burst (#193). After two Syncs, the network holds the third and its
+// repeats for 20 ms, or the master's time jumps by 20 ms
+void testOneSyncAndItsRepeatsConfirmNoStepOnAYoungLine() {
+    std::cout << "After two Syncs, the third and its repeats count once toward a step" << std::endl;
+    for (const std::optional<int8_t> log : {std::optional<int8_t>{}, std::optional<int8_t>{int8_t{0}}}) {
+        const std::string name = log ? "interval carried" : "no interval carried";
+        RepeatingMaster held(Servo::Config{}, 1.0, log);
+        held.run(2);
+        held.lateNs = 20000000;
+        uint32_t restarts = held.run(1);
+        held.lateNs = 0;
+        restarts += held.run(30);
+        CHECK(restarts == 0, name << ": one held for 20 ms starts no new timeline (" << restarts << ")");
+
+        RepeatingMaster jump(Servo::Config{}, 1.0, log);
+        jump.run(2);
+        jump.master.stepNs = 20000000;
+        const uint32_t early = jump.run(2);
+        const uint32_t third = jump.run(1);
+        const uint32_t later = jump.run(30);
+        CHECK(early == 0 && third == 1 && later == 0,
+              name << ": the third Sync after a jump starts the only new timeline (" << early << ", " << third << ", "
+                   << later << ")");
+    }
+}
+
+// Syncs sent once are never taken for repeats, also when the network holds
+// them and then delivers them together: the servo does the same as without
+// the check
+void testSyncsSentOnceAreNotRepeats() {
+    std::cout << "Syncs sent once: the same with and without looking for repeats" << std::endl;
+    Servo::Config off;
+    off.repeatGapNs = 0.0;
+    for (const double hz : {1.0, 16.0, 128.0}) {
+        for (const bool held : {false, true}) {
+            Network network;
+            // From the start, all the Syncs of 2 s at once every 10 s
+            if (held) network.bursts = SyncBursts{0, 10, 2, SyncBursts::Cause::HeldByNetwork};
+            Simulation with(Master{}, network, hz, 341), without(Master{}, network, hz, 341, off);
+            const double seconds = hz > 100.0 ? 16.0 : 60.0;  // to save time under the thread sanitizer
+            int differ = 0;
+            for (double t = 0.125; t <= seconds; t += 0.125) {
+                if (t == seconds / 2.0) with.master().stepNs = without.master().stepNs = 20000000;
+                with.runUntil(t);
+                without.runUntil(t);
+                const Run a = with.measure(), b = without.measure();
+                if (a.state != b.state || a.generation != b.generation || a.phaseErrorNs != b.phaseErrorNs) ++differ;
+            }
+            CHECK(differ == 0, hz << " Sync/s" << (held ? ", held and delivered together" : "") << ": " << differ
+                                  << " measurements differ");
+        }
+    }
+}
+
 // #138: a step of a few ms is below the 10 ms step threshold; it must be
 // confirmed as a step, not fitted as ordinary Syncs that tilt the line (or,
 // negative, left on the old line while the Syncs fall below it)
@@ -1991,6 +2133,10 @@ int main() {
     testStaysLockedThroughBursts();
     testGrandmasterTimeStep();
     testABurstConfirmsAStepOnce();
+    testRepeatedSyncsStartNoNewTimeline();
+    testRepeatedSyncsCountOnceTowardLock();
+    testOneSyncAndItsRepeatsConfirmNoStepOnAYoungLine();
+    testSyncsSentOnceAreNotRepeats();
     testSmallGrandmasterStepIsFollowed();
     testDownStepDropsLockByNextDelayReq();
     testIsolatedPositiveExcursionIsNotAStep();
