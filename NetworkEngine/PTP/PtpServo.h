@@ -30,10 +30,11 @@ namespace Ptp {
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
 /// least-queued of the rest, so one forged reply moves it by at most that or
-/// half the isolation margin, whichever is more. An exchange once used with
+/// half the isolation margin, whichever is more. A small step up that is
+/// missed is an exception: see delayLonePullNs. An exchange once used with
 /// another near it stays used after that one leaves the history, until it
-/// leaves too (#331). Once locked it
-/// falls only a little per second, and a new timeline of the same master
+/// leaves too (#331) or, measured again, reads far lower than before. Once
+/// locked it falls only a little per second, and a new timeline of the same master
 /// keeps it as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
 /// forgery still walks it down at the capped rate (#312).
@@ -47,7 +48,8 @@ namespace Ptp {
 /// predictions are close; garbage leaves only the odd one on the line, so
 /// "how many are good" is the test, not "is the best one good". Acquiring
 /// lock also needs the last few estimates to agree with the current one: a
-/// young line can predict well enough while it is still being corrected.
+/// young line can predict well enough while it is still being corrected. A
+/// Sync the master repeats within repeatGapNs gives one estimate, not several.
 /// Holding lock is judged more leniently than acquiring it. A jump in the
 /// master's time (a new grandmaster epoch) is confirmed by consecutive
 /// agreeing Syncs, then starts a new timeline (generation). Syncs above the
@@ -123,7 +125,8 @@ public:
         // line turns out to have been wrong, keeps its confirmation unless it
         // then reads lower by more than the margin above: one forged reply
         // could otherwise be confirmed on the old line and used outright on
-        // the new one.
+        // the new one. That is all the check does: one that reads higher than
+        // before, or lower by less than the margin, stays confirmed.
         //
         // What is left: the first lone exchange on such a path, or one
         // delaySamples or more exchanges after the last, still leaves the
@@ -145,6 +148,13 @@ public:
         // replies, each within the margin of the one before while that one is
         // still in the history, walks the path delay down at the capped rate,
         // as it did before #331 (#312).
+        //
+        // The exception is a small step up that is missed (upStepSyncs). Its
+        // Syncs lift the line later, and the exchanges measured since are
+        // measured again. One forged reply then moved the path delay by up to
+        // 65 us in the cases tried, on top of what the missed step moves it
+        // (#356). No bound is known.
+        //
         // Half the default lock threshold. It stays the same when ptp.json
         // changes the threshold: at the lowest one, 50 us, it is all of it
         double delayLonePullNs{50000};
@@ -211,11 +221,20 @@ public:
         // count. Repeated Syncs shorten that average: with each sent 4 times
         // it nears a quarter of the master's interval once the window holds
         // many bursts, and is less before. It works only once the window
-        // holds Syncs from more than two intervals: until then one burst can
-        // confirm a step alone, as before #193 (#341). No Sync on the line is
-        // refused for its spacing: the last of a burst may be the one on
-        // time. 0: off
+        // holds Syncs from more than two intervals: until then only
+        // repeatGapNs does this. No Sync on the line is refused for its
+        // spacing: the last of a burst may be the one on time. 0: off
         double stepBurstIntervals{0.25};
+        // A Sync sent, and received, less than this after another is the
+        // master repeating it, not the next one (#341): a quarter of the
+        // shortest Sync interval, 1/128 s. Syncs that the network holds and
+        // then delivers together were sent an interval apart, so they are
+        // not repeats. Repeats travel together, so they can't confirm what
+        // the first one says: together they count once as a step candidate
+        // and once among the estimates that must agree to acquire lock, and
+        // give no rate while they are all there is. Repeats further apart
+        // than this count as Syncs of their own. 0: off
+        double repeatGapNs{2e6};
         // A Sync this far above the line, once the line has two Syncs, and
         // not a step candidate, is held until the next Sync (#192). Queueing
         // never puts a Sync above the line, so one there is a broken
@@ -431,8 +450,8 @@ private:
         std::optional<double> twiceDelay;
         uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
         // Used with another low exchange near it: never skipped as alone
-        // while it stays in the history (#331) and reads about what it read
-        // then, which is kept here (#339)
+        // while it stays in the history (#331) and does not read far lower
+        // than it did then, which is kept here (#339)
         std::optional<double> confirmedTwiceDelay;
     };
     struct TwiceDelay {
@@ -519,6 +538,7 @@ private:
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     // Whether a Sync at hostNs came in the same burst as the last step candidate
     bool inBurstOfLastCandidate(uint64_t hostNs) const;
+    bool repeats(const Sample& later, const Sample& earlier) const;  // sent and received within repeatGapNs
     double burstGapNs() const;  // Syncs closer together than this came in one burst. 0: too few Syncs to tell
     // Whether the line rests on a pile of unqueued Syncs spread over the
     // window, so that it is neither tilted nor resting on queued ones
@@ -556,6 +576,7 @@ private:
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
     std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
+    std::optional<Sample> burstStart_;     // the last accepted Sync that was not a repeat (#341)
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
     // host h, less the path delay
