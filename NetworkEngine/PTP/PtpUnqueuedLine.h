@@ -94,29 +94,40 @@ public:
         return highest ? checked(*highest) : std::nullopt;
     }
 
-    /// The Syncs that came too early, by a line that find() gave.
+    /// The Syncs that came too early, by a line that find() gave. Repeats and
+    /// the later ones of a burst are not counted as Syncs above the line or on
+    /// it, but can be early themselves.
     Early early(const Line& line) const {
         Early result;
         size_t start = 0;      // the first of the Syncs waiting
         size_t earlyThen = 0;  // how many were early before it
         bool change = false;
+        double lastAbove = kNone, lastOn = kNone;  // the last counted of each
+        double onBefore = kNone;                   // the last Sync on the line so far
+        size_t onAfter = 0;                        // the next one, as of the last Sync above it
         for (size_t i = 0; i < syncs_.size(); ++i) {
             const Sync& s = syncs_[i];
             const double above = line.above(s);
             if (above > config_.aboveNs) {
-                if (!s.repeated) {
+                if (!s.repeated && s.host - lastAbove >= burstNs_) {
+                    lastAbove = s.host;
                     if (result.waiting++ == 0) {
                         start = i;
                         earlyThen = result.syncs.size();
                     }
                     change = change || result.waiting >= config_.changeSyncs;
                 }
-                if (above > config_.earlyNs &&
-                    above > config_.earlyNs + config_.earlySlopePpm * 1e-6 * timeToSyncOn(line, i)) {
-                    result.syncs.push_back(i);
-                }
-            } else if (!s.repeated && result.waiting > 0 && above >= -config_.onLineNs && above <= config_.onLineNs &&
-                       --result.waiting == 0) {
+                if (above <= config_.earlyNs) continue;
+                onAfter = std::max(onAfter, i + 1);
+                while (onAfter < syncs_.size() && !isOn(line, syncs_[onAfter])) ++onAfter;
+                double toNearest = s.host - onBefore;
+                if (onAfter < syncs_.size()) toNearest = std::min(toNearest, syncs_[onAfter].host - s.host);
+                if (above > config_.earlyNs + config_.earlySlopePpm * 1e-6 * toNearest) result.syncs.push_back(i);
+            } else if (isOn(line, s)) {
+                onBefore = s.host;
+                if (s.repeated || s.host - lastOn < burstNs_) continue;
+                lastOn = s.host;
+                if (result.waiting == 0 || --result.waiting > 0) continue;
                 if (change && syncs_[start].host - syncs_.front().host <= config_.oldEndNs) result.syncs.resize(earlyThen);
                 change = false;
             }
@@ -126,6 +137,10 @@ public:
     }
 
 private:
+    static constexpr double kNone = -std::numeric_limits<double>::infinity();
+
+    bool isOn(const Line& line, const Sync& s) const { return std::fabs(line.above(s)) <= config_.onLineNs; }
+
     struct Count {
         size_t on{0};
         size_t below{0};  // in the fuller of the two bands below
@@ -140,8 +155,7 @@ private:
         // One Sync of a burst counts in each band
         Count c;
         size_t near = 0, further = 0;
-        const double none = -std::numeric_limits<double>::infinity();
-        double lastOn = none, lastNear = none, lastFurther = none;
+        double lastOn = kNone, lastNear = kNone, lastFurther = kNone;
         const double band = config_.onLineNs;
         const double newest = syncs_.back().host;
         const double span = newest - syncs_.front().host;
@@ -180,7 +194,7 @@ private:
     std::optional<Line> checked(const Line& line) const {
         if (!holds(count(line), config_.minExtraRoots)) return std::nullopt;
         const Line through = leastSquares([this, &line](const Sync& s) {
-                                 return !s.repeated && std::fabs(line.above(s)) <= config_.onLineNs;
+                                 return !s.repeated && isOn(line, s);
                              }).value_or(line);
         const Count c = count(through);
         const bool tight = static_cast<double>(c.middle) >= config_.tightShare * static_cast<double>(c.on);
@@ -215,7 +229,7 @@ private:
     std::optional<Line> throughHighest() const {
         // "Highest" needs a rate. The one through all Syncs is near enough
         // over a third of the window
-        const double rate = leastSquares([](const Sync&) { return true; }).value_or(Line{1.0, 0.0}).slope;
+        const double rate = leastSquares([](const Sync& s) { return !s.repeated; }).value_or(Line{1.0, 0.0}).slope;
         const double oldest = syncs_.front().host;
         const double third = (syncs_.back().host - oldest) / 3.0;
         using Candidate = std::pair<double, const Sync*>;
@@ -247,19 +261,6 @@ private:
             }
         }
         return best;
-    }
-
-    // From a Sync above the line to the nearest one on it
-    double timeToSyncOn(const Line& line, size_t index) const {
-        const double host = syncs_[index].host;
-        double nearest = std::numeric_limits<double>::infinity();
-        for (size_t i = index; i-- > 0 && host - syncs_[i].host < nearest;) {
-            if (std::fabs(line.above(syncs_[i])) <= config_.onLineNs) nearest = host - syncs_[i].host;
-        }
-        for (size_t i = index + 1; i < syncs_.size() && syncs_[i].host - host < nearest; ++i) {
-            if (std::fabs(line.above(syncs_[i])) <= config_.onLineNs) nearest = syncs_[i].host - host;
-        }
-        return nearest;
     }
 
     const Config& config_;

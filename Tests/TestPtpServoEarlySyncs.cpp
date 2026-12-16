@@ -137,6 +137,30 @@ void testUnqueuedLine() {
     CHECK(wrong == 0, "no line where every Sync is queued (" << wrong << " of 40 seeds)");
 }
 
+// Two early Syncs delivered together, and an early Sync sent twice: each is
+// one Sync above the line, so it is called early, also at the newest end
+void testEarlyInOneDelivery() {
+    std::cout << "Early Syncs delivered together count once" << std::endl;
+    constexpr double kBurstNs = 250e6;  // a quarter of the interval
+    const UnqueuedLine::Config config;
+    const UnqueuedLine::Line line{1.0, 0.0};
+    for (const bool repeated : {false, true}) {
+        std::vector<UnqueuedLine::Sync> syncs = windowOfSyncs(4, 2e6, 1);
+        const auto after = [&syncs, repeated](size_t index, double afterNs) {
+            syncs[index + 1].host = syncs[index].host + afterNs;
+            syncs[index + 1].repeated = repeated;
+            for (const size_t i : {index, index + 1}) syncs[i].master = syncs[i].host + 400000;
+        };
+        after(33, 1e6);
+        after(61, 1e6);
+        syncs[63].master = syncs[63].host - 500000;
+        const UnqueuedLine::Early early = UnqueuedLine(config, syncs, kBurstNs, 200.0).early(line);
+        const char* what = repeated ? "a Sync sent twice" : "two Syncs in one burst";
+        CHECK(early.waiting == 1, what << ": one Sync above the line at the newest end (" << early.waiting << ")");
+        CHECK((early.syncs == std::vector<size_t>{33, 34, 61, 62}), what << ": all " << early.syncs.size() << " of 4 called early");
+    }
+}
+
 // Early timestamps from the first second on. The seeds are ones on which the
 // servo did not lock for a minute or more, or locked on the wrong line, when
 // nothing was judged before the first lock
@@ -317,6 +341,7 @@ void testForgedReplyWithEarlySyncStaysBounded() {
 int main() {
     std::cout << "=== PTP servo, early Syncs ===" << std::endl;
     testUnqueuedLine();
+    testEarlyInOneDelivery();
     testEarlySyncsFromTheStart();
     testSecondEarlySyncDoesNotStay();
     testSyncHardlyOverTheThreshold();
