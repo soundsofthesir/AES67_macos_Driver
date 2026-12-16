@@ -3,7 +3,7 @@
 // AES67 macOS Driver
 // The PTP servo after a gap in the Syncs (#342). Few Syncs are then left in
 // the window, and a line through few Syncs is easily tilted. Deterministic
-// (fixed delays, or fixed seeds).
+// (fixed seeds).
 //
 
 #include "PtpServoSimulation.h"
@@ -11,7 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
-#include <string>
+#include <random>
 
 using namespace AES67::Ptp;
 
@@ -40,7 +40,8 @@ Servo::Config withoutGapHandling() {
 }
 
 // 1 Sync/s and 1 Delay_Req/s over a 300 us path. Every fourth of each is
-// unqueued, the others are held 100 to 200 us
+// unqueued, the others are held 100 to 200 us. Every timestamp has up to 5 us
+// of noise either way, the same on every platform
 struct SlowMaster {
     Servo servo;
     Master master;
@@ -51,8 +52,9 @@ struct SlowMaster {
     int lockedWrongSeconds{0};  // of them, over 100 us off
     int unlockedInARow{0};
     int mostUnlockedInARow{0};
+    std::mt19937 rng;
 
-    explicit SlowMaster(Servo::Config config = {}) : servo(config) {}
+    explicit SlowMaster(Servo::Config config = {}, uint32_t seed = 342) : servo(config), rng(seed) {}
 
     static uint64_t heldNs(uint64_t n) { return n % 4 == 0 ? 0 : 50000 + (n % 4) * 50000; }
 
@@ -62,10 +64,10 @@ struct SlowMaster {
             const uint64_t t = second * 1000000000;
             for (int copy = 0; copy < copies; ++copy) {
                 const uint64_t sent = t + static_cast<uint64_t>(copy) * 20000;
-                servo.onSync(sent + pathNs + heldNs(second) + moreNs, master.at(sent), 0.0);
+                servo.onSync(noisy(sent + pathNs + heldNs(second) + moreNs), master.at(sent), 0.0);
             }
             const uint64_t t3 = t + 500000000;
-            servo.onDelay(t3, master.at(t3 + pathNs + heldNs(second + 2)), 0.0);
+            servo.onDelay(t3, master.at(noisy(t3 + pathNs + heldNs(second + 2))), 0.0);
             judge(t3);
         }
     }
@@ -84,6 +86,8 @@ struct SlowMaster {
     void clear() { lockedSeconds = lockedWrongSeconds = unlockedInARow = mostUnlockedInARow = 0; }
 
 private:
+    uint64_t noisy(uint64_t atNs) { return atNs - 5000 + rng() % 10001; }
+
     void judge(uint64_t hostNs) {
         servo.tick(hostNs);
         if (locked()) {
@@ -97,9 +101,7 @@ private:
 };
 
 // 55 s of the 64 s window without Syncs, then 8 that are all queued. The
-// Syncs from before the gap are older than the window from 9 s after it. With
-// a longer run of queued Syncs, those can still take the line once the Syncs
-// from before the gap are dropped
+// Syncs from before the gap are older than the window from 9 s after it
 void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
     for (const int copies : {1, 4}) {
         std::cout << "55 s without Syncs, then 8 queued ones, each sent " << copies << " times" << std::endl;
@@ -129,6 +131,28 @@ void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
         off.run(8, 250000);
         off.run(128);
         CHECK(off.lockedWrongSeconds > 0, "without the Syncs from before the gap, the queued ones take the line");
+    }
+}
+
+// The same on 20 seeds. Some are still Locked over 100 us off for a few
+// seconds, at most 3 when this was written, where they were 8 to 64 without
+// the Syncs from before the gap. With 13 or more queued in a row the servo can
+// be wrong for a minute: those from before the gap are dropped after 24 new
+// ones, and too few of the 24 were unqueued
+void testQueuedSyncsAfterAGapOnManySeeds() {
+    std::cout << "The same on 20 seeds" << std::endl;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        SlowMaster run({}, seed), off(withoutGapHandling(), seed);
+        for (SlowMaster* r : {&run, &off}) {
+            r->run(120);
+            r->silence(55);
+            r->clear();
+            r->run(8, 250000);
+            r->run(128);
+        }
+        CHECK(run.lockedWrongSeconds <= 5 && run.lockedWrongSeconds < off.lockedWrongSeconds,
+              "seed " << seed << ": Locked over 100 us off for " << run.lockedWrongSeconds << " s, without "
+                      << off.lockedWrongSeconds << " s");
     }
 }
 
@@ -232,6 +256,7 @@ void testAGapBeforeTheFirstLockChangesNothing() {
 
 int main() {
     testQueuedSyncsAfterAGapDoNotTakeTheLine();
+    testQueuedSyncsAfterAGapOnManySeeds();
     testAChangeDuringALongGapIsFollowed();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();
