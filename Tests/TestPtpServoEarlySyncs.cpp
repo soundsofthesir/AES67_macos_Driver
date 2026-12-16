@@ -71,10 +71,10 @@ struct Watch {
 };
 
 // A window of 64 Syncs at 1 Sync/s, the line at height 0 and rate 1. Every
-// `every`th is on it, the rest are up to heldNs below
-std::vector<UnqueuedLine::Sync> windowOfSyncs(size_t every, double heldNs, uint32_t seed) {
+// `every`th is on it, the rest are leastNs to mostNs below
+std::vector<UnqueuedLine::Sync> windowOfSyncs(size_t every, double mostNs, uint32_t seed, double leastNs = 20000) {
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<double> held(20000, heldNs);
+    std::uniform_real_distribution<double> held(leastNs, mostNs);
     std::normal_distribution<double> noise(0.0, 3000);
     std::vector<UnqueuedLine::Sync> syncs;
     for (size_t i = 0; i < 64; ++i) {
@@ -84,10 +84,21 @@ std::vector<UnqueuedLine::Sync> windowOfSyncs(size_t every, double heldNs, uint3
     return syncs;
 }
 
+const UnqueuedLine::Config kLineConfig;
+
+// What finds the line, for a window that holds Syncs from since the first lock only
+UnqueuedLine finderFor(const std::vector<UnqueuedLine::Sync>& syncs, double burstNs = 0.0) {
+    return UnqueuedLine(kLineConfig, syncs, burstNs, 200.0, false);
+}
+
 // The line starts out lifted by 300 us, as the servo's own is by early Syncs
-std::optional<UnqueuedLine::Line> findLine(const std::vector<UnqueuedLine::Sync>& syncs) {
-    const UnqueuedLine::Config config;
-    return UnqueuedLine(config, syncs, 0.0, 200.0).find({UnqueuedLine::Line{1.0, 300000}}, true);
+std::optional<UnqueuedLine::Line> findLine(const std::vector<UnqueuedLine::Sync>& syncs, double startNs = 300000) {
+    return finderFor(syncs).find({UnqueuedLine::Line{1.0, startNs}}, true);
+}
+
+// How far the line is off at either end of the window
+double offAtEnds(const UnqueuedLine::Line& line) {
+    return std::max(std::fabs(line.intercept), std::fabs(line.intercept + (line.slope - 1.0) * 63e9));
 }
 
 bool contains(const std::vector<size_t>& syncs, size_t index) {
@@ -96,7 +107,6 @@ bool contains(const std::vector<size_t>& syncs, size_t index) {
 
 void testUnqueuedLine() {
     std::cout << "The line of the unqueued Syncs" << std::endl;
-    const UnqueuedLine::Config config;
     size_t found = 0;
     for (uint32_t seed = 1; seed <= 40; ++seed) {
         std::vector<UnqueuedLine::Sync> syncs = windowOfSyncs(4, 2e6, seed);
@@ -107,9 +117,9 @@ void testUnqueuedLine() {
         const std::optional<UnqueuedLine::Line> line = findLine(syncs);
         if (!line) continue;
         ++found;
-        const double off = std::max(std::fabs(line->intercept), std::fabs(line->intercept + (line->slope - 1.0) * 63e9));
+        const double off = offAtEnds(*line);
         CHECK(off <= 10000, "seed " << seed << ": found within 10 us at both ends (" << off << " ns)");
-        const UnqueuedLine::Early early = UnqueuedLine(config, syncs, 0.0, 200.0).early(*line);
+        const UnqueuedLine::Early early = finderFor(syncs).early(*line);
         for (const size_t i : {size_t{9}, size_t{31}, size_t{32}}) {
             CHECK(contains(early.syncs, i), "seed " << seed << ": Sync " << i << " came early");
         }
@@ -121,12 +131,12 @@ void testUnqueuedLine() {
         step[61].master = step[61].host + 300000;
         step[62].master = step[62].host + 300000;
         step[63].master = step[63].host - 500000;
-        const UnqueuedLine::Early after = UnqueuedLine(config, step, 0.0, 200.0).early(*line);
+        const UnqueuedLine::Early after = finderFor(step).early(*line);
         CHECK(after.waiting == 2 && after.syncs == early.syncs,
               "seed " << seed << ": two Syncs above the line at the newest end are not called early");
         // One alone is called early
         step[62].master = step[62].host - 500000;
-        const UnqueuedLine::Early lone = UnqueuedLine(config, step, 0.0, 200.0).early(*line);
+        const UnqueuedLine::Early lone = finderFor(step).early(*line);
         CHECK(contains(lone.syncs, 61), "seed " << seed << ": one Sync above it there is");
     }
     CHECK(found >= 38, "found on at least 38 of 40 seeds with 1 Sync in 4 unqueued (" << found << ")");
@@ -137,12 +147,25 @@ void testUnqueuedLine() {
     CHECK(wrong == 0, "no line where every Sync is queued (" << wrong << " of 40 seeds)");
 }
 
+// 1 Sync in 4 unqueued and the rest held 245 to 255 us, with the search
+// starting on the line of those: that one must not pass for the unqueued one
+void testHeldSyncsAreNotTheLine() {
+    std::cout << "Syncs all held for about the same time are not the line" << std::endl;
+    size_t found = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        const std::optional<UnqueuedLine::Line> line = findLine(windowOfSyncs(4, 255000, seed, 245000), -250000);
+        if (!line) continue;
+        ++found;
+        CHECK(offAtEnds(*line) <= 10000, "seed " << seed << ": the line is the unqueued one (" << offAtEnds(*line) << " ns off)");
+    }
+    CHECK(found >= 38, "found on at least 38 of 40 seeds (" << found << ")");
+}
+
 // Two early Syncs delivered together, and an early Sync sent twice: each is
 // one Sync above the line, so it is called early, also at the newest end
 void testEarlyInOneDelivery() {
     std::cout << "Early Syncs delivered together count once" << std::endl;
     constexpr double kBurstNs = 250e6;  // a quarter of the interval
-    const UnqueuedLine::Config config;
     const UnqueuedLine::Line line{1.0, 0.0};
     for (const bool repeated : {false, true}) {
         std::vector<UnqueuedLine::Sync> syncs = windowOfSyncs(4, 2e6, 1);
@@ -154,7 +177,7 @@ void testEarlyInOneDelivery() {
         after(33, 1e6);
         after(61, 1e6);
         syncs[63].master = syncs[63].host - 500000;
-        const UnqueuedLine::Early early = UnqueuedLine(config, syncs, kBurstNs, 200.0).early(line);
+        const UnqueuedLine::Early early = finderFor(syncs, kBurstNs).early(line);
         const char* what = repeated ? "a Sync sent twice" : "two Syncs in one burst";
         CHECK(early.waiting == 1, what << ": one Sync above the line at the newest end (" << early.waiting << ")");
         CHECK((early.syncs == std::vector<size_t>{33, 34, 61, 62}), what << ": all " << early.syncs.size() << " of 4 called early");
@@ -341,6 +364,7 @@ void testForgedReplyWithEarlySyncStaysBounded() {
 int main() {
     std::cout << "=== PTP servo, early Syncs ===" << std::endl;
     testUnqueuedLine();
+    testHeldSyncsAreNotTheLine();
     testEarlyInOneDelivery();
     testEarlySyncsFromTheStart();
     testSecondEarlySyncDoesNotStay();

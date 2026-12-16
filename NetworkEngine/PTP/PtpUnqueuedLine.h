@@ -17,11 +17,18 @@ namespace Ptp {
 /// Finds the line the unqueued Syncs of a window lie on, and says which Syncs
 /// above it came too early (#337).
 ///
-/// Each queued Sync lies below that line by its own wait, and each early
-/// timestamp lies above it by its own error, so both are spread out. The
-/// unqueued Syncs all lie on it, within the noise of their timestamps. So it
-/// is a line with many more Syncs on it than just below it. A window with too
-/// few unqueued Syncs has no such line, and then nothing is said.
+/// The unqueued Syncs all lie on it, within the noise of their timestamps.
+/// Queued ones lie below it, each by its own wait, and early timestamps above
+/// it, each by its own error. So it is a line with many more Syncs on it than
+/// just below it. A window with too few unqueued Syncs has no such line, and
+/// then nothing is said.
+///
+/// Queued Syncs need not be spread out: a network may hold most of them for
+/// about the same time. Then they have such a line of their own, and the
+/// unqueued ones lie above it. Those are all at one height, and early
+/// timestamps are not, so a line with enough Syncs at one height above it is
+/// refused. While only one unqueued Sync has come, it can't be told from an
+/// early timestamp, and the line of the queued ones passes.
 ///
 /// Times are in ns since an origin of the caller's, oldest Sync first.
 class UnqueuedLine {
@@ -43,6 +50,21 @@ public:
         double looseExtraRoots{3.0};
         // At most this share of those extra Syncs may be above the line
         double maxAboveShare{0.5};
+        // Nor may the Syncs over earlyNs above the line gather within onLineNs
+        // of one height: those are the unqueued ones, and the Syncs on the
+        // line were all held for about the same time. They gather when there
+        // are at least this many together:
+        // - groupSyncs.
+        // - groupRoots times the square root of all that are over earlyNs
+        //   above, or all of them: early timestamps gather by chance too.
+        // - groupOnShare of the Syncs on the line, so that a few early ones
+        //   close to each other don't hide a line with many on it.
+        // While the window holds Syncs from before the first lock there are
+        // few of any kind, and groupFirstSyncs replaces the first and the last
+        size_t groupSyncs{3};
+        double groupRoots{1.5};
+        double groupOnShare{0.04};
+        size_t groupFirstSyncs{2};
         // The search tries the lines through one of this many of the highest
         // Syncs in the first third of the window and one in the last third
         size_t searchSyncs{6};
@@ -79,9 +101,10 @@ public:
     };
 
     /// Syncs received within burstNs of each other count once: the network
-    /// may have held them together.
-    UnqueuedLine(const Config& config, const std::vector<Sync>& syncs, double burstNs, double maxRateErrorPpm)
-        : config_(config), syncs_(syncs), burstNs_(burstNs), maxRateError_(maxRateErrorPpm * 1e-6) {}
+    /// may have held them together. `first`: the window still holds Syncs from
+    /// before the first lock.
+    UnqueuedLine(const Config& config, const std::vector<Sync>& syncs, double burstNs, double maxRateErrorPpm, bool first)
+        : config_(config), syncs_(syncs), burstNs_(burstNs), maxRateError_(maxRateErrorPpm * 1e-6), first_(first) {}
 
     /// Tries the lines given, in order, then those through the highest Syncs.
     std::optional<Line> find(const std::vector<Line>& likely, bool search) const {
@@ -199,7 +222,31 @@ private:
         const Count c = count(through);
         const bool tight = static_cast<double>(c.middle) >= config_.tightShare * static_cast<double>(c.on);
         if (!holds(c, tight ? config_.minExtraRoots : config_.looseExtraRoots)) return std::nullopt;
+        if (othersGather(through, c.on)) return std::nullopt;
         return through;
+    }
+
+    // Whether the Syncs above the line gather at one height, see groupSyncs
+    bool othersGather(const Line& line, size_t on) const {
+        std::vector<double> heights;
+        double last = kNone;
+        for (const Sync& s : syncs_) {
+            const double above = line.above(s);
+            if (above <= config_.earlyNs || s.repeated || s.host - last < burstNs_) continue;
+            last = s.host;
+            heights.push_back(above);
+        }
+        std::sort(heights.begin(), heights.end());
+        size_t most = 0;
+        for (size_t from = 0, to = 0; to < heights.size(); ++to) {
+            while (heights[to] - heights[from] > 2.0 * config_.onLineNs) ++from;
+            most = std::max(most, to - from + 1);
+        }
+        const auto together = static_cast<double>(most);
+        const auto all = static_cast<double>(heights.size());
+        if (together < std::min(all, config_.groupRoots * std::sqrt(all))) return false;
+        if (first_) return most >= config_.groupFirstSyncs;
+        return most >= config_.groupSyncs && together >= config_.groupOnShare * static_cast<double>(on);
     }
 
     // Least squares through the Syncs that within() accepts. Empty for fewer
@@ -254,7 +301,7 @@ private:
                 if (!(std::fabs(slope - 1.0) <= maxRateError_)) continue;
                 const Line line{slope, a.second->master - slope * a.second->host};
                 const Count c = count(line);
-                if (c.extra() > bestExtra && holds(c, config_.minExtraRoots)) {
+                if (c.extra() > bestExtra && holds(c, config_.minExtraRoots) && !othersGather(line, c.on)) {
                     best = line;
                     bestExtra = c.extra();
                 }
@@ -267,6 +314,7 @@ private:
     const std::vector<Sync>& syncs_;
     const double burstNs_;
     const double maxRateError_;
+    const bool first_;
 };
 
 }  // namespace Ptp

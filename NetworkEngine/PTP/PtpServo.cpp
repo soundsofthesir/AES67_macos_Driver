@@ -512,7 +512,8 @@ void Servo::findUnqueuedLine(const LineSnapshot& before) {
     // The same line from h0_ and p0_
     const Fit lineBefore{before.slope, before.intercept + before.slope * nanosBetween(h0_, before.hostOrigin) -
                                            nanosBetween(p0_, before.masterOrigin)};
-    const UnqueuedLine finder(config_.unqueuedLine, windowSyncs_, burstGapNs(), config_.maxRateErrorPpm);
+    const bool first = !lockedOnce_ || nanosBetween(firstLockNs_, h0_) >= 0.0;
+    const UnqueuedLine finder(config_.unqueuedLine, windowSyncs_, burstGapNs(), config_.maxRateErrorPpm, first);
     const uint64_t nowNs = samples_.back().host;
     const bool search = !searchedNs_ || std::fabs(nanosBetween(nowNs, *searchedNs_)) >= config_.unqueuedSearchNs;
     const std::optional<Fit> line = finder.find({lineBefore, Fit{slope_, intercept_}}, search);
@@ -738,7 +739,8 @@ void Servo::markOnTheLockedLine() {
     // be early timestamps holding the line up. Before the first lock no Sync
     // is judged by its neighbours, so hull_ is still this line's
     updateNeighbourReach();
-    cameAboveNs_ = samples_.back().host;
+    firstLockNs_ = samples_.back().host;
+    cameAboveNs_ = firstLockNs_;
     const Fit line{slope_, intercept_};
     for (size_t i = 0; i < samples_.size(); ++i) {
         Sample& s = samples_[i];

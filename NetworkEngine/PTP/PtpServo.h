@@ -738,6 +738,7 @@ private:
     std::optional<Unqueued> unqueued_;    // empty when not known, or when no Sync can have come too early
     std::optional<uint64_t> searchedNs_;  // the last search for it that found none
     uint64_t cameAboveNs_{0};             // the last Sync that came above the line, or the first lock
+    uint64_t firstLockNs_{0};             // of this timeline
     std::vector<size_t> outlierCandidates_;   // judgeOutliers' working list: indices into samples_
     double neighbourReachNs_{0.0};            // set by updateNeighbourReach
 
