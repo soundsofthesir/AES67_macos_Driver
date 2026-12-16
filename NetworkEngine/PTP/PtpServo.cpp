@@ -37,7 +37,7 @@ constexpr double kFullWindowFraction = 0.9;
 // fraction of the window
 constexpr double kGapIntervals = 3.0;
 constexpr double kGapWindowFraction = 1.0 / 16.0;
-// Syncs from before a gap are kept for at most this many windows
+// After a gap, Syncs are kept for at most this many windows
 constexpr uint64_t kGapMaxWindows = 2;
 
 } // namespace
@@ -69,7 +69,6 @@ void Servo::startTimeline() {
     heldSpike_.reset();
     burstStart_.reset();
     gap_.reset();
-    waitedAfterGap_ = false;
     haveLine_ = false;
     slope_ = 1.0;
     intercept_ = 0.0;
@@ -336,10 +335,10 @@ void Servo::addSample(const Sample& sample) {
     if (!repeated) burstStart_ = sample;
     samples_.push_back(sample);
     samples_.back().repeated = repeated;
-    const std::optional<uint64_t> gapEndNs = trackGap();
-    dropOldSyncs();
+    std::optional<uint64_t> remeasureFromNs = trackGap();
+    if (const auto fromNs = dropOldSyncs()) remeasureFromNs = fromNs;
     refit();
-    if (gapEndNs) raiseDelays(*gapEndNs);
+    if (remeasureFromNs) raiseDelays(*remeasureFromNs);
     updatePathDelay(false);
     // The estimates after a Sync and after its repeats agree whether the line
     // is right or not, so only the last of them is kept (#341)
@@ -353,6 +352,20 @@ double Servo::gapLimitNs() const {
     return std::max(kGapIntervals * syncIntervalNs(), kGapWindowFraction * config_.windowSeconds * 1e9);
 }
 
+void Servo::startGap(uint64_t lastSyncNs, bool isLong) {
+    SyncGap next{LineSnapshot{h0_, p0_, slope_, intercept_}, lastSyncNs, lastSyncNs, isLong};
+    if (gap_) next.syncsInRow = gap_->syncsInRow;
+    if (gapHolds()) {
+        next.remeasureFromNs = gap_->remeasureFromNs;
+        next.wasHeld = gap_->wasHeld;
+        if (gap_->waits && !gap_->reached && gap_->missed >= config_.gapMissSyncs) {
+            next.waits = true;
+            next.missed = gap_->missed;
+        }
+    }
+    gap_ = next;
+}
+
 std::optional<uint64_t> Servo::trackGap() {
     const size_t n = samples_.size();
     if (config_.gapKeepSyncs == 0 || !lockedOnce_ || n < 3) return std::nullopt;
@@ -360,8 +373,7 @@ std::optional<uint64_t> Servo::trackGap() {
     const uint64_t beforeNs = samples_[n - 2].host;
     const double missingNs = nanosBetween(newest.host, beforeNs);
     if (missingNs > gapLimitNs()) {
-        const bool isLong = missingNs >= config_.gapWaitFraction * config_.windowSeconds * 1e9;
-        gap_ = SyncGap{LineSnapshot{h0_, p0_, slope_, intercept_}, beforeNs, newest.host, isLong};
+        startGap(beforeNs, missingNs >= config_.gapWaitFraction * config_.windowSeconds * 1e9);
     }
     if (!gap_) return std::nullopt;
 
@@ -370,16 +382,21 @@ std::optional<uint64_t> Servo::trackGap() {
     if (std::fabs(height) <= toleranceNs) gap_->reached = true;
     if (!newest.repeated) {
         ++gap_->syncs;
+        ++gap_->syncsInRow;
+        if (!gap_->reached) ++gap_->missed;
         if (height > toleranceNs) ++gap_->above;
     }
 
+    const std::optional<uint64_t> fromNs = gapHolds() ? std::optional<uint64_t>(gap_->remeasureFromNs) : std::nullopt;
     const size_t judged = newestSyncs(config_.gapContradictSyncs);
-    const bool wrong = judged > 0 && highestFrom(judged) < -toleranceNs;
-    if (wrong) lowerDelaysAfterGap(samples_[judged - 1].host);
-    const bool enough = gap_->syncs >= config_.gapKeepSyncs;
-    const uint64_t endNs = gap_->endNs;
-    if (wrong || enough) gap_.reset();
-    return enough ? std::optional<uint64_t>(endNs) : std::nullopt;
+    if (gapHolds() && judged > 0 && gap_->syncsInRow >= config_.gapContradictSyncs &&
+        highestFrom(judged) < -toleranceNs) {
+        lowerDelaysAfterGap(samples_[judged - 1].host);
+        gap_->old = SyncGap::Old::Wrong;
+    }
+    if (gap_->syncs < config_.gapKeepSyncs) return std::nullopt;
+    gap_.reset();
+    return fromNs;
 }
 
 double Servo::gapToleranceNs() const {
@@ -404,8 +421,8 @@ double Servo::highestFrom(size_t index) const {
 
 void Servo::lowerDelaysAfterGap(uint64_t sinceHostNs) {
     // Moved down to the highest new Sync, the line from before the gap is near
-    // the new one. Only the newer half of the Syncs judged say how far: the
-    // older ones may be from before the gap
+    // the new one. Only the newer half of the Syncs judged say how far: with
+    // gaps in a row, the older ones may be from before the change
     const double movedNs = highestFrom(newestSyncs((config_.gapContradictSyncs + 1) / 2));
     for (DelayPair& d : delays_) {
         if (d.twiceDelay && nanosBetween(d.hostSend, sinceHostNs) >= 0) {
@@ -421,26 +438,30 @@ void Servo::raiseDelays(uint64_t sinceHostNs) {
     }
 }
 
-void Servo::dropOldSyncs() {
+std::optional<uint64_t> Servo::dropOldSyncs() {
     const auto window = static_cast<uint64_t>(config_.windowSeconds * 1e9);
     const auto span = [this] { return samples_.back().host - samples_.front().host; };
-    if (span() <= window) return;
-    const double limitNs = gap_ ? gapLimitNs() : 0.0;
+    if (span() <= window) return std::nullopt;
+    const bool keeps = gap_ && gap_->old != SyncGap::Old::Wrong;
+    const double limitNs = keeps ? gapLimitNs() : 0.0;
     // The time from one Sync to the next, not counting gaps
     const auto heardAfterNs = [this, limitNs](size_t i) {
         const double ns = nanosBetween(samples_[i + 1].host, samples_[i].host);
         return ns > limitNs ? 0.0 : ns;
     };
     double heardNs = 0.0;
-    for (size_t i = 0; gap_ && i + 1 < samples_.size(); ++i) heardNs += heardAfterNs(i);
+    for (size_t i = 0; keeps && i + 1 < samples_.size(); ++i) heardNs += heardAfterNs(i);
     while (samples_.size() > 2 && span() > window) {
-        if (gap_) {
+        if (keeps) {
             heardNs -= heardAfterNs(0);
             const bool needed = heardNs < kFullWindowFraction * static_cast<double>(window);
             if (needed && span() <= kGapMaxWindows * window) break;
         }
         samples_.pop_front();
     }
+    if (!gapHolds() || samples_.front().host <= gap_->startNs) return std::nullopt;
+    gap_->old = SyncGap::Old::Gone;
+    return gap_->remeasureFromNs;
 }
 
 void Servo::refit() {
@@ -1097,17 +1118,17 @@ double Servo::secondsSincePreviousExchange() const {
 }
 
 bool Servo::waitsAfterGap() const {
-    if (!gap_ || !gap_->isLong) return false;
-    return (!gap_->reached && gap_->syncs >= config_.gapMissSyncs) || gap_->above >= config_.gapAboveSyncs;
+    if (!gapHolds() || !gap_->waits) return false;
+    return (!gap_->reached && gap_->missed >= config_.gapMissSyncs) || gap_->above >= config_.gapAboveSyncs;
 }
 
 void Servo::judgeLock() {
     // A line that was held until it had to wait for the Syncs after a gap is
     // judged as still held once one of them has reached it
     const bool waits = waitsAfterGap();
-    if (waits && (state_ == State::Locked || state_ == State::Holdover)) waitedAfterGap_ = true;
-    const bool waited = waitedAfterGap_ && gap_ && !waits;
-    if (!waits) waitedAfterGap_ = false;
+    if (waits && (state_ == State::Locked || state_ == State::Holdover)) gap_->wasHeld = true;
+    const bool heldAgain = !waits && gapHolds() && gap_->wasHeld && gap_->reached;
+    if (heldAgain) gap_->wasHeld = false;
 
     const size_t rejected = static_cast<size_t>(std::count(rejected_.begin(), rejected_.end(), true));
     const bool consistent = !rejected_.empty() &&
@@ -1122,7 +1143,7 @@ void Servo::judgeLock() {
         // accepts no Syncs before this one), so it is judged as still held
         // (#242): the device clock follows it through holdover, and the
         // first Sync after a pause is often a delayed one
-        const bool holding = state_ == State::Locked || state_ == State::Holdover || waited;
+        const bool holding = state_ == State::Locked || state_ == State::Holdover || heldAgain;
         const double threshold = holding ? 2.0 * config_.lockThresholdNs : config_.lockThresholdNs;
         const size_t history = std::min(predictionErrors_.size(), holding ? config_.holdHistory : config_.lockHistory);
         const auto recent = predictionErrors_.end() - static_cast<std::ptrdiff_t>(history);
