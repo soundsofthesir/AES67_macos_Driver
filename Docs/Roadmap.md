@@ -53,47 +53,52 @@ The first problems testers of the pre-release are likely to hit, then the stream
 1. [#310](https://github.com/soundsofthesir/AES67_macos_Driver/issues/310): Test: the send lag check across an IO restart fails now and then on macOS CI.
 2. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test re-anchors and reads every position back wrong.
 3. [#343](https://github.com/soundsofthesir/AES67_macos_Driver/issues/343): Test: under TSan the first PTP-stamped packet can come later than the test allows.
-4. [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104): A fresh install saves a test receive stream nobody asked for.
-5. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
-6. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
-7. [#158](https://github.com/soundsofthesir/AES67_macos_Driver/issues/158): Stream state is hard-coded, and a stream that fails while running is never retried.
-8. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
-9. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
-10. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
-11. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
-12. [#105](https://github.com/soundsofthesir/AES67_macos_Driver/issues/105): The list of sample rates changes without telling Core Audio.
-13. [#123](https://github.com/soundsofthesir/AES67_macos_Driver/issues/123): Device start order and object lifetimes.
-14. [#115](https://github.com/soundsofthesir/AES67_macos_Driver/issues/115): Send and receive statistics are wrong or never shown.
-15. [#320](https://github.com/soundsofthesir/AES67_macos_Driver/issues/320): Report each stream's receive margin and send lateness.
-16. [#120](https://github.com/soundsofthesir/AES67_macos_Driver/issues/120): Stream checks run netstat inside coreaudiod while holding a lock.
-17. [#157](https://github.com/soundsofthesir/AES67_macos_Driver/issues/157): Saving `streams.json` drops fields, and its version is never read.
-18. [#159](https://github.com/soundsofthesir/AES67_macos_Driver/issues/159): Stream manager callbacks run while it holds its lock.
-19. [#162](https://github.com/soundsofthesir/AES67_macos_Driver/issues/162): Small correctness fixes.
-20. [#131](https://github.com/soundsofthesir/AES67_macos_Driver/issues/131): Tests that don't test the real code.
-21. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): A test kit and compatibility table template, so tester reports are comparable.
+4. [#327](https://github.com/soundsofthesir/AES67_macos_Driver/issues/327): Test: two receive checks, one with a very late packet and one with a second source, fail now and then on macOS CI when two copies of the tests run at once. Packets are dropped as late, probably because of the load, but that isn't confirmed.
+5. [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104): A fresh install saves a test receive stream nobody asked for.
+6. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
+7. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
+8. [#158](https://github.com/soundsofthesir/AES67_macos_Driver/issues/158): Stream state is hard-coded, and a stream that fails while running is never retried.
+9. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
+10. [#347](https://github.com/soundsofthesir/AES67_macos_Driver/issues/347): `aes67ctl setup` keeps the permissions of an existing `ptp.json`, so if only root can read the file, PTP stays off and setup doesn't say so. Found by reading the code, not tried.
+11. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
+12. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
+13. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
+14. [#105](https://github.com/soundsofthesir/AES67_macos_Driver/issues/105): The list of sample rates changes without telling Core Audio.
+15. [#123](https://github.com/soundsofthesir/AES67_macos_Driver/issues/123): Device start order and object lifetimes.
+16. [#115](https://github.com/soundsofthesir/AES67_macos_Driver/issues/115): Send and receive statistics are wrong or never shown.
+17. [#320](https://github.com/soundsofthesir/AES67_macos_Driver/issues/320): Report each stream's receive margin and send lateness.
+18. [#120](https://github.com/soundsofthesir/AES67_macos_Driver/issues/120): Stream checks run netstat inside coreaudiod while holding a lock.
+19. [#157](https://github.com/soundsofthesir/AES67_macos_Driver/issues/157): Saving `streams.json` drops fields, and its version is never read.
+20. [#159](https://github.com/soundsofthesir/AES67_macos_Driver/issues/159): Stream manager callbacks run while it holds its lock.
+21. [#162](https://github.com/soundsofthesir/AES67_macos_Driver/issues/162): Small correctness fixes.
+22. [#131](https://github.com/soundsofthesir/AES67_macos_Driver/issues/131): Tests that don't test the real code.
+23. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): A test kit and compatibility table template, so tester reports are comparable.
     - Measure the `kernelSendTime` setting in `ptp.json` (t3 from the looped-back kernel stamp, #122) on hardware and decide its default.
-22. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
-23. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
-24. [#351](https://github.com/soundsofthesir/AES67_macos_Driver/issues/351): PTP: hybrid mode never falls back to multicast when a unicast Delay_Req can't be sent.
+24. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
+25. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
+26. [#351](https://github.com/soundsofthesir/AES67_macos_Driver/issues/351): PTP: hybrid mode never falls back to multicast when a unicast Delay_Req can't be sent.
 
 ### Phase 5: Shared networks
 
-Before the driver is used on networks other people control. The last three are the PTP faults moved from phase 3.
+Before the driver is used on networks other people control. #339, #337 and #342 are the PTP faults moved from phase 3.
 
 1. [#107](https://github.com/soundsofthesir/AES67_macos_Driver/issues/107): Audio is accepted from any host, and the first packet sets the shared clock mapping.
 2. [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154): Socket setup and receive loop limits.
 3. [#160](https://github.com/soundsofthesir/AES67_macos_Driver/issues/160): Size limits for config files, SDP and SAP packets, and no writes through symlinks.
 4. [#150](https://github.com/soundsofthesir/AES67_macos_Driver/issues/150): A rogue grandmaster can take over the clock.
 5. [#312](https://github.com/soundsofthesir/AES67_macos_Driver/issues/312): Delay_Resp forgeries that need authentication to stop. Until then, on a path where every queued Delay_Req is held at least Q, a lone unqueued exchange that arrives while the path delay is still high leaves it up to Q / 2 - 50 µs high until a second one comes within 63 exchanges of it, because it looks the same as a forged reply ([#331](https://github.com/soundsofthesir/AES67_macos_Driver/issues/331)).
-6. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
-7. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
-8. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
-9. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Receive streams do not rejoin their multicast group after a silence, as PTP does. PTP closes its sockets and joins again without a gap when its interface changes, so with IGMPv3 the Mac may send no new report. Also the check of the PTP rejoin on a bridged interface and on a switch with IGMP snooping, which needs hardware.
-10. [#354](https://github.com/soundsofthesir/AES67_macos_Driver/issues/354): `aes67ctl doctor`: check the interfaces in `ptp.json` and `streams.json` for a bridge.
-11. [#358](https://github.com/soundsofthesir/AES67_macos_Driver/issues/358): PTP: the sender check and the holdover timeout still count a Sync and its repeats separately.
-12. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs, also where 1 Sync in 40 is timestamped early. Left: the servo can still be Locked on the old time for 20 s to about 2 minutes. At 1 Sync a second that happens in about 1 simulated run in 90 without early Syncs and 1 in 7 with them, and at 8 a second in 1 in 34 with them. A sudden rise of the master's rate by 10 ppm at 1 Sync a second is sometimes taken for a step, more often with early Syncs.
-13. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: Sync timestamps 0.2 to 1 ms early no longer keep the servo from locking, and seldom lift its line, where enough Syncs are unqueued to show the line they lie on. Left: with 1 Sync in 40 early, about 1 simulated run in 9 at 8 Syncs a second and 1 in 5 at 1 a second still misses a limit of the test suite, and about 1 in 17 and 1 in 15 is Locked over 100 µs off for a time. Where only about 1 Sync in 20 is unqueued, or timestamp noise is ±20 µs, it is little better than before. Where the network holds most Syncs for about the same time, 1 Sync comes a second and 1 in 8 or fewer is unqueued, the servo is Locked over 100 µs off more often than before.
-14. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. A few queued Syncs on one side of the gap now seldom tilt its line. Left, all in simulation: at 1 Sync a second it can still be Locked over 100 µs off after a gap, in about 1 run of 6 minutes in 15 with 55 s of every 120 s without Syncs, and 1 in 7 with 50 s of every 60 s. It takes longer when the master's time or rate changes while Syncs stop and start every few seconds, or when 12 or more Syncs in a row are queued after a gap.
+6. [#346](https://github.com/soundsofthesir/AES67_macos_Driver/issues/346): PTP: the servo has no limit on the number of Syncs it keeps, so a flood of them grows memory and the work for each Sync. Found by reading the code, not measured.
+7. [#248](https://github.com/soundsofthesir/AES67_macos_Driver/issues/248): Test the receive path without a socket.
+8. [#243](https://github.com/soundsofthesir/AES67_macos_Driver/issues/243): Make the receiver's timestamp states explicit.
+9. [#247](https://github.com/soundsofthesir/AES67_macos_Driver/issues/247): A fuzz target for RTP packet parsing.
+10. [#364](https://github.com/soundsofthesir/AES67_macos_Driver/issues/364): Test: the continuous audio check of the clock recovery test failed once in the macOS release job, with 1,340 of 384,000 samples silent. It isn't known yet whether packets came late on a busy runner or the receiver lost audio.
+11. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Receive streams do not rejoin their multicast group after a silence, as PTP does. PTP closes its sockets and joins again without a gap when its interface changes, so with IGMPv3 the Mac may send no new report. Also the check of the PTP rejoin on a bridged interface and on a switch with IGMP snooping, which needs hardware.
+12. [#354](https://github.com/soundsofthesir/AES67_macos_Driver/issues/354): `aes67ctl doctor`: check the interfaces in `ptp.json` and `streams.json` for a bridge.
+13. [#358](https://github.com/soundsofthesir/AES67_macos_Driver/issues/358): PTP: the sender check and the holdover timeout still count a Sync and its repeats separately.
+14. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs, also where 1 Sync in 40 is timestamped early. Left: the servo can still be Locked on the old time for 20 s to about 2 minutes. At 1 Sync a second that happens in about 1 simulated run in 90 without early Syncs and 1 in 7 with them, and at 8 a second in 1 in 34 with them. A sudden rise of the master's rate by 10 ppm at 1 Sync a second is sometimes taken for a step, more often with early Syncs.
+15. [#362](https://github.com/soundsofthesir/AES67_macos_Driver/issues/362): PTP: just after the servo follows a small step up, one low Delay_Resp can move the path delay by over 50 µs. In simulation with such a reply and 1 Sync in 40 early, that happened in 6 of 640 runs at 8 Syncs a second and 32 of 640 at 1 a second.
+16. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: Sync timestamps 0.2 to 1 ms early no longer keep the servo from locking, and seldom lift its line, where enough Syncs are unqueued to show the line they lie on. Left: with 1 Sync in 40 early, about 1 simulated run in 9 at 8 Syncs a second and 1 in 5 at 1 a second still misses a limit of the test suite, and about 1 in 17 and 1 in 15 is Locked over 100 µs off for a time. Where only about 1 Sync in 20 is unqueued, or timestamp noise is ±20 µs, it is little better than before. Where the network holds most Syncs for about the same time, 1 Sync comes a second and 1 in 8 or fewer is unqueued, the servo is Locked over 100 µs off more often than before.
+17. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. A few queued Syncs on one side of the gap now seldom tilt its line. Left, all in simulation: at 1 Sync a second it can still be Locked over 100 µs off after a gap, in about 1 run of 6 minutes in 15 with 55 s of every 120 s without Syncs, and 1 in 7 with 50 s of every 60 s. It takes longer when the master's time or rate changes while Syncs stop and start every few seconds, or when 12 or more Syncs in a row are queued after a gap.
 
 ### Phase 6: Manager app and control channel
 
