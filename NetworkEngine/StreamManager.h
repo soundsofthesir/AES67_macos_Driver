@@ -248,10 +248,6 @@ public:
     /// @return true if at least one stream was loaded.
     bool loadSavedStreams();
 
-    /// Whether the last loadSavedStreams() found a config file, even one
-    /// with no usable streams (or a corrupt one).
-    bool foundSavedConfig() const;
-
     /// A saved stream that isn't running: disabled, failed to start, or
     /// unreadable. An unreadable entry has whatever could be read (the ID
     /// may be null).
@@ -415,7 +411,6 @@ private:
     std::unique_ptr<StreamConfigManager> configManager_;
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
-    bool savedConfigFound_{false};        // guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)

@@ -129,8 +129,7 @@ std::string useEmptyConfig(const std::string& name) {
 }
 
 // Point the driver's config search at a file that doesn't exist: a device
-// then starts with its built-in RX test stream on 239.1.1.1:5004. Only for
-// tests that never start IO: the receiver opens its socket in start().
+// then starts with no streams.
 std::string useNoConfig(const std::string& name) {
     const std::string path = laneTempPath("aes67_regression_", name + ".json");
     std::remove(path.c_str());
@@ -202,9 +201,9 @@ ChannelMapping makeMapping(uint16_t channels, uint16_t deviceStart) {
 std::string savedEntry(const SDPSession& sdp, const ChannelMapping& mapping, bool enabled);
 void writeStreamsFile(const std::string& path, const std::vector<std::string>& entries);
 
-// A config with one 8-channel RX stream on device channels 0-7: the driver's
-// built-in test stream, moved off 239.1.1.1:5004 so that an installed driver
-// and this test don't hear each other's packets (#132).
+// A config with one 8-channel 48 kHz RX stream on device channels 0-7, on a
+// group of this binary's own so that an installed driver and this test don't
+// hear each other's packets (#132).
 constexpr const char* kDeviceRxGroup = "239.69.99.1";
 const uint16_t kDeviceRxPort = testPort(25008);
 std::string useDeviceRxConfig(const std::string& name) {
@@ -560,7 +559,7 @@ void testInputReadsByDeviceTime() {
 // ---------------------------------------------------------------------------
 void testDeviceSampleRate() {
     std::cout << "C2: device nominal sample rate" << std::endl;
-    useNoConfig("device");
+    useDeviceRxConfig("device");
 
     auto context = std::make_shared<aspl::Context>();
     auto device = std::make_shared<AES67Device>(context);
@@ -570,7 +569,7 @@ void testDeviceSampleRate() {
     CHECK(device->GetInputStream()->GetPhysicalFormat().mSampleRate == device->GetNominalSampleRate(),
           "input stream format should match the device nominal rate");
 
-    // The default test streams are 48 kHz, so only 48 kHz can be offered.
+    // The saved stream is 48 kHz, so only 48 kHz can be offered.
     const auto rates = device->GetAvailableSampleRates();
     CHECK(rates.size() == 1 && rates[0].mMinimum == 48000.0,
           "available rates should be limited to what the active streams can deliver");
@@ -2359,25 +2358,32 @@ void testTxNameWithLineBreakIsRefused() {
 }
 
 // ---------------------------------------------------------------------------
-// With no configuration the device creates its RX test stream only: a TX test
-// stream would now transmit (and be announced) continuously on every install.
+// #104: with no configuration the device has no streams. A built-in RX
+// stream joined 239.1.1.1 on every install, took inputs 1 to 8, held the
+// device at 48 kHz and was saved into streams.json. A built-in TX stream
+// would transmit (and be announced) continuously.
 // ---------------------------------------------------------------------------
-void testNoDefaultTxStream() {
-    std::cout << "No built-in TX stream without a configuration" << std::endl;
-    useNoConfig("defaults");
+void testNoDefaultStreams() {
+    std::cout << "#104: no built-in stream without a configuration" << std::endl;
+    const std::string path = useNoConfig("defaults");
     auto context = std::make_shared<aspl::Context>();
     auto device = std::make_shared<AES67Device>(context);
     device->Initialize();
     MulticastListener listener("239.1.1.2", 5004);
     CHECK(listener.countPackets(std::chrono::milliseconds(100)) == 0, "nothing should be sent to the old TX test group");
-    CHECK(device->GetStreamManager()->getStreamCount() == 1, "only the RX test stream should exist (got "
-                                                                  << device->GetStreamManager()->getStreamCount() << ")");
+    CHECK(device->GetStreamManager()->getStreamCount() == 0,
+          "no stream should exist (got " << device->GetStreamManager()->getStreamCount() << ")");
+    CHECK(!std::filesystem::exists(path), "no streams.json should be written");
+    CHECK(device->GetAvailableSampleRates().size() == AES67Device::kSupportedSampleRates.size(),
+          "every supported rate should be offered (got " << device->GetAvailableSampleRates().size() << ")");
+    device->SetNominalSampleRateAsync(96000.0);
+    CHECK(device->GetNominalSampleRate() == 96000.0, "the device should not be held at 48 kHz");
 }
 
 // ---------------------------------------------------------------------------
 // streams.json entries the driver doesn't load (#63, #64, #66) stay in the
 // file: disabled or unreadable entries are written back on every save, and a
-// config whose streams all fail to load is never replaced by the test stream.
+// config whose streams all fail to load is never saved over.
 // ---------------------------------------------------------------------------
 std::string savedEntry(const SDPSession& sdp, const ChannelMapping& mapping, bool enabled) {
     PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, mapping);
@@ -2448,7 +2454,7 @@ void testUnloadedStreamsStayInTheConfig() {
 }
 
 void testConfigWithNoLoadableStreamIsKept() {
-    std::cout << "#63: a config whose streams don't load is not replaced by the test stream" << std::endl;
+    std::cout << "#63: a config whose streams don't load is not saved over" << std::endl;
     const std::string path = useEmptyConfig("allunloadable");
     SDPSession a = makeRxSDP("239.69.99.44", testPort(25074), 2);
     a.sessionName = "User Stream A";
@@ -2481,7 +2487,7 @@ void testConfigWithNoLoadableStreamIsKept() {
         auto context = std::make_shared<aspl::Context>();
         auto device = std::make_shared<AES67Device>(context);
         device->Initialize();
-        CHECK(device->GetStreamManager()->getStreamCount() == 0, "a corrupt config should not get the test stream");
+        CHECK(device->GetStreamManager()->getStreamCount() == 0, "a corrupt config should run no stream");
     }
     CHECK(readText(path) == "{\"streams\": [", "the corrupt file should still be there");
     CHECK(readText(path + ".bak") == "{\"streams\": [", "and copied to .bak");
@@ -2500,7 +2506,7 @@ void testConfigWithNoLoadableStreamIsKept() {
     }
     chmod(path.c_str(), 0644);
     if (geteuid() != 0) {
-        CHECK(lockedCount == 0, "an unreadable config should not get the test stream");
+        CHECK(lockedCount == 0, "an unreadable config should run no stream");
         CHECK(readText(path) == locked, "and should not be saved over");
     }
 }
@@ -2535,12 +2541,11 @@ void testConfigPathEnvironmentIsAuthoritative() {
         auto context = std::make_shared<aspl::Context>();
         auto device = std::make_shared<AES67Device>(context);
         device->Initialize();
-        const auto streams = device->GetStreamManager()->getActiveStreams();
-        CHECK(streams.size() == 1 && streams[0].name == "Test AES67 Stream",
-              "a missing AES67_CONFIG_PATH file means no config: only the test stream");
+        CHECK(device->GetStreamManager()->getStreamCount() == 0,
+              "a missing AES67_CONFIG_PATH file means no config: no streams, not the user's");
     }
     CHECK(readText(userPath) == userBefore, "the user's config should be untouched");
-    CHECK(readText(envPath).find("Test AES67 Stream") != std::string::npos, "the test stream should be saved at AES67_CONFIG_PATH");
+    CHECK(!std::filesystem::exists(envPath), "nothing should be saved at AES67_CONFIG_PATH");
 
     // Without the variable the search still finds the user's file
     unsetenv("AES67_CONFIG_PATH");
@@ -4222,7 +4227,7 @@ int main() {
     testTxVersionIsHigherAfterARestart();
     testTxThatCannotMoveIsWithdrawn();
     testTimelineRestartNeverReusesPositions();
-    testNoDefaultTxStream();
+    testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();
     testConfigWithNoLoadableStreamIsKept();
     testConfigPathEnvironmentIsAuthoritative();

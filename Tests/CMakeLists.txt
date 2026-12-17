@@ -702,8 +702,9 @@ endif()
 # that range is now and then already taken by some other socket on the
 # machine, and the test's bind() fails with "Address already in use".
 #
-# None may use 239.1.1.1:5004, the driver's built-in stream: an installed
-# driver would hear the test. (TestCriticalPathRegressions listens once on
+# None may use 239.1.1.1:5004, where drivers up to 0.1.0-alpha.5 saved a
+# test stream and AES67TestSender sends by default: an installed driver
+# would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
 # TestRtspClient is not in the table: it talks TCP on 127.0.0.1 to a port the
