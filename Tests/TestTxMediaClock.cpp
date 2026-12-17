@@ -631,9 +631,10 @@ void testLoopbackThroughOurReceiverIsSampleExact() {
 
 // With PTP, RTP timestamps are PTP time plus the SDP's mediaclk offset; the
 // device's fixed mapping (media position minus PTP time) converts
-void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
+void testPtpTimestamps(bool skipAsPtpLetsGo = false, bool skipAsPtpTakesOver = false) {
     std::cout << "PTP: RTP = media position - PTP offset + mediaclk; continuous again after PTP"
-              << (skipAsPtpLetsGo ? ", with packets skipped as PTP lets go" : "") << std::endl;
+              << (skipAsPtpLetsGo ? ", with packets skipped as PTP lets go" : "")
+              << (skipAsPtpTakesOver ? ", with packets skipped as PTP takes the clock" : "") << std::endl;
     TxHarness h;
     PositionWriter writer(h.clock, h.routing);
     PacketCapture capture("239.69.98.47", testPort(24084));
@@ -641,23 +642,30 @@ void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
     const uint32_t mediaclk = 4000000000u;
     sdp.mediaClockType = "direct=" + std::to_string(mediaclk);
     RTPTransmitter tx(sdp, txMapping(0), h.context());
+    // The clock moves 10 packets on, on the same timeline: the transmitter
+    // finds itself that far behind, as after a stall, and skips
+    const auto moveClockOn = [&h] {
+        const auto s = h.clock.snapshot();
+        const uint64_t at = hostTimeNow();
+        const auto p = s.positionAt(at);
+        h.clock.reset(at, p.sample + 10 * kFramesPerPacket, s.samplesPerTick, p.fraction, s.generation);
+    };
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     const int64_t k = 7777777;
     // Positions just before and just after PTP takes the clock: the main
     // thread can be descheduled between them on a loaded machine
+    const uint64_t skippedBeforeFix = skippedPackets(tx);
     const int64_t beforeFix = h.clock.snapshot().sampleAt(hostTimeNow());
     h.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock
     const int64_t afterFix = h.clock.snapshot().sampleAt(hostTimeNow());
+    // As when the transmit thread is held up just after PTP takes the clock
+    if (skipAsPtpTakesOver) moveClockOn();
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    const uint64_t skippedOnPtp = skippedPackets(tx) - skippedBeforeFix;
     if (skipAsPtpLetsGo) {
-        // The clock moves 10 packets on, on the same timeline: the
-        // transmitter finds itself that far behind, as after a stall, and
-        // skips. The skip must move the timestamps though PTP has let go
-        const auto s = h.clock.snapshot();
-        const uint64_t at = hostTimeNow();
-        const auto p = s.positionAt(at);
-        h.clock.reset(at, p.sample + 10 * kFramesPerPacket, s.samplesPerTick, p.fraction, s.generation);
+        // The skip must move the timestamps though PTP has let go
+        moveClockOn();
     }
     h.networkTime.reset(NetworkTimeMapping::kAnyTimeline);  // PTP lets go (a timeline restart without it)
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
@@ -699,21 +707,27 @@ void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
     // packet on the old timeline left before then, so it ended by afterFix
     // (plus the transmitter's ~100 us early wake). The first stamped packet is
     // at most the one then in progress, and no earlier than a transmitter
-    // running kMaxLatePackets late would send. Positions, not packet counts:
-    // a slow machine oversleeps the 400 ms.
+    // running kMaxLatePackets late would send. A transmit thread held up just
+    // then wakes too far behind and skips to the packet in progress, so the
+    // first stamped packet may be one packet later for each skipped (#343).
+    // Positions, not packet counts: a slow machine oversleeps the 400 ms.
     const bool haveBoth = firstStamped > 0 && firstStamped < heard.size();
     const int64_t lastUnstampedEnd = haveBoth ? heard[firstStamped - 1]->channel0.front() + kFramesPerPacket : 0;
     const int64_t firstStampedStart = haveBoth ? heard[firstStamped]->channel0.front() : 0;
     std::cout << "  PTP took the clock at positions " << beforeFix << "-" << afterFix << ": last own-timeline packet ends at "
-              << lastUnstampedEnd << ", first PTP packet starts at " << firstStampedStart << std::endl;
+              << lastUnstampedEnd << ", first PTP packet starts at " << firstStampedStart << ", " << skippedOnPtp
+              << " packet(s) skipped while PTP had the clock" << std::endl;
     CHECK(heard.size() * 10 >= packets.size() * 9, "nearly every packet is audible (" << heard.size() << " of "
                                                                                      << packets.size() << ")");
     CHECK(haveBoth, "packets both before and after PTP took the clock (first stamped " << firstStamped << " of "
                                                                                       << heard.size() << ")");
     CHECK(lastUnstampedEnd <= afterFix + 5, "no packet sent after PTP took the clock is on the old timeline");
-    CHECK(firstStampedStart <= afterFix + kFramesPerPacket, "PTP stamping starts when PTP takes the clock");
+    CHECK(firstStampedStart <= afterFix + (1 + static_cast<int64_t>(skippedOnPtp)) * kFramesPerPacket,
+          "PTP stamping starts when PTP takes the clock (" << skippedOnPtp << " skipped)");
     CHECK(firstStampedStart >= beforeFix - (RTPTransmitter::kMaxLatePackets + 2) * kFramesPerPacket,
           "and not with packets sent before it");
+    // The 10 packets the clock moved past, or 9 if one ended just as it moved
+    if (skipAsPtpTakesOver) CHECK(skippedOnPtp >= 9, "the transmitter skipped as PTP took the clock (" << skippedOnPtp << ")");
     CHECK(stamped == heard.size() - firstStamped, "every packet from then on is on that line");
     CHECK(jumps == 1, "one jump, onto PTP time; none on leaving it (" << jumps << ", " << skipped << " skipped)");
     CHECK(sequenceBreaks == 0, "sequence numbers never break");
@@ -1383,6 +1397,7 @@ int main() {
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
     testPtpTimestamps(true);
+    testPtpTimestamps(false, true);
     testPtpLoopbackIsSampleExact();
     testPtpLoopbackIsSampleExact(true);
     testPtpTimelineRestartStaysOnPtpTime();
