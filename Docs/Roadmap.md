@@ -32,7 +32,7 @@ The driver reads stream announcements, RTP and PTP packets from any device on th
 
 In order. Each phase builds on the ones before it, so dates aren't promised. Each issue below has the matching phase label, and each phase lists its issues in the order they will be worked. Fixes for problems testers hit come before features.
 
-Phase 4 is next. Phases 2 and 3 each have one issue left, and both need real hardware.
+Phase 4 is next. Phases 2 and 3 each have one issue left. #309 needs a run on a real Mac and then, if that shows the same fault, a driver change. #28 needs real AES67 devices.
 
 ### Phase 2: Multichannel transmit (done except #309)
 
@@ -42,7 +42,7 @@ Needed before stereo and 8-channel streams can be tested on hardware. The driver
 
 ### Phase 3: PTP accuracy (software done)
 
-Needed for several senders to stay sample-aligned. The software work is finished, and what is left needs real hardware. Three PTP faults that now happen less often in simulation, but still happen, have moved to phase 5. The accuracy results so far come from simulation and CI. On a real network on 18 November 2026, before most of this work, the measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
+Needed for several senders to stay sample-aligned. The software work is finished, and what is left needs real hardware. Three PTP faults that now happen less often in most simulated cases, but still happen, have moved to phase 5. The results of this work come from simulation and CI. On a real network on 18 November 2026, before most of this work, the measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
 
 1. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
 
@@ -53,13 +53,13 @@ The first problems testers of the pre-release are likely to hit, then the stream
 1. [#310](https://github.com/soundsofthesir/AES67_macos_Driver/issues/310): Test: the send lag check across an IO restart fails now and then on macOS CI.
 2. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test re-anchors and reads every position back wrong.
 3. [#343](https://github.com/soundsofthesir/AES67_macos_Driver/issues/343): Test: under TSan the first PTP-stamped packet can come later than the test allows.
-4. [#327](https://github.com/soundsofthesir/AES67_macos_Driver/issues/327): Test: two receive checks, one with a very late packet and one with a second source, fail now and then on macOS CI when two copies of the tests run at once. Packets are dropped as late, probably because of the load, but that isn't confirmed.
+4. [#327](https://github.com/soundsofthesir/AES67_macos_Driver/issues/327): Test: two receive checks, one with a very late packet and one with a second source, fail now and then on macOS CI, so far twice when two copies of the tests ran at once and once in the sanitizer job. The load is the likely cause, but that isn't confirmed.
 5. [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104): A fresh install saves a test receive stream nobody asked for.
 6. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
 7. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
 8. [#158](https://github.com/soundsofthesir/AES67_macos_Driver/issues/158): Stream state is hard-coded, and a stream that fails while running is never retried.
 9. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
-10. [#347](https://github.com/soundsofthesir/AES67_macos_Driver/issues/347): `aes67ctl setup` keeps the permissions of an existing `ptp.json`, so if only root can read the file, PTP stays off and setup doesn't say so. Found by reading the code, not tried.
+10. [#347](https://github.com/soundsofthesir/AES67_macos_Driver/issues/347): If only root can read an existing `ptp.json`, `aes67ctl setup` leaves it that way. PTP stays off, and setup reports at most that there is no lock, not that the driver can't read the file. Found by reading the code, not tried.
 11. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
 12. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
 13. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
