@@ -2944,6 +2944,48 @@ void testSavedWideSendStreamIsNotLoaded() {
               << (notLoaded.empty() ? std::string("none") : notLoaded[0].reason) << ")");
 }
 
+// #101: saved streams at another rate than the device's default 48 kHz. With
+// none at 48 kHz the device starts at the first one's rate, and changing the
+// rate loads those at the new one.
+void testSavedStreamsAtAnotherRateLoad() {
+    std::cout << "#101: saved streams that aren't 48 kHz load at their rate" << std::endl;
+    const std::string path = useEmptyConfig("otherrate");
+    const auto rxAt = [](const char* name, const char* group, uint16_t port, uint32_t rate) {
+        SDPSession sdp = makeRxSDP(group, port, 2);
+        sdp.sessionName = name;
+        sdp.sampleRate = rate;
+        sdp.framecount = framesPerPacket(sdp);
+        return sdp;
+    };
+    const ChannelMapping at96 = makeMapping(2, 0);
+    const ChannelMapping at44 = makeMapping(2, 2);
+    writeStreamsFile(path, {savedEntry(rxAt("At 96k", "239.69.99.240", testPort(25420), 96000), at96, true),
+                            savedEntry(rxAt("At 44.1k", "239.69.99.241", testPort(25421), 44100), at44, true)});
+
+    auto context = std::make_shared<aspl::Context>();
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    StreamManager& manager = *device->GetStreamManager();
+    CHECK(device->GetNominalSampleRate() == 96000.0 && device->GetSampleRate() == 96000.0 &&
+              manager.getDeviceSampleRate() == 96000.0 &&
+              device->GetInputStream()->GetPhysicalFormat().mSampleRate == 96000.0,
+          "the device starts at the first saved stream's rate, 96 kHz (got " << device->GetNominalSampleRate() << ")");
+    const auto notLoaded = manager.getStreamsNotLoaded();
+    CHECK(manager.getStreamCount() == 1 && manager.getMapping(at96.streamID) && notLoaded.size() == 1 &&
+              notLoaded[0].name == "At 44.1k",
+          "the 96 kHz stream runs and the 44.1 kHz one waits (" << manager.getStreamCount() << " running)");
+
+    device->SetNominalSampleRateAsync(44100.0);
+    CHECK(device->GetNominalSampleRate() == 96000.0, "44.1 kHz is refused while the 96 kHz stream runs");
+
+    CHECK(manager.removeStream(at96.streamID), "the 96 kHz stream is removed");
+    device->SetNominalSampleRateAsync(44100.0);
+    CHECK(device->GetNominalSampleRate() == 44100.0, "then the device takes 44.1 kHz");
+    CHECK(manager.getStreamCount() == 1 && manager.getMapping(at44.streamID) && manager.getStreamsNotLoaded().empty(),
+          "and the 44.1 kHz stream loads (" << manager.getStreamCount() << " running, "
+                                            << manager.getStreamsNotLoaded().size() << " not loaded)");
+}
+
 void testSendStreamsCarryAtMostEightChannels() {
     std::cout << "#171: a send stream over 8 channels is refused; a receive stream may be wider" << std::endl;
     const std::string path = useEmptyConfig("eightchannels");
@@ -4239,6 +4281,7 @@ int main() {
     testSendStreamsCarryAtMostEightChannels();
     testReceiveStreamsMustFitThePayloadLimit();
     testSavedWideSendStreamIsNotLoaded();
+    testSavedStreamsAtAnotherRateLoad();
     testUnicastRxNeedsItsOwnPort();
     testUnicastTxUsesItsTtlAndInterface();
     testMappingCoversTheWholeStream();
