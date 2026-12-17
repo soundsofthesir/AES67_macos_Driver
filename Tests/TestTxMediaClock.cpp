@@ -720,6 +720,23 @@ void testPtpTimestamps(bool skipAsPtpLetsGo = false) {
     if (skipAsPtpLetsGo) CHECK(skipped >= 10, "the transmitter skipped the packets the clock moved past (" << skipped << ")");
 }
 
+// What made each re-anchor (#315): when, from PTP taking the clock; the
+// margin of the packet that confirmed it (how far its end landed ahead of
+// the read point: at most 0 is late, above two link offsets early); and the
+// offset placed by before and after, from PTP's
+std::string describeReanchors(const std::vector<RtpPlacement::Reanchor>& reanchors, int64_t ptpOffset,
+                              int64_t ptpFrom) {
+    std::ostringstream out;
+    for (const auto& r : reanchors) {
+        out << "\n    at " << std::showpos << (r.arrival - ptpFrom) / 48 << std::noshowpos << " ms, margin " << r.margin
+            << " after a run of " << r.runPackets << " from " << r.firstMargin << " (playable 1 to "
+            << 2 * kTestLinkOffset << "), offset from PTP's " << std::showpos << r.offsetBefore - ptpOffset
+            << " then " << r.offsetAfter - ptpOffset << std::noshowpos
+            << (r.movedShared ? ", shared" : ", this stream only") << (r.ptpFixed ? "" : ", before PTP");
+    }
+    return out.str();
+}
+
 // Our TX into our RX, both on PTP's fixed mapping: the receiver places each
 // packet by its timestamp at exactly the media position it was sent from
 void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
@@ -743,6 +760,7 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     rx.networkTime.fix(k, NetworkTimeMapping::kAnyTimeline);  // PTP takes the clock: both sides move onto PTP time
+    const int64_t ptpFrom = rx.clock.snapshot().sampleAt(hostTimeNow());
     if (restartTimelineMidway) {
         // As StartIO does: PTP's offset moves with the timeline, and both
         // threads pick up the new clock and the new offset together
@@ -768,6 +786,7 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     size_t wrong = 0;
     size_t missing = 0;      // not (yet) received
     size_t lateWritten = 0;  // silent because the writer missed its time, as a stalled IO thread would
+    int64_t firstWrongBy = 0;  // the position the first wrong sample was sent from, less its own
     for (int64_t position = end - 2000; position < end; ++position) {
         std::fill(frame.begin(), frame.end(), 0.0f);
         rx.routing.read([&](const RxRouting::Route& route) {
@@ -776,8 +795,9 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
         ++checked;
         if (frame[0] == 0.0f) {
             ++(writer.late(position, 1) ? lateWritten : missing);
-        } else if (std::fabs(static_cast<double>(frame[0]) * 8388608.0 - static_cast<double>(position)) > 1.5) {
-            ++wrong;
+        } else {
+            const double by = static_cast<double>(frame[0]) * 8388608.0 - static_cast<double>(position);
+            if (std::fabs(by) > 1.5 && wrong++ == 0) firstWrongBy = std::llround(by);
         }
     }
     // A stalled machine can make TX skip packets or deliver them past their
@@ -802,10 +822,14 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     std::cout << "  " << checked << " positions read back: " << wrong << " wrong, " << missing << " missing, "
               << lateWritten << " written late; since 100 ms before " << skipped << " packets skipped, " << lateDrops
               << " dropped late, " << missedPlayout << " placed after the read-back" << std::endl;
-    CHECK(checked == 2000 && wrong == 0, wrong << " of " << checked << " positions hold another position's sample");
+    CHECK(checked == 2000 && wrong == 0, wrong << " of " << checked << " positions hold another position's sample "
+                                               << "(the first is off by " << firstWrongBy << ")");
     CHECK(missing <= (2 + skipped + lateDrops + missedPlayout) * kFramesPerPacket,
           "and at most a couple of packets not yet arrived (" << missing << ")");
-    CHECK(receiver.getPlacementStatistics().reanchors == 0, "no re-anchors: it starts over on PTP's mapping");
+    const uint64_t reanchors = receiver.getPlacementStatistics().reanchors;
+    CHECK(reanchors == 0, "no re-anchors: it starts over on PTP's mapping ("
+                              << reanchors << ":" << describeReanchors(receiver.reanchorsAfterStop(), k, ptpFrom)
+                              << ")");
     CHECK(rx.networkTime.offset() == k, "PTP's mapping was never moved");
     if (restartTimelineMidway) {
         // The restart is not a timestamp step, so the receiver has nothing to reject

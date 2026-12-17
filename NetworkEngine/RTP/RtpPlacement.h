@@ -60,6 +60,23 @@ public:
         bool reanchored{false};
     };
 
+    /// What made a re-anchor, for diagnostics (#315).
+    struct Reanchor {
+        // The packet that confirmed it: how far its end landed ahead of the
+        // read point when it arrived, by the mapping it was placed by. At
+        // most 0 it was late; above two link offsets, early.
+        int64_t margin{0};
+        int64_t firstMargin{0};   // the same for the run's first packet
+        int runPackets{0};        // packets in the run that confirmed it
+        // Local position minus network time: what the stream was placed by
+        // before, and after
+        int64_t offsetBefore{0};
+        int64_t offsetAfter{0};
+        bool movedShared{false};  // moved the shared mapping, not only this stream's
+        bool ptpFixed{false};     // the shared mapping was PTP's
+        int64_t arrival{0};       // local position the confirming packet arrived at
+    };
+
     RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept;
 
     /// @param localArrival Local media position at which the packet arrived.
@@ -72,6 +89,8 @@ public:
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
     uint64_t foreignDrops() const noexcept { return foreignDrops_; }
     uint64_t reanchors() const noexcept { return reanchors_; }
+    /// The last re-anchor; all zero until reanchors() is above 0.
+    const Reanchor& lastReanchor() const noexcept { return lastReanchor_; }
 
 private:
     // Network time for a 32-bit timestamp: the value nearest `reference`.
@@ -105,6 +124,7 @@ private:
     uint64_t earlyDrops_{0};
     uint64_t foreignDrops_{0};
     uint64_t reanchors_{0};
+    Reanchor lastReanchor_{};
 };
 
 } // namespace AES67

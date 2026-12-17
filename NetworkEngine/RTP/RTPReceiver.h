@@ -13,6 +13,7 @@
 #include "RtpSequenceTracker.h"
 #include "RxContext.h"
 #include "../../Driver/AudioThreadPriority.h"
+#include <array>
 #include <thread>
 #include <atomic>
 #include <utility>
@@ -83,6 +84,13 @@ public:
     StatisticsSnapshot getStatistics() const;
     PlacementStatistics getPlacementStatistics() const;
     void resetStatistics();
+
+    /// Re-anchors kept with what made each, for diagnostics (#315).
+    static constexpr size_t kReanchorsKept = 4;
+
+    /// The first re-anchors since start() (up to kReanchorsKept), with what
+    /// made each. Only after stop(): the receive thread writes them.
+    std::vector<RtpPlacement::Reanchor> reanchorsAfterStop() const;
 
     bool isConnected() const;
     int64_t getTimeSinceLastPacket() const;
@@ -181,6 +189,9 @@ private:
     std::atomic<uint64_t> reanchors_{0};
     std::atomic<uint64_t> timestampResyncs_{0};
     std::atomic<uint64_t> timestampStepDrops_{0};
+    // The first re-anchors since start(): receive thread only while it runs
+    std::array<RtpPlacement::Reanchor, kReanchorsKept> reanchorsKept_{};
+    size_t reanchorsKeptCount_{0};
 
     // Connection state
     std::atomic<bool> connected_{false};

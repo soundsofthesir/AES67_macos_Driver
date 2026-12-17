@@ -122,6 +122,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     }
 
     // Confirmed: follow this source from now on
+    const int runPackets = candidateCount_;
     candidateCount_ = 0;
     const bool sameSource = ssrc == ssrc_;
     ssrc_ = ssrc;
@@ -130,7 +131,10 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         return {Verdict::Accepted, position, false};
     }
 
-    if (sameSource && followsShared_ && !mapping_.fixed()) {
+    const int64_t offsetBefore = shared + privateAdjust_;
+    const bool ptpFixed = mapping_.fixed();
+    const bool moveShared = sameSource && followsShared_ && !ptpFixed;
+    if (moveShared) {
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
         // right by definition, and this stream has left PTP time). Only from
@@ -145,14 +149,15 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
             ++earlyDrops_;
             return {Verdict::Early, position, false};
         }
-        ++reanchors_;
     } else {
-        ++reanchors_;
         // This stream's timeline changed on its own (new session offset or an
         // unrelated clock): adjust only this stream
         privateAdjust_ += arrivalAnchor - position;
         followsShared_ = false;
     }
+    ++reanchors_;
+    lastReanchor_ = Reanchor{margin, candidateFirstMargin_, runPackets, offsetBefore,
+                             offsetBefore + (arrivalAnchor - position), moveShared, ptpFixed, localArrival};
     return {Verdict::Accepted, arrivalAnchor, true};
 }
 
