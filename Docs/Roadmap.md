@@ -53,7 +53,7 @@ The first problems testers of the pre-release are likely to hit, then the stream
 1. [#310](https://github.com/soundsofthesir/AES67_macos_Driver/issues/310): Test: the send lag check across an IO restart fails now and then on macOS CI.
 2. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test re-anchors and reads every position back wrong.
 3. [#343](https://github.com/soundsofthesir/AES67_macos_Driver/issues/343): Test: under TSan the first PTP-stamped packet can come later than the test allows.
-4. [#327](https://github.com/soundsofthesir/AES67_macos_Driver/issues/327): Test: two receive checks, one with a very late packet and one with a second source, fail now and then on macOS CI, so far twice when two copies of the tests ran at once and once in the sanitizer job. The load is the likely cause, but that isn't confirmed.
+4. [#327](https://github.com/soundsofthesir/AES67_macos_Driver/issues/327): Test: two receive checks, one with a very late packet and one with a second source, fail now and then on macOS CI, both when two copies of the tests run at once and when only one does. The load is the likely cause, but that isn't confirmed.
 5. [#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104): A fresh install saves a test receive stream nobody asked for.
 6. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
 7. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
