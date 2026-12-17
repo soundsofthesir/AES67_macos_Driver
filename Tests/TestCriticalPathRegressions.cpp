@@ -284,6 +284,126 @@ void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t 
                << silentPackets * kFramesPerPacket << "; " << dropSummary(stats, pacer) << ")");
 }
 
+// Records when each packet sent to a group reached this host, by the kernel
+// timestamp the receiver judges lateness by (SO_TIMESTAMP_MONOTONIC). The
+// kernel stamps a packet as it queues it, so the log is read after the run.
+class ArrivalLog {
+public:
+    struct Arrival {
+        uint32_t ssrc{0};
+        uint16_t sequence{0};
+        uint32_t timestamp{0};
+        uint64_t hostTime{0};  // 0 if the kernel gave no timestamp
+    };
+
+    ArrivalLog(const char* group, uint16_t port) {
+        fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+        int on = 1;
+        setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        setsockopt(fd_, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+        setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, sizeof(on));
+        int bufferBytes = 4 * 1024 * 1024;  // holds a whole run
+        setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &bufferBytes, sizeof(bufferBytes));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        ip_mreq mreq{};
+        mreq.imr_multiaddr.s_addr = inet_addr(group);
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+    ~ArrivalLog() { if (fd_ >= 0) close(fd_); }
+    ArrivalLog(const ArrivalLog&) = delete;
+    ArrivalLog& operator=(const ArrivalLog&) = delete;
+
+    /// Every packet queued so far, in the order it arrived.
+    std::vector<Arrival> read() {
+        std::vector<Arrival> arrivals;
+        uint8_t packet[2048];
+        char control[CMSG_SPACE(sizeof(uint64_t)) + 64];
+        for (;;) {
+            iovec iov{packet, sizeof(packet)};
+            msghdr msg{};
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control;
+            msg.msg_controllen = sizeof(control);
+            const ssize_t size = recvmsg(fd_, &msg, MSG_DONTWAIT);
+            if (size < 0) break;
+            if (size < 12) continue;
+            Arrival arrival;
+            for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+                if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
+                    uint64_t ticks = 0;
+                    std::memcpy(&ticks, CMSG_DATA(c), sizeof(ticks));
+                    arrival.hostTime = hostTimeFromKernelTimestamp(ticks);
+                }
+            }
+            const auto word = [&packet](size_t at) {
+                return uint32_t{packet[at]} << 24 | uint32_t{packet[at + 1]} << 16 | uint32_t{packet[at + 2]} << 8 |
+                       uint32_t{packet[at + 3]};
+            };
+            arrival.sequence = static_cast<uint16_t>(packet[2] << 8 | packet[3]);
+            arrival.timestamp = word(4);
+            arrival.ssrc = word(8);
+            arrivals.push_back(arrival);
+        }
+        return arrivals;
+    }
+
+private:
+    int fd_{-1};
+};
+
+struct ArrivalCheck {
+    size_t seen{0};       // of the stream's packets, with a kernel timestamp
+    size_t late{0};       // of those, too late to be heard in full
+    double worstMs{0.0};  // furthest behind the schedule
+};
+
+// Judges the packets numbered firstSeq to firstSeq + count - 1 from `ssrc` by
+// when they reached this host, as the receiver does. The first of them to
+// arrive sets the schedule: the receiver places it to end at its arrival, a
+// link offset ahead of the read point. A later packet more than a link offset
+// less one packet time behind that schedule arrives after the read point has
+// passed its first frame, so it may be dropped as late or heard only in part.
+//
+// The sender's pacer can't see all of that (#327). The loopback delivery can
+// be held back on a loaded machine. So can the sender between its first send
+// and the pacer's first look at the clock, which moves the whole schedule the
+// pacer judges by later than the receiver's.
+ArrivalCheck checkArrivals(const std::vector<ArrivalLog::Arrival>& arrivals, uint32_t ssrc, uint16_t firstSeq,
+                           uint16_t count) {
+    constexpr double kLateFrames = kTestLinkOffset - kFramesPerPacket;
+    constexpr double kSampleRate = 48000.0;
+    const HostTimebase timebase = HostTimebase::current();
+    const double nanosPerTick = static_cast<double>(timebase.numer) / timebase.denom;
+    ArrivalCheck check;
+    const ArrivalLog::Arrival* first = nullptr;
+    for (const auto& arrival : arrivals) {
+        if (arrival.ssrc != ssrc || arrival.hostTime == 0 ||
+            static_cast<uint16_t>(arrival.sequence - firstSeq) >= count) {
+            continue;
+        }
+        if (first == nullptr) first = &arrival;
+        ++check.seen;
+        const auto ticks = static_cast<int64_t>(arrival.hostTime - first->hostTime);
+        const double arrivedFrames = static_cast<double>(ticks) * nanosPerTick * kSampleRate / 1e9;
+        const double behindFrames = arrivedFrames - static_cast<int32_t>(arrival.timestamp - first->timestamp);
+        check.worstMs = std::max(check.worstMs, behindFrames * 1000.0 / kSampleRate);
+        if (behindFrames > kLateFrames) ++check.late;
+    }
+    return check;
+}
+
+std::string arrivalSummary(const ArrivalCheck& check) {
+    std::ostringstream out;
+    out << check.late << " arrived late, worst " << check.worstMs << " ms behind on arrival";
+    return out.str();
+}
+
 // A receiver follows a restarted sender after a run of packets covering
 // kSourceSwitchSeconds whose arrival margins agree within a quarter of the
 // link offset. A sender stall longer than that breaks the run, which starts
@@ -3488,6 +3608,7 @@ void testLatePacketIsIgnored() {
     constexpr uint16_t kPackets = 60;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.5", testPort(25016));
     const auto region = heardRegion(receiveAndListen("239.69.99.5", testPort(25016), [&pacer](LoopbackSender& sender) {
         for (uint16_t i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(3000 + i), 400 * kFramesPerPacket + i * kFramesPerPacket, 2, 0.25f);
@@ -3497,21 +3618,24 @@ void testLatePacketIsIgnored() {
             pacer.wait();
         }
     }, &stats));
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 3000, kPackets);
 
     // The packet sent 400 packets late is itself one late drop. Beyond it,
-    // only a send the machine delayed may cost up to a packet of tone: dropped
-    // past its playout point, or heard in part when it arrives as playout
-    // passes. So may a packet counted as missedPlayout (#185).
-    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+    // only an in-order packet that reached the host too late to be heard in
+    // full may cost up to a packet of tone: dropped past its playout point,
+    // or heard in part. So may a packet counted as missedPlayout (#185),
+    // written after playout had read some or all of it.
+    const size_t late = arrivals.late + static_cast<size_t>(stats.missedPlayout);
     const size_t tone = countNear(region, 0.25f);
     const size_t silence = countNear(region, 0.0f);
     const size_t want = static_cast<size_t>(kPackets) * kFramesPerPacket;
+    const std::string why = dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals);
+    CHECK(arrivals.seen == kPackets, "every in-order packet should reach the arrival log (got " << arrivals.seen << ")");
     CHECK(countNear(region, 0.9f) == 0, "the late packet should not be played");
     CHECK(tone <= want && tone + late * kFramesPerPacket >= want,
-          "every in-order packet should still be played (got " << tone << " of " << want << " samples; "
-                                                               << dropSummary(stats, pacer) << ")");
+          "every in-order packet should still be played (got " << tone << " of " << want << " samples; " << why << ")");
     CHECK(silence <= late * kFramesPerPacket,
-          "a late packet should not cause silence (got " << silence << " samples; " << dropSummary(stats, pacer) << ")");
+          "a late packet should not cause silence (got " << silence << " samples; " << why << ")");
 }
 
 void testInterleavedSecondSourceIsIgnored() {
@@ -3520,6 +3644,7 @@ void testInterleavedSecondSourceIsIgnored() {
     constexpr uint16_t kPackets = 100;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.6", testPort(25018));
     const auto region = heardRegion(receiveAndListen("239.69.99.6", testPort(25018), [&](LoopbackSender& sender) {
         for (uint16_t i = 0; i < kPackets; ++i) {
             sender.sendL24(static_cast<uint16_t>(5000 + i), i * kFramesPerPacket, 2, 0.25f, 0xAAAA0001);
@@ -3527,24 +3652,24 @@ void testInterleavedSecondSourceIsIgnored() {
             pacer.wait();
         }
     }, &stats));
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0xAAAA0001, 5000, kPackets);
 
-    // As in checkHeardRun: a send the machine delayed, or a packet counted as
-    // missedPlayout, may cost up to a packet of tone, and a packet that
-    // arrives as playout passes it is heard in part. With neither, every
-    // sample of the first source is heard.
-    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+    // A packet of the first source that reached the host too late to be
+    // heard in full, or one counted as missedPlayout, may cost up to a packet
+    // of tone. With neither, every sample of the first source is heard.
+    const size_t late = arrivals.late + static_cast<size_t>(stats.missedPlayout);
     const size_t tone = countNear(region, 0.25f);
     const size_t silence = countNear(region, 0.0f);
     const size_t want = static_cast<size_t>(kPackets) * kFramesPerPacket;
-    std::cout << "  first source: " << tone << " of " << want << " samples played; " << dropSummary(stats, pacer)
-              << std::endl;
+    const std::string why = dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals);
+    std::cout << "  first source: " << tone << " of " << want << " samples played; " << why << std::endl;
+    CHECK(arrivals.seen == kPackets,
+          "every packet of the first source should reach the arrival log (got " << arrivals.seen << ")");
     CHECK(countNear(region, 0.9f) == 0, "the second source should never be played");
     CHECK(tone <= want && tone + late * kFramesPerPacket >= want,
-          "the first source should play uninterrupted (got " << tone << " of " << want << " samples; "
-                                                             << dropSummary(stats, pacer) << ")");
+          "the first source should play uninterrupted (got " << tone << " of " << want << " samples; " << why << ")");
     CHECK(silence <= late * kFramesPerPacket,
-          "the second source should not cause silence (got " << silence << " samples; " << dropSummary(stats, pacer)
-                                                             << ")");
+          "the second source should not cause silence (got " << silence << " samples; " << why << ")");
 }
 
 void runRestartBehindPlayout(const char* group, uint16_t port, uint32_t restartSsrc, const char* label) {
