@@ -50,7 +50,7 @@ Needed for several senders to stay sample-aligned. The software work is finished
 
 The first problems testers of the pre-release are likely to hit, then the stream manager split that runtime control needs.
 
-1. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test re-anchors and reads every position back wrong.
+1. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
 2. [#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101): Saved streams that aren't 48 kHz never load.
 3. [#102](https://github.com/soundsofthesir/AES67_macos_Driver/issues/102): A send stream that fails at start-up is never retried.
 4. [#158](https://github.com/soundsofthesir/AES67_macos_Driver/issues/158): Stream state is hard-coded, and a stream that fails while running is never retried.
