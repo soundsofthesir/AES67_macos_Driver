@@ -775,6 +775,64 @@ bool StreamManager::streamsSupportSampleRate(double sampleRate) const {
     return true;
 }
 
+namespace {
+/// A saved entry's config if loadSavedStreams() would load it (readable and
+/// enabled), at `rate` or (`atRate` false) at another rate. nullptr if not.
+const PersistedStreamConfig* enabledConfig(const SavedStreamEntry& entry, double rate, bool atRate) {
+    if (!entry.config || !entry.config->enabled) return nullptr;
+    const bool sameRate = std::abs(entry.config->sdp.sampleRate - rate) <= 0.1;
+    return sameRate == atRate ? &*entry.config : nullptr;
+}
+} // namespace
+
+size_t StreamManager::loadSavedStreamsAtDeviceRate() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+
+    const double rate = currentDeviceSampleRate_.load();
+    if (std::none_of(keptEntries_.begin(), keptEntries_.end(),
+                     [&](const KeptStream& kept) { return enabledConfig(kept.entry, rate, true) != nullptr; })) {
+        return 0;
+    }
+
+    // As at load: the streams that start take their channels before saved
+    // entries hold theirs again, in file order
+    loadingSavedStreams_ = true;
+    UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
+    for (auto& kept : keptEntries_) {
+        releaseKeptChannels(kept);
+    }
+    size_t loadedCount = 0;
+    for (auto kept = keptEntries_.begin(); kept != keptEntries_.end();) {
+        const PersistedStreamConfig* config = enabledConfig(kept->entry, rate, true);
+        if (!config || streams_.count(config->mapping.streamID) != 0) {
+            ++kept;
+            continue;
+        }
+        std::string reason;
+        if (!loadSavedStream(*config, &reason)) {
+            kept->reason = std::move(reason);
+            ++kept;
+            continue;
+        }
+        AES67_LOGF("StreamManager: Loaded saved stream '%s' at %.0f Hz", config->sdp.sessionName.c_str(), rate);
+        kept = keptEntries_.erase(kept);
+        ++loadedCount;
+    }
+    reserveKeptChannels();
+    return loadedCount;
+}
+
+std::optional<double> StreamManager::otherRateOfSavedStreams() const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    const double rate = currentDeviceSampleRate_.load();
+    for (const auto& kept : keptEntries_) {
+        if (const PersistedStreamConfig* config = enabledConfig(kept.entry, rate, false)) {
+            return config->sdp.sampleRate;
+        }
+    }
+    return std::nullopt;
+}
+
 size_t StreamManager::getAvailableChannelCount(Direction direction) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     return mapperFor(direction).getAvailableChannelCount();
