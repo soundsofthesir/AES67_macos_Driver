@@ -58,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <iostream>
@@ -748,7 +749,6 @@ struct SentPacket { uint16_t sequence; uint32_t timestamp; bool marker; int64_t 
 // previous packet here, so their marker is listed but not judged (#297)
 struct TxMarks {
     size_t partSteps = 0, sequenceBreaks = 0, skips = 0;
-    std::vector<size_t> skipAt;      // the packet after each whole-packet skip
     std::vector<size_t> markedAt;    // every marked packet
     std::vector<size_t> mismatched;  // a marker without a step, or a step without one
 };
@@ -768,7 +768,6 @@ TxMarks countTxMarks(const std::vector<SentPacket>& sent) {
             ++marks.partSteps;  // backwards counts too
         } else if (step != frames) {
             ++marks.skips;  // a stalled machine
-            marks.skipAt.push_back(i);
         }
         if (sent[i].marker != (step != frames)) marks.mismatched.push_back(i);
     }
@@ -793,6 +792,47 @@ std::string describeTxMarks(const std::vector<SentPacket>& sent, const TxMarks& 
         for (const size_t i : marks.mismatched) out << " " << i;
     }
     return out.str();
+}
+
+// A packet's lag says when it arrived, not only what its timestamp reads. A
+// stalled transmit thread sends a packet late and then skips ahead (#239,
+// #240), and on a busy machine the kernel can hold back packets that were
+// sent on time, with no skip at all (#309, #310). Either way the lag comes
+// back down within a few packets, as the packets sent after the stall arrive
+// on time. A transmitter off the master's time is off on every packet, so
+// the lowest lag in each run of kTxLagRun packets (50 ms, several times the
+// longest hold-up seen on CI) must be under kTxLagLimit (10 ms). A packet
+// held back is never early, so that limit is on every packet.
+constexpr size_t kTxLagRun = 50;
+constexpr int64_t kTxLagLimit = 480;
+
+struct TxLag {
+    size_t packets = 0;
+    int64_t earliest = 0, latest = 0;
+    int64_t worstRun = 0;   // the highest of the lowest lags in each run
+    size_t worstRunAt = 0;  // where that run starts
+};
+
+// The lag of the packets from `from` on
+TxLag judgeTxLag(const std::vector<SentPacket>& sent, size_t from) {
+    TxLag lag;
+    if (from >= sent.size()) return lag;
+    lag.packets = sent.size() - from;
+    const auto byLag = [](const SentPacket& a, const SentPacket& b) { return a.lag < b.lag; };
+    const auto [earliest, latest] = std::minmax_element(sent.begin() + static_cast<ptrdiff_t>(from), sent.end(), byLag);
+    lag.earliest = earliest->lag;
+    lag.latest = latest->lag;
+    const size_t run = std::min(kTxLagRun, lag.packets);
+    lag.worstRun = std::numeric_limits<int64_t>::min();
+    for (size_t i = from; i + run <= sent.size(); ++i) {
+        const auto start = sent.begin() + static_cast<ptrdiff_t>(i);
+        const int64_t lowest = std::min_element(start, start + static_cast<ptrdiff_t>(run), byLag)->lag;
+        if (lowest > lag.worstRun) {
+            lag.worstRun = lowest;
+            lag.worstRunAt = i;
+        }
+    }
+    return lag;
 }
 
 // #297: the check across an IO restart counted a marker on the first captured
@@ -834,6 +874,45 @@ void testTxMarksAreJudgedAgainstThePreviousPacket() {
     CHECK((wrongMarks.mismatched == std::vector<size_t>{1, 2}),
           "a marker without a step and a step without a marker are both caught (" << describeTxMarks(wrong, wrongMarks)
                                                                                     << ")");
+}
+
+// #310: the check across an IO restart judged each packet's own lag. It
+// failed on one packet 621 samples behind, and a run that passed had one 371
+// behind with no skip at all: the kernel held packets back on their way, as
+// the load test measured (#309)
+void testTxLagIsJudgedOverRuns() {
+    std::cout << "#310: TX lag is judged by the lowest in each run, not by the latest packet" << std::endl;
+    const auto f = static_cast<int64_t>(kFramesPerPacket);
+    auto window = [](int64_t lag) {
+        std::vector<SentPacket> sent;
+        for (uint16_t i = 0; i < 1000; ++i) sent.push_back({i, i * kFramesPerPacket, false, lag});
+        return sent;
+    };
+
+    // Packets held back 13 ms arrive together, each a packet less late than
+    // the one before; and a stalled thread's late packet is the last one
+    // captured, the skip after it outside the window
+    auto held = window(6);
+    for (int64_t i = 0; i < 13; ++i) held[400 + static_cast<size_t>(i)].lag = 621 - i * f;
+    held.back().lag = 510;
+    const TxLag heldLag = judgeTxLag(held, 0);
+    CHECK(heldLag.latest == 621 && heldLag.worstRun < kTxLagLimit,
+          "a hold-up and a late last packet pass (latest " << heldLag.latest << ", worst run " << heldLag.worstRun
+                                                           << ")");
+
+    // What the check is there to catch: behind the master's time for a run,
+    // or throughout, and a packet early
+    auto behind = window(6);
+    for (size_t i = 300; i < 300 + kTxLagRun; ++i) behind[i].lag = kTxLagLimit;
+    const TxLag behindLag = judgeTxLag(behind, 0);
+    CHECK(behindLag.worstRun == kTxLagLimit && behindLag.worstRunAt == 300,
+          "a run behind the master's time is caught (worst run " << behindLag.worstRun << " from "
+                                                                 << behindLag.worstRunAt << ")");
+    CHECK(judgeTxLag(window(kTxLagLimit), 0).worstRun == kTxLagLimit, "behind throughout is caught");
+    auto early = window(6);
+    early[700].lag = -10;
+    CHECK(judgeTxLag(early, 0).earliest == -10 && judgeTxLag(early, 701).earliest == 6,
+          "an early packet is caught, from where judging starts");
 }
 
 void testPtpTakesTheDeviceClock() {
@@ -935,40 +1014,22 @@ void testPtpTakesTheDeviceClock() {
     }
     CHECK(device->GetMediaClock().snapshot().generation != generation, "the IO restart started a new timeline");
     const TxMarks marks = countTxMarks(around);
-    const std::vector<size_t>& skipAt = marks.skipAt;
-    // A transmitter that stalls sends the packets it was holding late and
-    // then skips ahead (#239, #240). Those packets say how long the thread
-    // was stalled, not what the timestamps read, so the lag is judged on the
-    // rest: a transmitter off the master's time is off on every packet.
-    // The one packet before the skip would do by the transmitter's logic;
-    // the window also takes a burst of late packets ahead of the stall.
-    // A late packet is never early, so that limit is on every packet
-    const size_t lateWindow = static_cast<size_t>(RTPTransmitter::kMaxLatePackets) + 1;
-    size_t judged = 0, sentLate = 0;
-    int64_t earliest = 0, latest = 0;
-    for (size_t i = sentBeforeRestart; i < around.size(); ++i) {
-        earliest = std::min(earliest, around[i].lag);
-        const auto nextSkip = std::upper_bound(skipAt.begin(), skipAt.end(), i);
-        if (nextSkip != skipAt.end() && *nextSkip - i <= lateWindow) {
-            ++sentLate;
-            continue;
-        }
-        ++judged;
-        latest = std::max(latest, around[i].lag);
-    }
-    std::cout << "  across an IO restart: " << around.size() << " TX packets (" << around.size() - sentBeforeRestart
-              << " after it), " << marks.partSteps << " part-packet timestamp steps, " << marks.markedAt.size()
-              << " marked, lag after it "
-              << earliest << " to " << latest << " samples (" << sentLate << " sent late before a skip left out)"
-              << std::endl;
-    CHECK(sentBeforeRestart > 300 && judged > 600,
-          "TX packets before the restart, and nearly all after it judged (" << sentBeforeRestart << ", " << judged << ")");
+    const TxLag after = judgeTxLag(around, sentBeforeRestart);
+    std::cout << "  across an IO restart: " << around.size() << " TX packets (" << after.packets << " after it), "
+              << marks.partSteps << " part-packet timestamp steps, " << marks.markedAt.size() << " marked, lag after it "
+              << after.earliest << " to " << after.latest << " samples, at most " << after.worstRun
+              << " in each run of " << kTxLagRun << " (worst from packet " << after.worstRunAt << ")" << std::endl;
+    CHECK(sentBeforeRestart > 300 && after.packets > 600,
+          "TX packets before the restart and after it (" << sentBeforeRestart << ", " << after.packets << ")");
     CHECK(marks.sequenceBreaks == 0, "sequence numbers carry on (" << marks.sequenceBreaks << " breaks)");
     CHECK(marks.partSteps == 0,
           "timestamps step by whole packets through the restart (" << marks.partSteps << " did not)");
     CHECK(marks.mismatched.empty(),
           "only skips ahead are marked as timestamp steps (" << describeTxMarks(around, marks) << ")");
-    CHECK(earliest > -5 && latest < 480, "and still read the master's time (" << earliest << " to " << latest << ")");
+    CHECK(after.earliest > -5 && after.worstRun < kTxLagLimit,
+          "and still read the master's time (lag " << after.earliest << " to " << after.latest << ", " << after.worstRun
+                                                   << " in the worst run of " << kTxLagRun << ", from packet "
+                                                   << after.worstRunAt << ")");
 
     device->GetStreamManager()->removeStream(tx);
     capture.close();
@@ -4005,6 +4066,7 @@ int main() {
     testPtpServoSettingsReachTheServo();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
+    testTxLagIsJudgedOverRuns();
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
     testTxOptionsAreSaved();
