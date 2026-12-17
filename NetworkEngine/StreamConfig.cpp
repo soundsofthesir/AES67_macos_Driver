@@ -252,7 +252,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
             return result;
         }
         // There but unreadable (permissions, sandbox): still the user's
-        // config, which the test stream must not be saved over
+        // config, which must not be saved over
         AES67_LOGF("WARNING: StreamConfigManager: Cannot read config file %s: %s",
                    configPath_.c_str(), strerror(errno));
         result.status = LoadedStreamConfig::Status::Corrupt;

@@ -1374,7 +1374,6 @@ bool StreamManager::loadSavedStreams() {
 
     // Load configurations from disk
     LoadedStreamConfig saved = configManager_->loadConfig();
-    savedConfigFound_ = saved.status != LoadedStreamConfig::Status::Missing;
     loadingSavedStreams_ = true;
     UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
     for (auto& kept : keptEntries_) {
@@ -1441,11 +1440,6 @@ bool StreamManager::loadSavedStreams() {
     }
 
     return loadedCount > 0;
-}
-
-bool StreamManager::foundSavedConfig() const {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-    return savedConfigFound_;
 }
 
 std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded() const {

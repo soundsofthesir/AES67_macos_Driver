@@ -7,7 +7,6 @@
 #include "AES67Device.h"
 #include "AES67IOHandler.h"
 #include "VolumeScale.h"
-#include "SDPParser.h"
 #include "DebugLog.h"
 #include "HalExceptionGuard.h"
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
@@ -127,44 +126,11 @@ void AES67Device::Initialize() {
     streamManager_->setDeviceSampleRate(currentSampleRate_.load());
     AES67_LOGF("AES67Device: StreamManager sample rate set to %.0f Hz", currentSampleRate_.load());
 
-    // Load saved stream configurations from disk
+    // Load saved stream configurations from disk. Without any, the device
+    // starts with no streams and nothing is saved (#104)
     AES67_LOG("AES67Device: Attempting to load saved stream configurations");
-    bool loadedSavedStreams = streamManager_->loadSavedStreams();
-
-    // With no config file at all, create a test RX stream for initial testing.
-    // A file whose streams didn't load is the user's: adding the test stream
-    // would save over it
-    if (!loadedSavedStreams && streamManager_->foundSavedConfig()) {
-        AES67_LOG("AES67Device: Config found but no stream loaded; not adding the test stream");
-    } else if (!loadedSavedStreams) {
-        // Create test RX stream (Network → Core Audio) on channels 0-7
-        AES67_LOG("AES67Device: No saved streams found, adding test RX stream (239.1.1.1:5004, 8ch @ 48kHz)");
-        SDPSession testSDP;
-        testSDP.sessionName = "Test AES67 Stream";
-        testSDP.sessionInfo = "Hard-coded test stream for driver development";
-        testSDP.connectionAddress = "239.1.1.1";  // AES67 multicast range
-        testSDP.port = 5004;
-        testSDP.numChannels = 8;
-        testSDP.sampleRate = 48000.0;
-        testSDP.encoding = "L24";
-        testSDP.payloadType = 97;
-        testSDP.ptime = 1.0;  // 1ms packets (48 samples @ 48kHz)
-        testSDP.framecount = 48;
-        testSDP.ptpDomain = 0;
-        testSDP.sessionID = 123456;
-        testSDP.sessionVersion = 1;
-        testSDP.sourceAddress = "0.0.0.0";
-
-        StreamID testStreamID = streamManager_->addStream(testSDP);
-        if (!testStreamID.isNull()) {
-            AES67_LOG("AES67Device: Test RX stream added successfully");
-            AES67_LOGF("AES67Device: Test RX stream ID: %s", testStreamID.toString().c_str());
-        } else {
-            AES67_LOG("AES67Device: WARNING - Failed to add test RX stream");
-        }
-
-        // No built-in TX stream: a configured TX stream transmits
-        // continuously, so one must never appear unasked
+    if (!streamManager_->loadSavedStreams()) {
+        AES67_LOGF("AES67Device: No saved stream loaded at %.0f Hz", currentSampleRate_.load());
     }
 
     StartAtSavedStreamsRate();

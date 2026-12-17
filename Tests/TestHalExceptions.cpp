@@ -124,9 +124,9 @@ int checksFailed = 0;
 // Every allocation in each callback is failed once; none takes this many
 constexpr long kMaxAllocations = 2000;
 
-// A config with one 8-channel RX stream on device channels 0-7: the driver's
-// built-in test stream, moved off 239.1.1.1:5004 so that an installed driver
-// and this test don't hear each other's packets (#132).
+// A config with one 8-channel RX stream on device channels 0-7, on a group
+// of this binary's own so that an installed driver and this test don't hear
+// each other's packets (#132).
 void useOneStreamConfig(const std::string& name) {
     SDPSession sdp;
     sdp.sessionName = "HAL exceptions RX";
@@ -215,7 +215,7 @@ void testStartIOAllocationFailures() {
     std::cout << "#147: StartIO turns a throw into an error and rolls back" << std::endl;
     useOneStreamConfig("startio");
     auto device = makeDevice();
-    CHECK(device->GetStreamManager()->getStreamCount() == 1, "the device should load its built-in RX stream");
+    CHECK(device->GetStreamManager()->getStreamCount() == 1, "the device should load the RX stream saved in its config");
 
     long n = 1;
     int escaped = 0;
