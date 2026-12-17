@@ -568,10 +568,12 @@ void testPtpMappingIsRejoinedAfterALateRun() {
     const RtpPlacement::Reanchor left = stream.lastReanchor();
     CHECK(stream.reanchors() == 1 && r.verdict == RtpPlacement::Verdict::Accepted && !onPtp,
           "a run of late packets as long as a timeline change takes it off PTP time, on an anchor of its own");
-    CHECK(left.margin == kLinkOffset - late && left.runPackets == kSwitchPackets && left.offsetBefore == k &&
-              left.offsetAfter == k + late && left.ptpFixed && !left.movedShared,
-          "and says so: margin " << left.margin << " after " << left.runPackets << ", offset " << left.offsetBefore - k
-                                 << " then " << left.offsetAfter - k << " from PTP's");
+    CHECK(left.margin == kLinkOffset - late && left.marginAfter == kLinkOffset && left.runPackets == kSwitchPackets &&
+              left.offsetBefore == k && left.offsetAfter == k + late && left.ptpFixed && !left.movedShared &&
+              !left.backToPtp,
+          "and says so: margin " << left.margin << " then " << left.marginAfter << " after " << left.runPackets
+                                 << ", offset " << left.offsetBefore - k << " then " << left.offsetAfter - k
+                                 << " from PTP's");
 
     int firstOnPtp = -1;
     for (int i = 0; i < 2 * kSwitchPackets; ++i) {
@@ -582,8 +584,63 @@ void testPtpMappingIsRejoinedAfterALateRun() {
     CHECK(firstOnPtp == kSwitchPackets - 1, "once that has lasted as long as a timeline change (packet "
                                                 << firstOnPtp << ")");
     const RtpPlacement::Reanchor back = stream.lastReanchor();
-    CHECK(stream.reanchors() == 2 && back.offsetBefore == k + late && back.offsetAfter == k,
+    CHECK(stream.reanchors() == 2 && back.backToPtp && back.offsetBefore == k + late && back.offsetAfter == k,
           "one re-anchor back, onto PTP's offset (" << back.offsetAfter - k << " from it)");
+    CHECK(back.margin == kLinkOffset + late - transit && back.marginAfter == kLinkOffset - transit,
+          "early by its own anchor, on time by PTP's (margin " << back.margin << " then " << back.marginAfter << ")");
+    CHECK(mapping.offset() == k && mapping.fixed(), "PTP's mapping is never moved");
+}
+
+// #315: a run only just late enough to leave PTP's mapping gives the stream
+// an anchor so near PTP's that its on-time packets fit both windows. They
+// must still take it back. Packets near an edge of PTP's window neither take
+// it back nor, once it is back, take it off again
+void testPtpMappingIsRejoinedWhenBothFit() {
+    std::cout << "PTP mapping: a stream goes back once its packets fit PTP's window with room to spare, even if "
+                 "its own anchor still holds them"
+              << std::endl;
+    NetworkTimeMapping mapping;
+    const int64_t k = 4000000;
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+    RtpPlacement stream(config(), mapping);
+    const int64_t transit = 50;                // how long after its end a packet arrives
+    const int64_t justLate = kLinkOffset + 16;  // its end 16 samples behind the read point
+    const int64_t nearEdge = kLinkOffset - 30;  // 30 samples ahead of it: inside the window, near its edge
+    int64_t p = 900000;  // PTP time of the next packet, in samples
+    RtpPlacement::Result r{};
+    bool onPtp = false;  // the last packet was placed at its PTP time
+    int dropped = 0;
+    const auto place = [&](int64_t arrivesAfterItsEnd, int packets) {
+        for (int i = 0; i < packets; ++i, p += kFrames) {
+            r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + arrivesAfterItsEnd);
+            onPtp = r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k;
+            if (r.verdict != RtpPlacement::Verdict::Accepted) ++dropped;
+        }
+    };
+    place(transit, 20);
+    place(justLate, 2 * kSwitchPackets);
+    CHECK(stream.reanchors() == 1 && !onPtp && stream.lastReanchor().offsetAfter == k + justLate,
+          "a run just late enough takes it off PTP time (" << stream.lastReanchor().offsetAfter - k << ")");
+
+    dropped = 0;
+    place(nearEdge, 2 * kSwitchPackets);
+    CHECK(stream.reanchors() == 1 && !onPtp && dropped == 0,
+          "packets near an edge of PTP's window leave it on its own anchor, and play (" << dropped << " dropped)");
+    place(transit, kSwitchPackets - 1);
+    CHECK(!onPtp && dropped == 0, "on time, they fit both windows, and play on its own anchor while the run builds");
+    place(transit, 1);
+    CHECK(onPtp && stream.reanchors() == 2 && dropped == 0,
+          "once the run is as long as a timeline change, it is back at PTP time (" << r.position - (p - kFrames + k)
+                                                                                    << " off)");
+    const RtpPlacement::Reanchor back = stream.lastReanchor();
+    CHECK(back.backToPtp && back.runPackets == kSwitchPackets && back.margin == kLinkOffset + justLate - transit &&
+              back.marginAfter == kLinkOffset - transit && back.offsetBefore == k + justLate && back.offsetAfter == k,
+          "and says so: margin " << back.margin << " then " << back.marginAfter << " after " << back.runPackets
+                                 << ", offset " << back.offsetBefore - k << " then " << back.offsetAfter - k
+                                 << " from PTP's");
+
+    place(nearEdge, 2 * kSwitchPackets);
+    CHECK(onPtp && stream.reanchors() == 2 && dropped == 0, "back on PTP's mapping, packets near the edge keep it there");
     CHECK(mapping.offset() == k && mapping.fixed(), "PTP's mapping is never moved");
 }
 
@@ -795,6 +852,7 @@ int main() {
     testPtpMappingIsNeverMoved();
     testPtpMappingIgnoresStragglers();
     testPtpMappingIsRejoinedAfterALateRun();
+    testPtpMappingIsRejoinedWhenBothFit();
     testFixReplacesAnArrivalAnchor();
     testReanchorLosesToFix();
     testConcurrentReanchorsDoNotDoubleCorrect();
