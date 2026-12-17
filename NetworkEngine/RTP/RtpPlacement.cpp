@@ -134,6 +134,14 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     const int64_t offsetBefore = shared + privateAdjust_;
     const bool ptpFixed = mapping_.fixed();
     const bool moveShared = sameSource && followsShared_ && !ptpFixed;
+    // PTP's mapping is right by definition. A stream that left it (a run of
+    // packets that came too late, say) goes back to it when a run fits it
+    // again. Anchoring that run on its arrival instead would leave the
+    // stream off PTP time by the packets' transit time for good (#315)
+    const bool offPtp = ptpFixed && !followsShared_;
+    const int64_t onPtp = offPtp ? unwrapNear(networkTimestamp, localArrival - shared) + shared : position;
+    const bool backToPtp = offPtp && inWindow(marginOf(onPtp, frames, localArrival));
+    const int64_t placedAt = backToPtp ? onPtp : arrivalAnchor;
     if (moveShared) {
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
@@ -149,6 +157,9 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
             ++earlyDrops_;
             return {Verdict::Early, position, false};
         }
+    } else if (backToPtp) {
+        privateAdjust_ = 0;
+        followsShared_ = true;
     } else {
         // This stream's timeline changed on its own (new session offset or an
         // unrelated clock): adjust only this stream
@@ -157,8 +168,8 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     }
     ++reanchors_;
     lastReanchor_ = Reanchor{margin, candidateFirstMargin_, runPackets, offsetBefore,
-                             offsetBefore + (arrivalAnchor - position), moveShared, ptpFixed, localArrival};
-    return {Verdict::Accepted, arrivalAnchor, true};
+                             offsetBefore + (placedAt - position), moveShared, ptpFixed, localArrival};
+    return {Verdict::Accepted, placedAt, true};
 }
 
 } // namespace AES67

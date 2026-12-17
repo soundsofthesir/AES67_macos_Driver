@@ -34,7 +34,9 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// Packets outside that window, or from another SSRC, are dropped unless a
 /// sustained run agrees with itself, which marks a sender restart or clock
 /// drift rather than a stray packet; the stream then follows the new source,
-/// re-anchoring if its timestamps do not fit. A run must hold at least
+/// re-anchoring if its timestamps do not fit. Under PTP's fixed mapping that
+/// anchor is the stream's own, and it goes back to PTP's mapping when such a
+/// run fits it again. A run must hold at least
 /// kSourceSwitchPackets packets covering Config::sourceSwitchFrames (50 ms by
 /// default) and half a link offset, with margins within a quarter of a link
 /// offset of each other. A timeline change persists while a stall does not:

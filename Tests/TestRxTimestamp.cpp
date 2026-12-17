@@ -539,6 +539,54 @@ void testPtpMappingIgnoresStragglers() {
     CHECK(stream.reanchors() == 0, "no anchor of its own was taken");
 }
 
+// #315: a spell of late packets (a loaded machine, a slow network) makes a
+// stream on PTP's mapping take an anchor of its own. Once its packets are on
+// time again it must go back to PTP time, not anchor them on their arrival,
+// which is off PTP time by their transit time for good
+void testPtpMappingIsRejoinedAfterALateRun() {
+    std::cout << "PTP mapping: a stream that left it on a run of late packets goes back when they are on time"
+              << std::endl;
+    NetworkTimeMapping mapping;
+    const int64_t k = 3000000;
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+    RtpPlacement stream(config(), mapping);
+    const int64_t transit = 50;  // how long after its end a packet arrives
+    // Late: its end is then a link offset and the transit behind the read point
+    const int64_t late = 2 * kLinkOffset + transit;
+    int64_t p = 700000;  // PTP time of the next packet, in samples
+    RtpPlacement::Result r{};
+    bool onPtp = false;  // the last packet was placed at its PTP time
+    const auto place = [&](int64_t arrivesAfterItsEnd) {
+        r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + arrivesAfterItsEnd);
+        onPtp = r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k;
+        p += kFrames;
+    };
+    for (int i = 0; i < 20; ++i) place(transit);
+    CHECK(onPtp && stream.reanchors() == 0, "on time, at PTP time");
+
+    for (int i = 0; i < 2 * kSwitchPackets; ++i) place(late);
+    const RtpPlacement::Reanchor left = stream.lastReanchor();
+    CHECK(stream.reanchors() == 1 && r.verdict == RtpPlacement::Verdict::Accepted && !onPtp,
+          "a run of late packets as long as a timeline change takes it off PTP time, on an anchor of its own");
+    CHECK(left.margin == kLinkOffset - late && left.runPackets == kSwitchPackets && left.offsetBefore == k &&
+              left.offsetAfter == k + late && left.ptpFixed && !left.movedShared,
+          "and says so: margin " << left.margin << " after " << left.runPackets << ", offset " << left.offsetBefore - k
+                                 << " then " << left.offsetAfter - k << " from PTP's");
+
+    int firstOnPtp = -1;
+    for (int i = 0; i < 2 * kSwitchPackets; ++i) {
+        place(transit);
+        if (onPtp && firstOnPtp < 0) firstOnPtp = i;
+    }
+    CHECK(onPtp, "on time again, it is back at PTP time (" << r.position - (p - kFrames + k) << " off)");
+    CHECK(firstOnPtp == kSwitchPackets - 1, "once that has lasted as long as a timeline change (packet "
+                                                << firstOnPtp << ")");
+    const RtpPlacement::Reanchor back = stream.lastReanchor();
+    CHECK(stream.reanchors() == 2 && back.offsetBefore == k + late && back.offsetAfter == k,
+          "one re-anchor back, onto PTP's offset (" << back.offsetAfter - k << " from it)");
+    CHECK(mapping.offset() == k && mapping.fixed(), "PTP's mapping is never moved");
+}
+
 void testFixReplacesAnArrivalAnchor() {
     std::cout << "PTP fixing the mapping replaces an arrival anchor; a timeline restart clears it" << std::endl;
     NetworkTimeMapping mapping;
@@ -746,6 +794,7 @@ int main() {
     testPtpMappingPlacesByTimestamp();
     testPtpMappingIsNeverMoved();
     testPtpMappingIgnoresStragglers();
+    testPtpMappingIsRejoinedAfterALateRun();
     testFixReplacesAnArrivalAnchor();
     testReanchorLosesToFix();
     testConcurrentReanchorsDoNotDoubleCorrect();

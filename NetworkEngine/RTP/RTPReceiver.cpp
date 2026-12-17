@@ -216,7 +216,8 @@ RTPReceiver::PlacementStatistics RTPReceiver::getPlacementStatistics() const {
 }
 
 std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
-    return {reanchorsKept_.begin(), reanchorsKept_.begin() + static_cast<std::ptrdiff_t>(reanchorsKeptCount_)};
+    return std::vector<RtpPlacement::Reanchor>(
+        reanchorsKept_.begin(), reanchorsKept_.begin() + static_cast<std::ptrdiff_t>(reanchorsKeptCount_));
 }
 
 void RTPReceiver::resetStatistics() {
