@@ -41,6 +41,13 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// a stalled sender's late packets can keep pace for a few packets before
 /// its catch-up burst (whose margins then grow by a packet each), so a
 /// transient stall drops its late packets but never moves the timeline.
+///
+/// Under PTP's fixed mapping such an anchor is the stream's own. The stream
+/// goes back to PTP's mapping after a run of its packets, as long as any run
+/// must be, all land inside PTP's window with a quarter of a link offset to
+/// spare at both ends, whether or not its own anchor still holds them. The
+/// spare keeps a stream whose packets come near an edge of the window from
+/// going back and forth (#315).
 class RtpPlacement {
 public:
     static constexpr int kSourceSwitchPackets = 4;
@@ -60,6 +67,27 @@ public:
         bool reanchored{false};
     };
 
+    /// What made a re-anchor, for diagnostics (#315).
+    struct Reanchor {
+        // A margin is how far a packet's end landed ahead of the read point
+        // when it arrived: at most 0 is late, above two link offsets early.
+        // The packet that confirmed the re-anchor, by the mapping before it
+        // (outside the window, except on going back to PTP's mapping, where
+        // the stream's own anchor may still have held it) and after it
+        int64_t margin{0};
+        int64_t marginAfter{0};
+        int64_t firstMargin{0};   // the run's first packet, by the mapping before
+        int runPackets{0};        // packets in the run that confirmed it
+        // Local position minus network time: what the stream was placed by
+        // before, and after
+        int64_t offsetBefore{0};
+        int64_t offsetAfter{0};
+        bool movedShared{false};  // moved the shared mapping, not only this stream's
+        bool ptpFixed{false};     // the shared mapping was PTP's
+        bool backToPtp{false};    // went back from the stream's own anchor to PTP's mapping
+        int64_t arrival{0};       // local position the confirming packet arrived at
+    };
+
     RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept;
 
     /// @param localArrival Local media position at which the packet arrived.
@@ -72,6 +100,8 @@ public:
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
     uint64_t foreignDrops() const noexcept { return foreignDrops_; }
     uint64_t reanchors() const noexcept { return reanchors_; }
+    /// The last re-anchor; all zero until reanchors() is above 0.
+    const Reanchor& lastReanchor() const noexcept { return lastReanchor_; }
 
 private:
     // Network time for a 32-bit timestamp: the value nearest `reference`.
@@ -81,6 +111,11 @@ private:
     int64_t positionOf(uint32_t networkTimestamp, int64_t localArrival, int64_t shared) const noexcept;
     int64_t marginOf(int64_t position, uint32_t frames, int64_t localArrival) const noexcept;
     bool inWindow(int64_t margin) const noexcept;
+    // A run of this many packets and frames is long enough to move the timeline
+    bool lastsLongEnough(int packets, int64_t frames) const noexcept;
+    // From the stream's own anchor back onto PTP's fixed mapping (offset
+    // `shared`), where this packet goes at `onPtp`; records `why`
+    Result rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept;
 
     const Config config_;
     NetworkTimeMapping& mapping_;
@@ -101,10 +136,17 @@ private:
     int64_t candidateFirstMargin_{0};
     int64_t candidateFrames_{0};
 
+    // While off PTP's fixed mapping: this stream's packets in a row that fit
+    // PTP's window with room to spare
+    int ptpRunPackets_{0};
+    int64_t ptpRunFrames_{0};
+    int64_t ptpRunFirstMargin_{0};  // by the stream's own anchor
+
     uint64_t lateDrops_{0};
     uint64_t earlyDrops_{0};
     uint64_t foreignDrops_{0};
     uint64_t reanchors_{0};
+    Reanchor lastReanchor_{};
 };
 
 } // namespace AES67

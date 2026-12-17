@@ -18,6 +18,7 @@ void RtpPlacement::reset() noexcept {
     privateAdjust_ = 0;
     followsShared_ = true;
     candidateCount_ = 0;
+    ptpRunPackets_ = 0;
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
@@ -82,6 +83,47 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
 
     int64_t position = positionOf(networkTimestamp, localArrival, shared);
     const int64_t margin = marginOf(position, frames, localArrival);
+    const int64_t marginTolerance = config_.linkOffsetFrames / 4;
+    // What a re-anchor on this packet would record, but for the offsets after
+    const auto reanchorOf = [&](int64_t firstMargin, int runPackets, int64_t marginAfter) {
+        Reanchor why;
+        why.margin = margin;
+        why.marginAfter = marginAfter;
+        why.firstMargin = firstMargin;
+        why.runPackets = runPackets;
+        why.offsetBefore = shared + privateAdjust_;
+        why.arrival = localArrival;
+        return why;
+    };
+
+    // PTP's mapping is right by definition. A stream that left it goes back
+    // after a run of its packets, as long as any run must be, all land inside
+    // PTP's window with a quarter of a link offset to spare at both ends,
+    // whether or not its own anchor still holds them: if it does, they fit
+    // both, and nothing else would bring it back. The spare keeps a stream
+    // near an edge of the window from going back and forth (#315)
+    const bool offPtp = !followsShared_ && mapping_.fixed();
+    const int64_t onPtp = offPtp ? unwrapNear(networkTimestamp, localArrival - shared) + shared : position;
+    const int64_t ptpMargin = marginOf(onPtp, frames, localArrival);
+    const bool fitsPtp = offPtp && ptpMargin > marginTolerance &&
+                         ptpMargin <= 2 * config_.linkOffsetFrames - marginTolerance;
+    if (ssrc == ssrc_) {
+        if (!fitsPtp) {
+            ptpRunPackets_ = 0;
+        } else {
+            if (ptpRunPackets_ == 0) {
+                ptpRunFrames_ = 0;
+                ptpRunFirstMargin_ = margin;
+            }
+            ++ptpRunPackets_;
+            ptpRunFrames_ += frames;
+            if (lastsLongEnough(ptpRunPackets_, ptpRunFrames_)) {
+                candidateCount_ = 0;
+                return rejoinPtp(reanchorOf(ptpRunFirstMargin_, ptpRunPackets_, ptpMargin), shared, onPtp);
+            }
+        }
+    }
+
     if (ssrc == ssrc_ && inWindow(margin)) {
         candidateCount_ = 0;
         return {Verdict::Accepted, position, false};
@@ -91,7 +133,6 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // packets from the same candidate whose timestamps advance plausibly and
     // whose margins agree (a catch-up burst's margins grow by a packet each).
     const auto advance = static_cast<int32_t>(networkTimestamp - candidateTimestamp_);
-    const int64_t marginTolerance = config_.linkOffsetFrames / 4;
     const bool continuesCandidate = candidateCount_ > 0 && ssrc == candidateSsrc_ && advance > 0 &&
                                     advance <= 16 * static_cast<int32_t>(frames) &&
                                     std::llabs(margin - candidateFirstMargin_) <= marginTolerance;
@@ -106,9 +147,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     candidateSsrc_ = ssrc;
     candidateTimestamp_ = networkTimestamp;
 
-    const bool confirmed = candidateCount_ >= kSourceSwitchPackets &&
-                           candidateFrames_ >= std::max(config_.sourceSwitchFrames, config_.linkOffsetFrames / 2);
-    if (!confirmed) {
+    if (!lastsLongEnough(candidateCount_, candidateFrames_)) {
         if (ssrc != ssrc_) {
             ++foreignDrops_;
             return {Verdict::Foreign, position, false};
@@ -122,15 +161,22 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     }
 
     // Confirmed: follow this source from now on
+    const int runPackets = candidateCount_;
     candidateCount_ = 0;
     const bool sameSource = ssrc == ssrc_;
+    if (!sameSource) {
+        ptpRunPackets_ = 0;  // that run was the old source's
+    }
     ssrc_ = ssrc;
     if (inWindow(margin)) {
         // New SSRC on the same timeline (e.g. a PTP-locked sender restarted)
         return {Verdict::Accepted, position, false};
     }
 
-    if (sameSource && followsShared_ && !mapping_.fixed()) {
+    Reanchor why = reanchorOf(candidateFirstMargin_, runPackets, marginOf(arrivalAnchor, frames, localArrival));
+    why.ptpFixed = mapping_.fixed();
+    why.movedShared = sameSource && followsShared_ && !why.ptpFixed;
+    if (why.movedShared) {
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
         // right by definition, and this stream has left PTP time). Only from
@@ -145,15 +191,33 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
             ++earlyDrops_;
             return {Verdict::Early, position, false};
         }
-        ++reanchors_;
     } else {
-        ++reanchors_;
         // This stream's timeline changed on its own (new session offset or an
         // unrelated clock): adjust only this stream
         privateAdjust_ += arrivalAnchor - position;
         followsShared_ = false;
     }
+    ++reanchors_;
+    why.offsetAfter = why.offsetBefore + (arrivalAnchor - position);
+    lastReanchor_ = why;
     return {Verdict::Accepted, arrivalAnchor, true};
+}
+
+bool RtpPlacement::lastsLongEnough(int packets, int64_t frames) const noexcept {
+    return packets >= kSourceSwitchPackets &&
+           frames >= std::max(config_.sourceSwitchFrames, config_.linkOffsetFrames / 2);
+}
+
+RtpPlacement::Result RtpPlacement::rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept {
+    why.offsetAfter = shared;
+    why.ptpFixed = true;
+    why.backToPtp = true;
+    privateAdjust_ = 0;
+    followsShared_ = true;
+    ptpRunPackets_ = 0;
+    ++reanchors_;
+    lastReanchor_ = why;
+    return {Verdict::Accepted, onPtp, true};
 }
 
 } // namespace AES67
