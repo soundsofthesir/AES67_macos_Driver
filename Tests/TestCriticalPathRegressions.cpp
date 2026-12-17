@@ -3593,12 +3593,14 @@ void testOutageKeepsTimeline() {
 // ---------------------------------------------------------------------------
 // #185: a packet that arrived on time but was written after the IO thread had
 // read its positions plays as silence. Placement judges it by its kernel
-// arrival time, so no drop counter sees it: missedPlayout must.
+// arrival time, so no drop counter sees it: missedPlayout must. So must the
+// packet the read point was inside, whose first frames play as silence (#327).
 //
 // The receive thread is stopped with thread_suspend while packets queue in
 // its socket and this thread plays the IO thread. Nothing is read between
 // resuming the receive thread and it writing the queued packets, so in a
-// stalled run every packet is exactly one of heard, counted or dropped.
+// stalled run every packet is exactly one of heard in full, counted or
+// dropped.
 // ---------------------------------------------------------------------------
 std::vector<thread_act_t> taskThreads() {
     thread_act_array_t list = nullptr;
@@ -3615,8 +3617,8 @@ struct MissedPlayoutRun {
     uint64_t received{0};
     RTPReceiver::PlacementStatistics stats{};
 
-    // Packets of which nothing was heard
-    size_t unheard(size_t sent) const { return sent - wholePackets - (partialSamples > 0 ? 1 : 0); }
+    // Packets not heard in full
+    size_t unheard(size_t sent) const { return sent - wholePackets; }
     uint64_t accounted() const { return stats.missedPlayout + stats.lateDrops + stats.earlyDrops; }
 };
 
@@ -3713,19 +3715,19 @@ void testMissedPlayoutIsCounted() {
     CHECK(stalled.stats.missedPlayout > 0 && stalled.accounted() >= kPackets / 2,
           "a 30 ms stall should put most of the run behind playout (" << missedPlayoutSummary(stalled, kPackets) << ")");
     CHECK(stalled.accounted() == stalled.unheard(kPackets),
-          "every packet not heard should be counted, and no other (" << stalled.unheard(kPackets) << " not heard; "
-              << missedPlayoutSummary(stalled, kPackets) << ")");
+          "every packet not heard in full should be counted, and no other ("
+              << stalled.unheard(kPackets) << " not heard in full; " << missedPlayoutSummary(stalled, kPackets) << ")");
 
-    // No stall: nothing heard may be counted, so a run heard in full counts 0.
-    // The machine may still hold the receive thread back, which is what the
-    // counter is for; those packets are not heard.
+    // No stall: nothing heard in full may be counted, so a run heard in full
+    // counts 0. The machine may still hold the receive thread back, which is
+    // what the counter is for; those packets are not heard in full.
     const MissedPlayoutRun quiet = runMissedPlayout("239.69.99.211", testPort(25312), kPackets, std::chrono::milliseconds(0), true);
     std::cout << "  no stall: " << missedPlayoutSummary(quiet, kPackets) << std::endl;
     CHECK(quiet.received == kPackets, "every packet should be received (got " << quiet.received << ")");
     CHECK(quiet.accounted() + quiet.wholePackets <= kPackets,
-          "no packet that was heard should be counted (" << missedPlayoutSummary(quiet, kPackets) << ")");
-    CHECK(quiet.wholePackets + (quiet.partialSamples > 0 ? 1 : 0) + quiet.accounted() >= kPackets,
-          "every packet not heard should be counted (" << missedPlayoutSummary(quiet, kPackets) << ")");
+          "no packet that was heard in full should be counted (" << missedPlayoutSummary(quiet, kPackets) << ")");
+    CHECK(quiet.wholePackets + quiet.accounted() >= kPackets,
+          "every packet not heard in full should be counted (" << missedPlayoutSummary(quiet, kPackets) << ")");
 
     // Nothing reading: playout has passed nothing, however long the stall
     const MissedPlayoutRun unread =
