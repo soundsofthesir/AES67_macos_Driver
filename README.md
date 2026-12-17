@@ -135,7 +135,7 @@ Options:
 - `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
 - `--no-ptp` leaves PTP off.
 
-If there is no `streams.json`, as on a new install, the driver saves a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses ([#104](https://github.com/soundsofthesir/AES67_macos_Driver/issues/104)). Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
+Drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8 when there was no `streams.json`. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
 Running `setup` again with the same group replaces that stream; other streams stay. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 

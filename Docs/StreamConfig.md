@@ -18,7 +18,7 @@ The driver reads both files only when Core Audio loads it. After editing either 
 
 ## streams.json
 
-With no file, the driver creates one test receive stream (239.1.1.1:5004, 8 channels) and no send streams. A file with no streams, or none that load, stays as it is.
+With no file, the device has no streams, and the driver writes no file until a stream is added. A file with no streams, or none that load, stays as it is.
 
 The example below has one stream of each kind. The receive stream puts a 1-channel stream on device input 1. The send stream carries device outputs 1 and 2, which are the Mac's stereo output.
 
