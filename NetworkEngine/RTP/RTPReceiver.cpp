@@ -10,6 +10,7 @@
 #include "../../Driver/DebugLog.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
@@ -437,13 +438,27 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         if (reanchorsKeptCount_ < reanchorsKept_.size()) {
             reanchorsKept_[reanchorsKeptCount_++] = why;
         }
-        AES67_LOGF("RTPReceiver: re-anchored timeline at ssrc=%08x ts=%u: margin %lld frames after a run of %d "
-                   "from %lld (playable 1 to %lld), offset %lld to %lld, %s%s (stream=%s)",
-                   packet.header.ssrc, packet.header.timestamp, static_cast<long long>(why.margin), why.runPackets,
-                   static_cast<long long>(why.firstMargin), static_cast<long long>(2 * linkOffsetFrames_),
-                   static_cast<long long>(why.offsetBefore), static_cast<long long>(why.offsetAfter),
-                   why.movedShared ? "shared" : "this stream only", why.ptpFixed ? ", PTP's mapping fixed" : "",
-                   sdp_.sessionName.c_str());
+        // The receive thread, not the Core Audio IO thread: os_log is fine here
+        char line[384];
+        std::snprintf(line, sizeof(line),
+                      "RTPReceiver: re-anchored timeline at ssrc=%08x ts=%u: margin %lld then %lld frames after a run "
+                      "of %d from %lld (playable 1 to %lld), offset %lld to %lld, %s (stream=%s)",
+                      packet.header.ssrc, packet.header.timestamp, static_cast<long long>(why.margin),
+                      static_cast<long long>(why.marginAfter), why.runPackets, static_cast<long long>(why.firstMargin),
+                      static_cast<long long>(2 * linkOffsetFrames_), static_cast<long long>(why.offsetBefore),
+                      static_cast<long long>(why.offsetAfter),
+                      why.backToPtp     ? "back on PTP's mapping"
+                      : why.ptpFixed    ? "off PTP's mapping, this stream only"
+                      : why.movedShared ? "shared"
+                                        : "this stream only",
+                      sdp_.sessionName.c_str());
+        // Under PTP a re-anchor moves the stream off PTP time or back: kept on
+        // disk, so it can be found after the fact
+        if (why.ptpFixed) {
+            AES67_NOTICEF("%s", line);
+        } else {
+            AES67_LOG(line);
+        }
     }
     if (context_.clockRecovery && (marginsJumped || placed.reanchored)) {
         context_.clockRecovery->streamReanchored(this);
