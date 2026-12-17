@@ -7,7 +7,6 @@
 #include "AES67Device.h"
 #include "AES67IOHandler.h"
 #include "VolumeScale.h"
-#include "SDPParser.h"
 #include "DebugLog.h"
 #include "HalExceptionGuard.h"
 #include "../NetworkEngine/Clock/DeviceTimeline.h"

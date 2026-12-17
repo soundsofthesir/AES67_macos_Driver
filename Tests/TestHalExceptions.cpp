@@ -215,7 +215,7 @@ void testStartIOAllocationFailures() {
     std::cout << "#147: StartIO turns a throw into an error and rolls back" << std::endl;
     useOneStreamConfig("startio");
     auto device = makeDevice();
-    CHECK(device->GetStreamManager()->getStreamCount() == 1, "the device should load its built-in RX stream");
+    CHECK(device->GetStreamManager()->getStreamCount() == 1, "the device should load the RX stream saved in its config");
 
     long n = 1;
     int escaped = 0;
