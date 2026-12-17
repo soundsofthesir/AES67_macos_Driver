@@ -183,6 +183,10 @@ private:
     // Lock a stream's physical and virtual formats to the given sample rate
     static void ApplyStreamSampleRate(aspl::Stream& stream, Float64 sampleRate);
 
+    // At start, before the HAL has the device: if no stream runs at the
+    // default rate, take the rate of the first saved stream at another (#101)
+    void StartAtSavedStreamsRate();
+
     // Initialize streams and IO handler
     void InitializeStreams();
     void InitializeIOHandler();

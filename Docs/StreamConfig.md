@@ -91,6 +91,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
 | `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
 | `sdp.encoding` | `L24` or `L16`. |
+| `sdp.sampleRate` | 44100, 48000, 88200, 96000, 176400, 192000, 352800 or 384000. The device runs at one rate, and only streams at that rate load. It starts at 48 kHz, or, if no stream loads at 48 kHz, at the rate of the first enabled stream at another rate. While streams run, the device offers only their rate. With none running, changing the rate in Audio MIDI Setup loads the streams saved at the new rate. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
 | `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. |

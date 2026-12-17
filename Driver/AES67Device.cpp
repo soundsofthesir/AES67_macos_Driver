@@ -130,8 +130,10 @@ void AES67Device::Initialize() {
     // starts with no streams and nothing is saved (#104)
     AES67_LOG("AES67Device: Attempting to load saved stream configurations");
     if (!streamManager_->loadSavedStreams()) {
-        AES67_LOG("AES67Device: No saved stream loaded; the device has no streams");
+        AES67_LOGF("AES67Device: No saved stream loaded at %.0f Hz", currentSampleRate_.load());
     }
+
+    StartAtSavedStreamsRate();
 
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
     // Last, so its thread finds the stream manager in place.
@@ -299,8 +301,30 @@ OSStatus AES67Device::SetNominalSampleRateImpl(Float64 rate) {
             ApplySampleRate(previousRate);
             return kAudioHardwareNoError;
         });
+    } else if (status == kAudioHardwareNoError && streamManager_) {
+        // Saved streams refused at the old rate can run at this one (#101).
+        // After the change, which stands even if one fails to load.
+        RunHalCallback("SetNominalSampleRate saved streams", [&]() -> OSStatus {
+            const size_t loaded = streamManager_->loadSavedStreamsAtDeviceRate();
+            if (loaded > 0) {
+                AES67_LOGF("SetNominalSampleRateImpl: %zu saved stream(s) loaded at %.0f Hz", loaded, rate);
+            }
+            return kAudioHardwareNoError;
+        });
     }
     return status;
+}
+
+void AES67Device::StartAtSavedStreamsRate() {
+    if (streamManager_->getStreamCount() > 0) return;
+    const std::optional<double> rate = streamManager_->otherRateOfSavedStreams();
+    if (!rate || !IsSupportedSampleRate(*rate)) return;
+
+    // The rate change loads the saved streams at it. The HAL doesn't have
+    // the device yet, so the stream formats change in place.
+    AES67_LOGF("AES67Device: No stream runs at %.0f Hz; starting at %.0f Hz, the rate of the saved streams",
+               currentSampleRate_.load(), *rate);
+    SetNominalSampleRateImpl(*rate);
 }
 
 void AES67Device::ApplySampleRate(Float64 rate) {

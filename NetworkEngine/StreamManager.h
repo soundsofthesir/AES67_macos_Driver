@@ -228,6 +228,16 @@ public:
     // Set current device sample rate (validates against streams)
     bool setDeviceSampleRate(double sampleRate);
 
+    /// Load the enabled saved streams not running that are at the device's
+    /// rate now, as loadSavedStreams() would: those refused at the rate the
+    /// device had (#101). The rest stay as they are.
+    /// @return how many loaded.
+    size_t loadSavedStreamsAtDeviceRate();
+
+    /// The rate of the first enabled saved stream not running (in file
+    /// order) that is at another rate than the device. nullopt if none is.
+    std::optional<double> otherRateOfSavedStreams() const;
+
     /// True if every active stream runs at this rate (always true with no streams).
     bool isSampleRateCompatible(double sampleRate) const;
 
