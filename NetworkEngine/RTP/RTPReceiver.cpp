@@ -477,9 +477,10 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     if (decode(packet.payload, packet.payloadSize) == frames) {
         // Placement judged the packet by when it arrived. If this thread was
         // kept off the CPU since then, the IO thread may already have read
-        // these positions as silence: count it (#185). Still written, so a
-        // reader that is behind the furthest one can use it.
-        if (placed.position + static_cast<int64_t>(frames) <= buffer_->readEnd()) {
+        // some or all of these positions as silence: count it (#185, #327).
+        // Still written, so a reader that is behind the furthest one can use
+        // it.
+        if (placed.position < buffer_->readEnd()) {
             missedPlayout_.fetch_add(1, std::memory_order_relaxed);
         }
         buffer_->write(placed.position, frames, decodeBuffer_.data(), sdp_.numChannels, 0);

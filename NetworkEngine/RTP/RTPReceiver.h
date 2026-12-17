@@ -38,7 +38,7 @@ public:
         uint64_t lateDrops{0};     // arrived after their playout time
         uint64_t earlyDrops{0};    // too far ahead of playout
         uint64_t foreignDrops{0};  // from another SSRC on the group
-        uint64_t missedPlayout{0}; // on time, but written after the IO thread had read past them
+        uint64_t missedPlayout{0}; // on time, but written after the IO thread had read some or all of them
         uint64_t reanchors{0};     // timeline re-anchored (restart or drift)
         uint64_t timestampResyncs{0};  // timestamp jumps accepted (see kProvenSteps)
         uint64_t timestampStepDrops{0};  // timestamp jumps dropped as malformed (counted in malformedPackets too)
