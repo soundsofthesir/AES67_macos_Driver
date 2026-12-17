@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Experimental.** Updated 16 December 2026.
+> **Experimental.** Updated 17 December 2026.
 
 A free, open-source AES67 driver for the Mac. The goal is to get a console's network audio onto a Mac without a licence, and to send the Mac's apps back out to the network as separate streams.
 
@@ -12,7 +12,7 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 |---|---|---|
 | Receive | Working | Fixed 8 ms latency. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
 | Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. |
-| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. |
+| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. The accuracy work since then has been tested only in simulation and CI. |
 | Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service. |
 
@@ -24,28 +24,29 @@ The driver reads stream announcements, RTP and PTP packets from any device on th
 
 - Phase 0: green CI, close what is done.
 - Phase 1: clock state cleanup.
+- Phase 2: multichannel transmit, except [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309).
+- Phase 3: the software work for PTP accuracy. The test on real hardware is left ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)).
 - Signed installer, 19 November 2026.
 
 ## Phases
 
 In order. Each phase builds on the ones before it, so dates aren't promised. Each issue below has the matching phase label, and each phase lists its issues in the order they will be worked. Fixes for problems testers hit come before features.
 
-### Phase 2: Multichannel transmit (next)
+Phase 4 is next. Phases 2 and 3 each have one issue left, and both need real hardware.
+
+### Phase 2: Multichannel transmit (done except #309)
 
 Needed before stereo and 8-channel streams can be tested on hardware. The driver refuses a send stream over 8 channels, or whose packets don't fit in one network packet (fewer channels at 88.2 kHz and up). `aes67ctl setup` writes a wider send as 8-channel streams on consecutive addresses.
 
 1. [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309): At 16 streams each way, time-constraint stream threads make the kernel deliver packets hundreds of ms late. On CI a smaller computation doesn't help, and only precedence for every stream thread removes most of it ([load test](LoadTest.md)). Needs a real Mac run before the driver changes.
 
-### Phase 3: PTP accuracy
+### Phase 3: PTP accuracy (software done)
 
-Needed for several senders to stay sample-aligned. The measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
+Needed for several senders to stay sample-aligned. The software work is finished, and what is left needs real hardware. Three PTP faults that now happen less often in simulation, but still happen, have moved to phase 5. The accuracy results so far come from simulation and CI. On a real network on 18 November 2026, before most of this work, the measured path delay moved between 62 and 141 µs from one lock to the next. The clocking design is in the [clocking plan](Step2-Clocking-Plan.md).
 
-1. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs, also where 1 Sync in 40 is timestamped early. Left: the servo can still be Locked on the old time for 20 s to about 2 minutes. At 1 Sync a second that happens in about 1 simulated run in 90 without early Syncs and 1 in 7 with them, and at 8 a second in 1 in 34 with them. A sudden rise of the master's rate by 10 ppm at 1 Sync a second is sometimes taken for a step, more often with early Syncs.
-2. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: Sync timestamps 0.2 to 1 ms early no longer keep the servo from locking, and seldom lift its line, where enough Syncs are unqueued to show the line they lie on. Left: with 1 Sync in 40 early, about 1 simulated run in 9 at 8 Syncs a second and 1 in 5 at 1 a second still misses a limit of the test suite, and about 1 in 17 and 1 in 15 is Locked over 100 µs off for a time. Where only about 1 Sync in 20 is unqueued, or timestamp noise is ±20 µs, it is little better than before. Where the network holds most Syncs for about the same time, 1 Sync comes a second and 1 in 8 or fewer is unqueued, the servo is Locked over 100 µs off more often than before.
-3. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. A few queued Syncs on one side of the gap now seldom tilt its line. Left, all in simulation: at 1 Sync a second it can still be Locked over 100 µs off after a gap, in about 1 run of 6 minutes in 15 with 55 s of every 120 s without Syncs, and 1 in 7 with 50 s of every 60 s. It takes longer when the master's time or rate changes while Syncs stop and start every few seconds, or when 12 or more Syncs in a row are queued after a gap.
-4. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
+1. [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28): A long receive test with real AES67 devices, and long runs of PTP on real networks (from #21, closed). Needs hardware.
 
-### Phase 4: Pre-release fixes, StreamManager split
+### Phase 4: Pre-release fixes, StreamManager split (next)
 
 The first problems testers of the pre-release are likely to hit, then the stream manager split that runtime control needs.
 
@@ -77,7 +78,7 @@ The first problems testers of the pre-release are likely to hit, then the stream
 
 ### Phase 5: Shared networks
 
-Before the driver is used on networks other people control.
+Before the driver is used on networks other people control. The last three are the PTP faults moved from phase 3.
 
 1. [#107](https://github.com/soundsofthesir/AES67_macos_Driver/issues/107): Audio is accepted from any host, and the first packet sets the shared clock mapping.
 2. [#154](https://github.com/soundsofthesir/AES67_macos_Driver/issues/154): Socket setup and receive loop limits.
@@ -90,6 +91,9 @@ Before the driver is used on networks other people control.
 9. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Receive streams do not rejoin their multicast group after a silence, as PTP does. PTP closes its sockets and joins again without a gap when its interface changes, so with IGMPv3 the Mac may send no new report. Also the check of the PTP rejoin on a bridged interface and on a switch with IGMP snooping, which needs hardware.
 10. [#354](https://github.com/soundsofthesir/AES67_macos_Driver/issues/354): `aes67ctl doctor`: check the interfaces in `ptp.json` and `streams.json` for a bridge.
 11. [#358](https://github.com/soundsofthesir/AES67_macos_Driver/issues/358): PTP: the sender check and the holdover timeout still count a Sync and its repeats separately.
+12. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is now followed after a few Syncs in most simulated runs, also where 1 Sync in 40 is timestamped early. Left: the servo can still be Locked on the old time for 20 s to about 2 minutes. At 1 Sync a second that happens in about 1 simulated run in 90 without early Syncs and 1 in 7 with them, and at 8 a second in 1 in 34 with them. A sudden rise of the master's rate by 10 ppm at 1 Sync a second is sometimes taken for a step, more often with early Syncs.
+13. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: Sync timestamps 0.2 to 1 ms early no longer keep the servo from locking, and seldom lift its line, where enough Syncs are unqueued to show the line they lie on. Left: with 1 Sync in 40 early, about 1 simulated run in 9 at 8 Syncs a second and 1 in 5 at 1 a second still misses a limit of the test suite, and about 1 in 17 and 1 in 15 is Locked over 100 µs off for a time. Where only about 1 Sync in 20 is unqueued, or timestamp noise is ±20 µs, it is little better than before. Where the network holds most Syncs for about the same time, 1 Sync comes a second and 1 in 8 or fewer is unqueued, the servo is Locked over 100 µs off more often than before.
+14. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. A few queued Syncs on one side of the gap now seldom tilt its line. Left, all in simulation: at 1 Sync a second it can still be Locked over 100 µs off after a gap, in about 1 run of 6 minutes in 15 with 55 s of every 120 s without Syncs, and 1 in 7 with 50 s of every 60 s. It takes longer when the master's time or rate changes while Syncs stop and start every few seconds, or when 12 or more Syncs in a row are queued after a gap.
 
 ### Phase 6: Manager app and control channel
 
