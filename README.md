@@ -62,7 +62,6 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 - PTP measures the network delay end to end, with Delay_Req. It doesn't support peer-to-peer delay ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)).
 - Received packets that arrive more than 8 ms late play as silence. So do packets that arrive on time but that the receive thread writes after Core Audio has read past them, which happens when the thread is held off the CPU. The driver counts these per stream but doesn't report the count anywhere yet.
 - The Manager app doesn't control the driver yet.
-- The device starts at 48 kHz, and saved streams at another rate don't load ([#101](https://github.com/soundsofthesir/AES67_macos_Driver/issues/101)).
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
 - Dante's default AES67 multicast range is 239.69.x.x. The driver logs a warning for multicast send streams outside it, including ones loaded from `streams.json`.
 - If you set a stream's interface as an IP address, it breaks when the address changes. Use the interface name (e.g. `en0`). A send stream on a named interface announces its current address as the source, so receivers that filter on source keep playing it after the address changes. A send stream with no interface announces no source filter.
@@ -143,7 +142,7 @@ An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, 
 
 ### Sending and receiving at once
 
-"AES67 Device" always has 128 inputs and 128 outputs at 48 kHz. Only channels mapped to a stream carry audio. Unmapped inputs are silent, and audio sent to unmapped outputs is dropped. Inputs and outputs are numbered separately, so a send stream and a receive stream can both start at channel 1.
+"AES67 Device" always has 128 inputs and 128 outputs. Only channels mapped to a stream carry audio. Unmapped inputs are silent, and audio sent to unmapped outputs is dropped. Inputs and outputs are numbered separately, so a send stream and a receive stream can both start at channel 1.
 
 Stereo both ways:
 
