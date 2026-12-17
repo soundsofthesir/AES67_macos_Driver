@@ -33,7 +33,7 @@ PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](
 
 The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only in simulation and CI, not on real hardware or with a real grandmaster. It changed these things:
 
-- When the grandmaster changes, the driver starts again on the new one's time. When the address or link of the PTP interface changes, it holds its time, for up to 60 seconds by default, while it starts listening again.
+- When the grandmaster changes, the driver starts again on the new one's time. When the address of the PTP interface changes, it holds its time, for up to 60 seconds by default, while it starts listening again. A cable replug is meant to work the same way, but hasn't been tested.
 - It follows a small step up in the master's time sooner. Early Sync timestamps and gaps in the Syncs throw it off less often.
 - It joins the PTP group again when nothing has come from the network for 10 seconds or more.
 - The log and `aes67ctl status` say when the only master is on another PTP domain, and when the master doesn't answer Delay_Req.
