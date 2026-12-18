@@ -1119,14 +1119,19 @@ bool StreamManager::stopTransmitterForTesting(const StreamID& id) {
     return true;
 }
 
-bool StreamManager::failTransmitterStartsForTesting(const StreamID& id) {
+bool StreamManager::failTransmitterStartsForTesting(const StreamID& id, bool fail) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     auto it = streams_.find(id);
     if (it == streams_.end() || !it->second.transmitter) {
         return false;
     }
-    it->second.transmitter->failStartsForTesting = true;
+    it->second.transmitter->failStartsForTesting = fail;
     return true;
+}
+
+void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    failNewTransmitterStartsForTesting_ = fail;
 }
 #endif
 
@@ -1330,7 +1335,11 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     uint8_t dscp
 ) {
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
-    return std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp);
+    auto transmitter = std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp);
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    transmitter->failStartsForTesting = failNewTransmitterStartsForTesting_;
+#endif
+    return transmitter;
 }
 
 //
@@ -1565,12 +1574,20 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.networkInterface = config.networkInterface;
     managed.dscp = config.dscp;
 
-    // Transmitters start now; receivers start only if IO is active
+    // Transmitters start now; receivers start only if IO is active. A
+    // transmitter that can't start (its interface isn't up yet) is kept
+    // stopped, and its interface's next change starts it (#102)
+    bool started = true;
     if (managed.isTransmit) {
         managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
-        if (!managed.transmitter || !managed.transmitter->start()) {
+        if (!managed.transmitter) {
             mapper.removeMapping(id);
             return false;
+        }
+        started = managed.transmitter->start();
+        if (!started) {
+            AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; retried on its next change",
+                       config.sdp.sessionName.c_str(), config.networkInterface.c_str());
         }
     } else {
         managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
@@ -1604,7 +1621,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.ptime = static_cast<uint32_t>(std::llround(config.sdp.ptime * 1000.0));  // microseconds
     managed.info.framecount = config.sdp.framecount;
     managed.info.ptp.domain = config.sdp.ptpDomain;
-    managed.info.isActive = true;
+    managed.info.isActive = started;
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
 

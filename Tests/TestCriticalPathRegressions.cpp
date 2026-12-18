@@ -2670,6 +2670,52 @@ void testStreamThatFailsToLoadIsKeptEnabled() {
     CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 1, "with its channels free it should load now");
 }
 
+// #102: a saved TX stream that can't start at load (its interface isn't up
+// yet) is kept stopped and starts when its interface appears
+void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
+    std::cout << "#102: a saved TX stream that can't start at load starts when its interface changes" << std::endl;
+    useEmptyConfig("txloadfailure");
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamID id;
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        id = manager.createTxStream("Late TX", "239.69.110.202", testPort(26904), 2, makeMapping(2, 0),
+                                    StreamManager::TxOptions{"lo0", 0});
+        CHECK(!id.isNull(), "a TX stream on lo0 should be created");
+    }
+
+    // lo0 is missing at load, as a dock that hasn't enumerated yet
+    const auto present = NetworkInterfaceDetection::currentState("lo0");
+    CHECK(present.has_value(), "lo0 should exist");
+    std::mutex stateMutex;
+    std::optional<NetworkInterfaceDetection::InterfaceState> loopback;
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+    };
+    StreamManager manager(harness.context(), txContext, testSap(), network);
+    manager.failNewTransmitterStartsForTesting(true);
+    manager.loadSavedStreams();
+    CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive && manager.getStreamsNotLoaded().empty(),
+          "the stream is kept, not active");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(manager.getNetworkRestartCount() == 0, "nothing restarts while the interface stays missing");
+
+    // The interface appears
+    CHECK(manager.failTransmitterStartsForTesting(id, false), "the stream has a transmitter");
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        loopback = present;
+    }
+    TestWait::waitUntil([&] { return manager.getNetworkRestartCount() >= 1; });
+    CHECK(manager.getNetworkRestartCount() == 1, "the interface change restarts it");
+    CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "and it is reported active");
+}
+
 // #76: saved streams that aren't running can be listed and removed, and
 // re-adding one that failed to start replaces it rather than doubling it.
 void testStreamsNotLoadedCanBeListedAndRemoved() {
@@ -4252,6 +4298,7 @@ int main() {
     testEveryDeviceChannelCanCarryAStream();
     testStreamThatCannotStartIsNotReportedActive();
     testFailedReceiverStartsWhenItsInterfaceChanges();
+    testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
     testTxNameWithLineBreakIsRefused();
