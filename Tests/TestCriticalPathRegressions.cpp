@@ -2670,10 +2670,8 @@ void testStreamThatFailsToLoadIsKeptEnabled() {
     CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 1, "with its channels free it should load now");
 }
 
-// #76: saved streams that aren't running can be listed and removed, and
-// re-adding one that failed to start replaces it rather than doubling it.
 // #102: a saved TX stream that can't start at load (its interface isn't up
-// yet) is kept stopped and starts when its interface changes
+// yet) is kept stopped and starts when its interface appears
 void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
     std::cout << "#102: a saved TX stream that can't start at load starts when its interface changes" << std::endl;
     useEmptyConfig("txloadfailure");
@@ -2688,9 +2686,11 @@ void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
         CHECK(!id.isNull(), "a TX stream on lo0 should be created");
     }
 
+    // lo0 is missing at load, as a dock that hasn't enumerated yet
+    const auto present = NetworkInterfaceDetection::currentState("lo0");
+    CHECK(present.has_value(), "lo0 should exist");
     std::mutex stateMutex;
-    auto loopback = NetworkInterfaceDetection::currentState("lo0");
-    CHECK(loopback.has_value(), "lo0 should exist");
+    std::optional<NetworkInterfaceDetection::InterfaceState> loopback;
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(30);
     network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
@@ -2702,18 +2702,22 @@ void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
     manager.loadSavedStreams();
     CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive && manager.getStreamsNotLoaded().empty(),
           "the stream is kept, not active");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(manager.getNetworkRestartCount() == 0, "nothing restarts while the interface stays missing");
 
-    // As a dock enumerating or DHCP finishing after load
+    // The interface appears
     CHECK(manager.failTransmitterStartsForTesting(id, false), "the stream has a transmitter");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
-        loopback->ipv4 = "127.0.0.2";
+        loopback = present;
     }
     TestWait::waitUntil([&] { return manager.getNetworkRestartCount() >= 1; });
     CHECK(manager.getNetworkRestartCount() == 1, "the interface change restarts it");
     CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "and it is reported active");
 }
 
+// #76: saved streams that aren't running can be listed and removed, and
+// re-adding one that failed to start replaces it rather than doubling it.
 void testStreamsNotLoadedCanBeListedAndRemoved() {
     std::cout << "#76: streams not loaded are listed, removable, and replaced when re-added" << std::endl;
     const std::string path = useEmptyConfig("notloaded");
