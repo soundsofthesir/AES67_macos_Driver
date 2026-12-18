@@ -315,12 +315,14 @@ public:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     /// Tests only, not compiled into the driver: replace the interface
     /// address lookup TX announcements use (empty: no address) and the NTP
-    /// clock their versions use, stop a transmitter or make its starts fail,
-    /// and report an interface change.
+    /// clock their versions use, stop a transmitter or make its starts (or
+    /// those of transmitters made from now on) fail, and report an interface
+    /// change.
     void setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve);
     void setNtpSecondsForTesting(std::function<uint64_t()> now);
     bool stopTransmitterForTesting(const StreamID& id);
-    bool failTransmitterStartsForTesting(const StreamID& id);
+    bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
+    void failNewTransmitterStartsForTesting(bool fail);
     void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface); }
 #endif
 
@@ -328,6 +330,7 @@ private:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     std::function<std::string(const std::string&)> announceAddressForTesting_;  // guarded by streamsMutex_
     std::function<uint64_t()> ntpSecondsForTesting_;                            // guarded by streamsMutex_
+    bool failNewTransmitterStartsForTesting_{false};                            // guarded by streamsMutex_
 #endif
     // Internal stream state
     struct ManagedStream {

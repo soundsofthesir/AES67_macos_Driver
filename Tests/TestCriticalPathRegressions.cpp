@@ -2672,6 +2672,48 @@ void testStreamThatFailsToLoadIsKeptEnabled() {
 
 // #76: saved streams that aren't running can be listed and removed, and
 // re-adding one that failed to start replaces it rather than doubling it.
+// #102: a saved TX stream that can't start at load (its interface isn't up
+// yet) is kept stopped and starts when its interface changes
+void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
+    std::cout << "#102: a saved TX stream that can't start at load starts when its interface changes" << std::endl;
+    useEmptyConfig("txloadfailure");
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamID id;
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        id = manager.createTxStream("Late TX", "239.69.110.202", testPort(26904), 2, makeMapping(2, 0),
+                                    StreamManager::TxOptions{"lo0", 0});
+        CHECK(!id.isNull(), "a TX stream on lo0 should be created");
+    }
+
+    std::mutex stateMutex;
+    auto loopback = NetworkInterfaceDetection::currentState("lo0");
+    CHECK(loopback.has_value(), "lo0 should exist");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+    };
+    StreamManager manager(harness.context(), txContext, testSap(), network);
+    manager.failNewTransmitterStartsForTesting(true);
+    manager.loadSavedStreams();
+    CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive && manager.getStreamsNotLoaded().empty(),
+          "the stream is kept, not active");
+
+    // As a dock enumerating or DHCP finishing after load
+    CHECK(manager.failTransmitterStartsForTesting(id, false), "the stream has a transmitter");
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        loopback->ipv4 = "127.0.0.2";
+    }
+    TestWait::waitUntil([&] { return manager.getNetworkRestartCount() >= 1; });
+    CHECK(manager.getNetworkRestartCount() == 1, "the interface change restarts it");
+    CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "and it is reported active");
+}
+
 void testStreamsNotLoadedCanBeListedAndRemoved() {
     std::cout << "#76: streams not loaded are listed, removable, and replaced when re-added" << std::endl;
     const std::string path = useEmptyConfig("notloaded");
@@ -4252,6 +4294,7 @@ int main() {
     testEveryDeviceChannelCanCarryAStream();
     testStreamThatCannotStartIsNotReportedActive();
     testFailedReceiverStartsWhenItsInterfaceChanges();
+    testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
     testTxNameWithLineBreakIsRefused();
