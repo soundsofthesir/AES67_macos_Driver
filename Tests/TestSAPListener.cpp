@@ -191,6 +191,33 @@ void testDeletionRemoves() {
     CHECK(result.change == Change::None, "deleting a session never heard changes nothing");
 }
 
+void testStreamsSharingAnOriginLine() {
+    std::cout << "Table: streams that share an o= line are kept apart by address" << std::endl;
+    SAPSessionTable table;
+    const auto t0 = Clock::now();
+    const std::string a = sdpFor("Out 1-8", 1, "239.69.1.1");
+    const std::string b = sdpFor("Out 9-16", 1, "239.69.1.2");
+    CHECK(table.apply(announcement(a, 1), t0).change == Change::Added, "the first stream");
+    CHECK(table.apply(announcement(b, 2), t0).change == Change::Added, "the second, with the same o= line");
+    CHECK(table.apply(announcement(a, 1), t0).change == Change::None &&
+              table.apply(announcement(b, 2), t0).change == Change::None,
+          "announced again, neither replaces the other");
+    CHECK(table.sessions().size() == 2, "both listed");
+    CHECK(table.apply(announcement(b, 2, true), t0).change == Change::Removed, "a deletion carrying the SDP");
+    const auto left = table.sessions();
+    CHECK(left.size() == 1 && left[0].sdp.sessionName == "Out 1-8", "removes only the stream it names");
+}
+
+void testSameSdpUnderANewHash() {
+    std::cout << "Table: the same SDP under another hash is no change" << std::endl;
+    SAPSessionTable table;
+    const auto t0 = Clock::now();
+    table.apply(announcement(kSdp, 1), t0);
+    CHECK(table.apply(announcement(kSdp, 9), t0).change == Change::None, "not reported again");
+    CHECK(table.apply(announcement("v=0\r\ns=Gone\r\n", 9, true), t0).change == Change::Removed,
+          "and a deletion with the new hash finds it");
+}
+
 void testDeletionWithoutOrigin() {
     std::cout << "Table: a deletion with no o= line is matched by its hash" << std::endl;
     SAPSessionTable table;
@@ -249,6 +276,8 @@ int main() {
     testAddRefreshAndChange();
     testDeletionRemoves();
     testDeletionWithoutOrigin();
+    testStreamsSharingAnOriginLine();
+    testSameSdpUnderANewHash();
     testExpiry();
     testCapacity();
     testUnreadableAndZeroOrigin();

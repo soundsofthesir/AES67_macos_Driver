@@ -43,10 +43,15 @@ struct DiscoveredSession {
 /// The sessions announced so far, without sockets or threads, so tests can
 /// drive it. Not thread-safe: SAPListener holds a lock around it.
 ///
-/// A session is the SDP o= line without its version (RFC 4566), from one
-/// originating source: a changed SDP keeps it, and replaces the stored one.
-/// A deletion without a readable o= line is matched by origin and message
-/// ID hash instead.
+/// A stream is its originating source, the SDP o= line without its version
+/// (RFC 4566), and its address and port: some devices give every stream the
+/// same o= line. A changed SDP replaces the stored one, and a higher session
+/// version replaces older ones of the same o= line at any address. A
+/// deletion removes the stream its SDP names, else those with its message
+/// ID hash, else those with its o= line.
+///
+/// Announcements aren't authenticated (RFC 2974 leaves that optional and no
+/// AES67 device uses it), so any host can add, change or delete entries.
 class SAPSessionTable {
 public:
     using Clock = std::chrono::steady_clock;
@@ -82,6 +87,7 @@ private:
         DiscoveredSession session;
         uint16_t hash{0};
         std::string origin;
+        std::string identity;
     };
 
     Clock::duration timeout_;
@@ -123,7 +129,8 @@ public:
     void stop();
 
     /// Called on the listener's thread, with no lock held, when a session is
-    /// first heard or its SDP changes. Register before start().
+    /// first heard or its SDP changes. Register before start(). A callback
+    /// may call stop() but must not destroy the listener.
     void registerSessionCallback(const SAPSessionCallback& callback);
 
     /// The sessions heard and not yet deleted or timed out.

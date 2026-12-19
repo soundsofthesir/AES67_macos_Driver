@@ -80,9 +80,9 @@ by an entry it can't read. remove on any part's group removes every part.
 
 browse lists the streams other devices announce (SAP) on the interface,
 until Ctrl-C or for --seconds. add receive --session adds the one with
-that name as announced: its group, port, channels and format. Give G as
-well when two streams share a name. It waits up to 45 s (--seconds) for
-the announcement.
+that name as announced: its group, port, channels and format. It listens
+45 s (--seconds), to be sure no other stream has the name. With G it
+takes the first stream of that name on G, so it is done sooner.
 )";
 
 struct Args {
@@ -301,10 +301,10 @@ int status() {
         const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
         const bool probed = !s.networkInterface.empty();
         allSending = allSending && (!send || !probed || results[i].packets > 0);
-        std::cout << (send ? "send     " : "receive  ") << s.sdp.connectionAddress << "  " << s.sdp.numChannels
+        std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << (probed ? s.networkInterface + "  " + describeProbe(s, results[i])
+                  << (probed ? forLog(s.networkInterface, 64) + "  " + describeProbe(s, results[i])
                              : std::string("default interface, not probed"))
                   << std::endl;
     }
@@ -539,17 +539,21 @@ int addAnnounced(const Args& args) {
         std::cerr << name << " has no IPv4 address" << std::endl;
         return kFailed;
     }
-    // Read before listening, so a file that can't be changed fails at once
-    auto entries = loadStreams();
-    if (!entries) return kFailed;
+    // Read before listening too, so a file that can't be changed fails at once
+    if (!loadStreams()) return kFailed;
 
-    std::cout << "waiting for \"" << forLog(sessionName, 128) << "\" to be announced" << std::endl;
+    std::cout << (group.empty() ? "listening " + std::to_string(seconds) + " s for \""
+                                : "waiting up to " + std::to_string(seconds) + " s for \"")
+              << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << std::endl;
     std::string error;
     const auto found = findSession(sessionName, group, address, std::chrono::seconds(seconds), &error);
     if (!found) {
         std::cerr << error << std::endl;
         return kFailed;
     }
+    // Again after the wait: another change may have been saved meanwhile
+    auto entries = loadStreams();
+    if (!entries) return kFailed;
     Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
     request.port = found->sdp.port;
     request.channels = found->sdp.numChannels;
@@ -566,7 +570,7 @@ int addAnnounced(const Args& args) {
     const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
     const auto result = stream ? Setup::addStream(*entries, *stream, &error) : std::nullopt;
     if (!result) {
-        std::cerr << found->sdp.connectionAddress << ": " << error << std::endl;
+        std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;
     }
     if (!saveStreams(*result)) return kFailed;
@@ -658,11 +662,12 @@ int list() {
         }
         const PersistedStreamConfig& s = *entry.config;
         const bool send = Setup::directionOf(entry) == Setup::Direction::Send;
-        std::cout << (send ? "send     " : "receive  ") << s.sdp.connectionAddress << ":" << s.sdp.port << "  "
-                  << s.sdp.numChannels << " ch  " << (send ? "outputs " : "inputs ")
+        // Names can come from another device's announcement (add --session)
+        std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << ":" << s.sdp.port
+                  << "  " << s.sdp.numChannels << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << (s.networkInterface.empty() ? "default interface" : s.networkInterface) << "  "
-                  << s.sdp.sessionName << (s.enabled ? "" : "  (disabled)") << std::endl;
+                  << (s.networkInterface.empty() ? "default interface" : forLog(s.networkInterface, 64)) << "  "
+                  << forLog(s.sdp.sessionName, 128) << (s.enabled ? "" : "  (disabled)") << std::endl;
     }
     if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     return kOk;

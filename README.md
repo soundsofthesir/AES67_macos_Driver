@@ -155,7 +155,7 @@ listening on en0
 239.69.12.1:5004  8 ch  L24  48 kHz  1 ms  10.46.70.20  Stage Box 1-8
 ```
 
-`add receive --session` waits up to 45 s for a stream with that name, then adds it as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. `--first-channel` places it elsewhere. If two streams have the same name, give the group as well: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
+`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
 
 ### Sending and receiving at once
 

@@ -728,6 +728,11 @@ void testAnnouncedReceiveRefusals() {
     wide.numChannels = 64;
     wide.ptime = 1;
     CHECK(!buildAnnouncedReceive(wide, "en10", 0, &error), "packets bigger than the receiver takes");
+
+    SDPSession escape = announcedSession();
+    escape.connectionAddress = "\x1b]0;owned\x07";
+    CHECK(!buildAnnouncedReceive(escape, "en10", 0, &error) && error.find('\x1b') == std::string::npos,
+          "an address from the network can't put escape codes in the error");
 }
 
 int main() {

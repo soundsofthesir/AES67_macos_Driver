@@ -2,6 +2,7 @@
 /// @brief Builds and merges streams.json entries.
 
 #include "StreamSetup.h"
+#include "LogText.h"
 #include "PTP/PtpSettings.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -278,7 +279,7 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
                                                            uint16_t firstDeviceChannel,
                                                            std::string* error) {
     if (!isMulticastIPv4(announced.connectionAddress)) {
-        fail(error, "its address " + announced.connectionAddress + " is not IPv4 multicast");
+        fail(error, "its address " + forLog(announced.connectionAddress, 64) + " is not IPv4 multicast");
         return std::nullopt;
     }
     if (networkInterface.empty()) {
@@ -301,7 +302,7 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
     // The driver refuses these when it loads the stream (StreamManager)
     if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) problems.push_back(tooBig);
     if (!problems.empty()) {
-        fail(error, "the driver can't receive it: " + problems.front());
+        fail(error, "the driver can't receive it: " + forLog(problems.front(), 256));
         return std::nullopt;
     }
 

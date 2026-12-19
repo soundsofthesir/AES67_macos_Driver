@@ -121,6 +121,14 @@ check "--session takes the channels from the announcement" '[ $? -eq 2 ] && grep
 "$CTL" add receive example.com --session "Desk" --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "--session with a group that isn't multicast is a usage error" '[ $? -eq 2 ]'
 
+# A name from another device's announcement can't send escape codes to the
+# terminal through list (#376)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.1 --interface lo0 --name 'Desk' --no-restart >/dev/null
+sed -i.orig 's/"Desk"/"Desk\\u001b[2J"/' "$AES67_CONFIG_PATH"
+"$CTL" list >"$DIR/out"
+check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
+
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
 check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'

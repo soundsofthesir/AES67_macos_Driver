@@ -13,8 +13,8 @@
 namespace AES67 {
 namespace Ctl {
 
-/// How long add receive --session listens for the name. Our own announcer
-/// repeats every 20 to 40 s, and AES67 devices about every 30 s.
+/// How long add receive --session listens. Our own announcer repeats every
+/// 20 to 40 s, and AES67 devices about every 30 s.
 constexpr std::chrono::seconds kSessionWait{45};
 
 /// One line of browse output, in the style of list:
@@ -30,9 +30,10 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 /// until interrupted when `duration` is zero. Returns an exit code.
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration);
 
-/// Listen on `interfaceAddress` until a session named `name` (on `group`,
-/// unless it is empty) is heard, or `timeout` passes. nullopt with `error`
-/// set if none is heard, or more than one session matches.
+/// The session named `name` on `interfaceAddress`. With `group`, the first
+/// one heard on it, within `timeout`. Without, the one heard in the whole
+/// of `timeout`, since another device may announce the same name later.
+/// nullopt with `error` set if none is heard, or more than one matches.
 std::optional<DiscoveredSession> findSession(const std::string& name, const std::string& group,
                                              const std::string& interfaceAddress, std::chrono::seconds timeout,
                                              std::string* error);

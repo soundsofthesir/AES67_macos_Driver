@@ -86,9 +86,11 @@ std::optional<DiscoveredSession> findSession(const std::string& name, const std:
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
     if (!startListening(listener, error)) return std::nullopt;
+    // Without a group, two devices may announce the same name tens of
+    // seconds apart, so only the whole wait shows there is one
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::vector<DiscoveredSession> named;
-    while (named.empty() && std::chrono::steady_clock::now() < deadline) {
+    while ((named.empty() || group.empty()) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(kPollInterval);
         named = sessionsNamed(listener.discoveredSessions(), name, group);
     }

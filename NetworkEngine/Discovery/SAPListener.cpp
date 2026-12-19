@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cstring>
 #include <mutex>
@@ -122,45 +123,71 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
                                    ? packet.sourceAddress
                                    : packet.originatingSource;
     const std::string identity = sapSessionIdentity(packet.sessionDescription);
-    const std::string key = origin + "\n" + (identity.empty() ? "#" + std::to_string(packet.messageIdHash) : identity);
+    const auto sdp = SDPParser::parseString(packet.sessionDescription);
+    // Keyed on the stream's address as well: some devices give every stream
+    // they announce the same o= line
+    const auto keyFor = [&](const SDPSession& session) {
+        return origin + "\n" + (identity.empty() ? "#" + std::to_string(packet.messageIdHash) : identity) + "\n" +
+               session.connectionAddress + ":" + std::to_string(session.port);
+    };
+    const auto eraseWhere = [&](const auto& matches) {
+        size_t erased = 0;
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (matches(it->second)) {
+                it = entries_.erase(it);
+                ++erased;
+            } else {
+                ++it;
+            }
+        }
+        return erased;
+    };
 
     if (packet.deletion) {
-        auto it = entries_.find(key);
-        if (it == entries_.end()) {
-            it = std::find_if(entries_.begin(), entries_.end(), [&](const auto& item) {
-                return item.second.origin == origin && item.second.hash == packet.messageIdHash;
-            });
+        // A deletion may carry only the o= line, without the stream's address
+        size_t erased = sdp ? entries_.erase(keyFor(*sdp)) : 0;
+        if (erased == 0) {
+            erased = eraseWhere([&](const Entry& e) { return e.origin == origin && e.hash == packet.messageIdHash; });
         }
-        if (it == entries_.end()) return {};
-        entries_.erase(it);
-        return {Change::Removed, std::nullopt};
+        if (erased == 0 && !identity.empty()) {
+            erased = eraseWhere([&](const Entry& e) { return e.origin == origin && e.identity == identity; });
+        }
+        return erased == 0 ? Result{} : Result{Change::Removed, std::nullopt};
     }
 
+    if (!sdp) return {};
+    const std::string key = keyFor(*sdp);
     const auto existing = entries_.find(key);
-    if (existing != entries_.end() && existing->second.hash == packet.messageIdHash &&
-        existing->second.session.sdpText == packet.sessionDescription) {
+    if (existing != entries_.end() && existing->second.session.sdpText == packet.sessionDescription) {
         existing->second.session.lastHeard = now;
+        existing->second.hash = packet.messageIdHash;  // the same SDP under another hash is no change
         return {};
     }
-    auto sdp = SDPParser::parseString(packet.sessionDescription);
-    if (!sdp) return {};
-
-    if (existing == entries_.end() && entries_.size() >= capacity_) {
+    // A newer version of a session replaces the older ones, wherever they
+    // were sent: a stream that moves to another address is still one stream
+    size_t superseded = 0;
+    if (!identity.empty()) {
+        superseded = eraseWhere([&](const Entry& e) {
+            return e.origin == origin && e.identity == identity && e.session.sdp.sessionVersion < sdp->sessionVersion;
+        });
+    }
+    const bool added = existing == entries_.end() && superseded == 0;
+    if (entries_.count(key) == 0 && entries_.size() >= capacity_) {
         const auto oldest = std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) {
             return a.second.session.lastHeard < b.second.session.lastHeard;
         });
         entries_.erase(oldest);
     }
     Entry entry;
-    entry.session.sdp = std::move(*sdp);
+    entry.session.sdp = *sdp;
     entry.session.sdpText = packet.sessionDescription;
     entry.session.sourceAddress = packet.sourceAddress;
     entry.session.lastHeard = now;
     entry.hash = packet.messageIdHash;
     entry.origin = origin;
-    const Change change = existing == entries_.end() ? Change::Added : Change::Changed;
+    entry.identity = identity;
     entries_[key] = entry;
-    return {change, entry.session};
+    return {added ? Change::Added : Change::Changed, entry.session};
 }
 
 void SAPSessionTable::expire(Clock::time_point now) {
@@ -204,6 +231,9 @@ public:
 
     void stop() {
         running_ = false;
+        // From a callback: the loop ends after it returns, and the
+        // destructor joins
+        if (thread_.joinable() && std::this_thread::get_id() == thread_.get_id()) return;
         if (thread_.joinable()) thread_.join();
         if (fd_ >= 0) {
             close(fd_);
@@ -264,6 +294,10 @@ private:
             socklen_t fromLength = sizeof(from);
             const ssize_t n =
                 recvfrom(fd_, buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &fromLength);
+            if (n < 0 && errno != EINTR && errno != EAGAIN) {
+                // A socket that keeps failing would otherwise spin
+                std::this_thread::sleep_for(std::chrono::milliseconds(kPollMilliseconds));
+            }
             if (n <= 0) continue;
             const SAPAnnouncement packet =
                 parseAnnouncement(buffer.data(), static_cast<size_t>(n), ipv4Text(&from.sin_addr));
