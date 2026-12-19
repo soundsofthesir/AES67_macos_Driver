@@ -611,7 +611,7 @@ std::vector<StreamInfo> StreamManager::getActiveStreams() const {
     std::vector<StreamInfo> activeStreams;
     for (const auto& pair : streams_) {
         if (pair.second.info.isActive) {
-            activeStreams.push_back(pair.second.info);
+            activeStreams.push_back(liveInfo(pair.second));
         }
     }
 
@@ -623,7 +623,7 @@ std::optional<StreamInfo> StreamManager::getStreamInfo(const StreamID& id) const
 
     auto it = streams_.find(id);
     if (it != streams_.end()) {
-        return it->second.info;
+        return liveInfo(it->second);
     }
 
     return std::nullopt;
@@ -1370,12 +1370,28 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     }
     if (managed.info.isActive == running) return;
     managed.info.isActive = running;
-    notifyStreamStatusChanged(managed.info);
+    notifyStreamStatusChanged(liveInfo(managed));
 }
 
 namespace {
 constexpr std::chrono::milliseconds kFirstStartRetry{1000};
 constexpr std::chrono::milliseconds kMaxStartRetry{30000};
+
+Statistics statisticsFrom(const StatisticsSnapshot& snapshot) {
+    Statistics stats;
+    stats.packetsReceived = snapshot.packetsReceived;
+    stats.packetsLost = snapshot.packetsLost;
+    stats.malformedPackets = snapshot.malformedPackets;
+    stats.outOfOrderPackets = snapshot.outOfOrderPackets;
+    stats.underruns = snapshot.underruns;
+    stats.overruns = snapshot.overruns;
+    stats.lastPacketTimeNs = snapshot.lastPacketTimeNs;
+    stats.jitterNs = snapshot.jitterNs;
+    stats.latencyNs = snapshot.latencyNs;
+    stats.bytesReceived = snapshot.bytesReceived;
+    stats.bytesSent = snapshot.bytesSent;
+    return stats;
+}
 } // namespace
 
 void StreamManager::scheduleStartRetry(ManagedStream& managed) {
@@ -1385,6 +1401,19 @@ void StreamManager::scheduleStartRetry(ManagedStream& managed) {
     managed.retryDelay = managed.retryDelay.count() == 0 ? kFirstStartRetry
                                                          : std::min(managed.retryDelay * 2, kMaxStartRetry);
     managed.retryAt = std::chrono::steady_clock::now() + managed.retryDelay;
+}
+
+StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
+    // Connection and statistics as the receiver or transmitter has them now
+    StreamInfo info = managed.info;
+    if (managed.receiver) {
+        info.isConnected = managed.receiver->isConnected();
+        info.stats = statisticsFrom(managed.receiver->getStatistics());
+    } else if (managed.transmitter) {
+        info.isConnected = managed.transmitter->isRunning();
+        info.stats = statisticsFrom(managed.transmitter->getStatistics());
+    }
+    return info;
 }
 
 void StreamManager::retryFailedStarts() {

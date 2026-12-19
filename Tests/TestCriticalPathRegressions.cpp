@@ -2784,6 +2784,34 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
     manager.setIOActive(false);
 }
 
+// #158: a stream's connection state and statistics come from its receiver
+// or transmitter, not fixed values
+void testStreamInfoReportsLiveConnectionAndStatistics() {
+    std::cout << "#158: stream info reports live connection and statistics" << std::endl;
+    useEmptyConfig("liveinfo");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    const StreamID tx = manager.createTxStream("Live TX", "239.69.110.205", testPort(26910), 2, makeMapping(2, 0),
+                                               StreamManager::TxOptions{"lo0", 0});
+    CHECK(!tx.isNull(), "a TX stream on lo0 should be created");
+    const StreamID rx = manager.addStream(makeRxSDP("239.69.110.205", testPort(26910), 2), makeMapping(2, 0), "lo0");
+    CHECK(!rx.isNull(), "an RX stream on lo0 should be added");
+    CHECK(manager.getStreamInfo(rx) && !manager.getStreamInfo(rx)->isConnected,
+          "the receiver is not connected before IO starts");
+
+    manager.setIOActive(true);
+    CHECK(TestWait::waitUntil([&] {
+              const auto info = manager.getStreamInfo(rx);
+              return info && info->isConnected && info->stats.packetsReceived.load() > 0;
+          }),
+          "the receiver hearing the TX is connected and counts its packets");
+    const auto txInfo = manager.getStreamInfo(tx);
+    CHECK(txInfo && txInfo->isConnected && txInfo->stats.bytesSent.load() > 0,
+          "the running transmitter is connected and counts what it sent");
+    manager.setIOActive(false);
+}
+
 // #76: saved streams that aren't running can be listed and removed, and
 // re-adding one that failed to start replaces it rather than doubling it.
 void testStreamsNotLoadedCanBeListedAndRemoved() {
@@ -4369,6 +4397,7 @@ int main() {
     testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
+    testStreamInfoReportsLiveConnectionAndStatistics();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
     testTxNameWithLineBreakIsRefused();
