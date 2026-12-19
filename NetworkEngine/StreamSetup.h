@@ -44,6 +44,16 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
                                                  const std::string& interfaceAddress,
                                                  std::string* error);
 
+/// A receive entry for a session announced on the network (aes67ctl add
+/// receive --session, #376): its address, port, format and clock as
+/// announced, on `networkInterface` from device input `firstDeviceChannel`
+/// (0-based). nullopt with `error` set if the address isn't IPv4 multicast,
+/// the channels don't fit the device, or the driver couldn't receive it.
+std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& announced,
+                                                           const std::string& networkInterface,
+                                                           uint16_t firstDeviceChannel,
+                                                           std::string* error);
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s

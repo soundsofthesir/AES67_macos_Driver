@@ -3,11 +3,13 @@
 
 add_executable(aes67ctl
     main.cpp
+    Browse.cpp
     Checks.cpp
     System.cpp
     PacketProbe.cpp
     KeepAlive.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamConfig.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Json.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/PTP/PtpSettings.cpp

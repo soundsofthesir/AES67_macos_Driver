@@ -4,7 +4,9 @@
 ///   aes67ctl doctor  [--interface IF] [--group G]...
 ///   aes67ctl setup   --interface IF [--send G] [--receive G] [options]
 ///   aes67ctl add     send|receive G --interface IF [options]
+///   aes67ctl add     receive [G] --session NAME --interface IF [options]
 ///   aes67ctl remove  G
+///   aes67ctl browse  --interface IF [--seconds N]
 ///   aes67ctl list
 ///   aes67ctl restart
 ///   aes67ctl status
@@ -15,11 +17,13 @@
 /// so commands that change them restart coreaudiod once at the end
 /// (--no-restart batches several changes).
 
+#include "Browse.h"
 #include "Checks.h"
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -51,7 +55,10 @@ const char* kUsageText = R"(usage:
                    [--no-default-output] [--no-restart]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
+  aes67ctl add     receive [G] --session NAME --interface IF [--first-channel N]
+                   [--seconds N] [--no-restart]
   aes67ctl remove  G [--no-restart]
+  aes67ctl browse  --interface IF [--seconds N]
   aes67ctl list
   aes67ctl restart
   aes67ctl status
@@ -70,6 +77,12 @@ send G with the same --name. add with another --name, or aimed at a later
 part's group, changes only the entry on that group. setup refuses, and
 writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
+
+browse lists the streams other devices announce (SAP) on the interface,
+until Ctrl-C or for --seconds. add receive --session adds the one with
+that name as announced: its group, port, channels and format. Give G as
+well when two streams share a name. It waits up to 45 s (--seconds) for
+the announcement.
 )";
 
 struct Args {
@@ -498,7 +511,85 @@ int setup(const Args& args) {
     return statusAfterRestart(ptpOn);
 }
 
+/// add receive [G] --session NAME: the stream as its sender announces it (#376)
+int addAnnounced(const Args& args) {
+    if (args.positional.empty() || args.positional[0] != "receive" || args.positional.size() > 2) {
+        std::cerr << "usage: aes67ctl add receive [GROUP] --session NAME --interface IF" << std::endl;
+        return kUsage;
+    }
+    for (const char* option : {"--channels", "--port", "--ttl", "--name"}) {
+        if (!args.value(option).empty()) {
+            std::cerr << option << " can't be used with --session: the stream is added as announced" << std::endl;
+            return kUsage;
+        }
+    }
+    const std::string sessionName = args.value("--session");
+    const std::string name = args.value("--interface");
+    const std::string group = args.positional.size() == 2 ? args.positional[1] : "";
+    if (!checkInterface(name) || (!group.empty() && !checkGroups({group}))) return kUsage;
+    unsigned long firstChannel = 0;
+    unsigned long seconds = static_cast<unsigned long>(kSessionWait.count());
+    if (!readNumber(args, "--first-channel", 1, StreamChannelMapper::kMaxDeviceChannels, firstChannel) ||
+        !readNumber(args, "--seconds", 1, 600, seconds)) {
+        return kUsage;
+    }
+    if (needsRoot()) return kFailed;
+    const std::string address = interfaceInfo(name).ipv4;
+    if (address.empty()) {
+        std::cerr << name << " has no IPv4 address" << std::endl;
+        return kFailed;
+    }
+    // Read before listening, so a file that can't be changed fails at once
+    auto entries = loadStreams();
+    if (!entries) return kFailed;
+
+    std::cout << "waiting for \"" << forLog(sessionName, 128) << "\" to be announced" << std::endl;
+    std::string error;
+    const auto found = findSession(sessionName, group, address, std::chrono::seconds(seconds), &error);
+    if (!found) {
+        std::cerr << error << std::endl;
+        return kFailed;
+    }
+    Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
+    request.port = found->sdp.port;
+    request.channels = found->sdp.numChannels;
+    if (firstChannel > 0) {
+        request.firstDeviceChannel = static_cast<uint16_t>(firstChannel - 1);
+    } else {
+        const auto free = Setup::firstFreeChannel(*entries, request);
+        if (!free) {
+            std::cerr << "no " << request.channels << " free device inputs in a row" << std::endl;
+            return kFailed;
+        }
+        request.firstDeviceChannel = *free;
+    }
+    const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
+    const auto result = stream ? Setup::addStream(*entries, *stream, &error) : std::nullopt;
+    if (!result) {
+        std::cerr << found->sdp.connectionAddress << ": " << error << std::endl;
+        return kFailed;
+    }
+    if (!saveStreams(*result)) return kFailed;
+    printAdded(request);
+    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+}
+
+int browseCommand(const Args& args) {
+    const std::string name = args.value("--interface");
+    if (!checkInterface(name)) return kUsage;
+    unsigned long seconds = 0;
+    if (!readNumber(args, "--seconds", 1, 3600, seconds)) return kUsage;
+    const std::string address = interfaceInfo(name).ipv4;
+    if (address.empty()) {
+        std::cerr << name << " has no IPv4 address" << std::endl;
+        return kFailed;
+    }
+    std::cout << "listening on " << name << std::endl;
+    return browse(address, std::chrono::seconds(seconds));
+}
+
 int add(const Args& args) {
+    if (!args.value("--session").empty()) return addAnnounced(args);
     if (args.positional.size() != 2 || (args.positional[0] != "send" && args.positional[0] != "receive")) {
         std::cerr << "usage: aes67ctl add send|receive GROUP --interface IF" << std::endl;
         return kUsage;
@@ -596,6 +687,7 @@ int main(int argc, char** argv) {
     if (command == "add") return add(*args);
     if (command == "remove") return remove(*args);
     if (command == "list") return list();
+    if (command == "browse") return browseCommand(*args);
     if (command == "status") return status();
     if (command == "version" || command == "--version") return version();
     if (command == "keepalive") {

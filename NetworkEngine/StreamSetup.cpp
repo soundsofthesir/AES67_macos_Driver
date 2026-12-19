@@ -273,6 +273,54 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
     return config;
 }
 
+std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& announced,
+                                                           const std::string& networkInterface,
+                                                           uint16_t firstDeviceChannel,
+                                                           std::string* error) {
+    if (!isMulticastIPv4(announced.connectionAddress)) {
+        fail(error, "its address " + announced.connectionAddress + " is not IPv4 multicast");
+        return std::nullopt;
+    }
+    if (networkInterface.empty()) {
+        fail(error, "an interface is required");
+        return std::nullopt;
+    }
+    if (announced.numChannels == 0 ||
+        firstDeviceChannel + announced.numChannels > StreamChannelMapper::kMaxDeviceChannels) {
+        fail(error, "its " + std::to_string(announced.numChannels) + " channels don't fit the device's " +
+                        std::to_string(StreamChannelMapper::kMaxDeviceChannels) + " inputs from input " +
+                        std::to_string(firstDeviceChannel + 1));
+        return std::nullopt;
+    }
+
+    // As announced, apart from the direction: the sender's SDP says sendonly
+    SDPSession sdp = announced;
+    sdp.direction = "recvonly";
+    if (sdp.sessionName.empty()) sdp.sessionName = sdp.connectionAddress;
+    auto problems = sdp.getValidationErrors();
+    // The driver refuses these when it loads the stream (StreamManager)
+    if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) problems.push_back(tooBig);
+    if (!problems.empty()) {
+        fail(error, "the driver can't receive it: " + problems.front());
+        return std::nullopt;
+    }
+
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamName = sdp.sessionName;
+    mapping.streamChannelCount = sdp.numChannels;
+    mapping.deviceChannelStart = firstDeviceChannel;
+    mapping.deviceChannelCount = sdp.numChannels;
+
+    PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, mapping);
+    config.networkInterface = networkInterface;
+    if (!config.isValid()) {
+        fail(error, "the stream is not valid");
+        return std::nullopt;
+    }
+    return config;
+}
+
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error) {
