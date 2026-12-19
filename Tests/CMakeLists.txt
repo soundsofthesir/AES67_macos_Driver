@@ -359,6 +359,8 @@ target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
 add_executable(TestSAPListener
     TestSAPListener.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
 )
 
 target_include_directories(TestSAPListener PRIVATE
@@ -409,6 +411,7 @@ add_executable(TestSAPAnnouncer
     ../NetworkEngine/Discovery/SAPAnnouncer.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
     ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
 

@@ -182,17 +182,37 @@ void SAPAnnouncer::closeUnusedSockets() {
     }
 }
 
+namespace {
+
+// The address the routing table sends to `destination` from, in network byte
+// order, or 0 if there is no route. Without an interface address the
+// originating source would otherwise be 0.0.0.0, and listeners that tell
+// sessions apart by origin and hash could mix up two hosts' (#125).
+uint32_t defaultSourceAddress(const sockaddr_in& destination) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    sockaddr_in local{};
+    socklen_t length = sizeof(local);
+    const bool found = ::connect(fd, reinterpret_cast<const sockaddr*>(&destination), sizeof(destination)) == 0 &&
+                       ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0;
+    ::close(fd);
+    return found ? local.sin_addr.s_addr : 0;
+}
+
+}  // namespace
+
 void SAPAnnouncer::send(const Session& session, bool deletion) {
     const int fd = socketFor(session.interfaceAddress, session.ttl);
     if (fd < 0) {
         return;
     }
-    const uint32_t origin = session.interfaceAddress.empty() ? 0 : ::inet_addr(session.interfaceAddress.c_str());
-    const auto packet = buildPacket(session.sdp, origin, deletion);
     sockaddr_in destination{};
     destination.sin_family = AF_INET;
     destination.sin_port = htons(config_.port);
     destination.sin_addr.s_addr = ::inet_addr(config_.group.c_str());
+    const uint32_t origin = session.interfaceAddress.empty() ? defaultSourceAddress(destination)
+                                                             : ::inet_addr(session.interfaceAddress.c_str());
+    const auto packet = buildPacket(session.sdp, origin, deletion);
     if (::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&destination),
                  sizeof(destination)) < 0) {
         AES67_LOGF("SAPAnnouncer: sendto failed (errno=%d: %s)", errno, std::strerror(errno));

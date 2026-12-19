@@ -78,7 +78,7 @@ void testPacketFormat() {
     const SAPAnnouncement parsed = SAPListener::parseAnnouncement(
         reinterpret_cast<const char*>(packet.data()), packet.size(), "10.0.0.5");
     CHECK(parsed.sessionDescription == kSdp, "our own listener reads back the exact SDP");
-    CHECK(parsed.sessionName == "Announced" && parsed.port == 5004, "and its session fields");
+    CHECK(!parsed.deletion && parsed.originatingSource == "10.0.0.5", "an announcement from its origin");
 }
 
 void testDeletionPacket() {
@@ -88,8 +88,7 @@ void testDeletionPacket() {
     const auto deletion = SAPAnnouncer::buildPacket(kSdp, origin, true);
     CHECK((deletion[0] & 0x04) != 0, "the T bit marks a deletion");
     CHECK(hashOf(deletion) == hashOf(announce), "a deletion carries the announcement's message ID hash");
-    CHECK(SAPListener::parseAnnouncement(reinterpret_cast<const char*>(deletion.data()), deletion.size(), "")
-              .sessionDescription.empty(),
+    CHECK(SAPListener::parseAnnouncement(reinterpret_cast<const char*>(deletion.data()), deletion.size(), "").deletion,
           "a listener does not mistake a deletion for an announcement");
 }
 
@@ -268,6 +267,57 @@ void testSocketsCloseWhenNoSessionUsesThem() {
     CHECK(openDescriptorCount() == before, "withdrawing the last closes it");
 }
 
+// Our listener against our announcer, on the test port: the session appears,
+// a change replaces it, and a withdrawal removes it (#125, #376)
+void testListenerHearsTheAnnouncer() {
+    std::cout << "SAP listener lists what the announcer sends, and drops it on withdrawal" << std::endl;
+    const std::string address = localAddress();
+    if (address.empty()) {
+        std::cout << "  skipped: no network interface" << std::endl;
+        return;
+    }
+    SAPAnnouncer::Config announcerConfig;
+    announcerConfig.port = kTestPort;
+    announcerConfig.interval = std::chrono::milliseconds(300);
+    SAPListener::Config listenerConfig;
+    listenerConfig.groups = {announcerConfig.group};
+    listenerConfig.port = kTestPort;
+    listenerConfig.interfaceAddress = address;
+    SAPListener listener(listenerConfig);
+    std::atomic<int> heard{0};
+    listener.registerSessionCallback([&](const DiscoveredSession&) {
+        // Calling back into the listener from a callback must not deadlock
+        (void)listener.discoveredSessions();
+        heard.fetch_add(1);
+    });
+    std::string error;
+    CHECK(listener.start(&error), "the listener starts: " << error);
+
+    SAPAnnouncer announcer(announcerConfig);
+    const StreamID id = StreamID::generate();
+    announcer.announce(id, kSdp, address, 0);
+    const auto named = [&](const std::string& name) {
+        const auto sessions = listener.discoveredSessions();
+        return sessions.size() == 1 && sessions[0].sdp.sessionName == name;
+    };
+    CHECK(TestWait::waitUntil([&] { return named("Announced"); }), "the session is listed once");
+    CHECK(heard.load() >= 1, "the callback runs");
+
+    std::string changed = kSdp;
+    changed.replace(changed.find("o=- 1234 1 "), 11, "o=- 1234 2 ");
+    changed.replace(changed.find("s=Announced"), 11, "s=Renamed");
+    announcer.announce(id, changed, address, 0);
+    CHECK(TestWait::waitUntil([&] { return named("Renamed"); }), "a changed SDP replaces it");
+
+    announcer.withdraw(id);
+    CHECK(TestWait::waitUntil([&] { return listener.discoveredSessions().empty(); }), "a withdrawal removes it");
+
+    const auto stopping = std::chrono::steady_clock::now();
+    listener.stop();
+    CHECK(std::chrono::steady_clock::now() - stopping < std::chrono::seconds(1),
+          "stop() returns without waiting for a packet");
+}
+
 } // namespace
 
 int main() {
@@ -277,6 +327,7 @@ int main() {
     testAnnounceRepeatAndWithdraw();
     testDestructionWithdrawsEverything();
     testSocketsCloseWhenNoSessionUsesThem();
+    testListenerHearsTheAnnouncer();
 
     std::cout << "\nSAP announcer: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
