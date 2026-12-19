@@ -67,13 +67,16 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
-run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Checks.cpp Tools/aes67ctl/PacketProbe.cpp
+run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
+                        Tools/aes67ctl/PacketProbe.cpp NetworkEngine/Discovery/SAPListener.cpp \
+                        Driver/SDPParser.cpp Shared/Types.cpp
 run TestToolChecks     Tests/TestToolChecks.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement.cpp \
                         NetworkEngine/Clock/TimestampedAudioBuffer.cpp
 EXTRA_DEFS=()
-run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp
+run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp \
+                        Driver/SDPParser.cpp Shared/Types.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestPtpMessages     Tests/TestPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp

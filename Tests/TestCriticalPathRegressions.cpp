@@ -2101,13 +2101,14 @@ void testUncheckableRefClockIsLoggedOnce() {
         CHECK(manager.saveAllStreams(), "the streams are saved");
     }
 
-    // streams.json keeps the grandmaster and domain, not the other references
+    // streams.json keeps the other references too (#376), so the two streams
+    // whose reference can't be checked are noted again after a reload
     StreamManager reloaded(harness.context(), TxContext{harness.clock, txRouting}, testSap());
     CHECK(reloaded.loadSavedStreams() && reloaded.getStreamCount() == 3, "the streams load again");
     reloaded.setPtpGrandmaster(ours);
     CHECK(reloaded.getRefClockWarningCount() == 1, "the mismatch is warned of again after a reload ("
                                                        << reloaded.getRefClockWarningCount() << ")");
-    CHECK(reloaded.getRefClockUncheckableCount() == 0, "a reference that can't be checked is not known after one ("
+    CHECK(reloaded.getRefClockUncheckableCount() == 2, "the references that can't be checked are kept ("
                                                            << reloaded.getRefClockUncheckableCount() << ")");
 }
 

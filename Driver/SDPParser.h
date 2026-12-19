@@ -70,8 +70,8 @@ struct SDPSession {
     std::string ptpVersion{"IEEE1588-2008"};  // which IEEE 1588 edition names it ("IEEE1588-2019" too)
     // The other a=ts-refclk values of the same level, as written: further
     // grandmasters, and references SDPParser::parsePtpReference() can't
-    // read. At most kMaxOtherRefClocks; the parser drops the rest. Neither
-    // this nor ptpVersion is saved in streams.json.
+    // read. At most kMaxOtherRefClocks; the parser drops the rest.
+    // streams.json has both this and ptpVersion only when they are set.
     std::vector<std::string> otherRefClocks;
     std::string mediaClockType{"direct=0"};  // Media clock reference
 

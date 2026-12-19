@@ -388,6 +388,35 @@ void testDscpIsOptionalAndRoundTrips() {
     CHECK(loaded.entries[2].config->dscp == 63, "63 is kept, got " << int(loaded.entries[2].config->dscp));
 }
 
+void testClockReferencesRoundTrip() {
+    std::cout << "#376: ptpVersion and further ts-refclk values are saved only when set" << std::endl;
+    const PersistedStreamConfig plain = makeConfig("Plain");
+    CHECK(entryText(plain).find("ptpVersion") == std::string::npos &&
+              entryText(plain).find("otherRefClocks") == std::string::npos,
+          "neither is written for a stream without them");
+
+    PersistedStreamConfig announced = makeConfig("Announced");
+    announced.sdp.ptpVersion = "IEEE1588-2019";
+    announced.sdp.otherRefClocks = {"ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0", "localmac=00-1D-C1-12-34-56"};
+    const auto loaded = StreamConfigManager::fromJSON(fileWithEntries({entryText(announced)}));
+    CHECK(loaded && loaded->size() == 1 && (*loaded)[0].config, "the entry reads back");
+    if (!loaded || loaded->empty() || !(*loaded)[0].config) return;
+    CHECK((*loaded)[0].config->sdp.ptpVersion == "IEEE1588-2019", "the PTP version is kept");
+    CHECK((*loaded)[0].config->sdp.otherRefClocks == announced.sdp.otherRefClocks, "the references are kept in order");
+
+    const std::string text = entryText(announced);
+    const auto badVersion = StreamConfigManager::fromJSON(
+        fileWithEntries({replaced(text, "\"IEEE1588-2019\"", "\"IEEE1588-1999\"")}));
+    CHECK(badVersion && badVersion->size() == 1 && !(*badVersion)[0].config, "an unknown PTP version is refused");
+    const auto notStrings = StreamConfigManager::fromJSON(
+        fileWithEntries({replaced(text, "\"localmac=00-1D-C1-12-34-56\"", "7")}));
+    CHECK(notStrings && notStrings->size() == 1 && !(*notStrings)[0].config, "references must be strings");
+    PersistedStreamConfig tooMany = announced;
+    tooMany.sdp.otherRefClocks.assign(kMaxOtherRefClocks + 1, "localmac=00-1D-C1-12-34-56");
+    const auto many = StreamConfigManager::fromJSON(fileWithEntries({entryText(tooMany)}));
+    CHECK(many && many->size() == 1 && !(*many)[0].config, "more references than the parser keeps are refused");
+}
+
 void testCorruptFileIsBackedUpAndKept() {
     std::cout << "A corrupt file is copied to .bak and left in place" << std::endl;
     const std::string path = testDir() + "/streams.json";
@@ -570,6 +599,7 @@ int main() {
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();
     testDscpIsOptionalAndRoundTrips();
+    testClockReferencesRoundTrip();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testSaveIsAtomic();

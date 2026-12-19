@@ -108,6 +108,27 @@ ln -s "$DIR/elsewhere.json" "$AES67_CONFIG_PATH"
 "$CTL" list 2>/dev/null >/dev/null
 check "a symlinked streams file is refused" '[ $? -eq 1 ]'
 
+# browse and add receive --session (#376): only the option checks, which
+# refuse before anything listens
+"$CTL" browse 2>/dev/null >/dev/null
+check "browse needs an interface" '[ $? -eq 2 ]'
+"$CTL" browse --interface lo0 --seconds 0 2>/dev/null >/dev/null
+check "browse refuses 0 seconds" '[ $? -eq 2 ]'
+"$CTL" add send --session "Desk" --interface lo0 --no-restart 2>/dev/null >/dev/null
+check "--session only adds receive streams" '[ $? -eq 2 ]'
+"$CTL" add receive --session "Desk" --interface lo0 --channels 2 --no-restart 2>"$DIR/err" >/dev/null
+check "--session takes the channels from the announcement" '[ $? -eq 2 ] && grep -q "added as announced" "$DIR/err"'
+"$CTL" add receive example.com --session "Desk" --interface lo0 --no-restart 2>/dev/null >/dev/null
+check "--session with a group that isn't multicast is a usage error" '[ $? -eq 2 ]'
+
+# A name from another device's announcement can't send escape codes to the
+# terminal through list (#376)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.1 --interface lo0 --name 'Desk' --no-restart >/dev/null
+sed -i.orig 's/"Desk"/"Desk\\u001b[2J"/' "$AES67_CONFIG_PATH"
+"$CTL" list >"$DIR/out"
+check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
+
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
 check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'

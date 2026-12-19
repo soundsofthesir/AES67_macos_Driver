@@ -140,6 +140,23 @@ Running `setup` again with the same group replaces that stream; other streams st
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
+### Adding a stream another device announces
+
+```bash
+aes67ctl browse --interface en0
+sudo aes67ctl add receive --session "Stage Box 1-8" --interface en0
+```
+
+`browse` lists the streams other devices announce over SAP on the interface, as it hears them, until Ctrl-C. `--seconds` stops it sooner. Most AES67 devices announce every 30 s or so. Devices that announce only over mDNS and RTSP, as some RAVENNA devices do, aren't listed yet ([#379](https://github.com/soundsofthesir/AES67_macos_Driver/issues/379)).
+
+```
+$ aes67ctl browse --interface en0
+listening on en0
+239.69.12.1:5004  8 ch  L24  48 kHz  1 ms  10.46.70.20  Stage Box 1-8
+```
+
+`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
+
 ### Sending and receiving at once
 
 "AES67 Device" always has 128 inputs and 128 outputs. Only channels mapped to a stream carry audio. Unmapped inputs are silent, and audio sent to unmapped outputs is dropped. Inputs and outputs are numbered separately, so a send stream and a receive stream can both start at channel 1.
@@ -194,7 +211,9 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 |---|---|
 | `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
 | `aes67ctl list` | The configured streams and their device channels. |
+| `aes67ctl browse --interface en0` | The streams other devices announce over SAP, as they are heard, until Ctrl-C or `--seconds`. It only listens. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
+| `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
 | `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
@@ -205,7 +224,7 @@ While a send stream is configured, a background service (`com.aes67driver.keepal
 
 Receive streams join their multicast group only while an app is using the device. A switch with IGMP snooping won't forward the stream until then. Send streams start when the driver loads and send silence when nothing is playing.
 
-`status` and the tests need the terminal app to have Local Network permission (System Settings > Privacy & Security > Local Network).
+`status`, `browse` and the tests need the terminal app to have Local Network permission (System Settings > Privacy & Security > Local Network).
 
 ## Configuration
 

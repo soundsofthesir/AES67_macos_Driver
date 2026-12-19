@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <initializer_list>
 #include <limits>
 #include <pwd.h>
 #include <unistd.h>
@@ -322,8 +323,8 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
 }
 
 JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
-    return JsonValue::object()
-        .add("sessionName", JsonValue::string(sdp.sessionName))
+    JsonValue json = JsonValue::object();
+    json.add("sessionName", JsonValue::string(sdp.sessionName))
         .add("sessionInfo", JsonValue::string(sdp.sessionInfo))
         .add("sessionID", JsonValue::number(static_cast<uint64_t>(sdp.sessionID)))
         .add("sessionVersion", JsonValue::number(static_cast<uint64_t>(sdp.sessionVersion)))
@@ -343,6 +344,18 @@ JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
         .add("ptpMasterMAC", JsonValue::string(sdp.ptpMasterMAC))
         .add("mediaClockType", JsonValue::string(sdp.mediaClockType))
         .add("direction", JsonValue::string(sdp.direction));
+    // Written only when set, so the entries of streams without them stay as
+    // they were. A receive stream added from an announcement can name more
+    // than one grandmaster (#376).
+    if (sdp.ptpVersion != SDPSession{}.ptpVersion) {
+        json.add("ptpVersion", JsonValue::string(sdp.ptpVersion));
+    }
+    if (!sdp.otherRefClocks.empty()) {
+        JsonValue references = JsonValue::array();
+        for (const auto& value : sdp.otherRefClocks) references.push(JsonValue::string(value));
+        json.add("otherRefClocks", std::move(references));
+    }
+    return json;
 }
 
 JsonValue StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
@@ -415,6 +428,29 @@ public:
         out = *s;
     }
 
+    /// A string that is one of `allowed`.
+    void text(const char* key, std::string& out, std::initializer_list<const char*> allowed) {
+        std::string value = out;
+        text(key, value);
+        if (std::find(allowed.begin(), allowed.end(), value) == allowed.end()) return fail(key);
+        out = std::move(value);
+    }
+
+    /// An array of at most `max` strings.
+    void texts(const char* key, std::vector<std::string>& out, size_t max) {
+        const JsonValue* value = object_.find(key);
+        if (!value) return;
+        const JsonValue::Array* items = value->asArray();
+        if (!items || items->size() > max) return fail(key);
+        std::vector<std::string> result;
+        for (const auto& item : *items) {
+            const std::string* s = item.asString();
+            if (!s) return fail(key);
+            result.push_back(*s);
+        }
+        out = std::move(result);
+    }
+
     void flag(const char* key, bool& out) {
         const JsonValue* value = object_.find(key);
         if (!value) return;
@@ -462,6 +498,8 @@ bool readSdp(const JsonValue& json, SDPSession& sdp) {
     r.text("sourceAddress", sdp.sourceAddress);
     r.signedInt("ptpDomain", sdp.ptpDomain);
     r.text("ptpMasterMAC", sdp.ptpMasterMAC);
+    r.text("ptpVersion", sdp.ptpVersion, {"IEEE1588-2008", "IEEE1588-2019"});
+    r.texts("otherRefClocks", sdp.otherRefClocks, kMaxOtherRefClocks);
     r.text("mediaClockType", sdp.mediaClockType);
     r.text("direction", sdp.direction);
     return r.ok();

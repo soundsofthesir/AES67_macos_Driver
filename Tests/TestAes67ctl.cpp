@@ -1,12 +1,14 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include <iostream>
 #include <string>
 #include <vector>
 
+using namespace AES67;
 using namespace AES67::Ctl;
 
 namespace {
@@ -196,12 +198,45 @@ void testPtpLog() {
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
+DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
+    DiscoveredSession session;
+    session.sdp.sessionName = name;
+    session.sdp.connectionAddress = group;
+    session.sdp.port = 5004;
+    session.sdp.numChannels = 8;
+    session.sdp.encoding = "L24";
+    session.sdp.sampleRate = rate;
+    session.sdp.ptime = ptime;
+    session.sourceAddress = "10.46.70.20";
+    return session;
+}
+
+void testBrowseLines() {
+    std::cout << "#376: browse lines and finding a session by name" << std::endl;
+    CHECK(sessionLine(discovered("Stage Box 1-8", "239.69.12.1", 48000, 1)) ==
+              "239.69.12.1:5004  8 ch  L24  48 kHz  1 ms  10.46.70.20  Stage Box 1-8",
+          "a line like list's: " << sessionLine(discovered("Stage Box 1-8", "239.69.12.1", 48000, 1)));
+    CHECK(sessionLine(discovered("A", "239.69.12.1", 44100, 0.125)).find("44.1 kHz  0.125 ms") != std::string::npos,
+          "fractional rates and packet times");
+    CHECK(sessionLine(discovered("Evil\x1b[2J", "239.69.12.1", 48000, 1)).find('\x1b') == std::string::npos,
+          "a name from the network can't send escape codes to the terminal");
+
+    const std::vector<DiscoveredSession> sessions = {discovered("Desk", "239.69.1.1", 48000, 1),
+                                                     discovered("Desk", "239.69.1.2", 48000, 1),
+                                                     discovered("Stage", "239.69.1.3", 48000, 1)};
+    CHECK(sessionsNamed(sessions, "Stage").size() == 1, "one stream by its name");
+    CHECK(sessionsNamed(sessions, "Desk").size() == 2, "two streams that share a name");
+    CHECK(sessionsNamed(sessions, "Desk", "239.69.1.2").size() == 1, "told apart by group");
+    CHECK(sessionsNamed(sessions, "desk").empty(), "names match exactly");
+}
+
 int main() {
     testParsers();
     testHealthyMac();
     testProblems();
     testPacketParsing();
     testPtpLog();
+    testBrowseLines();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

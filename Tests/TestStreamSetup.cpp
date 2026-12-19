@@ -1,6 +1,7 @@
 /// @file TestStreamSetup.cpp
 /// @brief streams.json entries built from a few choices (aes67ctl setup).
 
+#include "../Driver/SDPParser.h"
 #include "../NetworkEngine/StreamSetup.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include <iostream>
@@ -662,6 +663,78 @@ void testRangeNamedStreamIsNotAPart() {
     CHECK(narrow && narrow->size() == 2, "adding Desk as 2 channels keeps it: " << error);
 }
 
+// A stream as a Dante or RAVENNA device announces it over SAP
+SDPSession announcedSession() {
+    const auto sdp = SDPParser::parseString(
+        "v=0\r\n"
+        "o=- 99 3 IN IP4 10.46.70.20\r\n"
+        "s=Stage Box 1-8\r\n"
+        "c=IN IP4 239.69.12.1/32\r\n"
+        "t=0 0\r\n"
+        "m=audio 5010 RTP/AVP 98\r\n"
+        "a=rtpmap:98 L24/96000/4\r\n"
+        "a=ptime:0.250\r\n"
+        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\n"
+        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-AB-CD-EF:0\r\n"
+        "a=mediaclk:direct=1234\r\n"
+        "a=sendonly\r\n");
+    return sdp.value_or(SDPSession{});
+}
+
+void testAnnouncedReceive() {
+    std::cout << "#376: a receive stream added from an announcement keeps what was announced" << std::endl;
+    const SDPSession announced = announcedSession();
+    CHECK(announced.sessionName == "Stage Box 1-8", "the test SDP parses");
+    std::string error;
+    const auto config = buildAnnouncedReceive(announced, "en10", 4, &error);
+    CHECK(config.has_value(), "it is built: " << error);
+    if (!config) return;
+    const SDPSession& sdp = config->sdp;
+    CHECK(sdp.direction == "recvonly", "the driver receives it, though the sender announced sendonly");
+    CHECK(sdp.connectionAddress == "239.69.12.1" && sdp.port == 5010 && sdp.payloadType == 98,
+          "its address, port and payload type");
+    CHECK(sdp.encoding == "L24" && sdp.sampleRate == 96000 && sdp.numChannels == 4 && sdp.ptime == 0.25,
+          "its format");
+    CHECK(sdp.ptpMasterMAC == "00-1D-C1-FF-FE-12-34-56" && sdp.otherRefClocks.size() == 1 &&
+              sdp.mediaClockType == "direct=1234",
+          "its clock references and media clock");
+    CHECK(config->networkInterface == "en10" && config->mapping.deviceChannelStart == 4 &&
+              config->mapping.deviceChannelCount == 4,
+          "on inputs 5-8 of en10");
+
+    const auto reloaded = reread({{*config, StreamConfigManager::configToJSON(*config)}});
+    CHECK(reloaded.size() == 1 && reloaded[0].config && reloaded[0].config->sdp.otherRefClocks == sdp.otherRefClocks,
+          "the second grandmaster survives streams.json");
+}
+
+void testAnnouncedReceiveRefusals() {
+    std::cout << "#376: announcements the driver can't receive are refused" << std::endl;
+    std::string error;
+    SDPSession unicast = announcedSession();
+    unicast.connectionAddress = "10.46.70.20";
+    CHECK(!buildAnnouncedReceive(unicast, "en10", 0, &error) && error.find("not IPv4 multicast") != std::string::npos,
+          "a unicast stream, got: " << error);
+
+    CHECK(!buildAnnouncedReceive(announcedSession(), "en10", 125, &error) &&
+              error.find("don't fit") != std::string::npos,
+          "channels past the device's 128 inputs, got: " << error);
+    CHECK(!buildAnnouncedReceive(announcedSession(), "", 0, &error), "no interface");
+
+    SDPSession am824 = announcedSession();
+    am824.encoding = "AM824";
+    CHECK(!buildAnnouncedReceive(am824, "en10", 0, &error) && error.find("can't receive") != std::string::npos,
+          "an encoding the driver doesn't decode, got: " << error);
+    SDPSession wide = announcedSession();
+    wide.numChannels = 64;
+    wide.ptime = 1;
+    CHECK(!buildAnnouncedReceive(wide, "en10", 0, &error), "packets bigger than the receiver takes");
+
+    SDPSession escape = announcedSession();
+    escape.connectionAddress = "\x1b]0;owned\x07";
+    CHECK(!buildAnnouncedReceive(escape, "en10", 0, &error) && error.find('\x1b') == std::string::npos,
+          "an address from the network can't put escape codes in the error");
+}
+
 int main() {
     testSendStreamDefaults();
     testEachStreamGetsItsOwnIDs();
@@ -687,6 +760,8 @@ int main() {
     testRemoveSplitWithoutItsFirstPart();
     testSplitRefusesAnUnreadableEntry();
     testRangeNamedStreamIsNotAPart();
+    testAnnouncedReceive();
+    testAnnouncedReceiveRefusals();
     std::cout << "Stream setup: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

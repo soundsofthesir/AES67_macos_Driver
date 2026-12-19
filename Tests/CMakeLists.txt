@@ -153,8 +153,12 @@ target_compile_features(TestStreamSetup PRIVATE cxx_std_17)
 # Test: aes67ctl's checks and packet parsing
 add_executable(TestAes67ctl
     TestAes67ctl.cpp
+    ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
+    ../NetworkEngine/Discovery/SAPListener.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
 )
 
 target_include_directories(TestAes67ctl PRIVATE
@@ -359,6 +363,8 @@ target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
 add_executable(TestSAPListener
     TestSAPListener.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
 )
 
 target_include_directories(TestSAPListener PRIVATE
@@ -409,6 +415,7 @@ add_executable(TestSAPAnnouncer
     ../NetworkEngine/Discovery/SAPAnnouncer.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
     ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
 
