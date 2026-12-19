@@ -2716,6 +2716,74 @@ void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
     CHECK(manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive, "and it is reported active");
 }
 
+// #158: a saved TX stream that can't start at load is tried again on a
+// timer, with nothing changing on its interface: 1 s on, then 2 s after that
+void testFailedTxStartIsRetriedWithBackoff() {
+    std::cout << "#158: a TX stream that can't start is retried with backoff" << std::endl;
+    useEmptyConfig("txretry");
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamID id;
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        id = manager.createTxStream("Retry TX", "239.69.110.203", testPort(26906), 2, makeMapping(2, 0),
+                                    StreamManager::TxOptions{"lo0", 0});
+        CHECK(!id.isNull(), "a TX stream on lo0 should be created");
+    }
+
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    StreamManager manager(harness.context(), txContext, testSap(), network);
+    manager.failNewTransmitterStartsForTesting(true);
+    manager.loadSavedStreams();
+    CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive, "the stream loads, not active");
+
+    CHECK(TestWait::waitUntil([&] { return manager.getStartRetryCount() >= 1; }), "it is tried again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    CHECK(manager.getStartRetryCount() == 1,
+          "a failed try waits longer for the next (" << manager.getStartRetryCount() << " tries)");
+
+    CHECK(manager.failTransmitterStartsForTesting(id, false), "the stream has a transmitter");
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive; }),
+          "a later try starts it");
+    CHECK(manager.getStartRetryCount() == 2, "on the second try (" << manager.getStartRetryCount() << ")");
+    CHECK(manager.getNetworkRestartCount() == 0, "with no interface change");
+}
+
+// #158: a receiver that can't start when IO starts is tried again while IO
+// runs, so a freed route is used without waiting for the next IO start
+void testFailedRxStartIsRetriedWhileIoRuns() {
+    std::cout << "#158: a receiver that can't start at IO start is retried while IO runs" << std::endl;
+    useEmptyConfig("rxretry");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    std::vector<bool> reported;
+    manager.setStreamStatusCallback([&](const StreamInfo& info) { reported.push_back(info.isActive); });
+    const StreamID id = manager.addStream(makeRxSDP("239.69.110.204", testPort(26908), 2), makeMapping(2, 0));
+    CHECK(!id.isNull(), "the stream is added while IO is stopped");
+
+    std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+    for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+        blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+        CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+    }
+    manager.setIOActive(true);
+    CHECK(manager.getStreamInfo(id) && !manager.getStreamInfo(id)->isActive, "with no free route it is not active");
+
+    for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamInfo(id) && manager.getStreamInfo(id)->isActive; }),
+          "once a route is free a retry starts it");
+    CHECK(manager.getStartRetryCount() >= 1 && manager.getNetworkRestartCount() == 0,
+          "by a retry, not an interface change or IO start");
+    CHECK(reported.size() == 2 && !reported[0] && reported[1],
+          "the status callback reports it stopped, then running (" << reported.size() << " calls)");
+    manager.setIOActive(false);
+}
+
 // #76: saved streams that aren't running can be listed and removed, and
 // re-adding one that failed to start replaces it rather than doubling it.
 void testStreamsNotLoadedCanBeListedAndRemoved() {
@@ -4299,6 +4367,8 @@ int main() {
     testStreamThatCannotStartIsNotReportedActive();
     testFailedReceiverStartsWhenItsInterfaceChanges();
     testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
+    testFailedTxStartIsRetriedWithBackoff();
+    testFailedRxStartIsRetriedWhileIoRuns();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
     testTxNameWithLineBreakIsRefused();

@@ -26,6 +26,7 @@ public:
     using StateProvider =
         std::function<std::optional<NetworkInterfaceDetection::InterfaceState>(const std::string& setting)>;
     using ChangeHandler = std::function<void(const std::string& setting)>;
+    using PollHandler = std::function<void()>;
 
     struct Config {
         std::chrono::milliseconds interval{1000};
@@ -34,8 +35,9 @@ public:
 
     /// The handler runs on the monitor's thread, without the monitor's lock
     /// held, so it may call back into code that calls watch(). If it throws,
-    /// the change is logged and reported again on the next poll.
-    NetworkMonitor(Config config, ChangeHandler handler);
+    /// the change is logged and reported again on the next poll. `onPoll`, if
+    /// set, runs the same way after every poll, once its changes are handled.
+    NetworkMonitor(Config config, ChangeHandler handler, PollHandler onPoll = {});
     ~NetworkMonitor();
 
     NetworkMonitor(const NetworkMonitor&) = delete;
@@ -50,6 +52,7 @@ private:
 
     const Config config_;
     const ChangeHandler handler_;
+    const PollHandler onPoll_;
 
     std::mutex mutex_;
     std::condition_variable wake_;

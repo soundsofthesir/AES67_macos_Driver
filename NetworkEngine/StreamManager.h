@@ -13,6 +13,7 @@
 #include "Discovery/SAPAnnouncer.h"
 #include "NetworkMonitor.h"
 #include "RTP/RTPTransmitter.h"
+#include <chrono>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -196,6 +197,11 @@ public:
     /// index, or which interface "auto" means).
     uint64_t getNetworkRestartCount() const { return networkRestarts_.load(); }
 
+    /// Tries to start again a stream whose last start failed, made on a
+    /// timer: 1 s after the failure, then twice as long after each failed
+    /// try, up to 30 s. A receiver is tried only while IO runs.
+    uint64_t getStartRetryCount() const { return startRetries_.load(); }
+
     // Check if stream exists
     bool hasStream(const StreamID& id) const;
 
@@ -344,6 +350,10 @@ private:
         uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
         std::string announcedSdp;      // the SDP last announced, without its version
         std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
+        // After a failed start: when it is tried again, and the wait before
+        // that try (zero while the stream runs)
+        std::chrono::steady_clock::time_point retryAt{};
+        std::chrono::milliseconds retryDelay{0};
     };
 
     // Validation helpers
@@ -371,6 +381,7 @@ private:
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
+    static void scheduleStartRetry(ManagedStream& managed);
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
@@ -382,6 +393,9 @@ private:
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread)
     void onInterfaceChanged(const std::string& networkInterface);
+
+    // Start again the streams whose retry is due (on the network monitor's thread)
+    void retryFailedStarts();
 
 
     // A saved entry not loaded, and whether its channels are held in its
@@ -429,6 +443,7 @@ private:
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};
     std::atomic<uint64_t> networkRestarts_{0};
+    std::atomic<uint64_t> startRetries_{0};
     std::atomic<uint64_t> refClockWarnings_{0};
     std::atomic<uint64_t> refClockUncheckable_{0};
     // By "group:port", hashes of the references logged as uncheckable. Kept
