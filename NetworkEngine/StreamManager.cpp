@@ -170,7 +170,8 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
-        std::move(networkConfig), [this](const std::string& networkInterface) { onInterfaceChanged(networkInterface); });
+        std::move(networkConfig), [this](const std::string& networkInterface) { onInterfaceChanged(networkInterface); },
+        [this] { retryFailedStarts(); });
 }
 
 StreamManager::~StreamManager() {
@@ -560,6 +561,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         if (!routeTo(previous)) {
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
+            setStreamRunning(managed, false);
         }
         if (managed.transmitter) {
             announceTx(id, managed);  // withdrawn if it did not restart
@@ -609,7 +611,7 @@ std::vector<StreamInfo> StreamManager::getActiveStreams() const {
     std::vector<StreamInfo> activeStreams;
     for (const auto& pair : streams_) {
         if (pair.second.info.isActive) {
-            activeStreams.push_back(pair.second.info);
+            activeStreams.push_back(liveInfo(pair.second));
         }
     }
 
@@ -621,7 +623,7 @@ std::optional<StreamInfo> StreamManager::getStreamInfo(const StreamID& id) const
 
     auto it = streams_.find(id);
     if (it != streams_.end()) {
-        return it->second.info;
+        return liveInfo(it->second);
     }
 
     return std::nullopt;
@@ -731,7 +733,7 @@ void StreamManager::setIOActive(bool active) {
             const bool started = managed.receiver->start();
             if (!started) {
                 AES67_LOGF("StreamManager::setIOActive: failed to start the receiver for '%s'; it is tried again "
-                           "when IO next starts or its interface changes",
+                           "on a timer, when IO next starts and when its interface changes",
                            managed.sdp.sessionName.c_str());
             }
             setStreamRunning(managed, started);
@@ -1287,7 +1289,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
             managed.receiver->stop();
             const bool started = managed.receiver->start();
             if (!started) {
-                AES67_LOGF("StreamManager: '%s' could not rejoin on interface '%s'; retried on its next change",
+                AES67_LOGF("StreamManager: '%s' could not rejoin on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
             setStreamRunning(managed, started);
@@ -1301,9 +1303,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
-                // Only an interface change retries a transmitter: IO start
-                // starts receivers alone (#158)
-                AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; retried on its next change",
+                AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
             networkRestarts_.fetch_add(1);
@@ -1363,9 +1363,86 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     // fail. It stays true for a receiver that is stopped because IO is, or
     // that was added while IO was stopped. A stream that could not start is
     // kept (and saved), but is not reported as active (#151)
+    if (running) {
+        managed.retryDelay = std::chrono::milliseconds(0);
+    } else {
+        scheduleStartRetry(managed);
+    }
     if (managed.info.isActive == running) return;
     managed.info.isActive = running;
-    notifyStreamStatusChanged(managed.info);
+    notifyStreamStatusChanged(liveInfo(managed));
+}
+
+namespace {
+constexpr std::chrono::milliseconds kFirstStartRetry{1000};
+constexpr std::chrono::milliseconds kMaxStartRetry{30000};
+
+Statistics statisticsFrom(const StatisticsSnapshot& snapshot) {
+    Statistics stats;
+    stats.packetsReceived = snapshot.packetsReceived;
+    stats.packetsLost = snapshot.packetsLost;
+    stats.malformedPackets = snapshot.malformedPackets;
+    stats.outOfOrderPackets = snapshot.outOfOrderPackets;
+    stats.underruns = snapshot.underruns;
+    stats.overruns = snapshot.overruns;
+    stats.lastPacketTimeNs = snapshot.lastPacketTimeNs;
+    stats.jitterNs = snapshot.jitterNs;
+    stats.latencyNs = snapshot.latencyNs;
+    stats.bytesReceived = snapshot.bytesReceived;
+    stats.bytesSent = snapshot.bytesSent;
+    return stats;
+}
+} // namespace
+
+void StreamManager::scheduleStartRetry(ManagedStream& managed) {
+    // A transient failure (a busy port, no free route, an interface not up
+    // yet) must not stop the stream for good, and one that keeps failing
+    // must not be tried every second
+    managed.retryDelay = managed.retryDelay.count() == 0 ? kFirstStartRetry
+                                                         : std::min(managed.retryDelay * 2, kMaxStartRetry);
+    managed.retryAt = std::chrono::steady_clock::now() + managed.retryDelay;
+}
+
+StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
+    // Connection and statistics as the receiver or transmitter has them now
+    StreamInfo info = managed.info;
+    if (managed.receiver) {
+        info.isConnected = managed.receiver->isConnected();
+        info.stats = statisticsFrom(managed.receiver->getStatistics());
+    } else if (managed.transmitter) {
+        info.isConnected = managed.transmitter->isRunning();
+        info.stats = statisticsFrom(managed.transmitter->getStatistics());
+    }
+    return info;
+}
+
+void StreamManager::retryFailedStarts() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [id, managed] : streams_) {
+        if (managed.info.isActive || now < managed.retryAt) continue;
+        bool started = false;
+        if (managed.transmitter) {
+            managed.transmitter->stop();
+            started = managed.transmitter->start();
+            if (started) {
+                announceTx(id, managed);
+            }
+        } else if (managed.receiver && ioActive_.load()) {
+            managed.receiver->stop();
+            started = managed.receiver->start();
+        } else {
+            continue;  // a receiver is tried when IO next starts
+        }
+        startRetries_.fetch_add(1);
+        setStreamRunning(managed, started);
+        if (started) {
+            AES67_LOGF("StreamManager: '%s' started on a retry", managed.sdp.sessionName.c_str());
+        } else {
+            AES67_LOGF("StreamManager: '%s' still could not start; tried again in %lld s",
+                       managed.sdp.sessionName.c_str(), static_cast<long long>(managed.retryDelay.count() / 1000));
+        }
+    }
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
@@ -1576,7 +1653,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Transmitters start now; receivers start only if IO is active. A
     // transmitter that can't start (its interface isn't up yet) is kept
-    // stopped, and its interface's next change starts it (#102)
+    // stopped, and a retry or its interface's next change starts it (#102, #158)
     bool started = true;
     if (managed.isTransmit) {
         managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
@@ -1586,7 +1663,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
         }
         started = managed.transmitter->start();
         if (!started) {
-            AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; retried on its next change",
+            AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; it is tried again",
                        config.sdp.sessionName.c_str(), config.networkInterface.c_str());
         }
     } else {
@@ -1624,6 +1701,9 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.isActive = started;
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
+    if (!started) {
+        scheduleStartRetry(managed);
+    }
 
     // Store stream
     streams_[id] = std::move(managed);

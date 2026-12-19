@@ -10,9 +10,10 @@
 
 namespace AES67 {
 
-NetworkMonitor::NetworkMonitor(Config config, ChangeHandler handler)
+NetworkMonitor::NetworkMonitor(Config config, ChangeHandler handler, PollHandler onPoll)
     : config_(std::move(config))
     , handler_(std::move(handler))
+    , onPoll_(std::move(onPoll))
     , thread_([this] { run(); })
 {
 }
@@ -87,6 +88,9 @@ void NetworkMonitor::run() {
                     AES67_LOGF("NetworkMonitor: handling a change of '%s' failed; retrying", setting.c_str());
                     failed.push_back(setting);
                 }
+            }
+            if (onPoll_) {
+                onPoll_();
             }
             lock.lock();
         });
