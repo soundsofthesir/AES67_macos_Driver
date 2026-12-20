@@ -116,8 +116,12 @@ private:
     // Connect to server
     bool connect();
 
-    // Disconnect from server
+    // Disconnect from server, and forget the session
     void disconnect();
+
+    // Close the connection but keep the session, which outlives it (RFC 2326
+    // section 1.1). The next request connects again.
+    void closeSocket();
 
     // Read response from socket
     std::optional<std::string> readResponse();

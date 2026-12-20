@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -259,6 +260,13 @@ std::string sdpNamed(const std::string& name) {
            "a=rtpmap:96 L24/48000/2\r\n";
 }
 
+// A DESCRIBE reply carrying sdpNamed(name), with a CSeq header if `cseq` is set
+std::string describeReply(std::optional<int> cseq, const std::string& name) {
+    const std::string sdp = sdpNamed(name);
+    return "RTSP/1.0 200 OK\r\n" + (cseq ? "CSeq: " + std::to_string(*cseq) + "\r\n" : std::string()) +
+           "Content-Type: application/sdp\r\nContent-Length: " + std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
+}
+
 // The Content-Length read off the socket went to std::stoul, so a
 // non-numeric or huge one threw out of describe() (#113)
 void testContentLengthFromTheServer() {
@@ -349,6 +357,58 @@ void testHeadSizeLimit() {
     CHECK(!describeWithPaddedHead((64u << 10) + 1), "a reply with a head over 64 KiB should be refused");
 }
 
+// After a timeout the connection stayed open and CSeq was not checked, so
+// the reply to the request that timed out was read as the next one's (#125)
+void testLateReplyIsNotTakenForTheNext() {
+    std::cout << "#125: a reply that comes after the timeout is not taken as the next request's" << std::endl;
+    TestServer server([](int cseq) {
+        // The first request is answered after the client has given up on it
+        return Reply{std::chrono::milliseconds(cseq == 1 ? 1000 : 0),
+                     {describeReply(cseq, "Reply " + std::to_string(cseq))}};
+    });
+    CHECK(server.port() != 0, "the test server listens");
+    RTSPClient client(server.url());
+    client.setTimeout(200);
+    CHECK(!client.describe("/stream").has_value(), "the first request should time out");
+    CHECK(!client.isConnected(), "a request that timed out should drop the connection");
+
+    // By now the late reply has been sent
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+    const auto second = client.describe("/stream");
+    CHECK(second.has_value(), "the second request should be answered");
+    CHECK(second && second->sessionName == "Reply 2", "the second request should get its own reply");
+}
+
+void testReplyWithoutItsCSeq() {
+    std::cout << "#125: a reply with another request's CSeq, or none, fails the request" << std::endl;
+    for (const std::optional<int> replyCSeq : {std::optional<int>(99), std::optional<int>()}) {
+        TestServer server([&](int) { return Reply{{}, {describeReply(replyCSeq, "Other")}}; });
+        CHECK(server.port() != 0, "the test server listens");
+        RTSPClient client(server.url());
+        client.setTimeout(2000);
+        const std::string label = replyCSeq ? "CSeq 99" : "no CSeq";
+        CHECK(!client.describe("/stream").has_value(), "a reply with " << label << " should fail the request");
+        CHECK(!client.isConnected(), "a reply with " << label << " should drop the connection");
+    }
+}
+
+// The session outlives the connection, so a failed request keeps it
+void testSessionKeptAfterAFailedRequest() {
+    std::cout << "a failed request drops the connection but keeps the session" << std::endl;
+    TestServer server([](int cseq) {
+        const std::string answered = cseq == 1 ? "1\r\nSession: 12345678;timeout=60" : "1";
+        return Reply{{}, {"RTSP/1.0 200 OK\r\nCSeq: " + answered + "\r\n\r\n"}};
+    });
+    CHECK(server.port() != 0, "the test server listens");
+    RTSPClient client(server.url());
+    client.setTimeout(2000);
+    CHECK(client.setup("/stream", 5004), "SETUP should succeed");
+    CHECK(client.getSessionID() == "12345678", "the session ID should be read from SETUP");
+    CHECK(!client.play("/stream"), "PLAY answered with SETUP's CSeq should fail");
+    CHECK(!client.isConnected(), "the failed PLAY should drop the connection");
+    CHECK(client.getSessionID() == "12345678", "the session should survive the dropped connection");
+}
+
 } // namespace
 
 int main() {
@@ -369,6 +429,9 @@ int main() {
     testHeaderNamesInAnyCase();
     testLowercaseContentLengthFromTheServer();
     testHeadSizeLimit();
+    testLateReplyIsNotTakenForTheNext();
+    testReplyWithoutItsCSeq();
+    testSessionKeptAfterAFailedRequest();
 
     std::cout << std::endl << "Checks passed: " << checksPassed
               << ", failed: " << checksFailed << std::endl;

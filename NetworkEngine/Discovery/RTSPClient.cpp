@@ -185,7 +185,8 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     }
 
     request << " RTSP/1.0\r\n";
-    request << "CSeq: " << cseq_++ << "\r\n";
+    const int cseq = cseq_++;
+    request << "CSeq: " << cseq << "\r\n";
     request << "User-Agent: " << userAgent_ << "\r\n";
 
     // Add custom headers
@@ -210,23 +211,31 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
 
     // Send request
     ssize_t sent = send(socket_, requestStr.c_str(), requestStr.length(), 0);
-    if (sent < 0) {
+    if (sent < 0 || static_cast<size_t>(sent) != requestStr.length()) {
         std::cerr << "RTSPClient: Failed to send request" << std::endl;
+        closeSocket();
         return std::nullopt;
     }
 
-    // Read response
+    // Read and parse the response. Every response carries the CSeq of its
+    // request (RFC 2326 section 12.17); one that doesn't answers another.
     auto responseStr = readResponse();
-    if (!responseStr) {
+    auto response = responseStr ? parseResponse(*responseStr) : std::nullopt;
+    if (response) {
+        const auto it = response->headers.find("CSeq");
+        if (it == response->headers.end() || parseNumber<int>(it->second) != cseq) {
+            response.reset();
+        }
+    }
+
+    // After a failure the connection is out of step: a reply that comes
+    // after the timeout would be read as the answer to the next request
+    if (!response) {
+        closeSocket();
         return std::nullopt;
     }
 
-    // Parse response
-    auto response = parseResponse(*responseStr);
-    if (response) {
-        lastResponse_ = *response;
-    }
-
+    lastResponse_ = *response;
     return response;
 }
 
@@ -442,11 +451,15 @@ bool RTSPClient::connect() {
 // Disconnect from server
 //
 void RTSPClient::disconnect() {
+    closeSocket();
+    sessionID_.clear();
+}
+
+void RTSPClient::closeSocket() {
     if (socket_ >= 0) {
         close(socket_);
         socket_ = -1;
     }
-    sessionID_.clear();
 }
 
 //
