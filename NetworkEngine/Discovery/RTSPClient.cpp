@@ -27,6 +27,7 @@ namespace AES67 {
 namespace {
 
 constexpr size_t kMaxBodyBytes = 1u << 20;  // SDP descriptions are kilobytes
+constexpr size_t kMaxHeadBytes = 64u << 10;  // the status line and headers
 
 // The whole of `text` as a decimal number, or nothing. Values come from the
 // server, so this never throws (#113).
@@ -459,14 +460,21 @@ std::optional<std::string> RTSPClient::readResponse() {
     std::string response;
     char buffer[4096];
 
-    // Read the status line and headers, up to the blank line after them
+    // Read the status line and headers, up to the blank line after them. A
+    // server that never ends them would otherwise fill memory.
     size_t headEnd = std::string::npos;
     while ((headEnd = endOfHead(response)) == std::string::npos) {
+        if (response.size() > kMaxHeadBytes) {
+            return std::nullopt;
+        }
         const ssize_t bytesRead = recv(socket_, buffer, sizeof(buffer), 0);
         if (bytesRead <= 0) {
             return std::nullopt;
         }
         response.append(buffer, static_cast<size_t>(bytesRead));
+    }
+    if (headEnd > kMaxHeadBytes) {
+        return std::nullopt;
     }
 
     // The headers are parsed as parseResponse parses them, so a

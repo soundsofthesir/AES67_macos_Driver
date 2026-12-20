@@ -324,6 +324,31 @@ void testLowercaseContentLengthFromTheServer() {
     CHECK(session && session->sessionName == "Lowercase", "the description should be the server's");
 }
 
+// Whether describe() reads a reply with at least `paddingBytes` of extra headers
+bool describeWithPaddedHead(size_t paddingBytes) {
+    std::string padding;
+    while (padding.size() < paddingBytes) {
+        padding += "X-Padding: " + std::string(100, 'x') + "\r\n";
+    }
+    TestServer server([&](int cseq) {
+        const std::string sdp = sdpNamed("Padded");
+        return Reply{{},
+                     {"RTSP/1.0 200 OK\r\nCSeq: " + std::to_string(cseq) + "\r\n" + padding +
+                      "Content-Length: " + std::to_string(sdp.size()) + "\r\n\r\n" + sdp}};
+    });
+    CHECK(server.port() != 0, "the test server listens");
+    RTSPClient client(server.url());
+    client.setTimeout(2000);
+    return client.describe("/stream").has_value();
+}
+
+// Headers were read for as long as the server kept sending them (#125)
+void testHeadSizeLimit() {
+    std::cout << "#125: a head over 64 KiB fails the request" << std::endl;
+    CHECK(describeWithPaddedHead(32u << 10), "a reply with a 32 KiB head should be read");
+    CHECK(!describeWithPaddedHead((64u << 10) + 1), "a reply with a head over 64 KiB should be refused");
+}
+
 } // namespace
 
 int main() {
@@ -343,6 +368,7 @@ int main() {
     testContentLengthFromTheServer();
     testHeaderNamesInAnyCase();
     testLowercaseContentLengthFromTheServer();
+    testHeadSizeLimit();
 
     std::cout << std::endl << "Checks passed: " << checksPassed
               << ", failed: " << checksFailed << std::endl;
