@@ -229,18 +229,30 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     return response;
 }
 
-//
-// Parse RTSP response
-//
-std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& responseStr) {
-    RTSPResponse response;
+namespace {
 
-    std::istringstream stream(responseStr);
+// Where the status line and headers end in `text`: just past the blank line
+// after them, or npos if it has not arrived yet. Lines may end in CRLF or LF.
+size_t endOfHead(const std::string& text) {
+    for (size_t i = text.find('\n'); i != std::string::npos; i = text.find('\n', i + 1)) {
+        if (i + 1 < text.size() && text[i + 1] == '\n') {
+            return i + 2;
+        }
+        if (i + 2 < text.size() && text[i + 1] == '\r' && text[i + 2] == '\n') {
+            return i + 3;
+        }
+    }
+    return std::string::npos;
+}
+
+// Reads the status line and headers from `stream` into `response`, leaving
+// the stream at the body. False if the status line is not an RTSP one.
+bool parseHead(std::istream& stream, RTSPResponse& response) {
     std::string line;
 
     // Parse status line: RTSP/1.0 200 OK
     if (!std::getline(stream, line)) {
-        return std::nullopt;
+        return false;
     }
 
     // Remove \r if present
@@ -253,7 +265,7 @@ std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& respons
     if (!(statusLine >> protocol >> response.statusCode) ||
         protocol.rfind("RTSP/", 0) != 0 ||
         response.statusCode < 100 || response.statusCode > 999) {
-        return std::nullopt;
+        return false;
     }
     std::getline(statusLine, response.statusMessage);
 
@@ -284,30 +296,50 @@ std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& respons
             response.headers[key] = value;
         }
     }
+    return true;
+}
 
-    // Read body if Content-Length is present. The value comes from the other
-    // end of the connection: a malformed or absurd length must fail the
-    // response, not throw out of the caller or allocate what it asks for.
-    auto contentLengthIt = response.headers.find("Content-Length");
-    if (contentLengthIt != response.headers.end()) {
-        const auto parsedLength = parseNumber<size_t>(contentLengthIt->second);
-        if (!parsedLength || *parsedLength > kMaxBodyBytes) {
-            return std::nullopt;
-        }
-        const size_t contentLength = *parsedLength;
-        std::string body((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-        if (body.size() < contentLength) {
-            return std::nullopt;  // truncated: fewer bytes than the header promised
-        }
-        body.resize(contentLength);
-        response.body = std::move(body);
-    } else {
-        // Read remaining as body
-        std::string remaining((std::istreambuf_iterator<char>(stream)),
-                             std::istreambuf_iterator<char>());
-        response.body = remaining;
+// The body length a response head gives: 0 without Content-Length, nothing
+// if the value is not a number or is more than we will read. The value comes
+// from the other end of the connection: a malformed or absurd length must
+// fail the response, not throw out of the caller or allocate what it asks for.
+std::optional<size_t> declaredBodyLength(const RTSPResponse& head) {
+    const auto it = head.headers.find("Content-Length");
+    if (it == head.headers.end()) {
+        return size_t{0};
+    }
+    const auto length = parseNumber<size_t>(it->second);
+    if (!length || *length > kMaxBodyBytes) {
+        return std::nullopt;
+    }
+    return length;
+}
+
+} // namespace
+
+//
+// Parse RTSP response
+//
+std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& responseStr) {
+    RTSPResponse response;
+    std::istringstream stream(responseStr);
+    if (!parseHead(stream, response)) {
+        return std::nullopt;
     }
 
+    const auto contentLength = declaredBodyLength(response);
+    if (!contentLength) {
+        return std::nullopt;
+    }
+    std::string body((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    // Without Content-Length the rest is the body
+    if (response.headers.count("Content-Length") != 0) {
+        if (body.size() < *contentLength) {
+            return std::nullopt;  // truncated: fewer bytes than the header promised
+        }
+        body.resize(*contentLength);
+    }
+    response.body = std::move(body);
     return response;
 }
 
@@ -426,62 +458,36 @@ std::optional<std::string> RTSPClient::readResponse() {
 
     std::string response;
     char buffer[4096];
-    ssize_t bytesRead;
 
-    // Read until we get end of headers (\r\n\r\n)
-    bool headersComplete = false;
-    size_t contentLength = 0;
-
-    while (!headersComplete) {
-        bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
+    // Read the status line and headers, up to the blank line after them
+    size_t headEnd = std::string::npos;
+    while ((headEnd = endOfHead(response)) == std::string::npos) {
+        const ssize_t bytesRead = recv(socket_, buffer, sizeof(buffer), 0);
         if (bytesRead <= 0) {
             return std::nullopt;
         }
-
-        buffer[bytesRead] = '\0';
-        response.append(buffer, bytesRead);
-
-        // Check for end of headers
-        size_t headerEnd = response.find("\r\n\r\n");
-        if (headerEnd != std::string::npos) {
-            headersComplete = true;
-
-            // Extract Content-Length if present
-            size_t clPos = response.find("Content-Length:");
-            if (clPos != std::string::npos && clPos < headerEnd) {
-                size_t clStart = clPos + 15;  // Length of "Content-Length:"
-                size_t clEnd = response.find("\r\n", clStart);
-                if (clEnd != std::string::npos) {
-                    std::string clStr = response.substr(clStart, clEnd - clStart);
-                    // Trim whitespace
-                    size_t start = clStr.find_first_not_of(" \t");
-                    size_t end = clStr.find_last_not_of(" \t");
-                    if (start != std::string::npos) {
-                        const auto parsed = parseNumber<size_t>(clStr.substr(start, end - start + 1));
-                        if (!parsed || *parsed > kMaxBodyBytes) {
-                            return std::nullopt;  // parseResponse rejects it too
-                        }
-                        contentLength = *parsed;
-                    }
-                }
-            }
-        }
+        response.append(buffer, static_cast<size_t>(bytesRead));
     }
 
-    // Read body if Content-Length specified
-    if (contentLength > 0) {
-        size_t bodyStart = response.find("\r\n\r\n") + 4;
-        size_t currentBodySize = response.size() - bodyStart;
+    // The headers are parsed as parseResponse parses them, so a
+    // Content-Length in any case is read
+    RTSPResponse head;
+    std::istringstream headStream(response.substr(0, headEnd));
+    if (!parseHead(headStream, head)) {
+        return std::nullopt;
+    }
+    const auto contentLength = declaredBodyLength(head);
+    if (!contentLength) {
+        return std::nullopt;  // parseResponse rejects it too
+    }
 
-        while (currentBodySize < contentLength) {
-            bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
-            if (bytesRead <= 0) {
-                break;
-            }
-            buffer[bytesRead] = '\0';
-            response.append(buffer, bytesRead);
-            currentBodySize += bytesRead;
+    // Read the body
+    while (response.size() - headEnd < *contentLength) {
+        const ssize_t bytesRead = recv(socket_, buffer, sizeof(buffer), 0);
+        if (bytesRead <= 0) {
+            return std::nullopt;
         }
+        response.append(buffer, static_cast<size_t>(bytesRead));
     }
 
     return response;
