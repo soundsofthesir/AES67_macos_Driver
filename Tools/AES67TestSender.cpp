@@ -49,6 +49,10 @@ static void signalHandler(int) {
 
 // ── SAP Announcer ────────────────────────────────────────────────────
 
+// The SAP group AES67, Dante and RAVENNA devices listen on, as the driver's
+// SAPAnnouncer does. Devices that watch only this group miss 224.2.127.254.
+static const char kSapGroup[] = "239.255.255.255";
+
 static std::string buildSDP(const std::string& multicastIP, uint16_t port,
                             uint16_t channels, uint32_t sampleRate,
                             const std::string& encoding, uint8_t payloadType,
@@ -118,10 +122,10 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
     struct sockaddr_in sapAddr;
     memset(&sapAddr, 0, sizeof(sapAddr));
     sapAddr.sin_family = AF_INET;
-    sapAddr.sin_addr.s_addr = inet_addr("224.2.127.254");
+    sapAddr.sin_addr.s_addr = inet_addr(kSapGroup);
     sapAddr.sin_port = htons(9875);
 
-    fprintf(stderr, "SAP: announcing on 224.2.127.254:9875 every 30s\n");
+    fprintf(stderr, "SAP: announcing on %s:9875 every 30s\n", kSapGroup);
 
     while (g_running) {
         ssize_t sent = sendto(sockfd, sapPacket.data(), sapPacket.size(), 0,

@@ -8,11 +8,24 @@
 
 #include "../../Shared/Types.h"
 #include "../../Driver/SDPParser.h"
+#include <algorithm>
+#include <cctype>
 #include <string>
 #include <optional>
 #include <map>
 
 namespace AES67 {
+
+// Orders header names without regard to case: RTSP header names are
+// case-insensitive (RFC 2326 section 4.2), so "content-length" is
+// "Content-Length"
+struct RTSPHeaderNameLess {
+    bool operator()(const std::string& a, const std::string& b) const {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+            return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+        });
+    }
+};
 
 //
 // RTSP Response
@@ -20,7 +33,7 @@ namespace AES67 {
 struct RTSPResponse {
     int statusCode{0};
     std::string statusMessage;
-    std::map<std::string, std::string> headers;
+    std::map<std::string, std::string, RTSPHeaderNameLess> headers;
     std::string body;
 
     bool isSuccess() const { return statusCode >= 200 && statusCode < 300; }
@@ -103,8 +116,12 @@ private:
     // Connect to server
     bool connect();
 
-    // Disconnect from server
+    // Disconnect from server, and forget the session
     void disconnect();
+
+    // Close the connection but keep the session, which outlives it (RFC 2326
+    // section 1.1). The next request connects again.
+    void closeSocket();
 
     // Read response from socket
     std::optional<std::string> readResponse();
