@@ -86,6 +86,7 @@ jobs:
           BUFFER: ${{ inputs.buffer || '256' }}
         run: |
           mkdir -p results
+          echo "LOAD_TEST_START=$(date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
           status=0
           for streams in 1 4 8 16; do
             seconds=30
@@ -114,6 +115,19 @@ jobs:
           done
           exit "$status"
 
+      # What the kernel logged when it dropped packets from a full input queue
+      # (#309). Read once for all cases, since each read of the log takes
+      # seconds; the summary sorts the messages by case. It only reports: a
+      # log that can't be read shows as unknown.
+      - name: Kernel messages about dropped packets
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo log show --start "$LOAD_TEST_START" --style ndjson \
+            --predicate 'processID == 0 AND eventMessage CONTAINS "burst limit"' \
+            | tee results/kernel-queue-drops.ndjson
+
       - name: IO handler benchmark
         if: ${{ !cancelled() }}
         run: |
@@ -128,7 +142,7 @@ jobs:
           {
             echo "### Load test, ${BUFFER}-frame IO buffer"
             echo
-            python3 .github/scripts/load-test-summary.py results/load-test-results.json \
+            python3 .github/scripts/load-test-summary.py results/load-test-results.json results/kernel-queue-drops.ndjson \
               results/load-1.json results/load-4.json results/load-8.json results/load-16.json \
               results/load-16-precedence.json results/load-16-computation-100.json \
               results/load-16-send-precedence.json results/load-16-receive-precedence.json
