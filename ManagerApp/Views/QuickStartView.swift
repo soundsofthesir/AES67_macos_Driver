@@ -468,8 +468,13 @@ struct AddStreamStep: View {
         }
     }
 
+    /// The typed address, without the spaces that a paste can add
+    private var address: String {
+        multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var isManualEntryValid: Bool {
-        !streamName.isEmpty && !multicastIP.isEmpty && !port.isEmpty
+        !streamName.isEmpty && !address.isEmpty && !port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func addManualStream() {
@@ -481,7 +486,7 @@ struct AddStreamStep: View {
         let stream = StreamInfo(
             id: UUID(),
             name: streamName,
-            multicastIP: multicastIP.trimmingCharacters(in: .whitespacesAndNewlines),
+            multicastIP: address,
             port: portNum,
             ttl: AppSettings().defaultTTL,
             encoding: "L24",
