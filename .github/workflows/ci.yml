@@ -356,7 +356,7 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: Tests/Linux/run-portable-tests.sh build-linux
 
-      # Every input in Tests/Fuzz/corpus, once, through the parser fuzz targets
+      # Every input in Tests/Fuzz/corpus, once, through the fuzz targets
       # (libFuzzer needs clang). Open-ended fuzzing runs nightly in fuzz.yml.
       - name: Replay fuzz corpus
         if: matrix.cxx == 'clang++'
