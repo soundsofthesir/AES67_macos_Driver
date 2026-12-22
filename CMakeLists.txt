@@ -371,33 +371,6 @@ install(DIRECTORY Docs/Examples/
 )
 
 # ============================================================================
-# Package
-# ============================================================================
-
-set(CPACK_PACKAGE_NAME "AES67Driver")
-set(CPACK_PACKAGE_VENDOR "AES67 Driver")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "AES67 Audio Driver for macOS")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}.${VERSION_BUILD}")
-set(CPACK_PACKAGE_VERSION_MAJOR ${VERSION_MAJOR})
-set(CPACK_PACKAGE_VERSION_MINOR ${VERSION_MINOR})
-set(CPACK_PACKAGE_VERSION_PATCH ${VERSION_PATCH})
-
-if(APPLE)
-    set(CPACK_GENERATOR "productbuild")
-    set(CPACK_PACKAGING_INSTALL_PREFIX "/")
-    # Install destinations are absolute (/Library/...): stage them under
-    # DESTDIR, or CPack installs onto this Mac while packaging
-    set(CPACK_SET_DESTDIR ON)
-    # The configuration the .pkg's postinstall does (#167). productbuild
-    # takes scripts per component only: everything installs as the default
-    # component, "Unspecified"
-    set(CPACK_COMPONENTS_ALL Unspecified)
-    set(CPACK_POSTFLIGHT_UNSPECIFIED_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Installer/scripts/configure-driver")
-endif()
-
-include(CPack)
-
-# ============================================================================
 # Summary
 # ============================================================================
 
