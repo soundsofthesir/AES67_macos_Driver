@@ -20,12 +20,24 @@
 #include <thread>
 #include <atomic>
 #include <optional>
+#include <string>
 #include <utility>
 #include <memory>
 #include <vector>
 #include <chrono>
 
 namespace AES67 {
+
+enum class MalformedReason : uint8_t { None, Unreadable, Header, Size, TimestampStep };
+
+/// What was wrong with a malformed packet. Small enough for a lock-free atomic.
+struct LastMalformed {
+    MalformedReason reason{MalformedReason::None};
+    uint8_t version{0};
+    uint8_t payloadType{0};
+    uint32_t payloadSize{0};
+};
+static_assert(std::atomic<LastMalformed>::is_always_lock_free);
 
 /// Receives one RTP audio stream from a multicast group.
 ///
@@ -94,6 +106,9 @@ public:
     std::optional<TimingStats::Second> getMarginsLastSecond() const { return margins_.lastSecond(); }
     /// The margins since the last call, for the log.
     TimingRange takeMargins() { return margins_.take(); }
+    /// What was wrong with the last packet counted as malformed, for the log.
+    /// Empty if there was none.
+    std::string lastMalformedText() const;
     /// Zero every counter. start() does this too, so they all cover one run.
     void resetStatistics();
 
@@ -110,6 +125,17 @@ public:
     /// The stream's socket, for GroupRejoin. The caller keeps start() and
     /// stop() from running while it uses it.
     RTP::RTPSocket& socket() { return rtpSocket_; }
+
+    /// The socket buffer for a stream: what arrives in kReceiveBufferSeconds,
+    /// so that no packet is lost while the receive thread is held up. The
+    /// thread was measured waking 32 ms late (Docs/Spikes/S1-PTP-Sandbox.md).
+    static int receiveBufferBytes(const SDPSession& sdp);
+    static constexpr double kReceiveBufferSeconds = 0.25;
+    static constexpr int kMinReceiveBufferBytes = 256 * 1024;
+    /// Counted for each packet besides its audio: the headers, and the kernel's
+    /// limit on buffer memory (8 times SO_RCVBUF). A small packet can take 5 KB
+    /// of it: five 256-byte mbufs and a 4 KB cluster.
+    static constexpr int kPacketOverheadBytes = 640;
 
     //
     // Configuration
@@ -153,8 +179,10 @@ private:
     void processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime);
     bool validatePacket(const RTP::RTPPacket& packet);
 
-    /// Count and (rate-limited) log a packet this stream cannot use.
-    void rejectMalformed(const RTP::RTPPacket& packet, const char* reason);
+    /// Count a packet this stream cannot use. Never logs: anyone on the
+    /// network can send these. StreamManager logs the count.
+    void rejectMalformed(const RTP::RTPPacket& packet, MalformedReason reason);
+    void countMalformed(LastMalformed what);
 
     /// Decode into decodeBuffer_ (interleaved floats); returns frames, 0 if rejected.
     size_t decode(const uint8_t* payload, size_t payloadSize);
@@ -200,6 +228,7 @@ private:
     uint64_t arrivalHostTime_{0};  // of the packet in processPacket(); receive thread only
     RtpReceptionStats reception_;
     TimingStats margins_;
+    std::atomic<LastMalformed> lastMalformed_{LastMalformed{}};
     std::atomic<uint64_t> lateDrops_{0};
     std::atomic<uint64_t> earlyDrops_{0};
     std::atomic<uint64_t> foreignDrops_{0};

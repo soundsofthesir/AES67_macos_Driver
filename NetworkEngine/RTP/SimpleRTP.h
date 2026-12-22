@@ -129,7 +129,10 @@ public:
     /// @param sender The only host to accept packets from; 0.0.0.0 accepts any.
     /// A multicast receiver reads only packets sent to its group, not others
     /// sent to its port.
-    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {});
+    /// @param receiveBufferBytes SO_RCVBUF: how much may wait to be read.
+    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {},
+                      int receiveBufferBytes = kMaxReceiveBufferBytes);
+    static constexpr int kMaxReceiveBufferBytes = 4 * 1024 * 1024;
 
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
@@ -146,7 +149,13 @@ public:
     /// The DSCP on sent packets as the kernel reports it (-1 if not open).
     int dscp() const;
 
+    /// How often send() tries a packet that a signal interrupted (EINTR) or
+    /// that found the send buffer full (EAGAIN).
+    static constexpr int kSendAttempts = 3;
+
     // Send RTP packet
+    /// Never blocks. @return the bytes sent, or -1 with errno set: the packet
+    /// is dropped.
     ssize_t send(const RTPPacket& packet);
 
     /// receive() read a datagram that is not a whole RTP packet: too short,
@@ -185,7 +194,7 @@ public:
     bool isOpen() const { return sockfd_ >= 0; }
     bool isValid() const;
 
-    // Get socket file descriptor for select/poll
+    // Get socket file descriptor for poll()
     int getFd() const { return sockfd_; }
 
 private:

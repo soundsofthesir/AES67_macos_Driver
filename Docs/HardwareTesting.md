@@ -88,7 +88,7 @@ It changes no settings and uploads nothing. It asks for your password only if yo
 | `read too late to play` | Packets that arrived in time, but the Mac was too slow to use them. |
 | `early` | Packets that arrived much too soon to play, so they were dropped. |
 | `from another sender` | Another device sends to the same address. |
-| `malformed` | Packets that the driver couldn't read or that didn't fit the stream. |
+| `malformed` | Packets that the driver couldn't read or that didn't fit the stream, and what was wrong with the last one. |
 | `out of order` | Packets that arrived after a later one, or twice. This alone is not a fault. |
 | `input had audio missing in N IO cycles` | N times, the app got a buffer with a gap. This one counts from when the driver started. |
 

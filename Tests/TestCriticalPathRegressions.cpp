@@ -5252,7 +5252,7 @@ MissedPlayoutRun runMissedPlayout(const char* group, uint16_t port, uint16_t pac
     const std::vector<thread_act_t> before = taskThreads();
     RTPReceiver receiver(makeRxSDP(group, port, 2), makeMapping(2, 0), harness.context());
     CHECK(receiver.start(), "receiver should start");
-    // Stays: lets the receive thread reach select() before it is suspended, which the receiver has no signal for
+    // Stays: lets the receive thread reach poll() before it is suspended, which the receiver has no signal for
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // The receiver's thread is the one start() created

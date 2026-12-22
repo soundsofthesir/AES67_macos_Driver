@@ -15,7 +15,7 @@
 #include <cstring>
 #include <chrono>
 #include <exception>
-#include <sys/select.h>
+#include <poll.h>
 
 namespace AES67 {
 
@@ -88,7 +88,8 @@ bool RTPReceiver::start() {
         AES67_NOTICEF("WARNING: RTPReceiver: the source address of '%s' isn't an IPv4 address: packets from any "
                       "sender are accepted", sdp_.sessionName.c_str());
     }
-    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender)) {
+    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender,
+                                 receiveBufferBytes(sdp_))) {
         AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription_.c_str(),
                    sdp_.sessionName.c_str());
@@ -175,7 +176,7 @@ bool RTPReceiver::startStreaming() {
     }
 
     running_ = true;
-    // Wakes per packet, and at least every 1 ms (the select timeout)
+    // Wakes per packet, and at least every 1 ms (the poll timeout)
     const auto wakePeriod = std::min<std::chrono::nanoseconds>(
         std::chrono::nanoseconds(std::llround(sdp_.ptime * 1e6)), std::chrono::milliseconds(1));
     receiveThread_ = std::thread([this, wakePeriod]() {
@@ -250,6 +251,37 @@ void RTPReceiver::resetStatistics() {
                           &timestampStepDrops_}) {
         counter->store(0, std::memory_order_relaxed);
     }
+    lastMalformed_.store({}, std::memory_order_relaxed);
+}
+
+int RTPReceiver::receiveBufferBytes(const SDPSession& sdp) {
+    const double bytesPerFrame = static_cast<double>(sdp.numChannels) * (sdp.encoding == "L16" ? 2 : 3);
+    const double packetsPerSecond = sdp.sampleRate / static_cast<double>(packetFrameRange(sdp).first);
+    const double bytesPerSecond = sdp.sampleRate * bytesPerFrame + packetsPerSecond * kPacketOverheadBytes;
+    const double bytes = kReceiveBufferSeconds * bytesPerSecond;
+    return static_cast<int>(std::clamp<double>(bytes, kMinReceiveBufferBytes, RTP::RTPSocket::kMaxReceiveBufferBytes));
+}
+
+std::string RTPReceiver::lastMalformedText() const {
+    const LastMalformed last = lastMalformed_.load(std::memory_order_relaxed);
+    char text[128] = "";
+    switch (last.reason) {
+        case MalformedReason::None:
+            break;
+        case MalformedReason::Unreadable:
+            return "not a whole RTP packet";
+        case MalformedReason::Header:
+            std::snprintf(text, sizeof(text), "RTP version %u, payload type %u, expected 2 and %u", last.version,
+                          last.payloadType, sdp_.payloadType);
+            break;
+        case MalformedReason::Size:
+            std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu frames of %u channels",
+                          last.payloadSize, packetFrames_.first, packetFrames_.second, sdp_.numChannels);
+            break;
+        case MalformedReason::TimestampStep:
+            return "timestamp step";
+    }
+    return text;
 }
 
 bool RTPReceiver::isConnected() const {
@@ -302,30 +334,26 @@ bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
 }
 
 void RTPReceiver::receiveLoop() {
-    fd_set readfds;
-    struct timeval tv;
-
     RTP::RTPPacket packet;
 
     margins_.begin(hostTimeNow());
     while (running_) {
         margins_.advance(hostTimeNow());
 
-        // Set up select with 1ms timeout (responsive but not spinning)
-        FD_ZERO(&readfds);
         int sockfd = rtpSocket_.getFd();
         if (sockfd < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        FD_SET(sockfd, &readfds);
 
-        tv.tv_sec = 0;
-        tv.tv_usec = 1000;  // 1ms timeout
+        // poll(), not select(): an fd_set has no room for descriptors from 1024 up.
+        // 1 ms timeout: responsive but not spinning
+        pollfd waiting{sockfd, POLLIN, 0};
+        const int ready = ::poll(&waiting, 1, 1);
+        const bool gone = (waiting.revents & (POLLHUP | POLLNVAL)) != 0;
+        bool failed = ready < 0 || gone || (waiting.revents & POLLERR) != 0;
 
-        int ret = select(sockfd + 1, &readfds, nullptr, nullptr, &tv);
-
-        if (ret > 0 && FD_ISSET(sockfd, &readfds)) {
+        if (ready > 0 && !gone) {  // on POLLERR too: reading clears the error
             uint64_t arrivalHostTime = 0;
             ssize_t bytesReceived = rtpSocket_.receive(packet, receiveBuffer_, sizeof(receiveBuffer_), &arrivalHostTime);
             if (bytesReceived > 0) {
@@ -333,8 +361,14 @@ void RTPReceiver::receiveLoop() {
                 // regardless of how late this thread was scheduled
                 processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : hostTimeNow());
             } else if (bytesReceived == RTP::RTPSocket::kUnreadable) {
-                stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed);
+                countMalformed({MalformedReason::Unreadable});
+            } else if (bytesReceived < 0) {
+                failed = true;
             }
+        }
+        if (failed) {
+            // poll() may return at once again: wait as long as its timeout
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 }
@@ -356,7 +390,8 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // timestamp step that never happened (#144). A forged zero-length packet
     // could do this forever, one real packet at a time.
     if (!validatePacket(packet) || !packet.payload || !sizeMatches) {
-        rejectMalformed(packet, "unusable");
+        const bool headerFits = packet.header.version == 2 && packet.header.payloadType == sdp_.payloadType;
+        rejectMalformed(packet, headerFits ? MalformedReason::Size : MalformedReason::Header);
         return;
     }
 
@@ -373,7 +408,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         if (!placement_->isForeign(packet.header.ssrc)) {
             trackLoss(packet);  // refused, but not lost
         }
-        rejectMalformed(packet, "timestamp step");
+        rejectMalformed(packet, MalformedReason::TimestampStep);
         return;
     }
 
@@ -496,16 +531,14 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     }
 }
 
-void RTPReceiver::rejectMalformed(const RTP::RTPPacket& packet, const char* reason) {
-    uint64_t count = stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed) + 1;
-    // Log first occurrence and then every 100th to avoid flooding
-    if (count == 1 || count % 100 == 0) {
-        AES67_LOGF("RTPReceiver: malformed packet #%llu (%s; ver=%u pt=%u size=%zu; expected pt=%u, %zu-%zu frames "
-                   "of %u channels) stream=%s",
-                   (unsigned long long)count, reason, packet.header.version, packet.header.payloadType,
-                   packet.payloadSize, sdp_.payloadType, packetFrames_.first, packetFrames_.second,
-                   sdp_.numChannels, sdp_.sessionName.c_str());
-    }
+void RTPReceiver::rejectMalformed(const RTP::RTPPacket& packet, MalformedReason reason) {
+    countMalformed({reason, packet.header.version, packet.header.payloadType,
+                    static_cast<uint32_t>(packet.payloadSize)});
+}
+
+void RTPReceiver::countMalformed(LastMalformed what) {
+    lastMalformed_.store(what, std::memory_order_relaxed);
+    stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {

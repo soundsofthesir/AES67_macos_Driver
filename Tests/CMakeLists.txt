@@ -750,8 +750,8 @@ endif()
 # would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
-# TestRtspClient is not in the table: it talks TCP on 127.0.0.1 to a port the
-# system picks.
+# TestRtspClient and TestRTPTransmitter are not in the table: they talk TCP
+# and UDP on 127.0.0.1 to a port the system picks.
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875

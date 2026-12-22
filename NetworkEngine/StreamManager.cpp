@@ -17,6 +17,7 @@
 #include <utility>
 #include <cstdio>
 #include <ctime>
+#include <cstring>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -1651,12 +1652,14 @@ void StreamManager::logTroubledStreams() {
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,
                                           rtcp ? rtcp->unheardReports : 0}, now)) {
+                const std::string malformed = managed.receiver->lastMalformedText();
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
-                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
+                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed%s, "
                               "%llu out of order, %s%s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
                               count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
+                              malformed.empty() ? "" : (" (last: " + malformed + ")").c_str(),
                               count(stats.outOfOrderPackets),
                               marginText(managed.receiver->takeMargins(),
                                          managed.receiver->getMarginsLastSecond()).c_str(),
@@ -1664,11 +1667,14 @@ void StreamManager::logTroubledStreams() {
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
+            const auto transmit = managed.transmitter->getTransmitStatistics();
+            const uint64_t skipped = transmit.packetsSkipped;
+            const std::string lastError =
+                transmit.lastSendError == 0 ? "" : std::string(" (last: ") + std::strerror(transmit.lastSendError) + ")";
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped, %s",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send%s, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped),
+                              count(stats.sendErrors), lastError.c_str(), count(skipped),
                               latenessText(managed.transmitter->takeLateness(),
                                            managed.transmitter->getLatenessLastSecond()).c_str());
             }
