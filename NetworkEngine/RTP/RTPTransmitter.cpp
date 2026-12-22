@@ -91,7 +91,7 @@ bool RTPTransmitter::start() {
         return false;
     }
 
-    if (sdp_.numChannels == 0 || sdp_.numChannels > 128) {
+    if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
         AES67_LOGF("RTPTransmitter::start: invalid channel count %u (stream=%s)",
                    sdp_.numChannels, sdp_.sessionName.c_str());
         return false;
@@ -311,7 +311,7 @@ RTPTransmitter::TransmitStatistics RTPTransmitter::getTransmitStatistics() const
 
 bool RTPTransmitter::updateMapping(const ChannelMapping& newMapping) {
     // Validate mapping
-    if (newMapping.deviceChannelStart + sdp_.numChannels > 128) {
+    if (newMapping.deviceChannelStart + sdp_.numChannels > DeviceConfig::kMaxChannels) {
         return false;
     }
 
