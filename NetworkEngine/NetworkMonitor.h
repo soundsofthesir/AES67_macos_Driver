@@ -43,6 +43,10 @@ public:
     NetworkMonitor(Config config, ChangeHandler handler, PollHandler onPoll = {});
     ~NetworkMonitor();
 
+    /// Ends the monitor's thread, and waits for a handler still running on it.
+    /// The other calls still work, but nothing is reported any more.
+    void stop();
+
     NetworkMonitor(const NetworkMonitor&) = delete;
     NetworkMonitor& operator=(const NetworkMonitor&) = delete;
 

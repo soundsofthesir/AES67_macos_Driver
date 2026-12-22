@@ -12,7 +12,8 @@ Requires a CMake configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON. Files
 without a compile command (for example a test target excluded from that
 configure) are skipped with a notice.
 
-Exit status: 1 when an added line has a finding, 0 otherwise.
+Exit status: 1 when an added line has a finding or clang-tidy could not
+process a file, 0 otherwise.
 """
 
 import argparse
@@ -21,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 DIAGNOSTIC = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): (?P<severity>warning|error): (?P<message>.*)$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
@@ -95,27 +97,44 @@ def main():
     root = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
     sources = compile_database(args.build_dir)
     findings = []
-    checked = 0
+    targets = []
 
     for path, lines in sorted(added_lines(args.base).items()):
         absolute = os.path.realpath(os.path.join(root, path))
         if absolute not in sources:
             print(f"skip {path}: no compile command in {args.build_dir}/compile_commands.json")
             continue
-        checked += 1
-        compiled = subprocess.run(
+        targets.append((path, absolute, lines))
+
+    def tidy(target):
+        return subprocess.run(
             [
                 args.binary,
                 "-p", args.build_dir,
                 "--quiet",
                 "--checks=" + CHECKS,
                 "--header-filter=^$",
-                absolute,
+                target[1],
             ],
             capture_output=True,
             text=True,
         )
-        for entry in compiled.stderr.splitlines():
+
+    # One clang-tidy per core; map() gives the results in the order of targets
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        results = list(pool.map(tidy, targets))
+
+    checked = len(targets)
+    failed = []
+    for (path, absolute, lines), compiled in zip(targets, results):
+        # Findings alone exit 0. A compile error, also one outside the added
+        # lines, or a crash doesn't, and then findings can be missing.
+        if compiled.returncode != 0:
+            failed.append(f"{path} (exit status {compiled.returncode})")
+            print(f"clang-tidy could not process {path}, exit status {compiled.returncode}:")
+            print(compiled.stdout + compiled.stderr)
+        # clang-tidy writes its findings to stdout, and only counts to stderr
+        for entry in compiled.stdout.splitlines():
             match = DIAGNOSTIC.match(entry)
             if not match:
                 continue
@@ -132,14 +151,20 @@ def main():
     if findings:
         summary += [f"{len(findings)} finding(s) on changed lines:", ""]
         summary += [f"- `{finding}`" for finding in findings]
-    else:
+    elif not failed:
         summary.append("No findings on changed lines.")
+    if failed:
+        summary += ["", f"clang-tidy could not process {len(failed)} file(s), so findings can be missing:", ""]
+        summary += [f"- `{entry}`" for entry in failed]
     destination = os.environ.get("GITHUB_STEP_SUMMARY")
     if destination:
         with open(destination, "a", encoding="utf-8") as handle:
             handle.write("\n".join(summary) + "\n")
-    print("\n".join(findings) if findings else "clang-tidy: no findings on changed lines")
-    return 1 if findings else 0
+    if findings:
+        print("\n".join(findings))
+    elif not failed:
+        print("clang-tidy: no findings on changed lines")
+    return 1 if findings or failed else 0
 
 
 if __name__ == "__main__":

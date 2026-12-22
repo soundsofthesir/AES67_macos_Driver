@@ -197,6 +197,16 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
 }
 
 StreamManager::~StreamManager() {
+    // A callback still running on the monitor's thread may use the manager
+    // until it returns, so wait for it while everything is in place
+    const auto clearStreamCallbacks = [this] {
+        setStreamAddedCallback(nullptr);
+        setStreamRemovedCallback(nullptr);
+        setStreamStatusCallback(nullptr);
+    };
+    clearStreamCallbacks();
+    networkMonitor_->stop();
+    clearStreamCallbacks();  // that callback may have set one again
     networkMonitor_.reset();  // no interface change may be handled from here on
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     {
@@ -408,6 +418,7 @@ bool StreamManager::removeStream(const StreamID& id) {
 
 void StreamManager::removeAllStreams() {
     StreamsEditLock lock(*this);
+    if (streams_.empty()) return;
 
     // Stop all streams
     for (auto& pair : streams_) {
@@ -430,6 +441,12 @@ void StreamManager::removeAllStreams() {
     // Saved streams not running keep their channels
     streams_.clear();
     reserveKeptChannels();
+
+    // Auto-save configuration, but not from the destructor (which has no
+    // monitor left): the streams must be in the file at the next start
+    if (networkMonitor_) {
+        autoSaveIfEnabled();
+    }
 }
 
 //
@@ -756,6 +773,7 @@ std::string StreamManager::getAddStreamError(const SDPSession& sdp) const {
 //
 
 void StreamManager::setIOActive(bool active) {
+    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
     bool wasActive = ioActive_.exchange(active);
@@ -1339,6 +1357,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
     // stream's group is reported on its own, one call after another
     for (const StreamID& id : affected) {
         std::this_thread::sleep_for(kInterfaceRestartPause);
+        UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
         if (it == streams_.end() || !isAffected(it->second)) {
@@ -1427,18 +1446,59 @@ StreamManager::StreamsEditLock::~StreamsEditLock() {
     if (changed && manager_.compatibleRatesChangedCallback_) {
         manager_.compatibleRatesChangedCallback_();
     }
+    manager_.deliverStreamEvents();
+}
+
+void StreamManager::queueStreamEvent(StreamCallback StreamManager::*callback, const StreamInfo& info) {
+    if (this->*callback) {
+        streamEvents_.push_back({callback, info});
+        hasStreamEvents_ = true;
+    }
+}
+
+void StreamManager::deliverStreamEvents() {
+    // Usually none: then StartIO and the rest needn't wait for the lock again
+    if (!hasStreamEvents_) return;
+    {
+        // One thread at a time, so that the events stay in order. It also
+        // delivers what is queued meanwhile, by a callback or another thread
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        if (deliveringStreamEvents_) return;
+        deliveringStreamEvents_ = true;
+    }
+    while (true) {
+        // Called from destructors, which no exception may leave
+        try {
+            // A copy, as the callback may be replaced or cleared while it runs
+            StreamCallback callback;
+            StreamInfo info;
+            {
+                std::lock_guard<std::mutex> lock(streamsMutex_);
+                if (streamEvents_.empty()) {
+                    deliveringStreamEvents_ = false;
+                    hasStreamEvents_ = false;
+                    return;
+                }
+                const StreamEvent event = std::move(streamEvents_.front());
+                streamEvents_.pop_front();
+                info = event.info;
+                callback = this->*event.callback;
+            }
+            if (callback) callback(info);
+        } catch (const std::exception& e) {
+            AES67_LOGF("StreamManager: a stream callback failed: %s", e.what());
+        } catch (...) {
+            AES67_LOG("StreamManager: a stream callback failed");
+        }
+    }
 }
 
 void StreamManager::notifyStreamAdded(const StreamInfo& info) {
-    if (streamAddedCallback_) {
-        streamAddedCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamAddedCallback_, info);
 }
 
 void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
-    if (streamRemovedCallback_) {
-        streamRemovedCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamRemovedCallback_, info);
 }
 
 void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
@@ -1497,6 +1557,7 @@ void StreamManager::rejoinSilentGroups() {
 }
 
 void StreamManager::retryFailedStarts() {
+    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, managed] : streams_) {
@@ -1570,9 +1631,7 @@ void StreamManager::logTroubledStreams() {
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
-    if (streamStatusCallback_) {
-        streamStatusCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamStatusCallback_, info);
 }
 
 //
