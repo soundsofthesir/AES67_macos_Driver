@@ -552,6 +552,46 @@ do {
     expectTrue(false, "SDP import: \(error)")
 }
 
+// #468: Quick Start says OK only for what it tested
+let ethernetFlags = UInt32(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST)
+expectTrue(isLocalNetwork(flags: ethernetFlags), "Ethernet with a link")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_UP)), "interface turned off")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_RUNNING)), "no link")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_MULTICAST)), "no multicast")
+expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_LOOPBACK)), "loopback")
+expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_POINTOPOINT)), "VPN")
+
+func expectCheck(_ check: CheckResult, _ status: CheckStatus, _ text: String, _ name: String) {
+    expectTrue(check.status == status, "\(name): status")
+    expectEqual(check.text, text, name)
+}
+expectCheck(interfaceCheck(["en0"]), .ok, "Found active interface", "one interface")
+expectCheck(interfaceCheck([]), .warning, "No active interface", "no interface")
+
+let routeOutput = """
+   route to: 239.69.0.1
+destination: 224.0.0.0
+       mask: 240.0.0.0
+  interface: en0
+      flags: <UP,DONE,CLONING,STATIC,MULTICAST>
+"""
+expectCheck(multicastRouteCheck(routeOutput, interfaces: ["en0", "en5"]), .ok, "en0", "route to a local network")
+expectCheck(multicastRouteCheck(routeOutput.replacingOccurrences(of: "en0", with: "utun4"), interfaces: ["en0"]),
+            .warning, "utun4, not an active local network", "route to a VPN")
+expectCheck(multicastRouteCheck("", interfaces: ["en0"]), .warning, "No route", "no route")
+expectCheck(multicastRouteCheck(nil, interfaces: ["en0"]), .warning, "No route", "route failed")
+
+expectCheck(firewallCheck("Firewall is disabled. (State = 0)\n"), .ok, "Off", "firewall off")
+expectCheck(firewallCheck("Firewall is enabled. (State = 1)\n"), .warning, "On", "firewall on")
+expectCheck(firewallCheck("Firewall is blocking all non-essential incoming connections. (State = 2)\n"),
+            .warning, "On, blocks all incoming connections", "firewall blocks all")
+expectCheck(firewallCheck("Something else"), .warning, "Unknown", "firewall text not known")
+expectCheck(firewallCheck(nil), .warning, "Unknown", "firewall command failed")
+
+expectEqual(commandOutput("/bin/sh", ["-c", "echo text; echo problem >&2"]) ?? "nil", "text\n", "command output")
+expectTrue(commandOutput("/bin/sh", ["-c", "echo text; exit 3"]) == nil, "failed command has no output")
+expectTrue(commandOutput("/nonexistent", []) == nil, "missing command has no output")
+
 if failures > 0 {
     exit(1)
 }
