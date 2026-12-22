@@ -101,9 +101,9 @@ sudo cmake --install .
 
 `Installer/build-installer.sh --build` builds the same install as a .pkg, without the Manager app. [Installer/README.md](Installer/README.md) covers signing and notarization.
 
-The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs.
+The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs. [Docs/StreamConfig.md](Docs/StreamConfig.md#device-and-channel-names) says how to give it another name.
 
-Apps that pick a device by UID need `com.aes67.driver.device`. JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
+Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](Docs/StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
 
 ```bash
 jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
