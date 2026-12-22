@@ -78,10 +78,11 @@ bool TimeReceiver::openSockets() {
     groupInterface_ = index;
     groupAddress_ = selfAddress_;
 
-    // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
-    // cannot leave by another route on a multi-homed Mac
+    // In hybrid mode Delay_Req goes unicast, and so do a grandmaster's answers
+    // to slaves in hybrid mode: pinned to the interface, so they cannot leave
+    // by another route on a multi-homed Mac
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
-    event.boundToInterface = config_.unicastDelayRequests;
+    event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
     Socket::Options general = event;
     general.port = config_.generalPort;
@@ -152,8 +153,9 @@ bool TimeReceiver::reopen() {
         stop();
         return start();
     }
-    stop();
+    closeSockets();  // not stop(): if this Mac is the grandmaster, it stays it
     if (!openSockets()) {
+        stop();
         return false;
     }
     // Called only from the thread that calls start() and stop(), never from
@@ -176,7 +178,11 @@ bool TimeReceiver::reopen() {
     servo_->holdover(nowNanos());
     scheduleDelayRequest(nowNanos());
     publish();
-    return startThread();
+    if (!startThread()) {
+        stop();
+        return false;
+    }
+    return true;
 }
 
 bool TimeReceiver::startThread() {
@@ -196,6 +202,14 @@ bool TimeReceiver::startThread() {
 }
 
 void TimeReceiver::stop() {
+    closeSockets();
+    if (ownMaster_.active()) {
+        ownMaster_.end();
+        publish();  // no longer the grandmaster, and no time of its own
+    }
+}
+
+void TimeReceiver::closeSockets() {
     running_ = false;
     if (thread_.joinable()) {
         thread_.join();
@@ -269,8 +283,9 @@ void TimeReceiver::drain(Socket& socket) {
     uint8_t buffer[1500];  // an Ethernet frame: Announces may carry TLVs
     uint64_t ticks = 0;
     uint32_t source = 0;
-    long received;
-    while ((received = socket.receive(buffer, sizeof(buffer), ticks, source)) > 0) {
+    for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
+        const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
+        if (received <= 0) return;
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
 }
@@ -561,6 +576,13 @@ void TimeReceiver::checkPath(const SyncSample& sample) {
         return;
     }
     PathCheck& check = *pathCheck_;
+    // The master repeating a Sync says nothing new: counted, one Sync sent 4
+    // times would do for the check, and the repeats would use up the Syncs it
+    // may wait for the exchanges (#358)
+    const Servo::SyncTimes times{
+        sample.hostReceiveNs, sample.preciseOriginNs + static_cast<uint64_t>(std::llround(sample.correctionNs))};
+    if (check.syncs > 0 && servo_->repeats(times, check.lastSync)) return;
+    check.lastSync = times;
     check.onSync(*error);
     if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
         // Copied first: decidePath() resets pathCheck_
@@ -710,16 +732,20 @@ void TimeReceiver::noteRefusedDelayResp(const Message& message, uint32_t sourceA
     pathDelayMonitor_.refused(reason);
 }
 
-bool TimeReceiver::unicastFailed(uint64_t sentNs, uint64_t nowNs) {
-    if (!route_.unanswered(sentNs, nowNs)) return false;
-    AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered or not sent over %.0f s: sending them multicast",
-                  config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
+void TimeReceiver::fellBackToMulticast() {
+    const int error = route_.sendError();
+    const std::string lastError = error == 0 ? "" : std::string(" (last send error: ") + std::strerror(error) + ")";
+    AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered or not sent over %.0f s%s: sending them multicast",
+                  config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds,
+                  lastError.c_str());
     pathDelayMonitor_.restartRun();  // the multicast ones get their own chance to be answered
-    return true;
 }
 
 void TimeReceiver::judgeLastDelayReq(uint64_t nowNs) {
-    if (lastRequestUnicast_ && delayTimes_.sequenceId() && unicastFailed(*delayTimes_.t3(), nowNs)) return;
+    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
+        fellBackToMulticast();
+        return;
+    }
     if (pathCheck_ || !addresses_.selectedAddress()) {
         // The servo takes no answer during the check, and none counts
         // without the master's address: silence means nothing in either
@@ -774,8 +800,9 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
         pathDelayMonitor_.sent(afterNs);
     } else {
         delayTimes_.clear();
-        if (pathDelayMonitor_.sendFailed(sendError, nowNs)) logPathDelay(nowNs);
-        if (unicast) unicastFailed(nowNs, nowNs);  // no answer can come (#351)
+        const bool fallsBack = unicast && route_.unanswered(nowNs, nowNs, sendError);  // no answer can come (#351)
+        if (pathDelayMonitor_.sendFailed(sendError, nowNs, fallsBack)) logPathDelay(nowNs);
+        if (fallsBack) fellBackToMulticast();
     }
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;
@@ -840,10 +867,12 @@ bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
     if (!ownMaster_.active()) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
-    // The answer carries the request's correction field (IEEE 1588-2008 11.3)
+    // The answer carries the request's correction field (IEEE 1588-2008 11.3).
+    // Only one to the group gives an interval (13.3.2.11, table 24)
     const bool unicast = message.header.unicast();
+    const int8_t logInterval = unicast ? kUnspecifiedLogInterval : OwnMaster::kLogDelayReqInterval;
     const auto answer = buildDelayResp(self_, config_.domain, message.header.sequenceId,
-                                       OwnMaster::kLogDelayReqInterval, ownMaster_.timeAt(hostReceiveNs),
+                                       logInterval, ownMaster_.timeAt(hostReceiveNs),
                                        message.header.source, message.header.correction, unicast);
     if (unicast) {
         // Unanswered if it can't be sent: the slave asks again

@@ -10,6 +10,7 @@
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/TimestampedAudioBuffer.h"
+#include "TestSkip.h"
 #include <mach/mach.h>
 #include <pthread.h>
 #include <algorithm>
@@ -216,7 +217,7 @@ void testSnapshotWithAStalledWriter() {
     // ThreadSanitizer's runtime takes its own locks around every atomic
     // access, so a writer suspended inside one blocks the reader in the
     // runtime, not in the latch. The other builds run this test.
-    std::cout << "  skipped under ThreadSanitizer" << std::endl;
+    TestSkip::skip("ThreadSanitizer");
     return;
 #endif
 #endif
@@ -603,5 +604,5 @@ int main() {
     testBufferConcurrentStress();
 
     std::cout << "\nClock foundations: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

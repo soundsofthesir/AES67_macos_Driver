@@ -68,7 +68,7 @@ bool RTPReceiver::start() {
         return false;
     }
 
-    if (sdp_.numChannels == 0 || sdp_.numChannels > 128) {
+    if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
         AES67_LOGF("RTPReceiver::start: invalid channel count %u (stream=%s)",
                    sdp_.numChannels, sdp_.sessionName.c_str());
         return false;
@@ -82,7 +82,13 @@ bool RTPReceiver::start() {
                    sdp_.sessionName.c_str());
         return false;
     }
-    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex)) {
+    // The SDP's source filter names the one host this stream comes from
+    in_addr sender{};
+    if (!sdp_.sourceAddress.empty() && inet_pton(AF_INET, sdp_.sourceAddress.c_str(), &sender) != 1) {
+        AES67_NOTICEF("WARNING: RTPReceiver: the source address of '%s' isn't an IPv4 address: packets from any "
+                      "sender are accepted", sdp_.sessionName.c_str());
+    }
+    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender)) {
         AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription_.c_str(),
                    sdp_.sessionName.c_str());
@@ -134,8 +140,7 @@ bool RTPReceiver::startStreaming() {
     lastNetworkOffset_ = NetworkTimeMapping::kUnset;
     placement_ = std::make_unique<RtpPlacement>(placementConfig, context_.networkTime);
     lastClockGeneration_ = 0;
-    lastPacket_ = LastPacket{};
-    goodSteps_ = 0;
+    continuity_.reset();
     // The sequence numbers start over with them: packets sent while this
     // receiver was stopped are not lost
     resetStatistics();
@@ -148,9 +153,10 @@ bool RTPReceiver::startStreaming() {
         return false;
     }
 
-    AES67_LOGF("RTPReceiver::start: %s:%u on %s, link offset %lld frames, buffer %zu frames (stream=%s)",
+    AES67_LOGF("RTPReceiver::start: %s:%u on %s from %s, link offset %lld frames, buffer %zu frames (stream=%s)",
                sdp_.connectionAddress.c_str(), sdp_.port,
                interfaceDescription_.c_str(),
+               sdp_.sourceAddress.empty() ? "any sender" : sdp_.sourceAddress.c_str(),
                static_cast<long long>(linkOffset), capacity, sdp_.sessionName.c_str());
     if (const uint32_t frames = framesPerPacket(sdp_); static_cast<int64_t>(frames) >= linkOffset) {
         AES67_NOTICEF("WARNING: RTPReceiver: '%s' has %u frames in each packet, and the device plays %lld frames behind "
@@ -230,6 +236,7 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
 
 void RTPReceiver::resetStatistics() {
     stats_.reset();
+    margins_.clear();
     for (auto* counter : {&lateDrops_, &earlyDrops_, &foreignDrops_, &missedPlayout_, &reanchors_, &timestampResyncs_,
                           &timestampStepDrops_}) {
         counter->store(0, std::memory_order_relaxed);
@@ -266,7 +273,7 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
 }
 
 bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
-    if (newMapping.deviceChannelStart + sdp_.numChannels > 128) {
+    if (newMapping.deviceChannelStart + sdp_.numChannels > DeviceConfig::kMaxChannels) {
         return false;
     }
 
@@ -291,7 +298,10 @@ void RTPReceiver::receiveLoop() {
 
     RTP::RTPPacket packet;
 
+    margins_.begin(hostTimeNow());
     while (running_) {
+        margins_.advance(hostTimeNow());
+
         // Set up select with 1ms timeout (responsive but not spinning)
         FD_ZERO(&readfds);
         int sockfd = rtpSocket_.getFd();
@@ -332,7 +342,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
     // payload whose frame count does not fit this stream) leaves its frame
-    // count in lastPacket_, and the next valid packet is then dropped for a
+    // count in continuity_, and the next valid packet is then dropped for a
     // timestamp step that never happened (#144). A forged zero-length packet
     // could do this forever, one real packet at a time.
     if (!validatePacket(packet) || !packet.payload || !sizeMatches) {
@@ -341,50 +351,19 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     }
 
     // ...which needs the timestamps: the packet after another from the same
-    // source must start where that one's frames end
-    const LastPacket previous = lastPacket_;
-    const bool follows = previous.valid && previous.ssrc == packet.header.ssrc &&
-                         static_cast<uint16_t>(previous.sequence + 1) == packet.header.sequenceNumber;
-    const bool stepMatches = !follows || packet.header.timestamp - previous.timestamp == previous.frames;
-    // A stream whose packets have been stepping correctly has shown its
-    // packet size fits. A jump from it is the sender moving its timestamps
-    // (onto PTP time, or after skipping packets): placement decides where the
-    // packet goes. A stream configured with the wrong packet size never
-    // steps correctly, so it never gets here (#59). A marked jump (the
-    // sender saying it moved its timestamps, RFC 3551) is followed after one
-    // correct step, so a transmitter that stalls and skips soon after it
-    // starts loses at most the jumps before that step (#301)
-    const bool marked = packet.header.marker != 0;
-    const bool resync = follows && !stepMatches && (goodSteps_ >= kProvenSteps || (marked && goodSteps_ > 0));
-    if (previous.valid && previous.ssrc != packet.header.ssrc) {
-        goodSteps_ = 0;
-    } else if (follows && !resync) {
-        // A followed jump leaves the stream proven: its packet size still
-        // fits, and a sender that skips twice in a row (a descheduled
-        // transmitter catching up) moves its timestamps twice
-        goodSteps_ = stepMatches ? goodSteps_ + 1 : 0;  // a lost packet proves nothing either way
-    }
-
-    // Keep a structurally valid packet as the next reference even when its
-    // timestamp does not step correctly: a real sender restart or timestamp
-    // jump costs one packet, not the rest of the stream.
-    lastPacket_ = LastPacket{true, packet.header.ssrc, packet.header.sequenceNumber, packet.header.timestamp,
-                             static_cast<uint32_t>(frames)};
-    if (resync) {
+    // source must start where that one's frames end. The rules are in
+    // TimestampContinuity.h
+    const TimestampContinuity::Verdict step =
+        continuity_.onPacket({packet.header.ssrc, packet.header.sequenceNumber, packet.header.timestamp,
+                              static_cast<uint32_t>(frames), packet.header.marker != 0});
+    if (step == TimestampContinuity::Verdict::Follow) {
         timestampResyncs_.fetch_add(1, std::memory_order_relaxed);
-    } else if (!stepMatches) {
+    } else if (step == TimestampContinuity::Verdict::Drop) {
         timestampStepDrops_.fetch_add(1, std::memory_order_relaxed);
         trackLoss(packet);  // refused, but not lost
         rejectMalformed(packet, "timestamp step");
         return;
     }
-
-    connected_ = true;
-    auto now = std::chrono::steady_clock::now();
-    stats_.lastPacketTimeNs.store(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
-        std::memory_order_release);
-    updateStats(packet);
 
     MediaClock::Snapshot clock = context_.clock.snapshot();
     if (clock.valid() && !context_.networkTime.belongsTo(clock.generation)) {
@@ -393,6 +372,9 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         clock = context_.clock.snapshot();
     }
     if (!clock.valid() || !context_.networkTime.belongsTo(clock.generation)) {
+        if (!placement_->isForeign(packet.header.ssrc)) {
+            updateStats(packet);
+        }
         return;  // placing by another timeline's mapping would anchor it wrongly
     }
     bool marginsJumped = false;
@@ -421,6 +403,11 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const MediaPosition arrival = clock.positionAt(arrivalHostTime);
     const RtpPlacement::Result placed = placement_->place(
         packet.header.timestamp, packet.header.ssrc, static_cast<uint32_t>(frames), arrival.sample);
+    // Another sender's packets don't make this stream connected (#107)
+    if (placed.verdict != RtpPlacement::Verdict::Foreign) {
+        updateStats(packet);
+    }
+    marginsJumped = marginsJumped || placement_->tookOver();
     if (context_.clock.snapshot().generation != clock.generation) {
         // The timeline restarted between the snapshot and the placement, so
         // this packet was placed by the old clock, and may have anchored the
@@ -431,6 +418,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         return;
     }
     publishPlacementStatistics();
+    // How far ahead of the read point the packet's end landed (samples)
+    const int64_t wholeMargin = placed.position + static_cast<int64_t>(frames) - (arrival.sample - linkOffsetFrames_);
+    const double margin = static_cast<double>(wholeMargin) - arrival.fraction;
+    if (placed.verdict != RtpPlacement::Verdict::Foreign) {
+        margins_.add(margin * 1000.0 / sdp_.sampleRate);
+    }
 #ifdef AES67_LOAD_TEST_HOOK
     if (placementObserverForTesting != nullptr) {
         placementObserverForTesting(placementContextForTesting, packet.header.timestamp, arrivalHostTime,
@@ -473,10 +466,8 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     }
 
     if (context_.clockRecovery) {
-        // How far ahead of the read point the packet's end landed (samples).
-        // The servo holds this constant, locking the device clock to the sender.
-        const int64_t wholeMargin = placed.position + static_cast<int64_t>(frames) - (arrival.sample - linkOffsetFrames_);
-        context_.clockRecovery->observe(this, arrivalHostTime, static_cast<double>(wholeMargin) - arrival.fraction);
+        // The servo holds the margin constant, locking the device clock to the sender
+        context_.clockRecovery->observe(this, arrivalHostTime, margin);
     }
 
     if (decode(packet.payload, packet.payloadSize) == frames) {
@@ -575,6 +566,11 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
 }
 
 void RTPReceiver::updateStats(const RTP::RTPPacket& packet) {
+    connected_ = true;
+    const auto now = std::chrono::steady_clock::now();
+    stats_.lastPacketTimeNs.store(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+        std::memory_order_release);
     trackLoss(packet);
     stats_.packetsReceived.fetch_add(1, std::memory_order_relaxed);
     stats_.bytesReceived.fetch_add(packet.payloadSize, std::memory_order_relaxed);

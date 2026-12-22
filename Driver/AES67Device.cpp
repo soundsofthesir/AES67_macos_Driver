@@ -12,6 +12,7 @@
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "../Shared/DeviceIdentity.h"
 #include "Version.h"
@@ -437,6 +438,12 @@ void AES67Device::StartPtp() {
         AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
         return;
     }
+    if (!settings.unknownKeys.empty()) {
+        // Before the check below: the misspelled one may be "enabled"
+        std::string unknown;
+        for (const auto& key : settings.unknownKeys) unknown += (unknown.empty() ? "\"" : ", \"") + key + "\"";
+        AES67_NOTICEF("PTP: unknown settings in %s are ignored: %s", path.c_str(), forLog(unknown, 256).c_str());
+    }
     if (!settings.enabled) {
         AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
         return;
@@ -650,12 +657,17 @@ OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
 }
 
 void AES67Device::UpdateChannelNames() {
+    // Null while the manager is being destroyed: its destructor waits for a
+    // callback on the network monitor's thread, which may still edit streams
+    StreamManager* const manager = streamManager_.get();
+    if (!manager) return;
+
     ChannelNames now;
     ChannelNames before;
     {
         std::lock_guard<std::mutex> update(channelNamesUpdateMutex_);
-        now.input = streamManager_->channelNames(StreamManager::Direction::Receive);
-        now.output = streamManager_->channelNames(StreamManager::Direction::Transmit);
+        now.input = manager->channelNames(StreamManager::Direction::Receive);
+        now.output = manager->channelNames(StreamManager::Direction::Transmit);
         before = now;
         std::lock_guard<std::mutex> lock(channelNamesMutex_);
         std::swap(before, channelNames_);

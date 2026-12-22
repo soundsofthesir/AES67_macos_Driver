@@ -23,8 +23,10 @@ struct InterfaceInfo {
 };
 InterfaceInfo interfaceInfo(const std::string& name);
 
-/// Facts for `doctor`. `groups` are checked for a route that bypasses the interface.
-Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups);
+/// Facts for `doctor`. `groups` are checked for a route that bypasses the
+/// interface, `configured` for a bridge.
+Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
+                  const std::vector<ConfiguredInterface>& configured = {});
 
 /// Where the driver reads its files when it runs inside coreaudiod. Tests
 /// redirect them with AES67_CONFIG_PATH and AES67_PTP_CONFIG_PATH.
@@ -67,8 +69,8 @@ bool isDefaultOutput();
 /// takes it ("2026-11-18 15:08:16"), or "" if it isn't running.
 std::string coreAudioStartTime();
 
-/// The driver's last PTP lock change, path delay message and message about
-/// another domain since `start` (see coreAudioStartTime).
+/// The driver's last PTP lock change, path delay message, and messages about
+/// another domain and an ignored grandmaster since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
 
 /// This Mac's short host name, for stream names.

@@ -70,7 +70,7 @@ enum class SampleRate : uint32_t {
 
 /// Non-atomic snapshot of stream statistics, safe to read from any thread.
 struct StatisticsSnapshot {
-    uint64_t packetsReceived{0};
+    uint64_t packetsReceived{0};    // from the stream's own sender
     uint64_t packetsLost{0};
     uint64_t malformedPackets{0};   // received, but not usable by the stream
     uint64_t outOfOrderPackets{0};
@@ -179,7 +179,7 @@ struct StreamInfo {
 
 /// Global device configuration with audio, network, and path settings.
 struct DeviceConfig {
-    static constexpr size_t kMaxChannels = 128;   ///< Maximum device channels
+    static constexpr size_t kMaxChannels = 128;   ///< Device channels each way. The driver's other names for it are set from this
 
     // Audio settings
     double sampleRate{48000.0};

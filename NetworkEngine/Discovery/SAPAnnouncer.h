@@ -34,6 +34,12 @@ public:
         std::chrono::milliseconds interval{30000};
     };
 
+    /// Largest SDP that is announced (#160): what a 1500-byte network packet
+    /// leaves after the IPv4 (20 bytes), UDP (8) and SAP (8) headers and the
+    /// payload type (16). A larger one would be split into fragments, which
+    /// some receivers and switches drop without a sign of it here.
+    static constexpr size_t kMaxSdpBytes = 1500 - 20 - 8 - 8 - 16;
+
     // Delegating rather than `Config config = Config{}`: a nested struct's
     // default member initializers are not usable in the enclosing class's
     // default arguments.
@@ -46,10 +52,12 @@ public:
 
     /// Announce `sdp` for `id` now and keep re-announcing it. Replacing a
     /// session with different content deletes the old announcement first.
+    /// @return false if `sdp` is over kMaxSdpBytes. It is then not announced,
+    ///         and what was announced for `id` before is withdrawn.
     /// @param interfaceAddress IPv4 address to send from (also the SAP
     ///        originating source); empty uses the default route.
     /// @param ttl Multicast TTL, normally the session's own (0 = this host only).
-    void announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress, uint8_t ttl);
+    bool announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress, uint8_t ttl);
 
     /// Send a deletion for `id` and stop announcing it.
     void withdraw(const StreamID& id);

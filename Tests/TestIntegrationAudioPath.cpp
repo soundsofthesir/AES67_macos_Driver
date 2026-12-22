@@ -31,6 +31,7 @@
 #include <numeric>
 #include <sstream>
 #include <algorithm>
+#include <sys/select.h>
 #include <unistd.h>
 
 using namespace AES67;
@@ -77,37 +78,51 @@ namespace {
 
     constexpr size_t kPacketFrames = 48;
 
-    // What may excuse an unheard packet, read while the receiver still runs.
-    // The receiver judges lateness by arrival time, so a send the machine
-    // delayed may arrive past its playout point and be dropped, or arrive
-    // while its playout passes and be heard in part. A packet the receive
-    // thread wrote after playout had passed it counts as missedPlayout (#185).
-    // Each of those may cost up to one packet. With none, every count is exact.
+    // How many packets may be unheard. A packet that reached this host too late
+    // may be dropped (lateDrops), or heard in part while its playout passes. One
+    // the receive thread wrote after playout had passed it counts as
+    // missedPlayout (#185). A packet that arrived late and was still written can
+    // be in both counts, and is excused once. A drop is excused only if a packet
+    // did arrive late. With neither count, nothing is excused.
+    size_t excusedPackets(size_t arrivedLate, const RTPReceiver::PlacementStatistics& stats) {
+        const size_t dropped = std::min(static_cast<size_t>(stats.lateDrops), arrivedLate);
+        return std::max(arrivedLate, dropped + static_cast<size_t>(stats.missedPlayout));
+    }
+
+    // What may excuse an unheard packet, read once the run's packets have been
+    // received. The counts stay readable after stop().
+    // Packets are judged by when they arrived, as the receiver judges them, not
+    // by when they were sent (#436).
     struct Excused {
         size_t packets{0};
+        size_t seen{0};       // packets in the arrival log
         std::string summary;  // for failure messages
 
-        Excused(const RTPReceiver& receiver, const TestSupport::SendPacer& pacer) {
+        Excused(const RTPReceiver& receiver, const TestSupport::SendPacer& pacer,
+                const TestSupport::ArrivalCheck& arrivals)
+            : seen(arrivals.seen) {
             const auto stats = receiver.getPlacementStatistics();
-            packets = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+            packets = excusedPackets(arrivals.late, stats);
             std::ostringstream out;
             out << "late drops " << stats.lateDrops << ", early drops " << stats.earlyDrops << ", missed playout "
                 << stats.missedPlayout << ", " << pacer.lateSends() << " sent late, worst " << pacer.maxBehindMs()
-                << " ms behind";
+                << " ms behind; " << arrivals.seen << " arrived, " << TestSupport::arrivalSummary(arrivals);
             summary = out.str();
         }
     };
 
+    // Every packet must be in the arrival log, or its lateness is unknown
     bool playedAllBut(size_t frames, size_t packets, const Excused& excused) {
         const size_t want = packets * kPacketFrames;
-        return frames <= want && frames + excused.packets * kPacketFrames >= want;
+        return excused.seen == packets && frames <= want && frames + excused.packets * kPacketFrames >= want;
     }
 
-    // Every sample is `value`. An excused packet plays as silence, so silence
-    // passes only when a packet is excused.
+    // Every sample is `value`, but for up to one packet of silence for each
+    // excused packet.
     bool carries(const std::vector<float>& region, float value, float tolerance, const Excused& excused) {
-        return std::all_of(region.begin(), region.end(), [&](float v) {
-            return std::abs(v - value) < tolerance || (excused.packets > 0 && v == 0.0f);
+        const size_t silent = region.size() - TestSupport::countNonSilent(region);
+        return silent <= excused.packets * kPacketFrames && std::all_of(region.begin(), region.end(), [&](float v) {
+            return std::abs(v - value) < tolerance || v == 0.0f;
         });
     }
 
@@ -267,6 +282,7 @@ bool testRTPReceiveToRingBuffer() {
     // Real-time pacing: one 1 ms packet per millisecond
     const int numPackets = 20;
     TestSupport::SendPacer pacer;
+    TestSupport::ArrivalLog arrivalLog(rxAddr, rxPort);
     for (int i = 0; i < numPackets; ++i) {
         bool sent = sendRawRTPPacket(rxAddr, rxPort, static_cast<uint16_t>(i), static_cast<uint32_t>(i * 48),
                                      0x12345678, PT_AES67_L16, l16Payload.data(), l16Payload.size());
@@ -278,7 +294,7 @@ bool testRTPReceiveToRingBuffer() {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto heard = reader.stopAll();
 
-    const Excused excused(receiver, pacer);
+    const Excused excused(receiver, pacer, TestSupport::checkArrivals(arrivalLog.read(), 0x12345678, 0, numPackets));
     const size_t played0 = TestSupport::countNonSilent(heard[0]);
     const size_t played1 = TestSupport::countNonSilent(heard[1]);
     TEST_ASSERT(playedAllBut(played0, numPackets, excused),
@@ -464,13 +480,14 @@ bool testUnderrunBehavior() {
     std::vector<uint8_t> payload(audio.size() * 2);
     L16Codec::encode(audio.data(), audio.size(), payload.data());
     TestSupport::SendPacer pacer;
+    TestSupport::ArrivalLog arrivalLog("239.69.69.4", testPort(15010));
     for (int i = 0; i < 3; ++i) {
         sendRawRTPPacket("239.69.69.4", testPort(15010), i, i * 48, 0xAABBCCDD, PT_AES67_L16, payload.data(), payload.size());
         pacer.wait();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const auto heard = reader.stop();
-    const Excused excused(receiver, pacer);
+    const Excused excused(receiver, pacer, TestSupport::checkArrivals(arrivalLog.read(), 0xAABBCCDD, 0, 3));
     receiver.stop();
 
     const auto region = TestSupport::heardRegion(heard);
@@ -515,8 +532,10 @@ bool testMultiStreamChannelIsolation() {
     L16Codec::encode(audioB.data(), audioB.size(), payloadB.data());
 
     const int numPackets = 20;
-    // One wait paces both streams, so a late send may cost a packet on each
+    // One wait paces both streams, so a stall may cost a packet on each
     TestSupport::SendPacer pacer;
+    TestSupport::ArrivalLog logA("239.69.69.5", testPort(15012));
+    TestSupport::ArrivalLog logB("239.69.69.6", testPort(15014));
     for (int i = 0; i < numPackets; ++i) {
         sendRawRTPPacket("239.69.69.5", testPort(15012), i, i * 48, 0x11111111, PT_AES67_L16, payloadA.data(), payloadA.size());
         sendRawRTPPacket("239.69.69.6", testPort(15014), i, i * 48, 0x22222222, PT_AES67_L16, payloadB.data(), payloadB.size());
@@ -524,8 +543,11 @@ bool testMultiStreamChannelIsolation() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto heard = reader.stopAll();
-    const Excused excusedA(receiverA, pacer);
-    const Excused excusedB(receiverB, pacer);
+    // The streams share one timeline, which A, sent first, starts
+    const auto arrivalsA = logA.read();
+    const auto* start = arrivalsA.empty() ? nullptr : &arrivalsA.front();
+    const Excused excusedA(receiverA, pacer, TestSupport::checkArrivals(arrivalsA, 0x11111111, 0, numPackets));
+    const Excused excusedB(receiverB, pacer, TestSupport::checkArrivals(logB.read(), 0x22222222, 0, numPackets, start));
     receiverA.stop();
     receiverB.stop();
 
@@ -631,13 +653,14 @@ bool testChannelMappingThroughReceiver() {
     L16Codec::encode(audio.data(), audio.size(), payload.data());
 
     TestSupport::SendPacer pacer;
+    TestSupport::ArrivalLog arrivalLog("239.69.69.7", testPort(15016));
     for (int i = 0; i < 15; ++i) {
         sendRawRTPPacket("239.69.69.7", testPort(15016), i, i * 48, 0x33333333, PT_AES67_L16, payload.data(), payload.size());
         pacer.wait();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto heard = reader.stopAll();
-    const Excused excused(receiver, pacer);
+    const Excused excused(receiver, pacer, TestSupport::checkArrivals(arrivalLog.read(), 0x33333333, 0, 15));
     receiver.stop();
 
     for (uint32_t ch = 0; ch < 24; ++ch) {
@@ -679,6 +702,7 @@ bool testReceiverStatistics() {
 
     // Packets 0-9, then 10-14 are lost and 15 arrives on schedule
     TestSupport::SendPacer pacer;
+    TestSupport::ArrivalLog arrivalLog("239.69.69.8", testPort(15018));
     for (int i = 0; i < 16; ++i) {
         if (i < 10 || i == 15) {
             sendRawRTPPacket("239.69.69.8", testPort(15018), i, i * 48, 0x44444444, PT_AES67_L16, payload.data(), payload.size());
@@ -692,14 +716,102 @@ bool testReceiverStatistics() {
     TEST_ASSERT(stats.bytesReceived == 11 * payload.size(), "Should count every payload byte");
     TEST_ASSERT(stats.malformedPackets == 0, "Should have no malformed packets");
     TEST_ASSERT(stats.packetsLost == 5, "Should count exactly the 5 lost packets");
-    // Only a packet the machine sent late may be dropped as late
+    // Only a packet that arrived late may be dropped as late
+    const auto arrivals = TestSupport::checkArrivals(arrivalLog.read(), 0x44444444, 0, 16);
     const auto placement = receiver.getPlacementStatistics();
-    TEST_ASSERT(placement.lateDrops <= pacer.lateSends() && placement.earlyDrops == 0,
-                "On-time packets should not be dropped (" << Excused(receiver, pacer).summary << ")");
+    TEST_ASSERT(arrivals.seen == 11 && placement.lateDrops <= arrivals.late && placement.earlyDrops == 0,
+                "On-time packets should not be dropped (" << Excused(receiver, pacer, arrivals).summary << ")");
 
     receiver.stop();
     receiver.resetStatistics();
     TEST_ASSERT(receiver.getStatistics().packetsReceived == 0, "Reset should clear statistics");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
+// Test 9a: Late packets are excused by when they arrived (#436)
+// ============================================================================
+
+bool testLatePacketsAreJudgedByArrival() {
+    std::cout << "Test: Late packets are judged by when they arrived... ";
+
+    // Four packets a millisecond apart, the third held back by `heldMs`
+    const auto arrivals = [](double startMs, double heldMs) {
+        std::vector<TestSupport::ArrivalLog::Arrival> log;
+        for (uint16_t i = 0; i < 4; ++i) {
+            const double ms = 1000.0 + startMs + i + (i == 2 ? heldMs : 0.0);
+            const auto ticks = static_cast<uint64_t>(ms / 1000.0 * HostTimebase::current().ticksPerSecond());
+            log.push_back({0x77777777, i, i * 48u, ticks});
+        }
+        return log;
+    };
+    const auto late = [&](const std::vector<TestSupport::ArrivalLog::Arrival>& log,
+                          const TestSupport::ArrivalLog::Arrival* start = nullptr) {
+        return TestSupport::checkArrivals(log, 0x77777777, 0, 4, start).late;
+    };
+    const auto first = arrivals(0.0, 0.0);
+    TEST_ASSERT(late(first) == 0, "Packets on schedule are not late");
+    TEST_ASSERT(late(arrivals(0.0, 6.5)) == 0, "A packet that can still be heard in full is not late");
+    TEST_ASSERT(late(arrivals(0.0, 7.5)) == 1, "A packet that can't be heard in full is late");
+    TEST_ASSERT(late(arrivals(3.0, 5.0)) == 0 && late(arrivals(3.0, 5.0), &first.front()) == 1,
+                "A second stream is judged by the timeline the first one started");
+    TEST_ASSERT(late(arrivals(20.0, 0.0), &first.front()) == 0,
+                "A second stream that doesn't fit that timeline is judged by its own");
+
+    RTPReceiver::PlacementStatistics counts;
+    TEST_ASSERT(excusedPackets(0, counts) == 0, "With no late packet nothing is excused");
+    counts.lateDrops = 2;
+    TEST_ASSERT(excusedPackets(0, counts) == 0, "A drop is not excused if no packet arrived late");
+    TEST_ASSERT(excusedPackets(2, counts) == 2, "A late packet that was dropped is excused once");
+    counts.missedPlayout = 1;
+    TEST_ASSERT(excusedPackets(3, counts) == 3, "A late packet that also missed playout is excused once");
+    TEST_ASSERT(excusedPackets(2, counts) == 3, "A packet that arrived on time and missed playout is excused too");
+
+    // Up to 48 silent samples for each excused packet, and none without one
+    const auto carriesWith = [](size_t silentSamples, size_t excusedCount) {
+        SDPSession unused = createTestSDP("Not started", "239.69.69.19", testPort(15042), 2, "L16");
+        TestSupport::RxHarness context;
+        const RTPReceiver idle(unused, createTestMapping(StreamID::generate(), "Not started", 2, 0), context.context());
+        Excused excused(idle, TestSupport::SendPacer(), TestSupport::ArrivalCheck());
+        excused.packets = excusedCount;
+        std::vector<float> region(480, 0.5f);
+        std::fill_n(region.begin() + 100, silentSamples, 0.0f);
+        return carries(region, 0.5f, 0.01f, excused);
+    };
+    TEST_ASSERT(carriesWith(48, 1) && carriesWith(96, 2), "An excused packet may leave 48 silent samples");
+    TEST_ASSERT(!carriesWith(49, 1) && !carriesWith(97, 2), "An excused packet may not leave more than 48");
+    TEST_ASSERT(carriesWith(0, 0) && !carriesWith(1, 0), "With nothing excused no sample may be silent");
+
+    // A stall between the first send and the pacer's first look at the clock
+    // makes every later packet late, and the pacer's schedule starts after it.
+    // The drop point is 8 ms behind the first packet's arrival, so with 100 ms
+    // that packet may itself be 92 ms late. A longer stall can't cause a
+    // re-anchor: that takes late packets holding 50 ms of audio, however long
+    // they take to arrive, and these 15 hold 15 ms.
+    const int numPackets = 16;
+    SDPSession sdp = createTestSDP("Late RX", "239.69.69.19", testPort(15042), 2, "L16");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Late RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+    const std::vector<uint8_t> payload(48 * 2 * 2);
+    TestSupport::ArrivalLog arrivalLog("239.69.69.19", testPort(15042));
+    TestSupport::SendPacer pacer;
+    for (int i = 0; i < numPackets; ++i) {
+        sendRawRTPPacket("239.69.69.19", testPort(15042), i, i * 48, 0x77777777, PT_AES67_L16, payload.data(), payload.size());
+        if (i == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        pacer.wait();
+    }
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, numPackets), "The receiver should read every packet");
+    receiver.stop();
+    const auto check = TestSupport::checkArrivals(arrivalLog.read(), 0x77777777, 0, numPackets);
+    const Excused excused(receiver, pacer, check);
+    TEST_ASSERT(receiver.getPlacementStatistics().lateDrops == numPackets - 1,
+                "Every packet after the stall should be dropped as late (" << excused.summary << ")");
+    TEST_ASSERT(check.seen == numPackets && check.late == numPackets - 1 && excused.packets == numPackets - 1,
+                "And each should be excused once (" << excused.summary << ")");
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -870,6 +982,154 @@ bool testReceiverCountsUnreadableDatagrams() {
 }
 
 // ============================================================================
+// Test 9f: Only the stream's own packets are accepted (#107)
+// ============================================================================
+
+// Sends `count` L24 packets 1 ms apart
+static void sendRun(TestSupport::LoopbackSender& sender, uint16_t count, uint32_t ssrc) {
+    TestSupport::SendPacer pacer;
+    for (uint16_t i = 0; i < count; ++i) {
+        sender.sendL24(i, i * 48u, 2, 0.25f, ssrc);
+        pacer.wait();
+    }
+}
+
+bool testReceiverIgnoresPacketsSentToTheHost() {
+    std::cout << "Test: A multicast receiver ignores packets sent to this host... ";
+
+    const uint16_t port = testPort(15032);
+    SDPSession sdp = createTestSDP("Group only RX", "239.69.69.15", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Group only RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender toHost("127.0.0.1", port);
+    TestSupport::LoopbackSender toGroup("239.69.69.15", port);
+    sendRun(toHost, 10, 0x0BAD0001);
+    sendRun(toGroup, 20, 0x12345678);
+    // More than the host's 10, which came first: a receiver that takes those
+    // has also judged some of the group's as another sender's by then
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 20), "The receiver should read the group's packets");
+    receiver.stop();
+    const StatisticsSnapshot stats = receiver.getStatistics();
+    const auto placement = receiver.getPlacementStatistics();
+    TEST_ASSERT(stats.packetsReceived == 20 && placement.foreignDrops == 0 && stats.malformedPackets == 0,
+                "Only the group's 20 packets count (received " << stats.packetsReceived << ", foreign "
+                                                               << placement.foreignDrops << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testReceiverAppliesTheSourceFilter() {
+    std::cout << "Test: A receiver with a source address hears only that sender... ";
+
+    const uint16_t port = testPort(15034);
+    SDPSession sdp = createTestSDP("Filtered RX", "239.69.69.16", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Filtered RX", 2, 0);
+    TestSupport::RxHarness harness;
+    SDPSession otherSdp = sdp;
+    sdp.sourceAddress = "127.0.0.1";       // what the test sends from on lo0
+    otherSdp.sourceAddress = "192.0.2.1";  // TEST-NET-1: never this host
+    ChannelMapping otherMapping = createTestMapping(StreamID::generate(), "Other RX", 2, 2);
+    RTPReceiver receiver(sdp, mapping, harness.context(), "lo0");
+    RTPReceiver other(otherSdp, otherMapping, harness.context(), "lo0");
+    TEST_ASSERT(receiver.start() && other.start(), "Both receivers should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.16", port, "lo0");
+    sendRun(sender, 10, 0x12345678);
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "The receiver of this sender should hear it");
+    receiver.stop();
+    other.stop();
+    TEST_ASSERT(other.getStatistics().packetsReceived == 0 && !other.isConnected(),
+                "The receiver of another sender should not (got " << other.getStatistics().packetsReceived << ")");
+
+    // Unicast has no group to join by source: the socket checks each packet
+    for (const char* source : {"127.0.0.1", "192.0.2.1"}) {
+        in_addr from{};
+        inet_pton(AF_INET, source, &from);
+        RTPSocket socket;
+        const uint16_t unicastPort = testPort(15036);
+        TEST_ASSERT(socket.openReceiver("127.0.0.1", unicastPort, 0, from), "A unicast socket should open");
+        TestSupport::LoopbackSender unicast("127.0.0.1", unicastPort);
+        unicast.sendL24(0, 0, 2, 0.25f);
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(socket.getFd(), &readable);
+        timeval limit{5, 0};
+        TEST_ASSERT(select(socket.getFd() + 1, &readable, nullptr, nullptr, &limit) == 1, "The packet should arrive");
+        RTPPacket packet;
+        uint8_t buffer[2048];
+        const bool accepted = socket.receive(packet, buffer, sizeof(buffer)) > 0;
+        TEST_ASSERT(accepted == (from.s_addr == htonl(INADDR_LOOPBACK)),
+                    "A packet from 127.0.0.1 with source address " << source << (accepted ? " was" : " wasn't")
+                                                                    << " accepted");
+    }
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testForeignPacketsAreNotReceived() {
+    std::cout << "Test: Another sender's packets don't count as received... ";
+
+    const uint16_t port = testPort(15038);
+    SDPSession sdp = createTestSDP("Foreign RX", "239.69.69.17", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Foreign RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.17", port);
+    TestSupport::SendPacer pacer;
+    for (uint16_t i = 0; i < 20; ++i) {
+        sender.sendL24(i, i * 48u, 2, 0.25f, 0x12345678);
+        sender.sendL24(i, 700000 + i * 48u, 2, 0.9f, 0x0BAD0001);
+        pacer.wait();
+    }
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 40), "The receiver should judge all 40 packets");
+    receiver.stop();
+    const StatisticsSnapshot stats = receiver.getStatistics();
+    const auto placement = receiver.getPlacementStatistics();
+    TEST_ASSERT(stats.packetsReceived == 20 && placement.foreignDrops == 20,
+                "20 are the stream's and 20 are not (received " << stats.packetsReceived << ", foreign "
+                                                                << placement.foreignDrops << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testForeignPacketsAreNotReceivedWithoutAClock() {
+    std::cout << "Test: Nor do they during a timeline restart... ";
+
+    const uint16_t port = testPort(15040);
+    SDPSession sdp = createTestSDP("Restart RX", "239.69.69.18", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Restart RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.18", port);
+    sendRun(sender, 10, 0x12345678);
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "The receiver should hear its sender");
+    // The mapping of a timeline the clock hasn't reached: nothing can be placed
+    harness.networkTime.reset(harness.clock.snapshot().generation + 1);
+    sendRun(sender, 10, 0x0BAD0001);
+    const uint8_t last[4] = {};  // malformed, to tell when the others have been read
+    sender.sendRaw(last, sizeof(last));
+    TEST_ASSERT(TestWait::waitUntil([&] { return receiver.getStatistics().malformedPackets == 1; },
+                                    TestWait::kDefaultTimeout),
+                "The receiver should read every packet");
+    receiver.stop();
+    TEST_ASSERT(receiver.getStatistics().packetsReceived == 10,
+                "Only its sender's packets count (received " << receiver.getStatistics().packetsReceived << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Test 10: Transmitter Continuous Packet Flow
 // ============================================================================
 
@@ -936,6 +1196,51 @@ bool testTransmitterCountsFailedSends() {
 }
 
 // ============================================================================
+// Test 12: Each receive stream reports its packets' margins (#320)
+// ============================================================================
+
+bool testReceiverReportsMargins() {
+    std::cout << "Test: Receiver reports the margins its packets arrived with... ";
+
+    SDPSession sdp = createTestSDP("Margin RX", "239.69.69.30", testPort(15060), 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Margin RX", 2, 0);
+    TestSupport::RxHarness harness;
+    // The media clock stands still and network time is fixed to it, so a
+    // packet's margin depends only on its timestamp, not on when it arrives
+    constexpr int64_t kNow = 100000;
+    harness.clock.reset(hostTimeNow(), kNow, 0.0);
+    harness.networkTime.fix(0, harness.clock.snapshot().generation);
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.30", testPort(15060));
+    uint16_t sequence = 0;
+    const auto send = [&](int64_t marginMs, uint32_t ssrc) {
+        const int64_t end = kNow - TestSupport::kTestLinkOffset + marginMs * 48;
+        // Every second sequence number: packets in a row must have timestamps in a row
+        sender.sendL24(sequence, static_cast<uint32_t>(end - 48), 2, 0.25f, ssrc);
+        sequence = static_cast<uint16_t>(sequence + 2);
+    };
+    const bool reported = TestWait::waitUntil([&] {
+        send(2, 0x12345678);
+        send(-1, 0x12345678);  // too late to play
+        send(5, 0x12345678);
+        send(12, 0x0BAD0001);  // another sender's
+        const auto second = receiver.getMarginsLastSecond();
+        return second && second->range.smallest == -1.0f && second->range.largest == 5.0f;
+    });
+    receiver.stop();
+    const TimingRange all = receiver.takeMargins();
+    TEST_ASSERT(reported, "A second's margins should be -1 to 5 ms (over the run " << all.smallest << " to "
+                                                                                   << all.largest << ")");
+    TEST_ASSERT(all.smallest == -1.0f && all.largest == 5.0f,
+                "So should the whole run's (got " << all.smallest << " to " << all.largest << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Main Test Runner
 // ============================================================================
 
@@ -987,16 +1292,26 @@ int main() {
     std::cout << "Statistics Tests:" << std::endl;
     std::cout << "----------------" << std::endl;
     testReceiverStatistics();
+    testLatePacketsAreJudgedByArrival();
     testReceiverLossWithReordering();
     testReceiverLossAfterSenderRestart();
     testReceiverLossAcrossRestart();
     testReceiverCountsUnreadableDatagrams();
+    testReceiverIgnoresPacketsSentToTheHost();
+    testReceiverAppliesTheSourceFilter();
+    testForeignPacketsAreNotReceived();
+    testForeignPacketsAreNotReceivedWithoutAClock();
     std::cout << std::endl;
 
     std::cout << "Continuous Flow Tests:" << std::endl;
     std::cout << "---------------------" << std::endl;
     testTransmitterContinuousFlow();
     testTransmitterCountsFailedSends();
+    std::cout << std::endl;
+
+    std::cout << "Packet Margin Tests:" << std::endl;
+    std::cout << "-------------------" << std::endl;
+    testReceiverReportsMargins();
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;

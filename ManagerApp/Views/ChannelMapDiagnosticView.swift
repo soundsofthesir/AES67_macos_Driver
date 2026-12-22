@@ -285,17 +285,7 @@ struct ChannelMapDiagnosticView: View {
     }
 
     private var usedChannelCount: Int {
-        var used = Set<Int>()
-        for stream in driverManager.streams {
-            if let mapping = stream.mapping {
-                let start = Int(mapping.deviceChannelStart)
-                let count = Int(mapping.deviceChannelCount)
-                for ch in start..<(start + count) {
-                    used.insert(ch)
-                }
-            }
-        }
-        return used.count
+        driverManager.totalChannelsUsed
     }
 
     private func exportChannelMap() {

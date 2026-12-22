@@ -5,6 +5,7 @@
 //
 
 #include "SDPParser.h"
+#include "../NetworkEngine/ReadFile.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -259,14 +260,11 @@ std::vector<std::string> SDPSession::getValidationErrors() const {
 // ============================================================================
 
 std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
+    std::string text;
+    if (readFileUpTo(filepath, kMaxFileBytes, text) != 0) {
         return std::nullopt;
     }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    return parseString(buffer.str());
+    return parseString(text);
 }
 
 std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
@@ -282,6 +280,9 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     // The session defaults are not a format: the rtpmap must be given
     bool seenRtpmap = false;
     bool seenMediaRefClock = false;
+    // Applied at the end: the address they are for may come after them
+    std::vector<std::string> sourceFilters;
+    bool seenMediaSourceFilter = false;
     // RFC 4566 requires o=. Without it the origin address stays empty, and
     // the SDP generated from the session (for SAP) would not parse back.
     bool seenOrigin = false;
@@ -371,6 +372,16 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     session.ptpVersion = SDPSession{}.ptpVersion;
                     session.otherRefClocks.clear();
                 }
+                if (value == "source-filter" || startsWith(value, "source-filter:")) {
+                    // RFC 4570 3: the media section's replace the session's
+                    if (section == Section::Audio && !seenMediaSourceFilter) {
+                        seenMediaSourceFilter = true;
+                        sourceFilters.clear();
+                    }
+                    const auto colon = value.find(':');
+                    sourceFilters.push_back(colon == std::string::npos ? std::string{} : value.substr(colon + 1));
+                    break;
+                }
                 if (!parseAttributeLine(value, session)) {
                     return std::nullopt;
                 }
@@ -385,6 +396,10 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     // Checked here rather than in isValid(): sessions read from streams.json
     // have no o=, m= or rtpmap line to have seen
     if (!seenOrigin || !seenAudio || !seenRtpmap) {
+        return std::nullopt;
+    }
+
+    if (!applySourceFilters(sourceFilters, session)) {
         return std::nullopt;
     }
 
@@ -514,8 +529,6 @@ bool SDPParser::parseAttributeLine(const std::string& line, SDPSession& session)
         return parsePTimeAttribute(value, session);
     } else if (attribute == "framecount") {
         return parseFrameCountAttribute(value, session);
-    } else if (attribute == "source-filter") {
-        return parseSourceFilterAttribute(value, session);
     } else if (attribute == "ts-refclk") {
         return parsePTPRefClockAttribute(value, session);
     } else if (attribute == "mediaclk") {
@@ -594,18 +607,26 @@ bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& s
     return true;
 }
 
-bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
-    // Format: incl IN IP4 <dst-address> <src-list>
+bool SDPParser::applySourceFilters(const std::vector<std::string>& values, SDPSession& session) {
+    // Format (RFC 4570): <incl|excl> IN IP4 <dst-address> <src-list>
     // Example: incl IN IP4 239.69.83.171 192.168.1.100
-    // Note: SDP source-filter values often have a leading space after the colon
-    // (e.g., "a=source-filter: incl ..."), so trim before splitting to avoid
-    // an empty first token that shifts all indices.
-    auto parts = splitString(trim(value), ' ');
-    if (parts.size() >= 5) {
-        session.sourceAddress = parts[4];
-        return true;
+    std::string sender;
+    bool onlyOne = true;
+    for (const auto& value : values) {
+        const auto parts = splitString(value, ' ');
+        if (parts.size() < 5) {
+            return false;
+        }
+        if (parts[3] != "*" && beforeSlash(parts[3]) != session.connectionAddress) {
+            continue;  // for another group, such as an ST 2022-7 secondary
+        }
+        // The receiver can be held to one sender. It takes any if the SDP
+        // allows several, or only says which to refuse
+        onlyOne = onlyOne && parts[0] == "incl" && parts.size() == 5 && (sender.empty() || sender == parts[4]);
+        sender = parts[4];
     }
-    return false;
+    session.sourceAddress = onlyOne ? sender : std::string{};
+    return true;
 }
 
 std::optional<SdpPtpClock> SDPParser::parsePtpReference(const std::string& value) {

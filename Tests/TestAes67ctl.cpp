@@ -146,6 +146,72 @@ void testProblems() {
     CHECK(mentions(diagnose(rootOwned), Finding::Level::Warn, "_coreaudiod"), "a root-owned config directory warns");
 }
 
+// #354: plain `doctor` checks the interfaces the driver's files use
+void testConfiguredInterfaces() {
+    std::cout << "#354: interfaces used by ptp.json and streams.json are checked for a bridge" << std::endl;
+    const auto ptpOn = [](const std::string& setting, bool enabled = true) {
+        Ptp::Settings settings;
+        settings.enabled = enabled;
+        settings.networkInterface = setting;
+        return std::optional<Ptp::Settings>(settings);
+    };
+    const auto stream = [](const std::string& setting, bool enabled = true) {
+        PersistedStreamConfig config;
+        config.networkInterface = setting;
+        config.enabled = enabled;
+        config.sdp.connectionAddress = "239.69.1.2";
+        return SavedStreamEntry{config, {}};
+    };
+    // This Mac: en9 holds 192.0.2.10, PTP's group routes via en19, the stream's via en9
+    const auto resolve = [](const std::string& setting, const std::string& destination) -> std::string {
+        if (setting.empty() || setting == "auto") return destination == "224.0.1.129" ? "en19" : "en9";
+        if (setting == "192.0.2.10") return "en9";
+        return setting == "gone0" ? "" : setting;
+    };
+    // doctor's findings about bridges, with or without --interface
+    const auto bridged = [&](const std::optional<Ptp::Settings>& ptp, const std::vector<SavedStreamEntry>& streams,
+                             const std::string& interfaceName = "") {
+        Facts facts = healthy();
+        facts.interfaceName = interfaceName;
+        facts.bridge = bridgeOf(kBridgedIfconfig, interfaceName);
+        facts.configured = configuredInterfaces(ptp, streams, resolve);
+        for (auto& used : facts.configured) used.bridge = bridgeOf(kBridgedIfconfig, used.name);
+        std::string text;
+        for (const auto& f : diagnose(facts)) {
+            const size_t at = f.text.find(" is a member of bridge100");
+            if (f.level == Finding::Level::Fail && at != std::string::npos) text += f.text.substr(0, at) + ";";
+        }
+        return text;
+    };
+    const auto check = [](const std::string& got, const std::string& expected, const std::string& what) {
+        CHECK(got == expected, what << " (got: " << got << ")");
+    };
+    check(bridged(ptpOn("en9"), {}), "en9 (ptp.json);", "one only in ptp.json");
+    check(bridged(std::nullopt, {stream("en9")}), "en9 (streams.json);", "one only in streams.json");
+    check(bridged(ptpOn("en9"), {stream("en9"), stream("en9")}), "en9 (ptp.json, streams.json);",
+          "one in both files is reported once");
+    check(bridged(ptpOn("en9"), {stream("en19")}), "en9 (ptp.json);en19 (streams.json);", "two are both reported");
+    check(bridged(ptpOn("en9"), {stream("en9")}, "en9"), "en9;", "one also given with --interface is reported once");
+    check(bridged(ptpOn("en9"), {}, "en1"), "en9 (ptp.json);", "one other than --interface is reported");
+    check(bridged(ptpOn("en1"), {stream("gone0")}), "", "one in no bridge, or not present, is not");
+    check(bridged(ptpOn("en9"), {stream("192.0.2.10")}), "en9 (ptp.json, streams.json);",
+          "an address is the interface that holds it");
+    check(bridged(ptpOn(""), {stream("auto")}), "en19 (ptp.json);en9 (streams.json);",
+          "auto is the interface that routes the group");
+    check(bridged(ptpOn("", false), {stream("auto", false)}), "", "auto that is off uses no interface");
+    check(bridged(ptpOn("en9", false), {stream("en19", false)}), "en9 (ptp.json);en19 (streams.json);",
+          "a named interface counts even if off");
+    check(bridged(std::nullopt, {SavedStreamEntry{std::nullopt, {}}, stream("en9")}), "en9 (streams.json);",
+          "an entry that can't be read doesn't hide the next");
+
+    Facts sharing = healthy();
+    sharing.interfaceName.clear();
+    sharing.internetSharing = true;
+    sharing.configured = {{"en9", "ptp.json", ""}};
+    CHECK(mentions(diagnose(sharing), Finding::Level::Warn, "if it shares en9 (ptp.json)"),
+          "sharing alone warns, as with --interface");
+}
+
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
     std::vector<uint8_t> packet = {firstByte, 97, 0, 1, 0, 0, 0, 48, 1, 2, 3, 4};
     packet.insert(packet.end(), payload.begin(), payload.end());
@@ -213,6 +279,18 @@ void testPtpLog() {
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
+
+    // #419: no lock because the grandmaster isn't in expectedGrandmasters
+    const std::string ignoring = "2026-12-15 09:00:00.123" + prefix +
+                                 "ignoring grandmaster B announced from 192.168.1.66 (priority1 128, clockClass 6): "
+                                 "not in expectedGrandmasters\n";
+    log = parsePtpLog(ignoring);
+    CHECK(log.lock.empty() && log.ignored == "grandmaster B announced from 192.168.1.66 (priority1 128, clockClass 6): "
+                                             "not in expectedGrandmasters, logged 2026-12-15 09:00:00",
+          "the ignored grandmaster and the time (" << log.ignored << ")");
+    CHECK(parsePtpLog(ignoring + locked).ignored.empty() && parsePtpLog(locked + ignoring).ignored.empty(),
+          "left out while locked");
+    CHECK(!parsePtpLog(ignoring + locked + lost).ignored.empty(), "back when the lock is lost, as it is logged only once");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
@@ -405,6 +483,40 @@ void testPlayCheckInputsAndPackets() {
 
     CHECK(playText({}) == "    will play here\n", "nothing in the way");
     CHECK(playText({"a", "b"}) == "    a\n    b\n", "one line for each problem");
+}
+
+// #107: the driver drops packets that aren't from the stream's source address
+void testOtherSender() {
+    std::cout << "#107: packets from another device than the stream's source" << std::endl;
+    ProbeResult result{true, 0, std::nullopt, ""};
+    CHECK(!countPacket(result, "10.0.0.9", "10.0.0.5") && result.packets == 0 && result.otherSender == "10.0.0.9",
+          "another sender's packet is not the stream's");
+    const ProbeResult onlyOther = result;
+    CHECK(countPacket(result, "10.0.0.5", "10.0.0.5") && result.packets == 1, "its source's is");
+    ProbeResult any{true, 0, std::nullopt, ""};
+    CHECK(countPacket(any, "10.0.0.9", "") && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
+
+    const std::string expected = "no packets from 10.0.0.5, but 10.0.0.9 is sending";
+    SDPSession sdp = onOurClock();
+    sdp.sourceAddress = "10.0.0.5";
+    std::string got = problemsOf(sdp, lockedMac(), [&](const SDPSession&) { return onlyOther; });
+    CHECK(got == expected, "the play check says so: " << got);
+    CHECK(problemsOf(sdp, lockedMac(), [&](const SDPSession&) { return result; }).empty(), "both sending: it plays");
+
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig stream = *savedReceive("239.69.12.1", 2, 0).config;
+    CHECK(fromText(stream).empty() && onlySender(stream.sdp).empty(), "no source address: nothing to show");
+    stream.sdp.sourceAddress = "10.0.0.5";
+    got = describeProbe(stream, onlyOther, duration);
+    CHECK(got == expected, "status says so: " << got);
+    CHECK(describeProbe(stream, result, duration) == "1 packets/s, silent", "and counts only the source's packets");
+    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets (", 0) == 0, "nobody sending");
+    CHECK(fromText(stream) == "  from 10.0.0.5", "list and status show the source: " << fromText(stream));
+
+    stream.sdp.sourceAddress = "desk.example";
+    CHECK(onlySender(stream.sdp).empty(), "a name can't be compared with packets, so any sender is accepted");
+    CHECK(fromText(stream) == "  from any sender (its source address, desk.example, can't be used)",
+          "and that is shown: " << fromText(stream));
 }
 
 void testSilentDante() {
@@ -939,12 +1051,14 @@ int main() {
     testParsers();
     testHealthyMac();
     testProblems();
+    testConfiguredInterfaces();
     testPacketParsing();
     testPtpLog();
     testBrowseLines();
     testPlayCheckPtp();
     testPlayCheckFormat();
     testPlayCheckInputsAndPackets();
+    testOtherSender();
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();

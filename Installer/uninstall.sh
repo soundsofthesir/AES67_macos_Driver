@@ -55,6 +55,7 @@ HAS_KEEPALIVE=false; [ -f "$KEEPALIVE_PLIST" ] && HAS_KEEPALIVE=true
 HAS_CTL=false; [ -f "$CTL_PATH" ] && HAS_CTL=true
 HAS_UNINSTALLER=false; [ -f "$UNINSTALLER_PATH" ] && HAS_UNINSTALLER=true
 HAS_DOCS=false; [ -d "$DOC_DIR" ] && HAS_DOCS=true
+HAS_LOGS=false; { [ -f "$KEEPALIVE_LOG" ] || [ -f "$INSTALL_LOG" ]; } && HAS_LOGS=true
 HAS_SETTINGS=false
 if [ -n "$USER_HOME" ]; then
     as_user test -f "$USER_CONFIG_DIR/config.json" && HAS_SETTINGS=true
@@ -62,7 +63,7 @@ if [ -n "$USER_HOME" ]; then
 fi
 HAS_RECEIPT=false; pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && HAS_RECEIPT=true
 
-case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_UNINSTALLER$HAS_DOCS$HAS_SETTINGS$HAS_RECEIPT" in
+case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_UNINSTALLER$HAS_DOCS$HAS_LOGS$HAS_SETTINGS$HAS_RECEIPT" in
 *true*) ;;
 *)
     echo "AES67 Driver is not installed."
@@ -78,6 +79,7 @@ echo "This will remove:"
 [ "$HAS_CTL" = true ] && echo "  - Command-line tool: $CTL_PATH"
 [ "$HAS_UNINSTALLER" = true ] && echo "  - Uninstaller: $UNINSTALLER_PATH"
 [ "$HAS_DOCS" = true ] && echo "  - Documentation: $DOC_DIR"
+[ "$HAS_LOGS" = true ] && echo "  - Logs: $KEEPALIVE_LOG, $INSTALL_LOG"
 [ "$HAS_CONFIG" = true ] && echo "  - Configuration (asks first): $CONFIG_DIR"
 [ "$HAS_MANAGER" = true ] && echo "  - Manager App (asks first): $MANAGER_APP"
 [ "$HAS_SETTINGS" = true ] && echo "  - Manager App settings of $SUDO_USER (asks first)"
@@ -91,36 +93,48 @@ if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     exit 0
 fi
 
+# remove <name> <rm option> <path>...: a failure is reported and the rest of
+# the uninstall still runs (#403)
+FAILED=false
+warn() { echo "WARNING: $1"; FAILED=true; }
+remove() {
+    local name="$1"
+    shift
+    if rm "$@"; then
+        echo "✓ $name removed"
+    else
+        warn "Failed to remove: $name"
+    fi
+}
+
 echo ""
 echo "Removing AES67 Driver..."
 
 # Remove the driver
 if [ "$HAS_DRIVER" = true ]; then
     echo "Removing driver bundle..."
-    rm -rf "$DRIVER_PATH"
-    echo "✓ Driver removed"
+    remove "Driver" -rf "$DRIVER_PATH"
 fi
 
-# Stop and remove the keepalive service (#201)
+# Stop and remove the keepalive service (#201). It can still be running when
+# its plist is gone.
+launchctl bootout system/com.aes67driver.keepalive 2>/dev/null || true
 if [ "$HAS_KEEPALIVE" = true ]; then
-    launchctl bootout system/com.aes67driver.keepalive 2>/dev/null || true
-    rm -f "$KEEPALIVE_PLIST" "$KEEPALIVE_LOG"
-    echo "Keepalive service removed"
+    remove "Keepalive service" -f "$KEEPALIVE_PLIST"
 fi
 
 # Remove the command-line tool
 if [ "$HAS_CTL" = true ]; then
-    rm -f "$CTL_PATH"
-    echo "✓ aes67ctl removed"
+    remove "aes67ctl" -f "$CTL_PATH"
 fi
 
 if [ "$HAS_DOCS" = true ]; then
-    rm -rf "$DOC_DIR"
-    echo "Documentation removed"
+    remove "Documentation" -rf "$DOC_DIR"
 fi
 
-# bash keeps this file open while it runs, so it can remove itself
-rm -f "$UNINSTALLER_PATH" "$INSTALL_LOG"
+if [ "$HAS_LOGS" = true ]; then
+    remove "Logs" -f "$KEEPALIVE_LOG" "$INSTALL_LOG"
+fi
 
 # Remove configuration (ask first)
 if [ "$HAS_CONFIG" = true ]; then
@@ -128,8 +142,7 @@ if [ "$HAS_CONFIG" = true ]; then
     read -p "Remove configuration files? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        rm -rf "$CONFIG_DIR"
-        echo "✓ Configuration removed"
+        remove "Configuration" -rf "$CONFIG_DIR"
     else
         echo "Configuration files kept"
     fi
@@ -141,8 +154,7 @@ if [ "$HAS_MANAGER" = true ]; then
     read -p "Remove AES67 Manager application? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        rm -rf "$MANAGER_APP"
-        echo "✓ Manager application removed"
+        remove "Manager application" -rf "$MANAGER_APP"
     else
         echo "Manager application kept"
     fi
@@ -155,11 +167,12 @@ if [ "$HAS_SETTINGS" = true ]; then
     read -p "Remove the AES67 Manager settings of $SUDO_USER? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        if as_user rm -f "$USER_CONFIG_DIR/config.json" &&
+        if as_user rm -f "$USER_CONFIG_DIR/config.json" "$USER_CONFIG_DIR/config.json.bak" \
+               "$USER_CONFIG_DIR"/config.json.unreadable-* &&
            { ! as_user test -f "$USER_PREFS" || as_user defaults delete "$MANAGER_ID"; }; then
             echo "Manager settings removed"
         else
-            echo "WARNING: Failed to remove all Manager settings"
+            warn "Failed to remove all Manager settings"
         fi
         as_user rmdir "$USER_CONFIG_DIR" 2>/dev/null || true
     else
@@ -169,8 +182,11 @@ fi
 
 # Forget the installer receipt so macOS no longer lists the package as installed.
 if [ "$HAS_RECEIPT" = true ]; then
-    pkgutil --forget "$PKG_ID" >/dev/null 2>&1 || true
-    echo "Installer receipt removed"
+    if pkgutil --forget "$PKG_ID" >/dev/null 2>&1; then
+        echo "Installer receipt removed"
+    else
+        warn "Failed to remove: Installer receipt"
+    fi
 fi
 
 # Restart Core Audio
@@ -178,6 +194,19 @@ echo ""
 echo "Restarting Core Audio..."
 killall coreaudiod 2>/dev/null || true
 sleep 2
+
+# The installed uninstaller goes last, and only when everything else worked, so
+# that an uninstall that stopped or failed can be run again (#403). bash keeps
+# this file open while it runs, so it can remove itself.
+if [ "$HAS_UNINSTALLER" = true ] && [ "$FAILED" = false ]; then
+    remove "Uninstaller" -f "$UNINSTALLER_PATH"
+fi
+
+if [ "$FAILED" = true ]; then
+    echo ""
+    echo "Uninstallation is not complete. See the warnings above, then run it again."
+    exit 1
+fi
 
 echo ""
 echo "===================================="

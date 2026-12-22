@@ -22,9 +22,12 @@ fail() {
 
 mkdir -p "$WORK/bin" "$WORK/src" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS"
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/security"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/elsewhere/aes67ctl"
-cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver"
-chmod +x "$WORK/bin/security" "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver"
+chmod +x "$WORK/bin/security"
+echo 'int main(void) { return 0; }' > "$WORK/main.c"
+clang -arch arm64 -arch x86_64 -o "$WORK/elsewhere/aes67ctl" "$WORK/main.c" &&
+    clang -arch arm64 -o "$WORK/arm64-only" "$WORK/main.c" &&
+    cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver" ||
+    { echo "could not build the made-up binaries"; exit 1; }
 cat > "$WORK/elsewhere/AES67Driver.driver/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,6 +57,16 @@ build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WO
 CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1) || fail "the package is wrong" "$CHECK"
 LEFT=$(ls "$WORK/src/Installer/output")
 [ "$LEFT" = "AES67Driver-9.8.7-universal.pkg" ] || fail "output/ has more or less than the package" "$LEFT"
+
+echo "It refuses a driver or an aes67ctl that is not universal (#403)"
+build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/arm64-only"
+[ "$STATUS" -ne 0 ] || fail "packaged an arm64-only aes67ctl" "$OUT"
+grep -q "not a universal .*arm64-only" <<<"$OUT" || fail "did not name the arm64-only aes67ctl" "$OUT"
+cp -R "$WORK/elsewhere/AES67Driver.driver" "$WORK/Thin.driver"
+cp "$WORK/arm64-only" "$WORK/Thin.driver/Contents/MacOS/AES67Driver"
+build DRIVER_BUILD_PATH="$WORK/Thin.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+[ "$STATUS" -ne 0 ] || fail "packaged an arm64-only driver" "$OUT"
+grep -q "not a universal .*Thin.driver" <<<"$OUT" || fail "did not name the arm64-only driver" "$OUT"
 
 echo "It packages build/ when it is given nothing, and fails when that is missing"
 build

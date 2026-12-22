@@ -19,12 +19,14 @@ struct PendingStreamInfo {
     let encoding: String
     let direction: StreamDirection
     let packetTimeMs: Double
+    let ttl: UInt8
+    let ptpDomain: Int
 }
 
 // MARK: - PTP Diagnostics
 
 /// Swift representation of PTP diagnostic information
-/// Not yet connected to the driver (the view shows sample values)
+/// Not yet connected to the driver, so the view has no values to show
 struct PTPDiagnostics {
     // Connection status
     var isConnected: Bool = false
@@ -77,8 +79,10 @@ class DriverManager: ObservableObject {
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
 
-    private let configURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/AES67Driver/config.json")
+    private var configStore = ConfigurationStore(
+        url: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AES67Driver/config.json"))
+    private var isConfigurationAlertPending = false
 
     private var refreshTimer: Timer?
     private var currentRefreshInterval: Double = 1.0
@@ -88,6 +92,7 @@ class DriverManager: ObservableObject {
         if currentRefreshInterval < 0.5 { currentRefreshInterval = 1.0 }
         checkDriverStatus()
         loadConfiguration()
+        warnAboutOverlappingMappings()
         loadDeviceSampleRate()
         startAutoRefresh()
     }
@@ -160,7 +165,7 @@ class DriverManager: ObservableObject {
     enum AddStreamResult {
         case success
         case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
-        case channelLimitExceeded
+        case noFreeChannels(String)
         case invalidChannelCount(String)
         case packetTooLarge(String)
     }
@@ -195,15 +200,17 @@ class DriverManager: ObservableObject {
                 sampleRate: sampleRate,
                 encoding: encoding,
                 direction: direction,
-                packetTimeMs: packetTimeMs
+                packetTimeMs: packetTimeMs,
+                ttl: ttl,
+                ptpDomain: ptpDomain
             )
             showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
         }
 
-        // Check channel limit
-        if totalChannelsUsed + Int(numChannels) > deviceChannelLimit {
-            return .channelLimitExceeded
+        // Auto-assign the first free block of device channels (#165)
+        guard let deviceChannelStart = firstFreeChannelBlock(count: numChannels, mappings: mappings) else {
+            return .noFreeChannels(noFreeBlockProblem(count: numChannels, mappings: mappings) ?? "")
         }
 
         let stream = StreamInfo(
@@ -218,9 +225,6 @@ class DriverManager: ObservableObject {
             numChannels: numChannels,
             ptpDomain: ptpDomain
         )
-
-        // Auto-assign device channels
-        let deviceChannelStart = UInt16(totalChannelsUsed)
 
         let mapping = ChannelMappingInfo(
             streamID: stream.id,
@@ -253,6 +257,8 @@ class DriverManager: ObservableObject {
             encoding: pending.encoding,
             direction: pending.direction,
             packetTimeMs: pending.packetTimeMs,
+            ttl: pending.ttl,
+            ptpDomain: pending.ptpDomain,
             bypassSampleRateCheck: true
         )
 
@@ -279,6 +285,40 @@ class DriverManager: ObservableObject {
 
     // MARK: - Channel Mapping
 
+    private var mappings: [ChannelMappingInfo] { streams.compactMap(\.mapping) }
+
+    /// Why a new stream of `count` channels cannot be mapped, or nil when it can
+    func freeChannelProblem(count: UInt16) -> String? {
+        noFreeBlockProblem(count: count, mappings: mappings)
+    }
+
+    /// Maps each stream to the first block that no other stream uses, and
+    /// says which streams found no block. Those keep the mapping they had.
+    func autoAssignMappings(streamIDs: [UUID]) {
+        var problems: [String] = []
+        for stream in streams where streamIDs.contains(stream.id) {
+            let others = streams.filter { $0.id != stream.id }.compactMap(\.mapping)
+            if let start = firstFreeChannelBlock(count: stream.numChannels, mappings: others) {
+                assignMapping(streamID: stream.id, deviceChannelStart: start,
+                              deviceChannelCount: stream.numChannels)
+            } else if let problem = noFreeBlockProblem(count: stream.numChannels, mappings: others) {
+                problems.append("\"\(stream.name)\": \(problem)")
+            }
+        }
+        if !problems.isEmpty {
+            showAlert(title: "Mapping Not Applied", message: problems.joined(separator: "\n"))
+        }
+    }
+
+    /// Saved overlaps are left as they are, because moving a mapping would
+    /// change which channels an app has to use
+    private func warnAboutOverlappingMappings() {
+        let problems = mappingOverlapProblems(mappings)
+        if !problems.isEmpty {
+            showAlert(title: "Overlapping Channel Mappings", message: problems.joined(separator: "\n"))
+        }
+    }
+
     func assignMapping(streamID: UUID, deviceChannelStart: UInt16, deviceChannelCount: UInt16) {
         guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
 
@@ -296,12 +336,14 @@ class DriverManager: ObservableObject {
         }
 
         streams[index].mapping = mapping
+        updateTotalChannels()
         saveConfiguration()
     }
 
     func clearMapping(streamID: UUID) {
         guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
         streams[index].mapping = nil
+        updateTotalChannels()
         saveConfiguration()
     }
 
@@ -405,12 +447,8 @@ class DriverManager: ObservableObject {
                                    direction: .receive, packetTimeMs: packetTimeMs,
                                    ttl: ttl, ptpDomain: ptpDomain)
             switch result {
-            case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                 showAlert(title: "SDP Not Imported", message: problem)
-            case .channelLimitExceeded:
-                showAlert(title: "SDP Not Imported",
-                          message: "Adding \(numChannels) channels would exceed the " +
-                              "\(deviceChannelLimit) channel limit")
             case .success, .sampleRateMismatch:
                 break
             }
@@ -440,37 +478,15 @@ class DriverManager: ObservableObject {
     // MARK: - Configuration Persistence
 
     private func loadConfiguration() {
-        guard FileManager.default.fileExists(atPath: configURL.path) else { return }
-
         do {
-            let data = try Data(contentsOf: configURL)
-            let decoded = try JSONDecoder().decode(DriverConfiguration.self, from: data)
-            let config = validateConfiguration(decoded)
+            guard let saved = try configStore.load() else { return }
+            let config = validateConfiguration(saved)
             if !config.problems.isEmpty {
                 showAlert(title: "Configuration Entries Skipped",
                           message: config.problems.joined(separator: "\n"))
             }
 
-            // Convert config to streams
-            streams = config.streams.map { streamConfig in
-                let id = UUID(uuidString: streamConfig.id) ?? UUID()
-                let mapping = config.mappings.first { $0.streamID == id }
-
-                return StreamInfo(
-                    id: id,
-                    name: streamConfig.name,
-                    description: streamConfig.description,
-                    multicastIP: streamConfig.multicastIP,
-                    port: streamConfig.port,
-                    encoding: streamConfig.encoding,
-                    sampleRate: streamConfig.sampleRate,
-                    numChannels: streamConfig.numChannels,
-                    payloadType: streamConfig.payloadType,
-                    ptpDomain: streamConfig.ptpDomain,
-                    mapping: mapping
-                )
-            }
-
+            streams = config.streams.map { StreamInfo($0, mappings: config.mappings) }
             updateTotalChannels()
 
             // Write the cleaned list back so the skipped-entries warning
@@ -479,51 +495,77 @@ class DriverManager: ObservableObject {
                 saveConfiguration()
             }
         } catch {
-            print("Failed to load configuration: \(error)")
+            showConfigurationAlert(for: error)
         }
     }
 
     private func saveConfiguration() {
-        // Create config directory if needed
-        let configDir = configURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
-
-        let config = DriverConfiguration(
-            streams: streams.map { stream in
-                StreamConfig(
-                    id: stream.id.uuidString,
-                    name: stream.name,
-                    description: stream.description,
-                    multicastIP: stream.multicastIP,
-                    port: stream.port,
-                    encoding: stream.encoding,
-                    sampleRate: stream.sampleRate,
-                    numChannels: stream.numChannels,
-                    payloadType: stream.payloadType,
-                    ptpDomain: stream.ptpDomain
-                )
-            },
-            mappings: streams.compactMap { $0.mapping }
-        )
-
+        let config = DriverConfiguration(streams: streams.map { StreamConfig($0) },
+                                         mappings: streams.compactMap { $0.mapping })
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .prettyPrinted
-            let data = try encoder.encode(config)
-            try data.write(to: configURL, options: .atomic)
+            try configStore.save(config)
         } catch {
-            print("Failed to save configuration: \(error)")
+            showConfigurationAlert(for: error)
+        }
+    }
+
+    /// Says why the streams were not loaded or saved. For a file that can't be
+    /// read, the user may start a new one; until then every save is refused.
+    private func showConfigurationAlert(for error: Error) {
+        NSLog("AES67 Manager configuration: %@", "\(error)")
+        // Clearing all mappings saves once per stream: ask once
+        guard !isConfigurationAlertPending else { return }
+        isConfigurationAlertPending = true
+
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            var canStartOver = false
+
+            switch error {
+            case ConfigurationProblem.unreadable:
+                canStartOver = true
+                alert.messageText = "Saved Streams Can't Be Read"
+                alert.informativeText = "Changes won't be saved. You can repair this file and reopen the app:\n" +
+                    "\(self.configStore.url.path)\n\n" +
+                    "Start Over renames the file and saves the streams now in the app to a new one."
+                alert.addButton(withTitle: "Keep File")
+                alert.addButton(withTitle: "Start Over")
+            case ConfigurationProblem.newerVersion:
+                alert.messageText = "Saved Streams Are From a Newer Version"
+                alert.informativeText = "Changes won't be saved. Install the latest AES67 Manager to use these streams."
+            default:
+                alert.messageText = "Streams Not Saved"
+                alert.informativeText = error.localizedDescription
+            }
+
+            let response = alert.runModal()
+            self.isConfigurationAlertPending = false
+            if canStartOver && response == .alertSecondButtonReturn {
+                self.startNewConfiguration()
+            }
+        }
+    }
+
+    private func startNewConfiguration() {
+        do {
+            try configStore.setAside()
+            saveConfiguration()
+        } catch {
+            showConfigurationAlert(for: error)
         }
     }
 
     // MARK: - Helpers
 
     private func updateTotalChannels() {
-        totalChannelsUsed = streams.reduce(0) { $0 + Int($1.numChannels) }
+        totalChannelsUsed = usedChannelCount(mappings)
     }
 
-    private func startAutoRefresh() {
+    /// Starts the refresh timer, or stops it when auto-refresh is off in Settings
+    func startAutoRefresh() {
         refreshTimer?.invalidate()
+        guard AppSettings().isAutoRefreshOn else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: currentRefreshInterval, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }

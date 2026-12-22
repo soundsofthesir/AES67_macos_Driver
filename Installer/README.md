@@ -15,7 +15,7 @@ The Manager app isn't in the package until it controls the driver. `sudo cmake -
 Installer/build-installer.sh --build
 ```
 
-`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory.
+`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory. The script stops if either one is not built for both arm64 and x86_64.
 
 The license the installer shows is the repository's `LICENSE` followed by `third-party-licenses.txt`, which holds the notices of libASPL. Update that file when `ASPL_VERSION` changes in the workflows.
 
@@ -91,4 +91,4 @@ It is in `/usr/local/bin` and not in the config directory, because the driver's 
 | `scripts/preinstall` | Checks for macOS 13 or later and 50 MB free |
 | `scripts/postinstall` | Runs `configure-driver` |
 | `scripts/configure-driver` | Gives the driver its config directory, starts the keepalive service, restarts Core Audio. `cmake --install` runs it too. |
-| `uninstall.sh` | Removes the driver, `aes67ctl`, the keepalive service, the documentation `cmake --install` copies, the install log, the package receipt and itself. Asks before removing the config, the Manager app and the settings the app keeps for the user who runs `sudo`. |
+| `uninstall.sh` | Removes the driver, `aes67ctl`, the keepalive service, the documentation `cmake --install` copies, the logs, the package receipt and itself. Asks before removing the config, the Manager app and the settings the app keeps for the user who runs `sudo`. If something can't be removed it warns, carries on, and keeps itself so it can be run again. |

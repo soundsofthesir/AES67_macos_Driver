@@ -33,7 +33,7 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
-bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex) {
+bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
@@ -60,7 +60,9 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
         return false;
     }
 
-    // Bind to port
+    // Bind to the port on every address. Bound to the group, this socket would
+    // keep other users' apps from binding the port on every address, as most
+    // receivers do. receive() drops what was not sent to the group (#107)
     struct sockaddr_in bindAddr;
     memset(&bindAddr, 0, sizeof(bindAddr));
     bindAddr.sin_family = AF_INET;
@@ -75,41 +77,21 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
         return false;
     }
 
-    // Join the group on the interface by index, not address: a new address
-    // on the interface (DHCP renewal, Wi-Fi roam) leaves the membership
-    // intact. Index 0 means "let the routing table choose", which only the
-    // address-based join supports (MCAST_JOIN_GROUP needs a real index).
     // A unicast stream needs no join: the socket bound to INADDR_ANY above
     // already receives it (#106)
-    in_addr groupAddress{};
-    const bool isMulticast = inet_pton(AF_INET, multicastIP, &groupAddress) == 1
-        && IN_MULTICAST(ntohl(groupAddress.s_addr));
-    bool joined = !isMulticast;
-    if (isMulticast && interfaceIndex != 0) {
-        struct group_req join {};
-        join.gr_interface = interfaceIndex;
-        auto* group = reinterpret_cast<struct sockaddr_in*>(&join.gr_group);
-        group->sin_family = AF_INET;
-        group->sin_len = sizeof(struct sockaddr_in);
-        group->sin_addr.s_addr = inet_addr(multicastIP);
-        joined = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
-    } else if (isMulticast) {
-        struct ip_mreq mreq {};
-        mreq.imr_multiaddr.s_addr = inet_addr(multicastIP);
-        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        joined = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
-    }
-    if (!joined) {
+    multicastAddr_.sin_family = AF_INET;
+    multicastAddr_.sin_addr.s_addr = inet_addr(multicastIP);
+    multicastAddr_.sin_port = htons(port);
+    sender_ = sender;
+    joinedInterfaceIndex_ = interfaceIndex;
+    inGroup_ = false;
+    if (isMulticast() && !joinGroup()) {
         fprintf(stderr, "AES67 RTP openReceiver: joining %s:%u on interface %u failed (errno=%d: %s)\n",
                 multicastIP, port, interfaceIndex, errno, strerror(errno));
         ::close(sockfd_);
         sockfd_ = -1;
         return false;
     }
-    joinedInterfaceIndex_ = interfaceIndex;
-    multicastAddr_.sin_family = AF_INET;
-    multicastAddr_.sin_addr.s_addr = inet_addr(multicastIP);
-    multicastAddr_.sin_port = htons(port);
 
     // Set non-blocking mode
     int flags = fcntl(sockfd_, F_GETFL, 0);
@@ -129,6 +111,13 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     int timestampOn = 1;
     setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn));
 
+    // Where each packet was sent: the group, or this host's own address
+    int destinationOn = 1;
+    if (setsockopt(sockfd_, IPPROTO_IP, IP_RECVDSTADDR, &destinationOn, sizeof(destinationOn)) < 0) {
+        fprintf(stderr, "AES67 RTP openReceiver: IP_RECVDSTADDR failed for %s:%u (errno=%d: %s)\n",
+                multicastIP, port, errno, strerror(errno));
+    }
+
     // Increase receive buffer size (4 MB for high channel counts)
     int rcvbuf = 4 * 1024 * 1024;
     setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
@@ -136,6 +125,78 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     isReceiver_ = true;
 
     return true;
+}
+
+bool RTPSocket::isMulticast() const {
+    return IN_MULTICAST(ntohl(multicastAddr_.sin_addr.s_addr));
+}
+
+bool RTPSocket::joinGroup() {
+    if (inGroup_) {
+        return true;
+    }
+    // Join on the interface by index, not address: a new address on the
+    // interface (DHCP renewal, Wi-Fi roam) leaves the membership intact.
+    // Index 0 means "let the routing table choose", which only the
+    // address-based join supports (MCAST_JOIN_GROUP needs a real index)
+    if (sender_.s_addr != 0 && joinedInterfaceIndex_ != 0) {
+        // Only this sender's packets: IGMPv3 asks the network for no others
+        struct group_source_req join {};
+        join.gsr_interface = joinedInterfaceIndex_;
+        auto* group = reinterpret_cast<struct sockaddr_in*>(&join.gsr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(struct sockaddr_in);
+        group->sin_addr = multicastAddr_.sin_addr;
+        auto* source = reinterpret_cast<struct sockaddr_in*>(&join.gsr_source);
+        source->sin_family = AF_INET;
+        source->sin_len = sizeof(struct sockaddr_in);
+        source->sin_addr = sender_;
+        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
+    } else if (sender_.s_addr != 0) {
+        struct ip_mreq_source mreq {};
+        mreq.imr_multiaddr = multicastAddr_.sin_addr;
+        mreq.imr_sourceaddr = sender_;
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+    } else if (joinedInterfaceIndex_ != 0) {
+        struct group_req join {};
+        join.gr_interface = joinedInterfaceIndex_;
+        auto* group = reinterpret_cast<struct sockaddr_in*>(&join.gr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(struct sockaddr_in);
+        group->sin_addr = multicastAddr_.sin_addr;
+        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
+    } else {
+        struct ip_mreq mreq {};
+        mreq.imr_multiaddr = multicastAddr_.sin_addr;
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+    }
+    return inGroup_;
+}
+
+bool RTPSocket::leaveGroup() {
+    if (!inGroup_) {
+        return true;
+    }
+    // On the interface it was joined on. This also ends a join for one sender
+    int left = 0;
+    if (joinedInterfaceIndex_ != 0) {
+        struct group_req leave {};
+        leave.gr_interface = joinedInterfaceIndex_;
+        auto* group = reinterpret_cast<struct sockaddr_in*>(&leave.gr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(struct sockaddr_in);
+        group->sin_addr = multicastAddr_.sin_addr;
+        left = setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave));
+    } else {
+        struct ip_mreq mreq {};
+        mreq.imr_multiaddr = multicastAddr_.sin_addr;
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        left = setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+    inGroup_ = left != 0;
+    return !inGroup_;
 }
 
 bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl) {
@@ -243,9 +304,12 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     // Receive into buffer, with the kernel's arrival timestamp
     struct iovec iov{buffer, bufferSize};
-    char control[CMSG_SPACE(sizeof(uint64_t)) + 64];
+    char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
+    struct sockaddr_in from {};
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
+    msg.msg_name = &from;
+    msg.msg_namelen = sizeof(from);
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control;
@@ -254,12 +318,15 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     if (kernelHostTime) {
         *kernelHostTime = 0;
-        for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); bytesReceived >= 0 && c; c = CMSG_NXTHDR(&msg, c)) {
-            if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
-                uint64_t kernelTicks = 0;
-                memcpy(&kernelTicks, CMSG_DATA(c), sizeof(kernelTicks));
-                *kernelHostTime = hostTimeFromKernelTimestamp(kernelTicks);
-            }
+    }
+    in_addr destination = multicastAddr_.sin_addr;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); bytesReceived >= 0 && c; c = CMSG_NXTHDR(&msg, c)) {
+        if (kernelHostTime && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
+            uint64_t kernelTicks = 0;
+            memcpy(&kernelTicks, CMSG_DATA(c), sizeof(kernelTicks));
+            *kernelHostTime = hostTimeFromKernelTimestamp(kernelTicks);
+        } else if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVDSTADDR) {
+            memcpy(&destination, CMSG_DATA(c), sizeof(destination));
         }
     }
 
@@ -275,6 +342,11 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
         return -1;
     }
 
+    if ((isMulticast() && destination.s_addr != multicastAddr_.sin_addr.s_addr) ||
+        (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr)) {
+        return 0;  // sent to the port, but not to this stream
+    }
+
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {
         return kUnreadable;
     }
@@ -282,68 +354,15 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
     return bytesReceived;
 }
 
-bool parsePacket(uint8_t* data, size_t length, RTPPacket& packet) {
-    if (length < sizeof(RTPHeader)) {
-        return false;
-    }
-    memcpy(&packet.header, data, sizeof(RTPHeader));
-    packet.header.toHostOrder();
-
-    size_t offset = sizeof(RTPHeader) + 4 * packet.header.cc;
-    if (packet.header.extension) {
-        // 16-bit profile, then the extension length in 32-bit words
-        if (length < offset + 4) {
-            return false;
-        }
-        const size_t words = (static_cast<size_t>(data[offset + 2]) << 8) | data[offset + 3];
-        offset += 4 + 4 * words;
-    }
-    if (length < offset) {
-        return false;
-    }
-
-    size_t end = length;
-    if (packet.header.padding) {
-        // The last byte counts the padding, itself included
-        const size_t padding = data[length - 1];
-        if (padding == 0 || padding > length - offset) {
-            return false;
-        }
-        end -= padding;
-    }
-
-    packet.payload = data + offset;
-    packet.payloadSize = end - offset;
-    return true;
-}
-
 void RTPSocket::close() {
     if (sockfd_ >= 0) {
-        // Leave multicast group if receiver
-        // Use the same interface address that was used for IP_ADD_MEMBERSHIP
-        if (isReceiver_ && IN_MULTICAST(ntohl(multicastAddr_.sin_addr.s_addr))) {
-            int left = 0;
-            if (joinedInterfaceIndex_ != 0) {
-                struct group_req leave {};
-                leave.gr_interface = joinedInterfaceIndex_;
-                auto* group = reinterpret_cast<struct sockaddr_in*>(&leave.gr_group);
-                group->sin_family = AF_INET;
-                group->sin_len = sizeof(struct sockaddr_in);
-                group->sin_addr = multicastAddr_.sin_addr;
-                left = setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave));
-            } else {
-                struct ip_mreq mreq {};
-                mreq.imr_multiaddr = multicastAddr_.sin_addr;
-                mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-                left = setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
-            }
-            if (left < 0) {
-                // Log but don't fail — socket is closing anyway.
-                // Repeated failures here could indicate multicast membership leak on macOS.
-                fprintf(stderr, "AES67 RTP: leaving the multicast group failed (errno=%d: %s)\n",
-                        errno, strerror(errno));
-            }
+        if (!leaveGroup()) {
+            // Log but don't fail — socket is closing anyway.
+            // Repeated failures here could indicate multicast membership leak on macOS.
+            fprintf(stderr, "AES67 RTP: leaving the multicast group failed (errno=%d: %s)\n",
+                    errno, strerror(errno));
         }
+        inGroup_ = false;
 
         ::close(sockfd_);
         sockfd_ = -1;

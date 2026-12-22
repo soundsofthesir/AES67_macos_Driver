@@ -88,11 +88,11 @@ struct AddStreamView: View {
     @State private var streamName = ""
     @State private var streamDescription = ""
     @State private var multicastIP = "239.0.0.1"
-    @State private var port = "5004"
+    @State private var port = String(AppSettings().defaultPort)
     @State private var numChannels = 8
     @State private var sampleRate = 48000
     @State private var encoding = "L24"
-    @State private var ttl = 32
+    @State private var ttl = Int(AppSettings().defaultTTL)
     @State private var ptpDomain = 0
     @State private var showMismatchAlert = false
     @State private var pendingAddition = false
@@ -237,8 +237,8 @@ struct AddStreamView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
 
-                        if driverManager.totalChannelsUsed + numChannels > deviceChannelLimit {
-                            Label("Not enough channels available", systemImage: "exclamationmark.triangle.fill")
+                        if let problem = freeChannelProblem {
+                            Label(problem, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
                                 .font(.caption)
                         }
@@ -331,7 +331,11 @@ struct AddStreamView: View {
         multicastIPError == nil &&
         portError == nil &&
         packetError == nil &&
-        driverManager.totalChannelsUsed + numChannels <= deviceChannelLimit
+        freeChannelProblem == nil
+    }
+
+    private var freeChannelProblem: String? {
+        driverManager.freeChannelProblem(count: UInt16(numChannels))
     }
 
     private var packetError: String? {
@@ -346,8 +350,7 @@ struct AddStreamView: View {
         if let err = multicastIPError { return err }
         if let err = portError { return err }
         if let err = packetError { return err }
-        if driverManager.totalChannelsUsed + numChannels > deviceChannelLimit { return "Channel limit exceeded" }
-        return nil
+        return freeChannelProblem
     }
 
     private func addStream() {
@@ -394,7 +397,7 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .channelLimitExceeded, .invalidChannelCount, .packetTooLarge:
+        case .noFreeChannels, .invalidChannelCount, .packetTooLarge:
             break
         }
     }

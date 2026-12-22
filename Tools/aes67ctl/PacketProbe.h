@@ -15,13 +15,19 @@ namespace Ctl {
 
 struct ProbeResult {
     bool joined{false};   ///< false: the socket or join failed (Local Network permission?)
-    size_t packets{0};    ///< RTP packets seen
-    std::optional<double> peakDbfs;  ///< loudest L24 sample; nullopt when all silent
+    size_t packets{0};    ///< RTP packets seen, only the source's if one is given
+    std::optional<double> peakDbfs;  ///< loudest L24 sample in them; nullopt when all silent
+    std::string otherSender;         ///< the last one heard that isn't the source given
 };
 
-/// Count RTP packets on `group:port`, joined on `interfaceAddress`, for `duration`.
+/// Count RTP packets on `group:port`, joined on `interfaceAddress`, for
+/// `duration`. With a `source` (IPv4), only that sender's count, as in the driver.
 ProbeResult probe(const std::string& group, uint16_t port, const std::string& interfaceAddress,
-                  std::chrono::milliseconds duration);
+                  std::chrono::milliseconds duration, const std::string& source = {});
+
+/// Adds one RTP packet from `sender` to `result`. False if it isn't from
+/// `source`; an empty `source` is any sender. Exposed for tests.
+bool countPacket(ProbeResult& result, const std::string& sender, const std::string& source);
 
 /// The RTP payload of `packet` (after the header, CSRCs and any extension),
 /// or an empty range if it isn't RTP version 2. Exposed for tests.

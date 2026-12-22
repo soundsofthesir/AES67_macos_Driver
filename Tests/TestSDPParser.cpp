@@ -84,6 +84,36 @@ a=mediaclk:direct=0
     std::cout << "✓ PASSED\n";
 }
 
+// #107: the receiver accepts packets only from sourceAddress, so it is set
+// only when the SDP allows exactly one sender for the stream's address
+void testSourceFilterForms() {
+    std::cout << "Test: Source filters... ";
+
+    const auto senderOf = [](const std::string& sessionLines, const std::string& mediaLines) {
+        const auto session = SDPParser::parseString("v=0\r\no=- 1 0 IN IP4 10.0.0.5\r\ns=Filter\r\nt=0 0\r\n" + sessionLines +
+                                                    "m=audio 5004 RTP/AVP 96\r\nc=IN IP4 239.1.2.3/32\r\n"
+                                                    "a=rtpmap:96 L24/48000/2\r\n" + mediaLines);
+        assert(session.has_value());
+        return session->sourceAddress;
+    };
+    const std::string own = "a=source-filter: incl IN IP4 239.1.2.3 10.0.0.5\r\n";
+    assert(senderOf("", "") == "");
+    assert(senderOf("", own) == "10.0.0.5");
+    assert(senderOf(own, "") == "10.0.0.5");
+    assert(senderOf("", "a=source-filter:incl IN IP4 * 10.0.0.5\r\n") == "10.0.0.5");
+    // The media section's replaces the session's
+    assert(senderOf("a=source-filter: incl IN IP4 * 10.0.0.9\r\n", own) == "10.0.0.5");
+    // Another group's does not apply
+    assert(senderOf(own + "a=source-filter: incl IN IP4 239.9.9.9 10.0.0.9\r\n", "") == "10.0.0.5");
+    assert(senderOf("a=source-filter: incl IN IP4 239.9.9.9 10.0.0.9\r\n", "") == "");
+    // Several senders allowed, or one refused: any sender
+    assert(senderOf("", "a=source-filter: incl IN IP4 239.1.2.3 10.0.0.5 10.0.0.6\r\n") == "");
+    assert(senderOf("", own + "a=source-filter: incl IN IP4 239.1.2.3 10.0.0.6\r\n") == "");
+    assert(senderOf("", "a=source-filter: excl IN IP4 239.1.2.3 10.0.0.9\r\n") == "");
+
+    std::cout << "PASSED\n";
+}
+
 void testL16Encoding() {
     std::cout << "Test: L16 Encoding... ";
 
@@ -241,6 +271,14 @@ a=rtpmap:96 L24/48000/8
     auto session = SDPParser::parseFile(testPath);
     assert(session.has_value());
     assert(session->sessionName == "File Test");
+
+    // Exactly the size limit is read, one byte more is not (#160)
+    std::string padded = sdp + "#";
+    padded.append(SDPParser::kMaxFileBytes - padded.size(), 'x');
+    std::ofstream(testPath) << padded;
+    assert(SDPParser::parseFile(testPath).has_value());
+    std::ofstream(testPath) << padded << 'x';
+    assert(!SDPParser::parseFile(testPath).has_value());
 
     // Cleanup
     std::remove(testPath.c_str());
@@ -449,6 +487,14 @@ void testEncodingAndPayloadTypeValidation() {
     assert(!session("L24", 95).isValid());
     assert(!session("L24", 128).isValid());
     assert(!session("L24", 224).isValid());
+
+    // Nor a session without a port, a rate or channels
+    for (const auto& clear : {+[](SDPSession& s) { s.port = 0; }, +[](SDPSession& s) { s.sampleRate = 0; },
+                              +[](SDPSession& s) { s.numChannels = 0; }}) {
+        SDPSession incomplete = session("L24", 96);
+        clear(incomplete);
+        assert(!incomplete.isValid());
+    }
 
     std::cout << "PASSED\n";
 }
@@ -951,6 +997,7 @@ void runAllTests() {
 
     testBasicSDPParsing();
     testRiedelCompatibleSDP();
+    testSourceFilterForms();
     testL16Encoding();
     testHighSampleRates();
     testMultiChannelConfigurations();
