@@ -239,6 +239,7 @@ struct ChannelMappingView: View {
                 ForEach(driverManager.streams) { stream in
                     SimpleStreamRow(
                         stream: stream,
+                        mapping: stream.mapping,
                         color: colorForStream(stream),
                         onAutoMap: { autoMapStream(stream) },
                         onClearMapping: { clearMapping(for: stream) }
@@ -619,6 +620,8 @@ struct ChannelMappingView: View {
 
 struct SimpleStreamRow: View {
     let stream: StreamInfo
+    /// Passed on its own, as in StreamMappingRow
+    let mapping: ChannelMappingInfo?
     let color: Color
     let onAutoMap: () -> Void
     let onClearMapping: () -> Void
@@ -644,7 +647,7 @@ struct SimpleStreamRow: View {
                         .foregroundColor(.secondary)
 
                     // Mapping status
-                    if let mapping = stream.mapping {
+                    if let mapping {
                         let range = channelRangeText(start: mapping.deviceChannelStart,
                                                      count: mapping.deviceChannelCount)
                         Label("Ch \(range)",
@@ -658,12 +661,12 @@ struct SimpleStreamRow: View {
                     }
                 }
             }
-            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: stream.mapping))
+            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping))
 
             Spacer()
 
             // Actions
-            if stream.mapping != nil {
+            if mapping != nil {
                 Button(action: onClearMapping) {
                     Image(systemName: "xmark.circle")
                         .foregroundColor(.secondary)
@@ -682,7 +685,7 @@ struct SimpleStreamRow: View {
         .cornerRadius(8)
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(stream.mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
+                .strokeBorder(mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
         )
     }
 }

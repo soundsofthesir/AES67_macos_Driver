@@ -9,18 +9,18 @@ import UniformTypeIdentifiers
 
 struct StreamListView: View {
     @EnvironmentObject var driverManager: DriverManager
-    @Binding var selectedStream: StreamInfo?
+    @Binding var selectedStreamID: UUID?
 
     // Confirmation dialog for removal
     @State private var streamToRemove: StreamInfo?
     @State private var showingRemoveConfirmation = false
 
     var body: some View {
-        List(selection: $selectedStream) {
+        List(selection: $selectedStreamID) {
             Section("Active Streams (\(driverManager.streams.count))") {
                 ForEach(driverManager.streams) { stream in
-                    StreamRowView(stream: stream)
-                        .tag(stream)
+                    StreamRowView(stream: stream, mapping: stream.mapping)
+                        .tag(stream.id)
                         .contextMenu {
                             Button("Remove Stream", role: .destructive) {
                                 streamToRemove = stream
@@ -34,7 +34,7 @@ struct StreamListView: View {
                             Divider()
 
                             Button("View Details") {
-                                selectedStream = stream
+                                selectedStreamID = stream.id
                             }
                         }
                 }
@@ -73,8 +73,8 @@ struct StreamListView: View {
         ) { stream in
             Button("Remove \"\(stream.name)\"", role: .destructive) {
                 driverManager.removeStream(stream)
-                if selectedStream?.id == stream.id {
-                    selectedStream = nil
+                if selectedStreamID == stream.id {
+                    selectedStreamID = nil
                 }
             }
             Button("Cancel", role: .cancel) { }
@@ -101,6 +101,8 @@ struct PTPDiagnosticButton: View {
 
 struct StreamRowView: View {
     let stream: StreamInfo
+    /// Passed on its own, as in StreamMappingRow
+    let mapping: ChannelMappingInfo?
     @State private var hasSignal = false
 
     var body: some View {
@@ -142,7 +144,7 @@ struct StreamRowView: View {
             .font(.caption)
             .foregroundColor(.secondary)
 
-            if let mapping = stream.mapping {
+            if let mapping {
                 Text("Channels \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -186,7 +188,7 @@ struct MiniLevelIndicator: View {
 
 #if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
 #Preview {
-    StreamListView(selectedStream: .constant(nil))
+    StreamListView(selectedStreamID: .constant(nil))
         .environmentObject(DriverManager())
 }
 #endif
