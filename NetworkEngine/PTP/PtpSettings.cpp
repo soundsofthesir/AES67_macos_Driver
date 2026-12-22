@@ -13,6 +13,7 @@
 #include <pwd.h>
 #include <sstream>
 #include <unistd.h>
+#include <utility>
 #include <variant>
 
 namespace AES67 {
@@ -25,10 +26,10 @@ struct ObjectText {
     std::string text;
 };
 
-using Value = std::variant<std::string, long long, bool, ObjectText>;
+using Value = std::variant<std::string, long long, bool, ObjectText, std::vector<std::string>>;
 
-/// A flat JSON object of strings, integers and booleans, and the "servo"
-/// object: all ptp.json holds.
+/// A flat JSON object of strings, integers and booleans, the "servo" object
+/// and the "expectedGrandmasters" array of strings: all ptp.json holds.
 class FlatObjectParser {
 public:
     explicit FlatObjectParser(const std::string& text) : text_(text) {}
@@ -48,7 +49,8 @@ public:
             skipSpace();
             Value value;
             const bool isServo = key == "servo" && pos_ < text_.size() && text_[pos_] == '{';
-            const bool read = isServo ? readObjectText(value) : readValue(value);
+            const bool isList = key == "expectedGrandmasters" && pos_ < text_.size() && text_[pos_] == '[';
+            const bool read = isServo ? readObjectText(value) : isList ? readStrings(value) : readValue(value);
             if (!read) return fail(error, "unsupported value for \"" + key + "\"");
             fields[key] = value;
             skipSpace();
@@ -121,6 +123,24 @@ private:
             }
         }
         return false;
+    }
+
+    /// An array of strings, from its '['
+    bool readStrings(Value& out) {
+        std::vector<std::string> strings;
+        ++pos_;
+        skipSpace();
+        if (!take(']')) {
+            do {
+                skipSpace();
+                strings.emplace_back();
+                if (!readString(strings.back())) return false;
+                skipSpace();
+            } while (take(','));
+            if (!take(']')) return false;
+        }
+        out = std::move(strings);
+        return true;
     }
 
     bool readValue(Value& out) {
@@ -233,6 +253,24 @@ std::string readServo(const std::string& text, Servo::Config& servo) {
     return "";
 }
 
+/// A clock identity as the log writes it, "00-1D-C1-FF-FE-12-34-56". Colons
+/// and lower case will do too.
+std::optional<ClockIdentity> readIdentity(const std::string& text) {
+    ClockIdentity identity;
+    constexpr size_t kCharsPerByte = 3;  // two digits and a separator
+    if (text.size() != identity.bytes.size() * kCharsPerByte - 1) return std::nullopt;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const bool separator = i % kCharsPerByte == kCharsPerByte - 1;
+        if (separator ? (c != '-' && c != ':') : !std::isxdigit(c)) return std::nullopt;
+    }
+    for (size_t i = 0; i < identity.bytes.size(); ++i) {
+        identity.bytes[i] =
+            static_cast<uint8_t>(std::strtoul(text.substr(i * kCharsPerByte, 2).c_str(), nullptr, 16));
+    }
+    return identity;
+}
+
 std::string homeDirectory() {
     if (const char* home = std::getenv("HOME"); home && home[0] != '\0') return home;
     if (const passwd* pw = getpwuid(getuid())) return pw->pw_dir;
@@ -277,6 +315,18 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         } else if (key == "grandmaster") {
             if (!std::holds_alternative<bool>(value)) return fail("\"grandmaster\" must be true or false");
             s.grandmaster = std::get<bool>(value);
+        } else if (key == "expectedGrandmasters") {
+            const auto* const names = std::get_if<std::vector<std::string>>(&value);
+            // An empty list could mean any or none
+            if (!names || names->empty()) return fail("\"expectedGrandmasters\" must be a list of one or more strings");
+            for (const std::string& name : *names) {
+                const auto identity = readIdentity(name);
+                if (!identity) {
+                    return fail("\"expectedGrandmasters\": \"" + name +
+                                "\" is not a clock identity like \"00-1D-C1-FF-FE-12-34-56\"");
+                }
+                s.expectedGrandmasters.push_back(*identity);
+            }
         } else if (key == "servo") {
             if (!std::holds_alternative<ObjectText>(value)) return fail("\"servo\" must be an object");
             const std::string why = readServo(std::get<ObjectText>(value).text, s.servo);

@@ -31,6 +31,12 @@ uint64_t systemClockNanos() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch).count());
 }
 
+std::string ipv4Text(uint32_t networkOrder) {
+    char text[INET_ADDRSTRLEN] = "";
+    ::inet_ntop(AF_INET, &networkOrder, text, sizeof(text));
+    return text;
+}
+
 double seconds(uint64_t nanos) { return static_cast<double>(nanos) / 1e9; }
 
 } // namespace
@@ -128,6 +134,7 @@ bool TimeReceiver::start() {
     route_.reset();
     lastRequestUnicast_ = false;
     addresses_.clear();
+    grandmasterWatch_.forget();
     pairer_.reset();
     delayTimes_.clear();
     logDelayInterval_ = 0;
@@ -249,6 +256,7 @@ void TimeReceiver::run() {
             sendDelayRequestIfDue(now);
             rejoinAfterSilence(now);
             lookAtOtherDomains(now);
+            if (const auto line = grandmasterWatch_.changeToLog(now)) AES67_NOTICEF("PTP: %s", line->c_str());
             publish();
         });
         if (!passed) {
@@ -391,7 +399,12 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     lastAnnounceNs_ = nowNanos();
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
-    const bool changed = bestMaster_->onAnnounce(message, seconds(nowNanos()));
+    const uint64_t now = nowNanos();
+    if (BestMaster::usable(message) && !bestMaster_->expects(message.announce->grandmasterIdentity)) {
+        const auto line = grandmasterWatch_.ignored(*message.announce, ipv4Text(sourceAddress), now);
+        if (line) AES67_NOTICEF("PTP: %s", line->c_str());
+    }
+    const bool changed = bestMaster_->onAnnounce(message, seconds(now));
     addresses_.forgetUntracked(*bestMaster_);
     if (changed) {
         masterChanged();
@@ -417,6 +430,7 @@ void TimeReceiver::masterChanged() {
         servo_->holdover(nowNanos());  // keep the line until a master returns
         return;
     }
+    noteGrandmaster();
     if (servoMaster_ && servoGrandmaster_ != grandmaster_) {
         AES67_LOGF("PTP: new grandmaster %s: new timeline", grandmaster_->toString().c_str());
         newTimeline();  // a different grandmaster's time
@@ -455,6 +469,7 @@ void TimeReceiver::grandmasterChanged() {
     }
     pendingGrandmaster_.reset();
     grandmaster_ = named;
+    noteGrandmaster();
     pairer_.reset();
     delayTimes_.clear();
     pathCheck_.reset();
@@ -467,6 +482,12 @@ void TimeReceiver::grandmasterChanged() {
     }
     logDelayInterval_ = 0;
     scheduleDelayRequest(nowNanos());
+}
+
+void TimeReceiver::noteGrandmaster() {
+    const auto& previous = grandmasterWatch_.followed();
+    const bool stillAnnounced = previous && bestMaster_->announced(*previous, seconds(nowNanos()));
+    if (grandmasterWatch_.following(*bestMaster_->selected(), stillAnnounced)) ++counters_.grandmasterChanges;
 }
 
 void TimeReceiver::newTimeline() {
@@ -782,6 +803,7 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
         return;
     }
     newTimeline();
+    grandmasterWatch_.forget();
     groupSendFailureLogged_ = false;
     ownMaster_.begin(nowNs, systemClockNanos());
 }

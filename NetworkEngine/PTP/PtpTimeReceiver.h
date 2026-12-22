@@ -5,6 +5,7 @@
 
 #include "PtpBestMaster.h"
 #include "PtpDelayReqTimes.h"
+#include "PtpGrandmasterWatch.h"
 #include "PtpMessages.h"
 #include "PtpOtherDomains.h"
 #include "PtpOwnMaster.h"
@@ -174,7 +175,9 @@ private:
 /// once BestMaster selects a master that is better than the Mac, which every
 /// other grandmaster is, it stops sending and follows that one on a new timeline.
 /// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
-/// looks like a delay on the way.
+/// looks like a delay on the way. It does not start while any grandmaster
+/// announces on our domain, also one that Config::bestMaster does not expect,
+/// but once it has started only an expected one makes it stop (#150).
 ///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
@@ -222,6 +225,7 @@ public:
         uint64_t kernelSendTimes{0};  // Delay_Resps answered with a t3 from the looped-back kernel stamp
         uint64_t delayResponses{0};
         uint64_t announces{0};
+        uint64_t grandmasterChanges{0};  // from one followed to another, not counting this Mac (#150)
         uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
@@ -324,6 +328,7 @@ private:
     void logPathDelay(uint64_t nowNs);
     void masterChanged();
     void grandmasterChanged();
+    void noteGrandmaster();
     void newTimeline();
     void useSync(const SyncSample& sample);
     void checkPath(const SyncSample& sample);
@@ -402,6 +407,7 @@ private:
                          static_cast<uint64_t>(config_.unicastFallbackSeconds * 1e9)};
     bool lastRequestUnicast_{false};
     MasterAddresses addresses_;
+    GrandmasterWatch grandmasterWatch_;
     SyncPairer pairer_;
     uint16_t delaySequence_{0};
     DelayReqTimes delayTimes_;             // t3 of the outstanding Delay_Req

@@ -416,6 +416,7 @@ void AES67Device::StartPtp() {
     config.receiver.dscp = settings.dscp;
     config.receiver.kernelSendTimes = settings.kernelSendTime;
     config.receiver.grandmaster = settings.grandmaster;
+    config.receiver.bestMaster.expectedGrandmasters = settings.expectedGrandmasters;
     config.receiver.servo = settings.servo;
     if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
         // Tests only: a master on lo0 that stays off the real PTP ports (#132)
@@ -446,6 +447,11 @@ void AES67Device::StartPtp() {
     AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
                   settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
                   settings.servo.maxRateErrorPpm);
+    if (!settings.expectedGrandmasters.empty()) {
+        std::string expected;
+        for (const auto& grandmaster : settings.expectedGrandmasters) expected += " " + grandmaster.toString();
+        AES67_NOTICEF("PTP: following no other grandmaster than%s", expected.c_str());
+    }
 }
 
 void AES67Device::ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick) {
