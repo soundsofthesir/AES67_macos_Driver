@@ -144,6 +144,48 @@ expectEqual(packetSizeProblem(channels: 17, sampleRate: 44100, encoding: "L16", 
                 "driver receives at most 1500. The most is 16.",
             "receive packet error text")
 
+// #166: a refused bind is a permission problem, never reported as a firewall
+expectTrue(PortState(bindError: 0) == .free, "bind worked")
+expectTrue(PortState(bindError: EADDRINUSE) == .inUse, "port in use")
+expectEqual(PortState(bindError: EACCES).text, "No permission", "EACCES text")
+expectTrue(PortState(bindError: EADDRNOTAVAIL) == .failed(EADDRNOTAVAIL), "other bind error")
+
+func testPortInUse() {
+    let holder = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+    defer { close(holder) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let isBound = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(holder, $0, length) == 0 && getsockname(holder, $0, &length) == 0
+        }
+    }
+    expectTrue(isBound, "test socket bound")
+    expectTrue(checkUDPPort(UInt16(bigEndian: address.sin_port)) == .inUse, "port held by another socket")
+}
+testPortInUse()
+
+// #166: what osascript says after asking for the password
+func restartResult(_ status: Int32, _ errorText: String) -> RestartOutcome {
+    restartOutcome(CommandResult(status: status, errorText: errorText))
+}
+expectTrue(restartResult(0, "") == .restarted, "restart worked")
+expectTrue(restartResult(1, "0:66: execution error: User canceled. (-128)\n") == .cancelled, "password cancelled")
+expectTrue(restartResult(1, "0:66: execution error: No matching processes were found (1)\n")
+    == .failed("No matching processes were found (1)"), "restart error text")
+expectTrue(restartResult(1, "") == .failed("Exit code 1"), "restart error without text")
+do {
+    let result = try runCommand("/bin/sh", ["-c", "echo problem >&2; exit 3"])
+    expectTrue(result.status == 3 && result.errorText == "problem\n", "command status and error text")
+} catch {
+    expectTrue(false, "command ran: \(error)")
+}
+expectTrue((try? runCommand("/nonexistent", [])) == nil, "missing command throws")
+
+expectEqual(sampleRateProblem(streamRate: 48000, deviceRate: 44100),
+            "The stream is 48 kHz and the device is 44.1 kHz", "sample rate problem text")
+
 if failures > 0 {
     exit(1)
 }

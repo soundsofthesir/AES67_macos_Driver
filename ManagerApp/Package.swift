@@ -31,6 +31,7 @@ let package = Package(
                 "Views/ChannelMappingView.swift",
                 "Views/ChannelMapDiagnosticView.swift",
                 "Models/StreamInfo.swift",
+                "Models/SystemChecks.swift",
                 "Models/ChannelRange.swift",
                 "Models/StreamValidation.swift",
                 "Models/DriverManager.swift",

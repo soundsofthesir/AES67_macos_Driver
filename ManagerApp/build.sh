@@ -25,6 +25,7 @@ echo "Building AES67 Manager..."
 # Compile Swift files - include all Views and Models
 SOURCES=(
   Models/StreamInfo.swift
+  Models/SystemChecks.swift
   Models/ChannelRange.swift
   Models/StreamValidation.swift
   Models/DriverManager.swift

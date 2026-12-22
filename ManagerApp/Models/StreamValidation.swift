@@ -4,6 +4,11 @@ import Foundation
 /// reaches past this.
 let deviceChannelLimit = 128
 
+/// Why a stream was not added when its rate is not the device's.
+func sampleRateProblem(streamRate: UInt32, deviceRate: Double) -> String {
+    "The stream is \(kilohertzText(streamRate)) kHz and the device is \(kilohertzText(UInt32(deviceRate))) kHz"
+}
+
 /// Why a stream with `count` channels cannot be added, or nil when it can.
 /// The driver rejects 0-channel streams, so the app must too (#277).
 func streamChannelCountProblem(_ count: UInt16) -> String? {
