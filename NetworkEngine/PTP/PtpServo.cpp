@@ -154,8 +154,10 @@ void Servo::tick(uint64_t hostNowNs) {
         // to holdover between Syncs. The window's average is only for Syncs
         // that carry no interval: a gap in the window inflates it, and a
         // master that goes silent after one is noticed late
-        const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs())
-            : nanosBetween(samples_.back().host, samples_.front().host) / static_cast<double>(samples_.size() - 1);
+        // Repeats are left out of both: microseconds apart, they would make
+        // the interval too short (#358)
+        const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs(false))
+                                                  : averageSyncGapNs();
         const double timeoutNs = std::max(static_cast<double>(config_.syncReceiptTimeout) * intervalNs,
                                           config_.minSyncReceiptTimeoutSeconds * 1e9);
         if (nanosBetween(hostNowNs, lastSyncNs_) > timeoutNs) {
@@ -306,9 +308,13 @@ double Servo::burstGapNs() const {
     return config_.stepBurstIntervals * intervalNs;
 }
 
+bool Servo::repeats(const SyncTimes& later, const SyncTimes& earlier) const {
+    return std::fabs(nanosBetween(later.hostReceiveNs, earlier.hostReceiveNs)) < config_.repeatGapNs &&
+           std::fabs(nanosBetween(later.masterSendNs, earlier.masterSendNs)) < config_.repeatGapNs;
+}
+
 bool Servo::repeats(const Sample& later, const Sample& earlier) const {
-    return std::fabs(nanosBetween(later.host, earlier.host)) < config_.repeatGapNs &&
-           std::fabs(nanosBetween(later.master, earlier.master)) < config_.repeatGapNs;
+    return repeats(SyncTimes{later.host, later.master}, SyncTimes{earlier.host, earlier.master});
 }
 
 void Servo::markRejected() {
@@ -795,7 +801,28 @@ void Servo::remeasureDelays(uint64_t sinceHostNs) {
     for (DelayPair& d : delays_) {
         if (d.twiceDelay && static_cast<int64_t>(d.measuredAtNs - sinceHostNs) >= 0) {
             d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+            d.lastMeasuredAtNs = samples_.back().host;
         }
+    }
+    dropBrokenConfirmations();
+}
+
+bool Servo::delayFarBelow(double below, double above) const {
+    return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
+}
+
+void Servo::dropBrokenConfirmations() {
+    for (DelayPair& d : delays_) {
+        if (!d.confirmedTwiceDelay || !d.twiceDelay) continue;
+        const auto other = std::find_if(delays_.begin(), delays_.end(),
+                                        [&d](const DelayPair& o) { return o.hostSend == d.confirmedByHostSend; });
+        if (other == delays_.end() || !other->twiceDelay) continue;
+        const auto [low, high] = std::minmax(*d.twiceDelay, *other->twiceDelay);
+        if (!delayFarBelow(low, high)) continue;
+        d.confirmedTwiceDelay.reset();
+        // The path delay may have come down toward the lower one while that
+        // counted as confirmed. Judge it as if the path delay had not
+        lonePullNs_ = std::max(lonePullNs_, high / 2.0 - pathDelayNs_);
     }
 }
 
@@ -882,18 +909,31 @@ double Servo::syncIntervalNs() const {
     return std::max(syncIntervalNs_.value_or(0.0), recentSyncGapNs());
 }
 
-double Servo::recentSyncGapNs() const {
+double Servo::recentSyncGapNs(bool withRepeats) const {
     // Up to the latest 15 gaps; with an even count the upper middle one is taken
     std::array<double, 15> gaps{};
-    if (samples_.size() < 2) return 0.0;
     size_t count = 0;
-    for (size_t i = samples_.size() - 1; i > 0 && count < gaps.size(); --i) {
-        gaps[count++] = nanosBetween(samples_[i].host, samples_[i - 1].host);
+    std::optional<uint64_t> next;  // the Sync after the gap
+    for (auto s = samples_.rbegin(); s != samples_.rend() && count < gaps.size(); ++s) {
+        if (s->repeated && !withRepeats) continue;
+        if (next) gaps[count++] = nanosBetween(*next, s->host);
+        next = s->host;
     }
     if (count == 0) return 0.0;
     const auto middle = gaps.begin() + static_cast<std::ptrdiff_t>(count / 2);
     std::nth_element(gaps.begin(), middle, gaps.begin() + static_cast<std::ptrdiff_t>(count));
     return *middle;
+}
+
+double Servo::averageSyncGapNs() const {
+    size_t syncs = 0;
+    uint64_t firstNs = 0, lastNs = 0;
+    for (const Sample& s : samples_) {
+        if (s.repeated) continue;
+        if (syncs++ == 0) firstNs = s.host;
+        lastNs = s.host;
+    }
+    return syncs < 2 ? 0.0 : nanosBetween(lastNs, firstNs) / static_cast<double>(syncs - 1);
 }
 
 bool Servo::settled() const {
@@ -1146,7 +1186,12 @@ void Servo::followUpStep() {
     // from before it. An exchange from before the step that is not moved
     // reads low by the height, and the path delay follows it down. One from
     // after it that is moved reads high, as a queued one does. So move all
-    for (DelayPair& d : delays_) d.masterReceive += static_cast<uint64_t>(std::llround(height));
+    for (DelayPair& d : delays_) {
+        d.masterReceive += static_cast<uint64_t>(std::llround(height));
+        // One from before the step may have been measured again since, on a
+        // line the step had lifted: it is measured again below too (#362)
+        d.measuredAtNs = d.lastMeasuredAtNs;
+    }
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = step.line.slope;
     samples_.assign(since.begin(), since.end());
@@ -1200,7 +1245,7 @@ bool Servo::updatePathDelay(bool newExchange) {
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
         if (fix && !d.twiceDelay) {
             d.twiceDelay = newest;
-            d.measuredAtNs = samples_.back().host;
+            d.measuredAtNs = d.lastMeasuredAtNs = samples_.back().host;
         }
         if (newest > 0.0) twice.push_back(TwiceDelay{newest, i});
     }
@@ -1210,7 +1255,7 @@ bool Servo::updatePathDelay(bool newExchange) {
                   return a.value < b.value || (a.value == b.value && a.index < b.index);
               });
     const auto far = [this](double below, double above) {
-        return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
+        return delayFarBelow(below, above);
     };
     // Skip each lowest exchange that is alone: far below the next and below
     // the current path delay, and not confirmed. The path delay is taken as
@@ -1239,8 +1284,12 @@ bool Servo::updatePathDelay(bool newExchange) {
         // each is re-measured against the newest line, so a pair then may
         // not be one against the line the servo locks on
         for (size_t j = used + 1; fix && j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
-            delays_[twice[used].index].confirmedTwiceDelay = twice[used].value;
-            delays_[twice[j].index].confirmedTwiceDelay = twice[j].value;
+            DelayPair& low = delays_[twice[used].index];
+            DelayPair& near = delays_[twice[j].index];
+            low.confirmedTwiceDelay = twice[used].value;
+            low.confirmedByHostSend = near.hostSend;
+            near.confirmedTwiceDelay = twice[j].value;
+            near.confirmedByHostSend = low.hostSend;
         }
     }
     // A skipped exchange may still lower the path delay by delayLonePullNs

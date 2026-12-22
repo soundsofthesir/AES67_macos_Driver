@@ -206,8 +206,10 @@ void RTPTransmitter::transmitLoop() {
 
     // A thread started again carries on the timeline the last one left (#146)
     timeline_.threadStarted();
+    lateness_.begin(hostTimeNow());
 
     while (running_) {
+        lateness_.advance(hostTimeNow());
         const MediaClock::Snapshot clock = context_.clock.snapshot();
         if (!clock.valid()) {
             wait.until(hostTimeNow() + pollTicks);
@@ -234,6 +236,7 @@ void RTPTransmitter::transmitLoop() {
             continue;
         }
 
+        lateness_.add(static_cast<double>(HostTimebase::current().ticksToNanos(now - due)) / 1e6);
 #ifdef AES67_LOAD_TEST_HOOK
         // Every wake for a due packet, whether it is then sent or skipped
         if (sendLatenessObserverForTesting != nullptr) {

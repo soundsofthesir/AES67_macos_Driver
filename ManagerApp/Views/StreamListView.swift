@@ -201,10 +201,7 @@ struct StreamListView: View {
             case .success:
                 successMessage = "Added stream '\(pending.name)' (\(pending.numChannels) channels, \(formatSampleRate(pending.sampleRate))). Device sample rate changed to \(formatSampleRate(pending.sampleRate))."
                 showingSuccessAlert = true
-            case .channelLimitExceeded:
-                errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
-                showingErrorAlert = true
-            case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                 errorMessage = "Cannot add stream: \(problem)"
                 showingErrorAlert = true
             case .sampleRateMismatch, .notSaved:
@@ -302,10 +299,7 @@ struct StreamListView: View {
                     // This shouldn't happen with bypass, but handle just in case
                     pendingSDPImport = parsed
                     showingSampleRateMismatchAlert = true
-                case .channelLimitExceeded:
-                    errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
-                    showingErrorAlert = true
-                case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+                case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                     errorMessage = "Cannot add stream: \(problem)"
                     showingErrorAlert = true
                 case .notSaved:

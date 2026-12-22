@@ -572,12 +572,10 @@ struct AddStreamStep: View {
         case .success:
             addError = nil
             onNext()
-        case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+        case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
             addError = problem
         case .notSaved:
             addError = "Stream not saved"
-        case .channelLimitExceeded:
-            addError = "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit"
         }
     }
 

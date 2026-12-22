@@ -9,6 +9,7 @@
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "../Dscp.h"
+#include "TimingStats.h"
 #include "TxContext.h"
 #include "TxTimeline.h"
 #include <optional>
@@ -78,6 +79,12 @@ public:
 
     StatisticsSnapshot getStatistics() const;
     TransmitStatistics getTransmitStatistics() const;
+    /// How long after their due time the thread got to its packets in the last
+    /// whole second, in ms. Packets too late to send count too: each skip is
+    /// one entry, by its oldest packet.
+    std::optional<TimingStats::Second> getLatenessLastSecond() const { return lateness_.lastSecond(); }
+    /// The lateness since the last call, for the log.
+    TimingRange takeLateness() { return lateness_.take(); }
 
     /// Frames per packet: the sample rate times ptime.
     uint32_t framesPerPacket() const { return framesPerPacket_; }
@@ -154,6 +161,7 @@ private:
 
     // Statistics (atomic operations, no mutex needed for individual updates)
     Statistics stats_;
+    TimingStats lateness_;
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};
