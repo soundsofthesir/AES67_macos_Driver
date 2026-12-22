@@ -160,6 +160,23 @@ public:
     ///        host ticks (SO_TIMESTAMP_MONOTONIC), or 0 if unavailable.
     ssize_t receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize, uint64_t* kernelHostTime = nullptr);
 
+    /// Receiver: leave the multicast group on the open socket, or join it
+    /// again as openReceiver() did, for the same sender if it named one. Does
+    /// nothing and succeeds if that is already so. Another thread may be in
+    /// receive() meanwhile, but not in open or close().
+    /// @return false, with errno set, if the socket is still in the group
+    ///         (leave) or still out of it (join).
+    bool leaveGroup();
+    bool joinGroup();
+    /// Whether the last open, leaveGroup() or joinGroup() left it in the group
+    bool inGroup() const { return inGroup_; }
+
+    /// Whether this is an open multicast receiver that joined on a known
+    /// interface. With none, joining again could land on another one.
+    bool canRejoin() const { return isOpen() && isReceiver_ && joinedInterfaceIndex_ != 0 && isMulticast(); }
+    in_addr group() const { return multicastAddr_.sin_addr; }
+    unsigned interfaceIndex() const { return joinedInterfaceIndex_; }
+
     // Close socket
     void close();
 
@@ -171,11 +188,14 @@ public:
     int getFd() const { return sockfd_; }
 
 private:
+    bool isMulticast() const;
+
     int sockfd_;
     struct sockaddr_in multicastAddr_;
     bool isReceiver_;
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
+    bool inGroup_{false};
 };
 
 //
