@@ -101,6 +101,13 @@ if ! bash "$ROOT/Tests/Installer/test-configure-driver.sh"; then
 fi
 echo "::endgroup::"
 
+echo "::group::Installer preinstall"
+if ! bash "$ROOT/Tests/Installer/test-preinstall.sh"; then
+    echo "TEST FAILED: Installer preinstall"
+    failed+=("Installer preinstall")
+fi
+echo "::endgroup::"
+
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"
     exit 1
