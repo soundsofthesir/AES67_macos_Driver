@@ -1,8 +1,21 @@
 /// @file RecoveredClockSource.cpp
 
 #include "RecoveredClockSource.h"
+#include <cmath>
 
 namespace AES67 {
+
+RateWrite changeRate(MediaClock& clock, uint64_t host, double sampleRate, double from, double to, bool maySteer) {
+    // Far above what rounding does to a ratio, far below a step in the rate
+    constexpr double kSameRatio = 1e-12;
+    const double nominal = MediaClock::samplesPerTick(sampleRate, 1.0, HostTimebase::current());
+    const double inForce = clock.snapshot().samplesPerTick / nominal;
+    if (!maySteer || std::fabs(inForce - from) > kSameRatio) {
+        return {false, inForce};
+    }
+    clock.setRate(host, nominal * to);
+    return {true, to};
+}
 
 RecoveredClockSource::RecoveredClockSource(ClockServo::Config config, RateWriter writer, HostTimebase timebase,
                                            StabilityListener listener, DomainListener domainListener)
@@ -81,9 +94,15 @@ void RecoveredClockSource::observeLocked(const void* stream, uint64_t arrivalHos
         senderDomain_ = senderDomain;
     }
     lastReferenceArrival_ = arrivalHostTime;
+    const double from = servo_.ratio();
     const std::optional<double> ratio = servo_.observe(secondsOf(arrivalHostTime), margin);
     if (ratio && writer_) {
-        writer_(arrivalHostTime, *ratio);
+        const RateWrite write = writer_(arrivalHostTime, from, *ratio);
+        if (!write.applied) {
+            // Not this stream's rate, so not its sender's domain either
+            servo_.startFrom(write.inForce);
+            domain_ = 0;
+        }
     }
     if (servo_.settled()) {
         domain_ = senderDomain;

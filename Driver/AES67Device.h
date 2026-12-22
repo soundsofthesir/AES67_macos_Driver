@@ -292,7 +292,7 @@ private:
     // the reference receive stream. Takes clockWriteMutex_ inside its own lock,
     // so it must be reset without clockWriteMutex_ held.
     RecoveredClockSource clockRecovery_;
-    void ApplyRecoveredRate(double ratio);
+    RateWrite ApplyRecoveredRate(double from, double to);
 
     // PTP clock source (step 2 phase 5a), when ptp.json enables it. Takes
     // precedence over the recovered clock while active. Declared last so it

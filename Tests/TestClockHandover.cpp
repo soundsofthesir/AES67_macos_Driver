@@ -45,9 +45,8 @@ public:
 
     MediaClock clock;
     RecoveredClockSource source{ClockServo::Config{},
-                                [this](uint64_t host, double ratio) {
-                                    if (ptpActive) return;
-                                    clock.setRate(host, MediaClock::samplesPerTick(kSampleRate, ratio, timebase_));
+                                [this](uint64_t host, double from, double to) {
+                                    return changeRate(clock, host, kSampleRate, from, to, !ptpActive);
                                 },
                                 HostTimebase::current()};
     bool ptpActive{false};
