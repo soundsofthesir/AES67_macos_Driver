@@ -121,9 +121,9 @@ class DriverManager: ObservableObject {
 
     /// Maps `stream` to the first free block of device channels (#165), and
     /// adds and saves it. Returns why it was not added, or nil when it was.
-    func addStream(_ stream: StreamInfo, direction: StreamDirection, packetTimeMs: Double = 1.0) -> AddStreamProblem? {
-        if let problem = addStreamProblem(stream, direction: direction, packetTimeMs: packetTimeMs,
-                                          mappings: mappings, deviceRate: currentDeviceSampleRate) {
+    func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
+        if let problem = addStreamProblem(stream, direction: direction, mappings: mappings,
+                                          deviceRate: currentDeviceSampleRate) {
             return problem
         }
 
@@ -288,15 +288,15 @@ class DriverManager: ObservableObject {
     /// Every SDP import ends here. A drop calls it off the main thread.
     private func importSDP(_ text: String, fallbackName: String) {
         do {
-            let sdp = try parseSDP(text, fallbackName: fallbackName)
-            DispatchQueue.main.async { self.addImportedStream(sdp) }
+            let stream = try parseSDP(text, fallbackName: fallbackName)
+            DispatchQueue.main.async { self.addImportedStream(stream) }
         } catch {
             showSDPProblem(error.localizedDescription)
         }
     }
 
-    private func addImportedStream(_ sdp: ImportedSDP) {
-        var problem = addStream(sdp.stream, direction: .receive, packetTimeMs: sdp.packetTimeMs)
+    private func addImportedStream(_ stream: StreamInfo) {
+        var problem = addStream(stream, direction: .receive)
         if case .sampleRateMismatch(let streamRate, let deviceRate) = problem,
            Self.supportedSampleRates.contains(Double(streamRate)) {
             guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
@@ -304,12 +304,12 @@ class DriverManager: ObservableObject {
                 showSDPProblem("The device can't be changed to \(kilohertzText(streamRate)) kHz")
                 return
             }
-            problem = addStream(sdp.stream, direction: .receive, packetTimeMs: sdp.packetTimeMs)
+            problem = addStream(stream, direction: .receive)
         }
 
         switch problem {
         case nil:
-            showAlert(title: "Stream Imported", message: sdp.stream.name)
+            showAlert(title: "Stream Imported", message: stream.name)
         case .refused(let text):
             showSDPProblem(text)
         case .sampleRateMismatch(let streamRate, let deviceRate):
@@ -342,25 +342,16 @@ class DriverManager: ObservableObject {
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                self.generateSDP(for: stream, to: url)
+                self.writeSDP(for: stream, to: url)
             }
         }
     }
 
-    private func generateSDP(for stream: StreamInfo, to url: URL) {
-        var sdp = "v=0\n"
-        sdp += "o=- \(Int(Date().timeIntervalSince1970)) 1 IN IP4 127.0.0.1\n"
-        sdp += "s=\(stream.name)\n"
-        sdp += "c=IN IP4 \(stream.multicastIP)/\(stream.ttl)\n"
-        sdp += "t=0 0\n"
-        sdp += "m=audio \(stream.port) RTP/AVP \(stream.payloadType)\n"
-        sdp += "a=rtpmap:\(stream.payloadType) \(stream.encoding)/\(stream.sampleRate)/\(stream.numChannels)\n"
-        sdp += "a=ptime:1\n"
-
+    private func writeSDP(for stream: StreamInfo, to url: URL) {
         do {
-            try sdp.write(to: url, atomically: true, encoding: .utf8)
+            try sdpText(for: stream).write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            print("Failed to export SDP: \(error)")
+            showAlert(title: "SDP Not Exported", message: error.localizedDescription)
         }
     }
 

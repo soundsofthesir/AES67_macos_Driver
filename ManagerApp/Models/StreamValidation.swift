@@ -29,12 +29,12 @@ enum AddStreamProblem: Equatable {
 /// Why `stream` cannot be added next to `mappings`, or nil when it can. The
 /// rate comes last: a mismatch means that a new device rate is all it takes,
 /// so the app doesn't change the rate for a stream that fails anyway (#451).
-func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection, packetTimeMs: Double,
+func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
                       mappings: [ChannelMappingInfo], deviceRate: Double) -> AddStreamProblem? {
     // The driver refuses a stream whose packets don't fit in one network packet (#100)
     if let problem = streamChannelCountProblem(stream.numChannels)
         ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
-                             packetTimeMs: packetTimeMs, direction: direction)
+                             packetTimeMs: stream.packetTimeMs, direction: direction)
         ?? noFreeBlockProblem(count: stream.numChannels, mappings: mappings) {
         return .refused(problem)
     }

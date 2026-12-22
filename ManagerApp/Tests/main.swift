@@ -311,6 +311,7 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(old?.streams.count == 2, "older file loads")
     let oldStream = old.flatMap { config in config.streams.first.map { StreamInfo($0, mappings: config.mappings) } }
     expectTrue(oldStream?.ttl == 32, "older file gets TTL 32")
+    expectTrue(oldStream?.packetTimeMs == 1, "older file gets a packet time of 1 ms")
     expectTrue(oldStream?.mapping?.streamName == "Good", "older file keeps its mapping")
     expectTrue(text(url) == savedConfig, "loading doesn't change the file")
 
@@ -440,9 +441,9 @@ a=ts-refclk:ptp=IEEE1588-2008:00-1B-21-AC-B5-4F:domain-nmbr=3
 """
 
 func testSDPFields() throws {
-    let sdp = try parseSDP(riedelSDP.replacingOccurrences(of: "\n", with: "\r\n"), fallbackName: "file")
+    let parsed = try parseSDP(riedelSDP.replacingOccurrences(of: "\n", with: "\r\n"), fallbackName: "file")
     // Through the saved form, as the app keeps it
-    let stream = StreamInfo(StreamConfig(sdp.stream), mappings: [])
+    let stream = StreamInfo(StreamConfig(parsed), mappings: [])
     expectEqual(stream.name, "Riedel Artist IFB", "SDP name")
     expectEqual(stream.description ?? "", "Intercom Feed Back 8 Channels", "SDP description")
     expectEqual(stream.multicastIP, "239.69.83.171", "SDP address")
@@ -452,29 +453,29 @@ func testSDPFields() throws {
     expectTrue(stream.ptpDomain == 3, "SDP PTP domain")
     expectEqual(stream.encoding, "L16", "SDP encoding")
     expectTrue(stream.sampleRate == 96000 && stream.numChannels == 6, "SDP rate and channels")
-    expectTrue(sdp.packetTimeMs == 0.25, "SDP packet time")
+    expectTrue(stream.packetTimeMs == 0.25, "SDP packet time")
 }
 
 /// The Riedel SDP with `old` replaced by `new`
-func editedSDP(_ old: String, _ new: String) throws -> ImportedSDP {
+func editedSDP(_ old: String, _ new: String) throws -> StreamInfo {
     expectTrue(riedelSDP.contains(old), "test SDP has \(old)")
     return try parseSDP(riedelSDP.replacingOccurrences(of: old, with: new), fallbackName: "file")
 }
 
 func testSDPVariants() throws {
-    expectEqual(try editedSDP("s=Riedel Artist IFB", "s=-").stream.name, "file", "SDP without a name")
-    expectTrue(try editedSDP("/15", "").stream.ttl == 32, "SDP without a TTL")
-    expectTrue(try editedSDP("96000/6", "96000").stream.numChannels == 1, "no channel count means 1")
+    expectEqual(try editedSDP("s=Riedel Artist IFB", "s=-").name, "file", "SDP without a name")
+    expectTrue(try editedSDP("/15", "").ttl == 32, "SDP without a TTL")
+    expectTrue(try editedSDP("96000/6", "96000").numChannels == 1, "no channel count means 1")
     expectTrue(try editedSDP("a=ptime:0.25", "a=maxptime:4").packetTimeMs == 1, "SDP without a packet time")
 
     // The format of another payload type, and later sections, are not the stream's
-    let otherFormat = try editedSDP("a=rtpmap:96", "a=rtpmap:97 L24/48000/2\na=rtpmap:96").stream
+    let otherFormat = try editedSDP("a=rtpmap:96", "a=rtpmap:97 L24/48000/2\na=rtpmap:96")
     expectTrue(otherFormat.encoding == "L16" && otherFormat.numChannels == 6, "format of the m= line's payload type")
     let second = "\nm=audio 6000 RTP/AVP 98\nc=IN IP4 239.9.9.9/1\na=rtpmap:98 L24/48000/2"
-    let first = try parseSDP(riedelSDP + second, fallbackName: "file").stream
+    let first = try parseSDP(riedelSDP + second, fallbackName: "file")
     expectTrue(first.port == 5006 && first.multicastIP == "239.69.83.171" && first.payloadType == 96,
                "first audio section used")
-    let video = try editedSDP("m=audio", "m=video 7000 RTP/AVP 99\nc=IN IP4 239.8.8.8/2\nm=audio").stream
+    let video = try editedSDP("m=audio", "m=video 7000 RTP/AVP 99\nc=IN IP4 239.8.8.8/2\nm=audio")
     expectTrue(video.port == 5006 && video.ttl == 15, "video section skipped")
 
     // PTP domains, as senders write them
@@ -486,12 +487,26 @@ func testSDPVariants() throws {
         ("localmac=00-1B-21-AC-B5-4F", 0)
     ]
     for (text, domain) in domains {
-        expectTrue(try editedSDP(clock, text).stream.ptpDomain == domain, "PTP domain of \(text)")
+        expectTrue(try editedSDP(clock, text).ptpDomain == domain, "PTP domain of \(text)")
     }
     let clockDomain = riedelSDP.replacingOccurrences(of: "a=ts-refclk:" + clock, with: "")
-    expectTrue(try parseSDP(clockDomain, fallbackName: "").stream.ptpDomain == 0, "PTPv2 0 is domain 0")
+    expectTrue(try parseSDP(clockDomain, fallbackName: "").ptpDomain == 0, "PTPv2 0 is domain 0")
     expectTrue(try parseSDP(clockDomain.replacingOccurrences(of: "PTPv2 0", with: "PTPv2 7"), fallbackName: "")
-        .stream.ptpDomain == 7, "PTPv2 7 is domain 7")
+        .ptpDomain == 7, "PTPv2 7 is domain 7")
+}
+
+// #472: lines before m= count unless the audio section has its own
+func testSessionLevelLines() throws {
+    let connection = "c=IN IP4 239.69.83.171/15"
+    let early = try parseSDP(riedelSDP
+        .replacingOccurrences(of: connection + "\n", with: "")
+        .replacingOccurrences(of: "a=ptime:0.25\n", with: "")
+        .replacingOccurrences(of: "t=0 0", with: connection + "\nt=0 0\na=ptime:0.25"), fallbackName: "file")
+    expectTrue(early.multicastIP == "239.69.83.171" && early.ttl == 15, "session level address and TTL")
+    expectTrue(early.packetTimeMs == 0.25, "session level packet time")
+    let both = try editedSDP("t=0 0", "c=IN IP4 239.7.7.7/3\nt=0 0\na=ptime:4")
+    expectTrue(both.multicastIP == "239.69.83.171" && both.ttl == 15, "audio section's address comes first")
+    expectTrue(both.packetTimeMs == 0.25, "audio section's packet time comes first")
 }
 
 func expectSDPProblem(_ old: String, _ new: String, _ expected: SDPProblem) {
@@ -516,6 +531,9 @@ expectSDPProblem("96000/6", "96000/x", .channelCount("x"))
 expectSDPProblem("c=IN IP4 239.69.83.171/15", "", .noAddress)
 expectSDPProblem("239.69.83.171", "239.69.83", .address("239.69.83"))
 expectSDPProblem("/15", "/300", .ttl("300"))
+for packetTime in ["20", "0", "-1", "x", ""] {
+    expectSDPProblem("a=ptime:0.25", "a=ptime:" + packetTime, .packetTime(packetTime))
+}
 expectSDPProblem("nmbr=3", "nmbr=300", .ptpDomain("300"))
 expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP is turned off (port 0)",
             "SDP problem text")
@@ -523,20 +541,20 @@ expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP
 // #451: the rate is the last thing to stop a stream, so the app offers a new
 // device rate only when the stream can then be added
 func testAddStreamProblem() throws {
-    let sdp = try parseSDP(riedelSDP, fallbackName: "file")
+    let imported = try parseSDP(riedelSDP, fallbackName: "file")
     func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double) -> AddStreamProblem? {
-        addStreamProblem(stream, direction: .receive, packetTimeMs: sdp.packetTimeMs,
+        addStreamProblem(stream, direction: .receive,
                          mappings: [mapping(stream: used, start: 0, count: used)], deviceRate: deviceRate)
     }
-    expectTrue(problem(sdp.stream, used: 122, deviceRate: 96000) == nil, "stream fits")
-    expectTrue(problem(sdp.stream, used: 122, deviceRate: 48000)
+    expectTrue(problem(imported, used: 122, deviceRate: 96000) == nil, "stream fits")
+    expectTrue(problem(imported, used: 122, deviceRate: 48000)
         == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "only the rate differs")
-    expectTrue(problem(sdp.stream, used: 123, deviceRate: 48000)
+    expectTrue(problem(imported, used: 123, deviceRate: 48000)
         == .refused("No 6 free device channels in a row are left"), "no free channels, whatever the rate")
-    var empty = sdp.stream
+    var empty = imported
     empty.numChannels = 0
     expectTrue(problem(empty, used: 8, deviceRate: 48000) == .refused("Stream has 0 channels"), "0 channels (#277)")
-    var large = sdp.stream
+    var large = imported
     large.numChannels = 64
     guard case .refused = problem(large, used: 8, deviceRate: 48000) else {
         expectTrue(false, "packets too large, whatever the rate")
@@ -544,10 +562,69 @@ func testAddStreamProblem() throws {
     }
 }
 
+// #472: an exported SDP gives the same stream back. The driver's parser gets
+// the same text in testManagerExport (Tests/TestSDPParser.cpp).
+let exportedSDP = """
+v=0
+o=- 1729346400 1 IN IP4 127.0.0.1
+s=Studio A
+i=Main mix
+c=IN IP4 239.69.83.171/15
+t=0 0
+a=clock-domain:PTPv2 3
+m=audio 5006 RTP/AVP 98
+a=rtpmap:98 L16/96000/6
+a=ptime:0.25
+
+"""
+
+func testSDPExport() throws {
+    var stream = StreamInfo(id: UUID(), name: "Studio A", description: "Main mix", multicastIP: "239.69.83.171",
+                            port: 5006, ttl: 15, encoding: "L16", sampleRate: 96000, numChannels: 6,
+                            payloadType: 98, packetTimeMs: 0.25, ptpDomain: 3)
+    expectEqual(sdpText(for: stream, sessionID: 1729346400), exportedSDP, "exported SDP")
+    try expectSameAfterExport(stream, "all fields")
+
+    stream.description = nil
+    stream.encoding = "L24"
+    stream.sampleRate = 48000
+    stream.ptpDomain = 0
+    for packetTime in [0.125, 0.333, 1, 4] {
+        stream.packetTimeMs = packetTime
+        try expectSameAfterExport(stream, "packet time \(packetTime)")
+    }
+    expectTrue(sdpText(for: stream).contains("a=ptime:4\n"), "whole packet time")
+
+    // A line break in a text can't add a line to the SDP
+    stream.name = "Studio\r\na=ptime:1"
+    stream.description = "Main\nmix\0"
+    let imported = try parseSDP(sdpText(for: stream), fallbackName: "file")
+    expectEqual(imported.name, "Studio a=ptime:1", "line break in the name")
+    expectEqual(imported.description ?? "", "Main mix", "line break in the description")
+    expectTrue(imported.packetTimeMs == 4, "packet time not from the name")
+    stream.name = " "
+    expectEqual(try parseSDP(sdpText(for: stream), fallbackName: "file").name, "file", "export without a name")
+}
+
+/// Compares the saved forms, which hold every field that the app keeps
+func expectSameAfterExport(_ stream: StreamInfo, _ name: String) throws {
+    func saved(_ stream: StreamInfo) throws -> String {
+        var config = StreamConfig(stream)
+        config.id = ""
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(config), as: UTF8.self)
+    }
+    expectEqual(try saved(parseSDP(sdpText(for: stream), fallbackName: "file")), try saved(stream),
+                "import of an export: \(name)")
+}
+
 do {
     try testSDPFields()
     try testSDPVariants()
+    try testSessionLevelLines()
     try testAddStreamProblem()
+    try testSDPExport()
 } catch {
     expectTrue(false, "SDP import: \(error)")
 }

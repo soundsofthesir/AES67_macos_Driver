@@ -22,6 +22,7 @@ struct StreamInfo: Identifiable, Hashable {
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8 = 97
+    var packetTimeMs: Double = 1.0
 
     // PTP
     var ptpDomain: Int = 0
@@ -186,8 +187,9 @@ extension StreamInfo {
 
 struct DriverConfiguration: Codable {
     /// Raise this when an older app would lose or misread something in the
-    /// file. Files from before the field count as 1; 2 added it and `ttl`.
-    static let currentSchemaVersion = 2
+    /// file. Files from before the field count as 1; 2 added it and `ttl`, and
+    /// 3 added `packetTimeMs`.
+    static let currentSchemaVersion = 3
 
     var schemaVersion: Int? = DriverConfiguration.currentSchemaVersion
     var version: String = "1.0.7"
@@ -212,6 +214,7 @@ struct StreamConfig: Codable {
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8
+    var packetTimeMs: Double?  // not in schemas 1 and 2
     var ptpDomain: Int
 }
 
@@ -228,6 +231,7 @@ extension StreamConfig {
             sampleRate: stream.sampleRate,
             numChannels: stream.numChannels,
             payloadType: stream.payloadType,
+            packetTimeMs: stream.packetTimeMs,
             ptpDomain: stream.ptpDomain
         )
     }
@@ -247,6 +251,7 @@ extension StreamInfo {
             sampleRate: config.sampleRate,
             numChannels: config.numChannels,
             payloadType: config.payloadType,
+            packetTimeMs: config.packetTimeMs ?? 1.0,
             ptpDomain: config.ptpDomain,
             mapping: mappings.first { $0.streamID == id }
         )

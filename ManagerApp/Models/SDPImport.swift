@@ -14,6 +14,7 @@ enum SDPProblem: LocalizedError, Equatable {
     case noAddress
     case address(String)
     case ttl(String)
+    case packetTime(String)
     case ptpDomain(String)
 
     var errorDescription: String? {
@@ -30,19 +31,15 @@ enum SDPProblem: LocalizedError, Equatable {
         case .noAddress: return "The SDP has no address (c= line)"
         case .address(let text): return "Invalid address: \(text)"
         case .ttl(let text): return "Invalid TTL: \(text)"
+        case .packetTime(let text): return "Invalid packet time: \(text)"
         case .ptpDomain(let text): return "Invalid PTP domain: \(text)"
         }
     }
 }
 
-struct ImportedSDP {
-    var stream: StreamInfo
-    var packetTimeMs: Double
-}
-
 /// The stream an SDP describes. Reads the first m=audio section only, and
 /// refuses the formats the driver refuses (SDPParser in Driver/SDPParser.cpp).
-func parseSDP(_ text: String, fallbackName: String) throws -> ImportedSDP {
+func parseSDP(_ text: String, fallbackName: String) throws -> StreamInfo {
     let lines = SDPLines(text)
     guard !lines.session.isEmpty || !lines.media.isEmpty else { throw SDPProblem.empty }
     guard let mediaLine = lines.media.first else { throw SDPProblem.noAudio }
@@ -52,7 +49,7 @@ func parseSDP(_ text: String, fallbackName: String) throws -> ImportedSDP {
     let connection = try parseConnection(lines.first("c="))
     let name = lines.first("s=") ?? ""
 
-    let stream = StreamInfo(
+    return StreamInfo(
         id: UUID(),
         name: name.isEmpty || name == "-" ? fallbackName : name,
         description: lines.first("i=").flatMap { $0.isEmpty ? nil : $0 },
@@ -63,10 +60,9 @@ func parseSDP(_ text: String, fallbackName: String) throws -> ImportedSDP {
         sampleRate: format.sampleRate,
         numChannels: format.channels,
         payloadType: media.payloadType,
+        packetTimeMs: try parsePacketTime(lines, sampleRate: format.sampleRate),
         ptpDomain: try parsePTPDomain(lines)
     )
-    let packetTime = lines.first("a=ptime:").flatMap { parsePacketTime("ptime:" + $0, sampleRate: format.sampleRate) }
-    return ImportedSDP(stream: stream, packetTimeMs: packetTime ?? 1.0)
 }
 
 /// The lines before the first m= line, and those of the first audio section.
@@ -150,6 +146,15 @@ private func parseConnection(_ line: String?) throws -> (address: String, ttl: U
     return (parts[0], ttl)
 }
 
+/// Reads `a=ptime:<milliseconds>`. 1 ms, the AES67 default, without that line.
+private func parsePacketTime(_ lines: SDPLines, sampleRate: UInt32) throws -> Double {
+    guard let text = lines.first("a=ptime:") else { return 1.0 }
+    guard let packetTime = parsePacketTime("ptime:" + text, sampleRate: sampleRate) else {
+        throw SDPProblem.packetTime(text)
+    }
+    return packetTime
+}
+
 /// The domain in the first PTP `a=ts-refclk:` line, or else in
 /// `a=clock-domain:PTPv2 <domain>`. 0 when neither gives one.
 private func parsePTPDomain(_ lines: SDPLines) throws -> Int {
@@ -173,4 +178,36 @@ private func parsePTPDomain(_ lines: SDPLines) throws -> Int {
 private func ptpDomain(_ text: String) throws -> Int {
     guard let domain = UInt8(text) else { throw SDPProblem.ptpDomain(text) }
     return Int(domain)
+}
+
+// MARK: - Export
+
+/// The SDP of `stream`. parseSDP reads the same stream from it, and the
+/// driver's parser accepts it (testManagerExport in Tests/TestSDPParser.cpp).
+func sdpText(for stream: StreamInfo, sessionID: Int = Int(Date().timeIntervalSince1970)) -> String {
+    let name = singleLine(stream.name)
+    let description = singleLine(stream.description ?? "")
+    var packetTime = "\(stream.packetTimeMs)"
+    if packetTime.hasSuffix(".0") { packetTime.removeLast(2) }
+
+    var lines = ["v=0", "o=- \(sessionID) 1 IN IP4 127.0.0.1", "s=\(name.isEmpty ? "-" : name)"]
+    if !description.isEmpty { lines.append("i=\(description)") }
+    lines += [
+        "c=IN IP4 \(stream.multicastIP)/\(stream.ttl)",
+        "t=0 0",
+        // a=ts-refclk also needs the grandmaster, which the app doesn't know
+        "a=clock-domain:PTPv2 \(stream.ptpDomain)",
+        "m=audio \(stream.port) RTP/AVP \(stream.payloadType)",
+        "a=rtpmap:\(stream.payloadType) \(stream.encoding)/\(stream.sampleRate)/\(stream.numChannels)",
+        "a=ptime:\(packetTime)"
+    ]
+    return lines.map { $0 + "\n" }.joined()
+}
+
+/// A line break in a name would start a new SDP line, and the driver refuses NUL
+private func singleLine(_ text: String) -> String {
+    text.components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: "\0")))
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+        .trimmingCharacters(in: .whitespaces)
 }
