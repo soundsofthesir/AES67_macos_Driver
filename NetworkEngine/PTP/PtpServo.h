@@ -265,7 +265,12 @@ public:
         // so they can't confirm what the first one says: together they count
         // once as a step candidate and once among the estimates that must
         // agree to acquire lock, and give no rate while they are all there
-        // is. Repeats further apart than this count as Syncs of their own.
+        // is. They are one neighbour of another Sync and none of each other,
+        // leave the hull together if all are early, and count once toward a
+        // small step (#469). The histories that judge a held lock, rejected
+        // Syncs and a large step down still count each of them: counting them
+        // once there made some simulated cases better and others worse.
+        // Repeats further apart than this count as Syncs of their own.
         // 0: off
         double repeatGapNs{2e6};
         // A Sync this far above the line, once the line has two Syncs, and
@@ -747,6 +752,8 @@ private:
     // Where the newest count Syncs begin in samples_, counting a Sync and its
     // repeats once. 0 also when there are fewer
     size_t newestSyncs(size_t count) const;
+    // The first and the last of a Sync and its repeats. Indices into samples_
+    std::pair<size_t, size_t> withRepeats(size_t index) const;
     // The highest of the Syncs from this index on, above the line from before the gap
     double highestFrom(size_t index) const;
     // Delay_Reqs sent since then, measured again: against the line from before
@@ -766,15 +773,18 @@ private:
     void refit();
     void listWindow();  // sets windowSyncs_ and windowHeard_
     void listHeard();   // the latter
-    // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_. Only during a refit:
-    // it reads windowSyncs_ and windowHeard_
+    // The line through samples_ other than outliers, and other than skip and
+    // its repeats, resting on their upper convex hull, which is left in hull_.
+    // Only during a refit: it reads windowSyncs_ and windowHeard_
     Fit fitLine(size_t skip);
     std::optional<double> buildHull(size_t skip);  // sets hull_. The mean heard time of its Syncs, or empty for none
     // Sets unqueued_. before: that line, or the servo's own, at the last refit
     void findUnqueuedLine(const LineSnapshot& before);
     bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
     void leaveOutEarly();                // those leave the hull
+    // This Sync leaves the hull, and its repeats that are early by the line
+    // without all of them. True if some of them stay
+    bool leaveOutWithRepeats(size_t index, const Fit& without);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
@@ -786,7 +796,7 @@ private:
     void updateNeighbourReach();     // hullNeighbourSyncs Sync intervals, for neighbourRange and isNew
     bool isNew(size_t index) const;  // under hullNewSyncs Sync intervals old
     void markOnTheLockedLine();      // at a timeline's first lock: Syncs on the line count as arrived on it
-    // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
+    // Whether a line fitted without the Sync skip and its repeats has hullLineSyncs Syncs
     // within hullOutlierNs of it
     bool restsOnEnoughSyncs(size_t skip, const Fit& fit) const;
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
@@ -865,6 +875,7 @@ private:
     std::vector<Sample> stepCandidates_;
     std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
     std::optional<Sample> burstStart_;     // the last accepted Sync that was not a repeat (#341)
+    std::optional<Sample> receivedStart_;  // the last Sync received that was not a repeat, used or not (#469)
     std::optional<SyncGap> gap_;           // after a gap in the Syncs
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
