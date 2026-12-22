@@ -324,12 +324,12 @@ Receive streams don't do this. They join their group again only when IO starts o
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
 - is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has a `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

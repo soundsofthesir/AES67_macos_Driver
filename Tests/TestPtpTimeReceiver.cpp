@@ -1838,6 +1838,169 @@ void testAnswersDelayReqWithItsCorrection() {
     ours.stop();
 }
 
+// #397: every field another device may act on, as sent
+void testWireFieldsAsGrandmaster() {
+    std::cout << "#397: the fields of the messages ours sends as the grandmaster" << std::endl;
+    constexpr uint8_t kDomain = 5;
+    constexpr int8_t kNoInterval = 0x7F;
+    Listener listener;
+    // Bound to the address, so it gets the unicast answers and not the socket of ours on the same port
+    Socket asker;
+    CHECK(asker.open(Socket::Options{testGeneralPort(), "127.0.0.1", "", if_nametoindex("lo0"), 0}), "opens a socket");
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.domain = kDomain;
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const PortIdentity self = ours.identity();
+
+    std::vector<Message> announces, syncs, followUps, groupAnswers, unicastAnswers;
+    const auto collect = [&] {
+        for (Socket* socket : {&listener.event, &listener.general, &asker}) {
+            for (const Message& m : Listener::take(*socket, self.clock)) {
+                switch (m.header.type) {
+                    case MessageType::Announce: announces.push_back(m); break;
+                    case MessageType::Sync: syncs.push_back(m); break;
+                    case MessageType::FollowUp: followUps.push_back(m); break;
+                    case MessageType::DelayResp: (socket == &asker ? unicastAnswers : groupAnswers).push_back(m); break;
+                    default: break;
+                }
+            }
+        }
+    };
+    const PortIdentity slave{ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0x00, 0x00, 0x77}}, 3};
+    for (const bool unicast : {false, true}) {
+        // Both to the group: the flag alone says how to answer
+        const auto request = buildDelayReq(slave, kDomain, unicast ? 2 : 1, unicast);
+        CHECK(asker.sendTo(kGroup, testEventPort(), request.data(), request.size()), "asks");
+    }
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  collect();
+                  return announces.size() >= 2 && syncs.size() >= 2 && followUps.size() >= 2 &&
+                         !groupAnswers.empty() && !unicastAnswers.empty();
+              },
+              kStateTimeout),
+          "sends each kind (" << announces.size() << " Announce, " << syncs.size() << " Sync, " << followUps.size()
+                              << " Follow_Up, " << groupAnswers.size() << " and " << unicastAnswers.size()
+                              << " Delay_Resp)");
+    const auto status = ours.status();
+    const uint64_t latest = status.estimate ? status.estimate->masterAt(hostNanos()) : 0;
+    ours.stop();
+
+    const auto checkHeaders = [&](const char* name, const std::vector<Message>& messages, uint16_t length,
+                                  uint16_t flags, uint8_t control, int8_t logInterval) {
+        for (const Message& m : messages) {
+            const Header& h = m.header;
+            CHECK(h.version == 2 && h.transportSpecific == 0 && h.length == length && h.domain == kDomain &&
+                      h.source == self && h.correction == 0,
+                  name << ": version, length, domain, sender and correction");
+            CHECK(h.flags == flags, name << ": flags " << h.flags);
+            CHECK(h.control == control, name << ": control " << int(h.control));
+            CHECK(h.logMessageInterval == logInterval, name << ": log interval " << int(h.logMessageInterval));
+        }
+    };
+    checkHeaders("Announce", announces, 64, 0, 5, config.logAnnounceInterval);
+    checkHeaders("Sync", syncs, 44, 0x0200, 0, -3);  // two-step
+    checkHeaders("Follow_Up", followUps, 44, 0, 2, -3);
+    checkHeaders("Delay_Resp to the group", groupAnswers, 54, 0, 3, 0);
+    checkHeaders("unicast Delay_Resp", unicastAnswers, 54, 0x0400, 3, kNoInterval);
+
+    for (const auto* messages : {&announces, &syncs, &followUps}) {
+        for (size_t i = 1; i < messages->size(); ++i) {
+            const uint16_t next = static_cast<uint16_t>((*messages)[i - 1].header.sequenceId + 1);
+            CHECK((*messages)[i].header.sequenceId == next, "each kind is numbered in order");
+        }
+    }
+    for (const Message& m : announces) {
+        const AnnounceBody& body = *m.announce;
+        CHECK(body.grandmasterPriority1 == 255 && body.grandmasterClockClass == 248 &&
+                  body.grandmasterClockAccuracy == 0xFE && body.grandmasterOffsetScaledLogVariance == 0xFFFF &&
+                  body.grandmasterPriority2 == 255,
+              "Announce: the worst values a grandmaster may have");
+        CHECK(body.grandmasterIdentity == self.clock && body.stepsRemoved == 0 && body.currentUtcOffset == 0 &&
+                  body.timeSource == 0xA0,
+              "Announce: its own identity, 0 steps, no UTC offset, internal oscillator");
+    }
+    for (const Message& m : syncs) CHECK(m.timestamp.totalNanoseconds() == 0, "Sync: the time is in the Follow_Up");
+    for (const Message& m : followUps) {
+        const uint64_t time = m.timestamp.totalNanoseconds();
+        CHECK(status.estimate && time >= status.estimate->masterAnchorNs && time <= latest, "Follow_Up: when its Sync went");
+    }
+    CHECK(!syncs.empty() && !followUps.empty() && syncs[0].header.sequenceId == followUps[0].header.sequenceId,
+          "Follow_Up: the number of its Sync");
+    for (const auto* answers : {&groupAnswers, &unicastAnswers}) {
+        const uint16_t sequence = answers == &unicastAnswers ? 2 : 1;
+        for (const Message& m : *answers) {
+            CHECK(m.requestingPort == slave && m.header.sequenceId == sequence, "Delay_Resp: whose request, and which");
+        }
+    }
+}
+
+// #397: the interface changes while ours is the grandmaster
+void testReopenAsGrandmaster() {
+    std::cout << "#397: ours stays the grandmaster when its sockets open again, but not when it stops" << std::endl;
+    Listener listener;
+    TimeReceiver ours(grandmasterConfig(0x10));
+    CHECK(ours.start(), "should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const auto before = ours.status();
+    const auto sameTime = [&](const TimeReceiver::Status& now) {
+        return now.isGrandmaster && now.state == Servo::State::Locked && now.generation == before.generation &&
+               now.grandmaster == before.grandmaster && now.estimate && before.estimate &&
+               now.estimate->hostAnchorNs == before.estimate->hostAnchorNs &&
+               now.estimate->masterAnchorNs == before.estimate->masterAnchorNs;
+    };
+    CHECK(ours.reopen(), "opens its sockets again");
+    CHECK(sameTime(ours.status()), "still the grandmaster, with the same time");
+    Listener::take(listener.event, ours.identity().clock);
+    Listener::take(listener.general, ours.identity().clock);
+    size_t syncs = 0, announces = 0;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  syncs += Listener::take(listener.event, ours.identity().clock).size();
+                  for (const Message& m : Listener::take(listener.general, ours.identity().clock)) {
+                      if (m.header.type == MessageType::Announce) ++announces;
+                  }
+                  return syncs >= 2 && announces >= 2;
+              },
+              kStateTimeout),
+          "and sends on the new ones (" << syncs << " Sync, " << announces << " Announce)");
+    CHECK(sameTime(ours.status()), "with the same time still");
+
+    ours.stop();
+    const auto stopped = ours.status();
+    CHECK(!stopped.isGrandmaster && !stopped.master && !stopped.grandmaster && !stopped.estimate &&
+              stopped.state == Servo::State::Acquiring,
+          "stopped: no longer the grandmaster, and no time");
+    CHECK(ours.start(), "starts again");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "and is the grandmaster again");
+    CHECK(ours.status().generation != before.generation, "on a new timeline");
+    ours.stop();
+}
+
+// #397: on a Mac with several interfaces, a unicast Delay_Resp must leave by PTP's
+void testGrandmasterSocketsAreBoundToTheInterface() {
+    std::cout << "#397: the sockets are bound to the interface when unicast may be sent" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const auto boundTo = [](const Socket& socket) {
+        unsigned index = 0;
+        socklen_t size = sizeof(index);
+        CHECK(::getsockopt(socket.fd(), IPPROTO_IP, IP_BOUND_IF, &index, &size) == 0, "reads the option");
+        return index;
+    };
+    const unsigned lo0 = if_nametoindex("lo0");
+    const auto check = [&](const char* name, const TimeReceiver::Config& config, unsigned expected) {
+        TimeReceiver receiver(config);
+        CHECK(Access::open(receiver, hostNanos()), name << ": opens its sockets");
+        CHECK(boundTo(Access::event(receiver)) == expected && boundTo(Access::general(receiver)) == expected,
+              name << ": both bound to interface " << expected);
+    };
+    check("multicast only", receiverConfig(), 0);
+    check("hybrid", receiverConfig(true), lo0);
+    check("grandmaster", grandmasterConfig(0x10), lo0);
+}
+
 void testARealGrandmasterWins() {
     std::cout << "#380: a grandmaster appears: ours stops and follows it. It goes: ours is back" << std::endl;
     Listener listener;
@@ -2073,6 +2236,9 @@ int main(int argc, char** argv) {
         {"grandmasterOff", testNoGrandmasterUnlessAsked},
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
         {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},
+        {"grandmasterWire", testWireFieldsAsGrandmaster},
+        {"grandmasterReopen", testReopenAsGrandmaster},
+        {"grandmasterBound", testGrandmasterSocketsAreBoundToTheInterface},
         {"grandmasterYields", testARealGrandmasterWins},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},

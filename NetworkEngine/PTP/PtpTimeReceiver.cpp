@@ -78,10 +78,11 @@ bool TimeReceiver::openSockets() {
     groupInterface_ = index;
     groupAddress_ = selfAddress_;
 
-    // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
-    // cannot leave by another route on a multi-homed Mac
+    // In hybrid mode Delay_Req goes unicast, and so do a grandmaster's answers
+    // to slaves in hybrid mode: pinned to the interface, so they cannot leave
+    // by another route on a multi-homed Mac
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
-    event.boundToInterface = config_.unicastDelayRequests;
+    event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
     Socket::Options general = event;
     general.port = config_.generalPort;
@@ -152,8 +153,9 @@ bool TimeReceiver::reopen() {
         stop();
         return start();
     }
-    stop();
+    closeSockets();  // not stop(): if this Mac is the grandmaster, it stays it
     if (!openSockets()) {
+        stop();
         return false;
     }
     // Called only from the thread that calls start() and stop(), never from
@@ -176,7 +178,11 @@ bool TimeReceiver::reopen() {
     servo_->holdover(nowNanos());
     scheduleDelayRequest(nowNanos());
     publish();
-    return startThread();
+    if (!startThread()) {
+        stop();
+        return false;
+    }
+    return true;
 }
 
 bool TimeReceiver::startThread() {
@@ -196,6 +202,14 @@ bool TimeReceiver::startThread() {
 }
 
 void TimeReceiver::stop() {
+    closeSockets();
+    if (ownMaster_.active()) {
+        ownMaster_.end();
+        publish();  // no longer the grandmaster, and no time of its own
+    }
+}
+
+void TimeReceiver::closeSockets() {
     running_ = false;
     if (thread_.joinable()) {
         thread_.join();
@@ -853,10 +867,12 @@ bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
     if (!ownMaster_.active()) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
-    // The answer carries the request's correction field (IEEE 1588-2008 11.3)
+    // The answer carries the request's correction field (IEEE 1588-2008 11.3).
+    // Only one to the group gives an interval (13.3.2.11, table 24)
     const bool unicast = message.header.unicast();
+    const int8_t logInterval = unicast ? kUnspecifiedLogInterval : OwnMaster::kLogDelayReqInterval;
     const auto answer = buildDelayResp(self_, config_.domain, message.header.sequenceId,
-                                       OwnMaster::kLogDelayReqInterval, ownMaster_.timeAt(hostReceiveNs),
+                                       logInterval, ownMaster_.timeAt(hostReceiveNs),
                                        message.header.source, message.header.correction, unicast);
     if (unicast) {
         // Unanswered if it can't be sent: the slave asks again
