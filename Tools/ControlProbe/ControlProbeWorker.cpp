@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <iterator>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 namespace ControlProbe {
 namespace {
@@ -66,18 +68,24 @@ AudioObjectPropertyAddress globalAddress(AudioObjectPropertySelector selector) {
     return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 }
 
+/// kAudioObjectUnknown if there is no such device
+AudioObjectID deviceWithUID(CFStringRef uid) {
+    const AudioObjectPropertyAddress address = globalAddress(kAudioHardwarePropertyTranslateUIDToDevice);
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    const OSStatus status =
+        AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof(uid), &uid, &size, &device);
+    return status == noErr ? device : kAudioObjectUnknown;
+}
+
 /// The hidden device can only be found by its UID. Waits up to 10 seconds, as
 /// Core Audio may have just restarted.
 AudioObjectID findDevice() {
     CFStringRef uid = toCFString(kDeviceUID);
-    const AudioObjectPropertyAddress address = globalAddress(kAudioHardwarePropertyTranslateUIDToDevice);
     AudioObjectID device = kAudioObjectUnknown;
     for (int attempt = 0; attempt < 20; ++attempt) {
-        UInt32 size = sizeof(device);
-        const OSStatus status =
-            AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof(uid), &uid, &size, &device);
-        if (status == noErr && device != kAudioObjectUnknown) break;
-        device = kAudioObjectUnknown;
+        device = deviceWithUID(uid);
+        if (device != kAudioObjectUnknown) break;
         sleepMs(500);
     }
     CFRelease(uid);
@@ -402,6 +410,71 @@ OSStatus silentIO(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, 
     return noErr;
 }
 
+/// Why the probe must not play to `device`, empty if it may. Running the AES67
+/// device would make the real driver join its multicast groups, and the probe
+/// must not cause network traffic. An aggregate or multi-output device runs
+/// the devices in it, so those are checked too.
+std::string reasonNotToPlay(AudioObjectID device, int depth = 0) {
+    std::string uid;
+    if (readText(device, kAudioDevicePropertyDeviceUID, uid) != noErr || uid.empty()) {
+        return "a device of the default output has no readable UID";
+    }
+    if (uid == kRealDeviceUID) {
+        return depth == 0 ? "the AES67 device is the default output" : "the default output contains the AES67 device";
+    }
+
+    const AudioObjectPropertyAddress address = globalAddress(kAudioAggregateDevicePropertyFullSubDeviceList);
+    if (!AudioObjectHasProperty(device, &address)) return {};
+    constexpr int kMaxDepth = 4;
+    CFArrayRef parts = nullptr;
+    UInt32 size = sizeof(parts);
+    const OSStatus status = AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &parts);
+    if (status != noErr || !parts || depth >= kMaxDepth) {
+        if (status == noErr && parts) CFRelease(parts);
+        return "the devices in the default output can't be listed";
+    }
+    std::string reason;
+    for (CFIndex i = 0; reason.empty() && i < CFArrayGetCount(parts); ++i) {
+        const void* part = CFArrayGetValueAtIndex(parts, i);
+        if (!part || CFGetTypeID(part) != CFStringGetTypeID()) {
+            reason = "the devices in the default output can't be listed";
+            continue;
+        }
+        auto partUID = static_cast<CFStringRef>(part);
+        const AudioObjectID partDevice = deviceWithUID(partUID);
+        if (toString(partUID) == kRealDeviceUID) {
+            reason = "the default output contains the AES67 device";
+        } else if (partDevice != kAudioObjectUnknown) {  // else it isn't connected, so it can't run
+            reason = reasonNotToPlay(partDevice, depth + 1);
+        }
+    }
+    CFRelease(parts);
+    return reason;
+}
+
+/// Turns the device's input streams off for `io`, as Tools/aes67ctl/KeepAlive.cpp
+/// does: input needs microphone permission. Call it before AudioDeviceStart.
+OSStatus disableInput(AudioObjectID device, AudioDeviceIOProcID io) {
+    const AudioObjectPropertyAddress streams{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
+                                             kAudioObjectPropertyElementMain};
+    if (!AudioObjectHasProperty(device, &streams)) return noErr;
+    UInt32 size = 0;
+    const OSStatus status = AudioObjectGetPropertyDataSize(device, &streams, 0, nullptr, &size);
+    if (status != noErr) return status;
+    const UInt32 count = size / sizeof(AudioStreamID);
+    if (count == 0) return noErr;
+
+    // Zeroed, so every stream is off
+    std::vector<UInt8> storage(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + count * sizeof(UInt32));
+    auto* usage = reinterpret_cast<AudioHardwareIOProcStreamUsage*>(storage.data());
+    usage->mIOProc = reinterpret_cast<void*>(io);
+    usage->mNumberStreams = count;
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput,
+                                             kAudioObjectPropertyElementMain};
+    return AudioObjectSetPropertyData(device, &address, 0, nullptr, static_cast<UInt32>(storage.size()),
+                                      storage.data());
+}
+
 /// Times other Core Audio calls, and plays silence to the default output, for
 /// `seconds`
 int runWatch(AudioObjectID device, double seconds) {
@@ -410,13 +483,8 @@ int runWatch(AudioObjectID device, double seconds) {
     AudioObjectPropertyAddress address = globalAddress(kAudioHardwarePropertyDefaultOutputDevice);
     AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &output);
 
-    // Running the AES67 device would make the real driver join its multicast
-    // groups, and the probe must not cause network traffic
-    std::string uid;
-    if (output != kAudioObjectUnknown) readText(output, kAudioDevicePropertyDeviceUID, uid);
-    std::string sound = "yes";
-    if (output == kAudioObjectUnknown) sound = "there is no default output";
-    if (uid == kRealDeviceUID) sound = "the AES67 device is the default output";
+    std::string sound = output == kAudioObjectUnknown ? "there is no default output" : reasonNotToPlay(output);
+    if (sound.empty()) sound = "yes";
 
     Playback playback;
     Playback* playbackPointer = &playback;
@@ -428,6 +496,7 @@ int runWatch(AudioObjectID device, double seconds) {
     };
     if (sound == "yes") {
         OSStatus status = AudioDeviceCreateIOProcID(output, silentIO, &playback, &io);
+        if (status == noErr) status = disableInput(output, io);
         if (status == noErr) status = AudioDeviceStart(output, io);
         for (int i = 0; i < 300 && status == noErr && playback.callbacks < 10; ++i) sleepMs(10);
         if (status != noErr) {

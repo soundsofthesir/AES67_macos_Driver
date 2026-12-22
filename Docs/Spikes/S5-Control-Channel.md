@@ -79,7 +79,7 @@ The numbers follow the plan. The test program runs as root, but starts a new pro
 Limits of the test:
 
 - `nobody` stands for a standard user. It isn't logged in, so a real standard account could behave differently.
-- Item 7 tests sound only if there is a default output, and not if that is the AES67 device: playing to it would make the real driver join its multicast groups.
+- Item 7 tests sound only if there is a default output, and not if that is the AES67 device, or an aggregate or multi-output device that contains it: playing to it would make the real driver join its multicast groups. It turns the inputs of the default output off first, so it needs no microphone permission. If that fails, it doesn't play.
 - Items 5 and 7 also depend on what else the Mac is doing. If one fails, run the test again before you believe it.
 
 ## Results
