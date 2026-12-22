@@ -9,6 +9,7 @@
 #include "StreamConfig.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
+#include "RTP/RtcpReporter.h"
 #include "RTP/RxContext.h"
 #include "RTP/TxContext.h"
 #include "Discovery/SAPAnnouncer.h"
@@ -184,6 +185,10 @@ public:
 
     /// Live statistics of a stream's receiver or transmitter.
     std::optional<StatisticsSnapshot> getStreamStatistics(const StreamID& id) const;
+
+    /// A send stream's RTCP reports. nullopt if it has none: RTCP is off, or
+    /// the stream isn't sending.
+    std::optional<RtcpSession::Status> getRtcpStatus(const StreamID& id) const;
 
     /// Streams restarted because their interface changed (address, link,
     /// index, or which interface "auto" means).
@@ -432,6 +437,12 @@ private:
     // running or has no address (caller holds streamsMutex_)
     void announceTx(const StreamID& id, ManagedStream& managed);
 
+    // Send RTCP reports for a TX stream while it runs, if RTCP is on. The
+    // reporter reads the transmitter: call stopRtcp() before deleting it
+    // (both: caller holds streamsMutex_)
+    void followRtcp(const StreamID& id, const ManagedStream& managed);
+    void stopRtcp(const StreamID& id);
+
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread). With auto only those on
     // `group`, whose route it is; empty for every stream with that setting
@@ -472,6 +483,7 @@ private:
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
     TxContext txContext_;                   // RTP transmitters send from here (Core Audio → Network)
     SAPAnnouncer announcer_;                // announces TX streams while they run
+    const std::unique_ptr<RtcpReporter> rtcp_;  // reports on TX streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
     StreamChannelMapper inputMapper_;   // RX streams -> device input channels
     StreamChannelMapper outputMapper_;  // TX streams <- device output channels
