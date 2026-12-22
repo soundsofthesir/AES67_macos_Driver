@@ -85,7 +85,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | Field | Meaning |
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
-| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does. An IP address also works, but stops working when the address changes. |
+| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running receive stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
@@ -140,7 +140,7 @@ PTP is off unless `ptp.json` turns it on:
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false }
 ```
 
-- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups.
+- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups. A VPN that takes over the default route can pull PTP onto the VPN interface too, so name the interface if you use one.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.

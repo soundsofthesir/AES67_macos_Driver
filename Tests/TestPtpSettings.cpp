@@ -47,7 +47,7 @@ void testDefaults() {
     const Settings on = Settings::parse(R"({"enabled":true})");
     CHECK(!on.grandmaster, "nor when only PTP is on");
     CHECK(on.enabled && on.networkInterface.empty() && on.domain == 0 && !on.unicastDelayRequests,
-          "enabled alone: the primary interface, domain 0, multicast Delay_Req");
+          "enabled alone: the interface that routes the PTP group, domain 0, multicast Delay_Req");
     const Settings off = Settings::parse(R"({"enabled": false, "interface": "en0"})");
     CHECK(!off.enabled, "enabled false is off");
 }
