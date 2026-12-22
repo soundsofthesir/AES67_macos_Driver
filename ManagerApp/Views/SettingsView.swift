@@ -64,11 +64,14 @@ struct GeneralSettings: View {
                         Spacer()
                         Slider(value: $refreshInterval, in: 0.5...5.0, step: 0.5)
                             .frame(width: 200)
+                            .accessibilityLabel("Refresh interval")
+                            .accessibilityValue(spokenSeconds(refreshInterval))
                             .onChange(of: refreshInterval) { newValue in
                                 driverManager.updateRefreshInterval(newValue)
                             }
                         Text("\(refreshInterval, specifier: "%.1f")s")
                             .frame(width: 40)
+                            .accessibilityHidden(true)  // the slider has this value
                     }
                 }
             }
@@ -159,6 +162,8 @@ struct NetworkSettings: View {
                     Text("Default TTL")
                     Spacer()
                     Stepper("\(defaultMulticastTTL)", value: $defaultMulticastTTL, in: 1...255)
+                        .accessibilityLabel("Default TTL")
+                        .accessibilityValue("\(defaultMulticastTTL)")
                         .frame(width: 120)
                 }
 
@@ -168,6 +173,7 @@ struct NetworkSettings: View {
                     TextField("", value: portInRange, format: .number.grouping(.never))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 80)
+                        .accessibilityLabel("Default port")
                 }
             }
         }
@@ -202,6 +208,7 @@ struct DriverSettings: View {
             Section("Driver Status") {
                 HStack {
                     Text("Status")
+                        .accessibilityHidden(true)  // the badge has this label
                     Spacer()
                     StatusBadge(isConnected: driverManager.isDriverLoaded)
                 }
@@ -226,6 +233,7 @@ struct DriverSettings: View {
                 Button("Restart Core Audio") {
                     driverManager.restartCoreAudio()
                 }
+                .disabled(driverManager.isRestartingCoreAudio)
 
                 Button("Check Driver Installation") {
                     driverManager.checkDriverInstallation()
@@ -259,6 +267,7 @@ struct AboutSettings: View {
             Image(systemName: "waveform.circle.fill")
                 .font(.system(size: 64))
                 .foregroundColor(.blue)
+                .accessibilityHidden(true)
 
             Text("AES67 Audio Driver")
                 .font(.title)

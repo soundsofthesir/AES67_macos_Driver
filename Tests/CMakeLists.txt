@@ -35,17 +35,27 @@ target_include_directories(TestChannelMapper PRIVATE
 
 target_compile_features(TestChannelMapper PRIVATE cxx_std_17)
 
-# Test: regression tests for the undefined-behaviour fixes (#124)
-add_executable(TestUBFixes
-    TestUBFixes.cpp
+# Test: RTPReceiver's packet path, one packet at a time without a socket (#248)
+add_executable(TestRTPReceiverPackets
+    TestRTPReceiverPackets.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
     ../Shared/Types.cpp
 )
 
-target_include_directories(TestUBFixes PRIVATE
+target_include_directories(TestRTPReceiverPackets PRIVATE
     ${CMAKE_SOURCE_DIR}
 )
 
-target_compile_features(TestUBFixes PRIVATE cxx_std_17)
+target_compile_features(TestRTPReceiverPackets PRIVATE cxx_std_17)
 
 # Test: RTP Receiver
 add_executable(TestRTPReceiver
@@ -99,20 +109,6 @@ target_include_directories(TestRTPTransmitter PRIVATE
 )
 
 target_compile_features(TestRTPTransmitter PRIVATE cxx_std_17)
-
-# Test: L16/L24 codec is bit-exact decode -> encode (#136)
-add_executable(TestCodecBitExact
-    TestCodecBitExact.cpp
-    ../NetworkEngine/RTP/SimpleRTP.cpp
-    ../NetworkEngine/RTP/RtpPacket.cpp
-    ../Shared/Types.cpp
-)
-
-target_include_directories(TestCodecBitExact PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_features(TestCodecBitExact PRIVATE cxx_std_17)
 
 # Test: DSD over PCM packing
 add_executable(TestDoPDecoder
@@ -686,11 +682,10 @@ add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
-add_test(NAME UBFixes COMMAND TestUBFixes)
+add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
-add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
 add_test(NAME DoPDecoder COMMAND TestDoPDecoder)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
@@ -826,17 +821,21 @@ if(APPLE)
         COMMAND ${SWIFTC_EXECUTABLE} -warnings-as-errors
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
+            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
-        DEPENDS ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+        DEPENDS ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+            ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift

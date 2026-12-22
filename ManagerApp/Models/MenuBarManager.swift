@@ -12,7 +12,12 @@ import ServiceManagement
 class MenuBarManager: NSObject, ObservableObject {
     private var statusItem: NSStatusItem?
     private weak var driverManager: DriverManager?
-    @Published var showMainWindow = false
+
+    // Set by the main window, which has the SwiftUI actions for these
+    var showMainWindow: () -> Void = {}
+    var showSettings: () -> Void = {
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
 
     init(driverManager: DriverManager) {
         self.driverManager = driverManager
@@ -42,6 +47,9 @@ class MenuBarManager: NSObject, ObservableObject {
 
     func updateMenu() {
         guard let driverManager = driverManager else { return }
+
+        // The Quick Start toggle; on until the user turns it off
+        statusItem?.isVisible = UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool ?? true
 
         let menu = NSMenu(title: "AES67")
 
@@ -100,7 +108,7 @@ class MenuBarManager: NSObject, ObservableObject {
             action: #selector(toggleLaunchAtLogin),
             keyEquivalent: ""
         )
-        launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        launchAtLoginItem.state = LaunchAtLogin.isEnabled ? .on : .off
         menu.addItem(launchAtLoginItem)
 
         menu.addItem(NSMenuItem.separator())
@@ -120,29 +128,29 @@ class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc func openMainWindow() {
-        showMainWindow = true
         NSApp.activate(ignoringOtherApps: true)
+        showMainWindow()
     }
 
     @objc func addStream() {
-        showMainWindow = true
-        NSApp.activate(ignoringOtherApps: true)
-        // Post notification to show add stream sheet
-        NotificationCenter.default.post(name: NSNotification.Name("ShowAddStream"), object: nil)
+        openMainWindow()
+        driverManager?.showAddStreamSheet = true
     }
 
     @objc func openPreferences() {
-        showMainWindow = true
         NSApp.activate(ignoringOtherApps: true)
-        // Post notification to show preferences
-        NotificationCenter.default.post(name: NSNotification.Name("ShowPreferences"), object: nil)
+        showSettings()
     }
 
     @objc func toggleLaunchAtLogin() {
-        if isLaunchAtLoginEnabled() {
-            disableLaunchAtLogin()
-        } else {
-            enableLaunchAtLogin()
+        do {
+            try LaunchAtLogin.set(!LaunchAtLogin.isEnabled)
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Launch at Login Not Changed"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
         }
         updateMenu()
     }
@@ -150,26 +158,20 @@ class MenuBarManager: NSObject, ObservableObject {
     @objc func quit() {
         NSApp.terminate(nil)
     }
+}
 
-    // MARK: - Launch at Login (SMAppService, macOS 13+)
+// MARK: - Launch at Login (SMAppService, macOS 13+)
 
-    func isLaunchAtLoginEnabled() -> Bool {
-        return SMAppService.mainApp.status == .enabled
-    }
+enum LaunchAtLogin {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    func enableLaunchAtLogin() {
-        do {
+    static func set(_ enabled: Bool) throws {
+        // Unregistering an app that isn't registered is an error
+        guard enabled != isEnabled else { return }
+        if enabled {
             try SMAppService.mainApp.register()
-        } catch {
-            print("Failed to enable launch at login: \(error)")
-        }
-    }
-
-    func disableLaunchAtLogin() {
-        do {
+        } else {
             try SMAppService.mainApp.unregister()
-        } catch {
-            print("Failed to disable launch at login: \(error)")
         }
     }
 }

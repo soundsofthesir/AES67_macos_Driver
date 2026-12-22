@@ -28,7 +28,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Rejoining streams after a network change (new IP address, Wi-Fi roam, cable replug).
 - Returning an error instead of terminating coreaudiod when a Core Audio callback hits a C++ exception, such as a failed allocation. A start that fails partway is rolled back.
 - A main volume and mute for input and for output.
-- RTCP reports for send streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
+- RTCP reports for send and receive streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
 
 PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](#setting-up-a-stream)), the device clock runs on PTP time, received audio is placed by it, and sent streams are stamped with it and name the grandmaster in their SAP announcements.
 
@@ -102,9 +102,9 @@ sudo cmake --install .
 
 `Installer/build-installer.sh --build` builds the same install as a .pkg, without the Manager app. [Installer/README.md](Installer/README.md) covers signing and notarization.
 
-The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs.
+The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs. [Docs/StreamConfig.md](Docs/StreamConfig.md#device-and-channel-names) says how to give it another name.
 
-Apps that pick a device by UID need `com.aes67.driver.device`. JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
+Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](Docs/StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
 
 ```bash
 jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
@@ -260,7 +260,7 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks and SwiftLint, and a separate job runs `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
 - `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (RTP, PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`) with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each parser for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
-- `ctest` runs 43 tests, one of which checks the driver bundle's signature. A test that can't make all its checks on this Mac prints `SKIPPED:` with the reason, and `ctest` lists it as skipped. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
+- `ctest` runs the tests, one of which checks the driver bundle's signature. A test that can't make all its checks on this Mac prints `SKIPPED:` with the reason, and `ctest` lists it as skipped. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.

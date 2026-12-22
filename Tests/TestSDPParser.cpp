@@ -992,6 +992,37 @@ void testLineBreakInFieldInvalid() {
     std::cout << "PASSED\n";
 }
 
+// #472: what the Manager app exports, the same text as exportedSDP in
+// ManagerApp/Tests/main.swift
+void testManagerExport() {
+    std::cout << "Test: an SDP exported by the Manager app... ";
+
+    const auto session = SDPParser::parseString(
+        "v=0\r\n"
+        "o=- 1729346400 1 IN IP4 127.0.0.1\r\n"
+        "s=Studio A\r\n"
+        "i=Main mix\r\n"
+        "c=IN IP4 239.69.83.171/15\r\n"
+        "t=0 0\r\n"
+        "a=clock-domain:PTPv2 3\r\n"
+        "m=audio 5006 RTP/AVP 98\r\n"
+        "a=rtpmap:98 L16/96000/6\r\n"
+        "a=ptime:0.25\r\n");
+    assert(session.has_value());
+    assert(session->sessionName == "Studio A");
+    assert(session->sessionInfo == "Main mix");
+    assert(session->connectionAddress == "239.69.83.171");
+    assert(session->ttl == 15);
+    assert(session->port == 5006);
+    assert(session->payloadType == 98);
+    assert(session->encoding == "L16");
+    assert(session->sampleRate == 96000);
+    assert(session->numChannels == 6);
+    assert(session->ptime == 0.25);
+
+    std::cout << "PASSED\n";
+}
+
 void runAllTests() {
     std::cout << "\n=== AES67 SDP Parser Test Suite ===\n\n";
 
@@ -1019,6 +1050,7 @@ void runAllTests() {
     testConnectionAddressToken();
     testTtlRoundTrip();
     testLineBreakInFieldInvalid();
+    testManagerExport();
     testInvalidSDP();
     testFileOperations();
 

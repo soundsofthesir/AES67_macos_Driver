@@ -44,7 +44,7 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 /// Restart coreaudiod so the driver reads its files again.
 bool restartCoreAudio(std::string* error);
 
-/// The driver's device, by UID, if Core Audio has it.
+/// The driver's device, by UID and whatever its name, if Core Audio has it.
 std::optional<AudioObjectID> findDevice();
 
 /// The installed driver bundle's version, "0.1.0 build 19", or "" if the

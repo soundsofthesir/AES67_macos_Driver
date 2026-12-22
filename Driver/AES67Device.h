@@ -76,12 +76,24 @@ public:
     // Device Information
     //
 
-    std::string GetDeviceUID() const override;
-
     // Get channel count
     UInt32 GetInputChannelCount() const { return kNumChannels; }
     UInt32 GetOutputChannelCount() const { return kNumChannels; }
     std::vector<AudioChannelDescription> GetPreferredChannels() const override;
+
+    // Channel names (#172): kAudioObjectPropertyElementName of channels 1 to
+    // 128 in the input and output scopes, which libASPL doesn't have. Every
+    // other property goes to libASPL.
+    Boolean HasProperty(AudioObjectID objectID, pid_t clientPID,
+                        const AudioObjectPropertyAddress* address) const override;
+    OSStatus IsPropertySettable(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                Boolean* outIsSettable) const override;
+    OSStatus GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                 UInt32 qualifierDataSize, const void* qualifierData,
+                                 UInt32* outDataSize) const override;
+    OSStatus GetPropertyData(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                             UInt32 qualifierDataSize, const void* qualifierData, UInt32 inDataSize,
+                             UInt32* outDataSize, void* outData) const override;
 
     //
     // Stream Access
@@ -189,6 +201,13 @@ private:
     void InitializeStreams();
     void InitializeIOHandler();
 
+    // Whether `address` is the name of one of this device's channels
+    bool IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
+
+    // Take the channel names from the streams and tell the HAL which changed.
+    // Runs on the thread that edited the streams, never the IO thread.
+    void UpdateChannelNames();
+
     // Add a direction's volume and mute controls to the device
     void InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
                             std::shared_ptr<aspl::MuteControl>& mute);
@@ -209,6 +228,16 @@ private:
 
     // Stream Manager (manages all AES67 network streams)
     std::unique_ptr<StreamManager> streamManager_;
+
+    // Channel names as the HAL reads them, so that a read never waits for the
+    // stream manager
+    struct ChannelNames {
+        std::vector<std::string> input;
+        std::vector<std::string> output;
+    };
+    ChannelNames channelNames_;              // guarded by channelNamesMutex_
+    mutable std::mutex channelNamesMutex_;   // held only to copy or swap names
+    std::mutex channelNamesUpdateMutex_;     // one update at a time, so the last has the newest names
 
     // RT-safe interface (compile-time boundary for IO handler)
     // Created during Initialize(), references the receive routing, media clock,

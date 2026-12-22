@@ -123,7 +123,7 @@ bool RTPReceiver::start() {
     return false;
 }
 
-bool RTPReceiver::startStreaming() {
+bool RTPReceiver::prepareStreaming() {
     // Playout buffer: room for the playable window (two link offsets ahead of
     // the read point) plus packets in flight, with margin. The IO thread can
     // read a whole Core Audio buffer that starts up to one IO period before
@@ -150,6 +150,7 @@ bool RTPReceiver::startStreaming() {
     // The sequence numbers start over with them: packets sent while this
     // receiver was stopped are not lost
     resetStatistics();
+    reception_.reset(sdp_.sampleRate / framesPerPacket(sdp_));
     reanchorsKeptCount_ = 0;
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
@@ -169,6 +170,14 @@ bool RTPReceiver::startStreaming() {
                       "now: part of every packet comes too late. Raise \"latencyMs\" in streams.json",
                       sdp_.sessionName.c_str(), static_cast<unsigned>(frames),
                       static_cast<long long>(linkOffset));
+    }
+
+    return true;
+}
+
+bool RTPReceiver::startStreaming() {
+    if (!prepareStreaming()) {
+        return false;
     }
 
     running_ = true;
@@ -357,6 +366,7 @@ void RTPReceiver::checkClockSilence() {
 }
 
 void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
+    arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
     const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
@@ -595,6 +605,7 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
         sequence_.reset();
     }
     const RtpSequenceTracker::Update update = sequence_.onPacket(packet.header.ssrc, packet.header.sequenceNumber);
+    reception_.onPacket(update, packet, HostTimebase::current().ticksToNanos(arrivalHostTime_), sdp_.sampleRate);
     if (update.lostDelta > 0) {
         stats_.packetsLost.fetch_add(static_cast<uint64_t>(update.lostDelta), std::memory_order_relaxed);
     } else if (update.lostDelta < 0 && stats_.packetsLost.load(std::memory_order_relaxed) > 0) {

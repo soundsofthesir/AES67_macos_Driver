@@ -3,6 +3,7 @@
 
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/StreamConfig.h"
+#include "../Shared/DeviceIdentity.h"
 #include "TestPorts.h"
 #include "TestSkip.h"
 #include "UnprivilegedUser.h"
@@ -632,6 +633,48 @@ void testClockSourceSetting() {
     unsetenv("AES67_CONFIG_PATH");
 }
 
+// #172: the device's name, and the UID that goes with it
+void testDeviceNameSetting() {
+    std::cout << "#172: deviceName is read, checked and kept across saves" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadDeviceName().empty(), "no name without a file");
+    const std::string longest(StreamConfigManager::kMaxDeviceNameBytes, 'n');
+    const struct {
+        std::string text;
+        std::string name;
+    } cases[] = {
+        {R"({"streams": []})", ""},
+        {R"({"deviceName": "Stage left Mac", "streams": []})", "Stage left Mac"},
+        {R"({"deviceName": "B\u00fchne", "streams": []})", "B\xC3\xBChne"},
+        {"{\"deviceName\": \"" + longest + "\", \"streams\": []}", longest},
+        {"{\"deviceName\": \"" + longest + "n\", \"streams\": []}", ""},
+        {R"({"deviceName": "", "streams": []})", ""},
+        {R"({"deviceName": "  ", "streams": []})", ""},
+        {R"({"deviceName": "a\nb", "streams": []})", ""},
+        {R"({"deviceName": 7, "streams": []})", ""},
+        {R"({"version": "2.0", "deviceName": "Newer", "streams": []})", ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const std::string name = StreamConfigManager::loadDeviceName();
+        CHECK(name == c.name, c.text << " should give <" << c.name << "> (got <" << name << ">)");
+    }
+
+    writeFile(path, R"({"version": "1.0", "deviceName": "Stage left Mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadDeviceName() == "Stage left Mac", "a save keeps deviceName");
+    unsetenv("AES67_CONFIG_PATH");
+
+    CHECK(deviceUIDFor("") == "com.aes67.driver.device", "without a name the UID stays as it always was");
+    CHECK(deviceUIDFor("Mac A") != deviceUIDFor("Mac B"), "two names have two UIDs");
+    CHECK(isDriverDeviceUID(deviceUIDFor("")) && isDriverDeviceUID(deviceUIDFor("Mac A")),
+          "the device is recognised with and without a name");
+    CHECK(!isDriverDeviceUID("com.aes67.driver.device2") && !isDriverDeviceUID("BuiltInSpeakerDevice"),
+          "other devices are not");
+}
+
 // #174: whether send streams send RTCP reports
 void testRtcpSetting() {
     std::cout << "#174: rtcp is off unless streams.json turns it on, and is kept across saves" << std::endl;
@@ -965,6 +1008,7 @@ int main() {
     testFileVersion();
     testLatencySetting();
     testClockSourceSetting();
+    testDeviceNameSetting();
     testRtcpSetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();
