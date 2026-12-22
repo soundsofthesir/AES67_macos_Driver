@@ -42,6 +42,12 @@ struct PersistedStreamConfig {
     // the default.
     uint8_t dscp{kDscpRtp};
 
+    // Fields of the entry and its "sdp" and "mapping" objects that this
+    // version doesn't know, written back as they were (#157)
+    JsonValue::Object otherFields;
+    JsonValue::Object otherSdpFields;
+    JsonValue::Object otherMappingFields;
+
     // Validation
     bool isValid() const;
 };

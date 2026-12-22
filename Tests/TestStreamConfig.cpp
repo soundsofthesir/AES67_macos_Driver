@@ -455,6 +455,64 @@ void testKeptEntriesAreWrittenBack() {
     CHECK(loaded.entries[2].raw.dump() == kept[1].dump(), "an entry we can't read is kept exactly");
 }
 
+// #157: nothing in an entry is lost when it is read and saved
+void testEveryFieldRoundTrips() {
+    std::cout << "#157: an entry keeps its metadata, whole SDP and unknown fields" << std::endl;
+    PersistedStreamConfig config = makeConfig("Whole");
+    config.description = "By the door";
+    config.createdTimestamp = 1759400000;
+    config.modifiedTimestamp = 1759400001;
+    CHECK(entryText(config).find("customAttributes") == std::string::npos &&
+              entryText(config).find("transport") == std::string::npos,
+          "SDP fields at their usual values are not written");
+    config.sdp.originNetworkType = "IN2";
+    config.sdp.originAddressType = "IP6";
+    config.sdp.connectionType = "IN3";
+    config.sdp.connectionNetwork = "IP5";
+    config.sdp.mediaType = "audio2";
+    config.sdp.transport = "RTP/AVPF";
+    config.sdp.timeStart = 3900000000;
+    config.sdp.timeStop = 18446744073709551615ull;
+    config.sdp.customAttributes = {{"mid", "primary"}, {"rtcp-mux", ""}};
+    std::string text = entryText(config);
+    text = replaced(text, "\"enabled\": true", "\"enabled\": true, \"futureField\": {\"x\": [1, 2.50, null]}");
+    text = replaced(text, "\"sessionName\"", "\"futureSdp\": 18446744073709551616, \"sessionName\"");
+    text = replaced(text, "\"streamID\"", "\"futureMapping\": \"m\", \"streamID\"");
+
+    const std::string path = testDir() + "/streams.json";
+    writeFile(path, fileWithEntries({text}));
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    const auto loaded = manager.loadConfig();
+    CHECK(loaded.entries.size() == 1 && loaded.entries[0].config, "the entry should load");
+    if (loaded.entries.size() != 1 || !loaded.entries[0].config) return;
+    CHECK(manager.saveConfig({*loaded.entries[0].config}), "should save");
+    const auto again = manager.loadConfig();
+    CHECK(again.entries.size() == 1 && again.entries[0].config, "the saved entry should load");
+    if (again.entries.size() != 1 || !again.entries[0].config) return;
+
+    const PersistedStreamConfig& kept = *again.entries[0].config;
+    CHECK(kept.description == "By the door", "the description is kept");
+    CHECK(kept.createdTimestamp == 1759400000 && kept.modifiedTimestamp == 1759400001, "the timestamps are kept");
+    CHECK(kept.sdp.originNetworkType == "IN2" && kept.sdp.originAddressType == "IP6", "the o= types are kept");
+    CHECK(kept.sdp.connectionType == "IN3" && kept.sdp.connectionNetwork == "IP5", "the c= types are kept");
+    CHECK(kept.sdp.mediaType == "audio2" && kept.sdp.transport == "RTP/AVPF", "the m= fields are kept");
+    CHECK(kept.sdp.timeStart == 3900000000 && kept.sdp.timeStop == 18446744073709551615ull, "the t= times are kept");
+    CHECK(kept.sdp.customAttributes == config.sdp.customAttributes, "the other a= lines are kept");
+
+    const JsonValue& raw = again.entries[0].raw;
+    const JsonValue* future = raw.find("futureField");
+    CHECK(future && future->dump() == JsonValue::parse(R"({"x": [1, 2.50, null]})")->dump(),
+          "an unknown field of the entry is kept as written");
+    const JsonValue* futureSdp = raw.find("sdp")->find("futureSdp");
+    CHECK(futureSdp && futureSdp->dump() == "18446744073709551616", "an unknown field in sdp is kept as written");
+    const JsonValue* futureMapping = raw.find("mapping")->find("futureMapping");
+    CHECK(futureMapping && futureMapping->dump() == "\"m\"", "an unknown field in mapping is kept as written");
+
+    const std::string once = readFile(path);
+    CHECK(manager.saveConfig({kept}) && readFile(path) == once, "saving again changes nothing");
+}
+
 // #169: the device's receive latency
 void testLatencySetting() {
     std::cout << "#169: latencyMs is read, checked and kept across saves" << std::endl;
@@ -663,6 +721,7 @@ int main() {
     testClockReferencesRoundTrip();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
+    testEveryFieldRoundTrips();
     testLatencySetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();

@@ -87,6 +87,8 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the main interface. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
+| `description` | Optional. Your own note. The driver doesn't use it. |
+| `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
 | `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
@@ -98,6 +100,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.sourceAddress` | Optional. A send stream announces its interface's current address whatever this says. |
 | `sdp.ptpMasterMAC`, `sdp.ptpDomain` | The PTP grandmaster and domain a receive stream is timed to, from its SDP's first `a=ts-refclk` line. With PTP on, the driver logs a warning if they aren't the ones it follows. |
 | `sdp.ptpVersion`, `sdp.otherRefClocks` | Optional, written only when set. `ptpVersion` is `IEEE1588-2008` or `IEEE1588-2019`. `otherRefClocks` lists the stream's further `a=ts-refclk` values, at most 16, such as a second grandmaster. `aes67ctl add receive --session` writes them from the announcement. |
+| `sdp.customAttributes` | Optional, written only when set. The `a=` lines of the stream's SDP that have no field of their own, by name: `{ "mid": "primary" }`. A send stream announces them. The rest of the SDP, such as `transport` or `timeStart`, is also written only when it isn't the usual value. |
 | `mapping.streamID` | A UUID that is unique per stream (`uuidgen` makes one). |
 | `mapping.deviceChannelStart` | The first device channel, counted from 0. Inputs and outputs are numbered separately, so a receive stream and a send stream can both start at 0. |
 
@@ -121,7 +124,7 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 `aes67ctl remove` on any part's address removes every part of the split. Parts are told apart from streams that are only named like them by their session IDs: setup gives each part after the first the first part's session ID plus its number, and the driver keeps session IDs when it saves the file. So "Bus 1-8" and "Bus 9-16" written by hand on neighbouring addresses stay separate. If the first part is missing, `remove` still finds the other parts from the ones left. An entry `aes67ctl` can't read counts as a part only if its name, address, port, direction and session ID can still be read; otherwise it is removed only by its own address.
 
-When the driver saves the file, it keeps disabled streams and entries it can't read. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
+When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 

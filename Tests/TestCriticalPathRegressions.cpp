@@ -2637,6 +2637,69 @@ void testOldFileSurvivesLoadAndSave() {
           "64-bit IDs above 2^53 should be exact");
 }
 
+// #157: a save used to replace a running stream's description with its SDP's
+// i= line, set both timestamps to now and drop every field it didn't know
+void testRunningStreamKeepsItsSavedFields() {
+    std::cout << "#157: running streams keep their description, timestamps and unknown fields across saves" << std::endl;
+    const std::string path = useEmptyConfig("savedfields");
+    const auto entry = [](const char* group, int port, uint16_t deviceStart, const char* direction) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionInfo = "From the i= line";
+        sdp.direction = direction;
+        sdp.customAttributes["mid"] = "primary";
+        PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, makeMapping(2, deviceStart), "By the door");
+        config.createdTimestamp = 1759400000;
+        config.modifiedTimestamp = 1759400001;
+        std::string text = StreamConfigManager::configToJSON(config).dump();
+        text = replaced(text, "\"enabled\"", "\"futureField\": {\"x\": [1, 2]}, \"enabled\"");
+        text = replaced(text, "\"sessionName\"", "\"futureSdp\": 7, \"sessionName\"");
+        return replaced(text, "\"streamID\"", "\"futureMapping\": \"m\", \"streamID\"");
+    };
+    writeStreamsFile(path, {entry("239.69.99.63", 25093, 0, "recvonly"), entry("239.69.99.64", 25094, 0, "sendonly")});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "both streams should load");
+    CHECK(manager.saveAllStreams(), "and save");
+
+    const auto checkKept = [](const SavedStreamEntry& saved) {
+        CHECK(saved.config, "the saved entry should be readable");
+        if (!saved.config) return;
+        CHECK(saved.config->description == "By the door", "the description should be the user's, not the i= line (is "
+                                                              << saved.config->description << ")");
+        CHECK(saved.config->sdp.sessionInfo == "From the i= line", "the i= line should be kept too");
+        CHECK(saved.config->createdTimestamp == 1759400000, "the created time should be kept");
+        const JsonValue* sdp = saved.raw.find("sdp");
+        const JsonValue* mapping = saved.raw.find("mapping");
+        CHECK(saved.raw.find("futureField") && sdp->find("futureSdp") && mapping->find("futureMapping"),
+              "fields this version doesn't know should be kept");
+        CHECK(saved.config->sdp.customAttributes.count("mid") == 1, "the SDP's other attributes should be kept");
+    };
+    auto saved = savedEntries(path);
+    CHECK(saved.size() == 2, "both streams should be in the file (got " << saved.size() << ")");
+    for (const auto& one : saved) {
+        checkKept(one);
+        CHECK(one.config && one.config->modifiedTimestamp == 1759400001, "a stream nobody changed keeps its modified time");
+    }
+
+    // Moving a stream to other channels changes it
+    StreamID received;
+    for (const auto& one : saved) {
+        if (one.config && one.config->sdp.direction == "recvonly") received = one.config->mapping.streamID;
+    }
+    CHECK(manager.updateMapping(received, makeMapping(2, 10)), "the receive stream should move");
+    saved = savedEntries(path);
+    CHECK(saved.size() == 2, "both streams should still be in the file");
+    for (const auto& one : saved) {
+        checkKept(one);
+        if (!one.config) continue;
+        const bool moved = one.config->mapping.streamID == received;
+        CHECK((one.config->modifiedTimestamp > 1759400001) == moved, "only the moved stream has a new modified time");
+        CHECK(!moved || one.config->mapping.deviceChannelStart == 10, "the move should be saved");
+    }
+}
+
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");
@@ -4560,6 +4623,8 @@ int main() {
     testConfigWithNoLoadableStreamIsKept();
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
+    testRunningStreamKeepsItsSavedFields();
+    testFileOfUnknownVersionIsLeftAlone();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();

@@ -18,8 +18,10 @@
 #include <fcntl.h>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <pwd.h>
 #include <unistd.h>
+#include <utility>
 
 namespace AES67 {
 
@@ -357,6 +359,25 @@ JsonValue::Object StreamConfigManager::fileSettings(const std::string& json) {
     return settings;
 }
 
+namespace {
+
+void addAll(JsonValue& json, const JsonValue::Object& members) {
+    for (const auto& member : members) json.add(member.key, member.value);
+}
+
+/// SDP text that is the same for nearly every stream: written only when it
+/// isn't, and read back if it is there.
+constexpr std::pair<const char*, std::string SDPSession::*> kRarelySetSdpText[] = {
+    {"originNetworkType", &SDPSession::originNetworkType},
+    {"originAddressType", &SDPSession::originAddressType},
+    {"connectionType", &SDPSession::connectionType},
+    {"connectionNetwork", &SDPSession::connectionNetwork},
+    {"mediaType", &SDPSession::mediaType},
+    {"transport", &SDPSession::transport},
+};
+
+} // namespace
+
 JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config) {
     JsonValue json = JsonValue::object();
     json.add("enabled", JsonValue::boolean(config.enabled))
@@ -367,7 +388,12 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
     if (config.dscp != kDscpRtp) {
         json.add("dscp", JsonValue::number(static_cast<uint64_t>(config.dscp)));
     }
-    json.add("sdp", sdpToJSON(config.sdp)).add("mapping", mappingToJSON(config.mapping));
+    JsonValue sdp = sdpToJSON(config.sdp);
+    addAll(sdp, config.otherSdpFields);
+    JsonValue mapping = mappingToJSON(config.mapping);
+    addAll(mapping, config.otherMappingFields);
+    json.add("sdp", std::move(sdp)).add("mapping", std::move(mapping));
+    addAll(json, config.otherFields);
     return json;
 }
 
@@ -404,6 +430,17 @@ JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
         for (const auto& value : sdp.otherRefClocks) references.push(JsonValue::string(value));
         json.add("otherRefClocks", std::move(references));
     }
+    const SDPSession usual;
+    for (const auto& [key, field] : kRarelySetSdpText) {
+        if (sdp.*field != usual.*field) json.add(key, JsonValue::string(sdp.*field));
+    }
+    if (sdp.timeStart != 0) json.add("timeStart", JsonValue::number(sdp.timeStart));
+    if (sdp.timeStop != 0) json.add("timeStop", JsonValue::number(sdp.timeStop));
+    if (!sdp.customAttributes.empty()) {
+        JsonValue attributes = JsonValue::object();
+        for (const auto& [name, value] : sdp.customAttributes) attributes.add(name, JsonValue::string(value));
+        json.add("customAttributes", std::move(attributes));
+    }
     return json;
 }
 
@@ -433,7 +470,7 @@ public:
 
     template <typename T>
     void unsignedInt(const char* key, T& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asUInt64();
         if (!n || *n > std::numeric_limits<T>::max()) return fail(key);
@@ -442,7 +479,7 @@ public:
 
     /// An integer from 0 to `max`; anything else is logged with the range.
     void unsignedInt(const char* key, uint8_t& out, uint8_t max) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asUInt64();
         if (!n || *n > max) {
@@ -454,7 +491,7 @@ public:
     }
 
     void signedInt(const char* key, int& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asInt64();
         if (!n || *n < std::numeric_limits<int>::min() || *n > std::numeric_limits<int>::max()) return fail(key);
@@ -462,7 +499,7 @@ public:
     }
 
     void number(const char* key, double& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asDouble();
         if (!n) return fail(key);
@@ -470,7 +507,7 @@ public:
     }
 
     void text(const char* key, std::string& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const std::string* s = value->asString();
         if (!s) return fail(key);
@@ -487,7 +524,7 @@ public:
 
     /// An array of at most `max` strings.
     void texts(const char* key, std::vector<std::string>& out, size_t max) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const JsonValue::Array* items = value->asArray();
         if (!items || items->size() > max) return fail(key);
@@ -500,8 +537,21 @@ public:
         out = std::move(result);
     }
 
+    /// An object whose members are all strings.
+    void texts(const char* key, std::map<std::string, std::string>& out) {
+        const JsonValue* members = object(key);
+        if (!members) return;
+        std::map<std::string, std::string> result;
+        for (const auto& item : *members->asObject()) {
+            const std::string* s = item.value.asString();
+            if (!s) return fail(key);
+            result[item.key] = *s;
+        }
+        out = std::move(result);
+    }
+
     void flag(const char* key, bool& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto b = value->asBool();
         if (!b) return fail(key);
@@ -510,13 +560,30 @@ public:
 
     /// A nested object, or nullptr (and unreadable) if it is something else.
     const JsonValue* object(const char* key) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return nullptr;
         if (!value->asObject()) fail(key);
         return value->asObject() ? value : nullptr;
     }
 
+    /// A field older versions wrote and nothing uses now: not in others().
+    void retired(const char* key) { member(key); }
+
+    /// The members nothing above has asked for.
+    JsonValue::Object others() const {
+        JsonValue::Object result;
+        for (const auto& item : *object_.asObject()) {
+            if (std::find(known_.begin(), known_.end(), item.key) == known_.end()) result.push_back(item);
+        }
+        return result;
+    }
+
 private:
+    const JsonValue* member(const char* key) {
+        known_.emplace_back(key);
+        return object_.find(key);
+    }
+
     void fail(const char* key) {
         if (ok_) AES67_LOGF("StreamConfigManager: Unreadable %s field \"%s\"", what_, key);
         ok_ = false;
@@ -524,10 +591,11 @@ private:
 
     const JsonValue& object_;
     const char* what_;
+    std::vector<std::string> known_;
     bool ok_{true};
 };
 
-bool readSdp(const JsonValue& json, SDPSession& sdp) {
+bool readSdp(const JsonValue& json, SDPSession& sdp, JsonValue::Object& others) {
     FieldReader r(json, "sdp");
     r.text("sessionName", sdp.sessionName);
     r.text("sessionInfo", sdp.sessionInfo);
@@ -551,10 +619,15 @@ bool readSdp(const JsonValue& json, SDPSession& sdp) {
     r.texts("otherRefClocks", sdp.otherRefClocks, kMaxOtherRefClocks);
     r.text("mediaClockType", sdp.mediaClockType);
     r.text("direction", sdp.direction);
+    for (const auto& [key, field] : kRarelySetSdpText) r.text(key, sdp.*field);
+    r.unsignedInt("timeStart", sdp.timeStart);
+    r.unsignedInt("timeStop", sdp.timeStop);
+    r.texts("customAttributes", sdp.customAttributes);
+    others = r.others();
     return r.ok();
 }
 
-bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
+bool readMapping(const JsonValue& json, ChannelMapping& mapping, JsonValue::Object& others) {
     FieldReader r(json, "mapping");
     std::string streamID;
     r.text("streamID", streamID);
@@ -563,6 +636,9 @@ bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
     r.unsignedInt("streamChannelCount", mapping.streamChannelCount);
     r.unsignedInt("deviceChannelStart", mapping.deviceChannelStart);
     r.unsignedInt("deviceChannelCount", mapping.deviceChannelCount);
+    r.retired("streamChannelOffset");  // #265
+    r.retired("channelMap");
+    others = r.others();
     return r.ok();
 }
 
@@ -611,13 +687,15 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
 
     const JsonValue* sdp = r.object("sdp");
     const JsonValue* mapping = r.object("mapping");
+    r.retired("jitterBufferDepth");  // #41
+    config.otherFields = r.others();
     if (!r.ok()) return std::nullopt;
 
-    if (sdp && !readSdp(*sdp, config.sdp)) {
+    if (sdp && !readSdp(*sdp, config.sdp, config.otherSdpFields)) {
         AES67_LOG("StreamConfigManager: Failed to parse SDP from JSON");
         return std::nullopt;
     }
-    if (mapping && !readMapping(*mapping, config.mapping)) {
+    if (mapping && !readMapping(*mapping, config.mapping, config.otherMappingFields)) {
         AES67_LOG("StreamConfigManager: Failed to parse mapping from JSON");
         return std::nullopt;
     }

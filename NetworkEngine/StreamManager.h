@@ -350,6 +350,7 @@ private:
         bool isTransmit{false};
         std::string networkInterface;  // as configured (saved with the stream)
         uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
+        PersistedStreamConfig saved;   // the stream's entry in the file: its description, times and unknown fields
         std::string announcedSdp;      // the SDP last announced, without its version
         std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
         // After a failed start: when it is tried again, and the wait before

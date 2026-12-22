@@ -236,6 +236,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     managed.mapping = completeMapping;
     managed.isTransmit = false;
     managed.networkInterface = networkInterface;
+    managed.saved = StreamConfigManager::createConfig(sdp, completeMapping, sdp.sessionInfo);
 
     // Create RTP receiver
     managed.receiver = createReceiver(sdp, completeMapping, networkInterface);
@@ -459,6 +460,7 @@ StreamID StreamManager::createTxStream(
     managed.isTransmit = true;
     managed.networkInterface = options.networkInterface;
     managed.dscp = options.dscp;
+    managed.saved = StreamConfigManager::createConfig(sdp, completeMapping);
 
     // Create RTP transmitter
     managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp);
@@ -556,6 +558,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
+    managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
     if (managed.transmitter) {
         announceTx(id, managed);  // withdrawn if it did not restart
     }
@@ -1640,6 +1643,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.isTransmit = (config.sdp.direction == "sendonly" || config.sdp.direction == "sendrecv");
     managed.networkInterface = config.networkInterface;
     managed.dscp = config.dscp;
+    managed.saved = config;
 
     // Transmitters start now; receivers start only if IO is active. A
     // transmitter that can't start (its interface isn't up yet) is kept
@@ -1723,11 +1727,9 @@ bool StreamManager::saveAllStreamsInternal() {
     for (const auto& pair : streams_) {
         const auto& managed = pair.second;
 
-        PersistedStreamConfig config = StreamConfigManager::createConfig(
-            managed.sdp,
-            managed.mapping,
-            managed.info.description
-        );
+        PersistedStreamConfig config = managed.saved;
+        config.sdp = managed.sdp;
+        config.mapping = managed.mapping;
         config.networkInterface = managed.networkInterface;
         config.dscp = managed.dscp;
 
