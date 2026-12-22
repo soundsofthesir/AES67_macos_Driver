@@ -39,6 +39,19 @@ PacketCounter countOn(const std::string& interfaceAddress);
 /// driver can take.
 std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac& mac, const PacketCounter& count);
 
+/// The one sender the driver takes a receive stream from, or "" for any: its
+/// source address is empty, 0.0.0.0 or not an IPv4 address (#107).
+std::string onlySender(const SDPSession& sdp);
+
+/// "  from 10.0.0.5" for a receive stream with a source address, to follow the
+/// stream in list and status; "" without one.
+std::string fromText(const PersistedStreamConfig& stream);
+
+/// What status says of a saved stream, from probe() over `duration` with its
+/// onlySender() if it is a receive stream.
+std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result,
+                          std::chrono::milliseconds duration);
+
 /// "48 kHz", "44.1 kHz"
 std::string rateText(uint32_t sampleRate);
 

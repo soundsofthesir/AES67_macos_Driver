@@ -162,7 +162,7 @@ listening on en0
     no packets in 1 s: usually the switch has no IGMP querier, or multicast is routed out another interface
 ```
 
-Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
+Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
 
 A Dante device announces a stream only when its AES67 mode is on and it has a multicast flow with AES67 on. `browse` also looks for Dante devices over mDNS, and lists each one that announces no stream for 40 s:
 
@@ -223,12 +223,14 @@ receive  239.69.1.1:5004  4 ch  inputs 1-4  en0  Studio-Mac in
 
 `aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio.
 
-A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Neither command shows the address of the device sending a receive stream.
+A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong, add the stream again by its group, with the same `--channels` and `--first-channel`, to accept any sender. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
+
+A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Without a source address, neither command shows which device sends a receive stream.
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
-| `aes67ctl list` | The configured streams and their device channels. |
+| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
+| `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |

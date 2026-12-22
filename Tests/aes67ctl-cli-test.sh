@@ -133,6 +133,12 @@ sed -i.orig 's/"Desk"/"Desk\\u001b[2J"/' "$AES67_CONFIG_PATH"
 "$CTL" list >"$DIR/out"
 check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
 
+# A receive stream's source address decides whose packets play (#107)
+sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
+check "list shows a receive stream's source address" '"$CTL" list | grep -q "  from 192.0.2.5$"'
+"$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
+check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
+
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null
