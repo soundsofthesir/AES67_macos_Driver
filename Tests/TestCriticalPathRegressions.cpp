@@ -2562,18 +2562,18 @@ void testConfigWithNoLoadableStreamIsKept() {
         CHECK(chown(path.c_str(), nobody->pw_uid, static_cast<gid_t>(-1)) == 0, "the file should change owner");
     }
     size_t lockedCount = 0;
-    bool unprivileged = false;
+    std::string whyNot;
     {
         const UnprivilegedUser user;
-        unprivileged = user.active();
+        whyNot = user.whyNotUsable(path);
         auto context = std::make_shared<aspl::Context>();
         auto device = std::make_shared<AES67Device>(context);
         device->Initialize();
         lockedCount = device->GetStreamManager()->getStreamCount();
     }
     chmod(path.c_str(), 0644);
-    if (!unprivileged) {
-        TestSkip::skip("root can read any file");
+    if (!whyNot.empty()) {
+        TestSkip::skip(whyNot);
     } else {
         CHECK(lockedCount == 0, "an unreadable config should run no stream");
         CHECK(readText(path) == locked, "and should not be saved over");

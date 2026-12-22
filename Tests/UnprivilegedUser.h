@@ -8,7 +8,11 @@
 #pragma once
 
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 namespace AES67::TestSupport {
 
@@ -19,13 +23,22 @@ public:
         if (const passwd* nobody = getpwnam("nobody")) (void)!seteuid(nobody->pw_uid);
     }
     ~UnprivilegedUser() {
-        if (wasRoot_) (void)!seteuid(0);
+        // The tests after this one need root's rights back
+        if (wasRoot_ && seteuid(0) != 0) {
+            std::perror("FAIL: can't return to root");
+            std::abort();
+        }
     }
     UnprivilegedUser(const UnprivilegedUser&) = delete;
     UnprivilegedUser& operator=(const UnprivilegedUser&) = delete;
 
-    /// False when root's rights could not be dropped.
-    bool active() const { return geteuid() != 0; }
+    /// Why this user can't show what happens to a file without read
+    /// permission; empty when it can. A file it can't reach looks missing.
+    std::string whyNotUsable(const std::string& path) const {
+        if (geteuid() == 0) return "root can read any file, and its rights could not be dropped";
+        struct stat st{};
+        return stat(path.c_str(), &st) == 0 ? "" : "the user nobody can't reach " + path;
+    }
 
 private:
     const bool wasRoot_;

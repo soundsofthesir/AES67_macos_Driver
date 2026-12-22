@@ -181,6 +181,8 @@ void testMappingOverlap() {
     mapping1.deviceChannelStart = 10;
     mapping1.deviceChannelCount = 8;
 
+    assert(mapping1.getDeviceChannelEnd() == 18);  // exclusive
+
     bool added1 = mapper.addMapping(mapping1);
     assert(added1);
 

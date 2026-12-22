@@ -40,6 +40,7 @@ export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1"
 export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 
 failed=()
+skipped=()
 
 run() {
     local name="$1"; shift
@@ -50,8 +51,14 @@ run() {
         echo "BUILD FAILED: $name"
         failed+=("$name (build)")
     elif ! (cd "$OUT" && LLVM_PROFILE_FILE="$OUT/$name-%p.profraw" timeout 600 "./$name"); then
-        echo "TEST FAILED: $name"
-        failed+=("$name")
+        local code=${PIPESTATUS[0]}  # the test's own exit code, before the "!"
+        if ((code == 77)); then       # checks skipped, none failed (Tests/TestSkip.h)
+            echo "CHECKS SKIPPED: $name"
+            skipped+=("$name")
+        else
+            echo "TEST FAILED: $name"
+            failed+=("$name")
+        fi
     fi
     echo "::endgroup::"
 }
@@ -113,8 +120,11 @@ if ! bash "$ROOT/Tests/Installer/test-preinstall.sh"; then
 fi
 echo "::endgroup::"
 
+if ((${#skipped[@]})); then
+    echo "Checks skipped in: ${skipped[*]}"
+fi
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"
     exit 1
 fi
-echo "All portable tests passed"
+echo "No portable test failed"

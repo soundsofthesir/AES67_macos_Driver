@@ -618,17 +618,15 @@ void testUnreadableFileIsNotMissing() {
     StreamConfigManager manager;
     manager.setConfigPath(path);
     LoadedStreamConfig::Status status{};
-    bool canTell = false;
+    std::string whyNot;
     {
         const TestSupport::UnprivilegedUser user;
-        struct stat st{};
-        // Another user may not see into root's temporary directory
-        canTell = user.active() && stat(path.c_str(), &st) == 0;
+        whyNot = user.whyNotUsable(path);
         status = manager.loadConfig().status;
     }
     chmod(path.c_str(), 0644);
-    if (!canTell) {
-        TestSkip::skip("root can read any file");
+    if (!whyNot.empty()) {
+        TestSkip::skip(whyNot);
         return;
     }
     CHECK(status == LoadedStreamConfig::Status::Corrupt, "an unreadable file should not count as missing");
