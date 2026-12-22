@@ -178,6 +178,8 @@ double Servo::envelopeOffsetAt(uint64_t hostNs) const {
 void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correctionNs) {
     const Sample sample{hostReceiveNs, masterSendNs + static_cast<uint64_t>(std::llround(correctionNs)), false};
     lastSyncNs_ = hostReceiveNs;
+    const bool repeated = receivedStart_ && repeats(sample, *receivedStart_);
+    if (!repeated) receivedStart_ = sample;
 
     if (haveLine_) {
         // How far this Sync is from where the line says it should be: zero
@@ -186,8 +188,11 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         recent_.push_back(RecentSync{sample, error, LineSnapshot{h0_, p0_, slope_, intercept_}});
         if (recent_.size() > std::max(config_.stepBiasSamples, config_.downStepSamples + 1)) recent_.pop_front();
         trackDownStep();
-        trackUpStep(sample, error);
-        trackSmallDownStep(sample, error);
+        // Repeats say nothing new about a small step, and would fill the lists (#469)
+        if (!repeated) {
+            trackUpStep(sample, error);
+            trackSmallDownStep(sample, error);
+        }
         const bool downStepConfirmed = downStepEvidence();
         // A receive-queue episode can leave the line resting on queued Syncs.
         // Once the queue drains, clean Syncs land above that line: let enough
@@ -341,7 +346,16 @@ void Servo::accept(const Sample& sample, std::optional<double> error) {
     Sample arrived = sample;
     // Only a line this timeline has locked on is trusted to say a Sync came
     // on it. Before that, every Sync may be judged
-    if (lockedOnce_ && error) {
+    if (lockedOnce_ && error && burstStart_ && repeats(sample, *burstStart_) &&
+        std::isfinite(burstStart_->arrivalNs)) {
+        // The first of a Sync and its repeats may have lifted the line, and
+        // the repeats would then seem to come on it. So a repeat is measured
+        // against the line as it stood before the first (#469)
+        arrived.arrivalNs = burstStart_->arrivalNs + nanosBetween(sample.master, burstStart_->master) -
+                            slope_ * nanosBetween(sample.host, burstStart_->host);
+        arrived.assumedOnLine = burstStart_->assumedOnLine;
+        if (arrived.arrivalNs > config_.hullLiftNs) cameAboveNs_ = sample.host;
+    } else if (lockedOnce_ && error) {
         arrived.arrivalNs = *error;
         // An early Sync may have lifted the line, and the next early one comes
         // on the lifted line. The line of the unqueued Syncs is better to
@@ -439,6 +453,14 @@ size_t Servo::newestSyncs(size_t count) const {
         if (!samples_[--i].repeated) --count;
     }
     return i;
+}
+
+std::pair<size_t, size_t> Servo::withRepeats(size_t index) const {
+    size_t from = index;
+    while (from > 0 && samples_[from].repeated) --from;
+    size_t to = index;
+    while (to + 1 < samples_.size() && samples_[to + 1].repeated) ++to;
+    return {from, to};
 }
 
 double Servo::highestFrom(size_t index) const {
@@ -633,8 +655,9 @@ std::optional<double> Servo::buildHull(size_t skip) {
     size_t size = 0;
     double sumHeard = 0.0;
     size_t count = 0;
+    const auto [skipFrom, skipTo] = skip < samples ? withRepeats(skip) : std::pair<size_t, size_t>{samples, samples};
     for (size_t i = 0; i < samples; ++i) {
-        if (i == skip || samples_[i].outlier) continue;
+        if ((i >= skipFrom && i <= skipTo) || samples_[i].outlier) continue;
         const HullPoint p{window[i].host, heard[i], window[i].master, i};
         sumHeard += p.heard;
         ++count;
@@ -766,21 +789,34 @@ size_t Servo::agreeingNeighbours(size_t index, const Fit& fit) const {
     // run of Syncs above the line, each alone when it came, supports itself.
     // But not older ones that came too early: two or three of those are near
     // each other's height by chance now and then. A new one may be the first
-    // of a step up
+    // of a step up. A Sync and its repeats are one neighbour, and the
+    // Sync's own repeats are none: all are early by the same amount (#469)
     const double height = residual(index, fit);
     const auto [from, to] = neighbourRange(index);
+    const auto [ownFrom, ownTo] = withRepeats(index);
     size_t agreeing = 0;
+    bool counted = false;  // this Sync, or one it repeats
     for (size_t j = from; j <= to; ++j) {
-        if (j == index || std::fabs(residual(j, fit) - height) > config_.hullOutlierNs) continue;
-        if (isNew(j) || !cameEarly(j)) ++agreeing;
+        if (!samples_[j].repeated) counted = false;
+        if (counted || (j >= ownFrom && j <= ownTo)) continue;
+        if (std::fabs(residual(j, fit) - height) > config_.hullOutlierNs) continue;
+        if (!isNew(j) && cameEarly(j)) continue;
+        ++agreeing;
+        counted = true;
     }
     return agreeing;
 }
 
 bool Servo::restsOnEnoughSyncs(size_t skip, const Fit& fit) const {
+    const auto [skipFrom, skipTo] = withRepeats(skip);
     size_t near = 0;
+    bool counted = false;  // this Sync, or one it repeats
     for (size_t i = 0; i < samples_.size() && near < config_.hullLineSyncs; ++i) {
-        if (i != skip && !samples_[i].outlier && residual(i, fit) >= -config_.hullOutlierNs) ++near;
+        if (!samples_[i].repeated) counted = false;
+        if (counted || (i >= skipFrom && i <= skipTo) || samples_[i].outlier) continue;
+        if (residual(i, fit) < -config_.hullOutlierNs) continue;
+        ++near;
+        counted = true;
     }
     return near >= config_.hullLineSyncs;
 }
@@ -788,8 +824,9 @@ bool Servo::restsOnEnoughSyncs(size_t skip, const Fit& fit) const {
 void Servo::updateNeighbourReach() {
     // Neighbours are those within a span of time, not a count of Syncs. When
     // the master's Syncs carry their interval, extra Syncs, forged or not, do
-    // not narrow it
-    const double intervalNs = syncIntervalNs();
+    // not narrow it. When they carry none, the gaps to repeats must not: they
+    // would leave a Sync no neighbours but its own repeats (#469)
+    const double intervalNs = std::max(syncIntervalNs_.value_or(0.0), recentSyncGapNs(false));
     neighbourReachNs_ = config_.hullNeighbourSyncs * intervalNs;
 }
 
@@ -845,6 +882,19 @@ void Servo::dropBrokenConfirmations() {
     }
 }
 
+bool Servo::leaveOutWithRepeats(size_t index, const Fit& without) {
+    const auto [from, to] = withRepeats(index);
+    bool someStay = false;
+    for (size_t i = from; i <= to; ++i) {
+        if (samples_[i].outlier) continue;
+        const bool early = residual(i, without) > outlierToleranceNs(i) &&
+                           std::fabs(samples_[i].arrivalNs) > config_.hullLiftNs;
+        samples_[i].outlier = early;
+        someStay = someStay || !early;
+    }
+    return someStay;
+}
+
 void Servo::judgeOutliers() {
     updateNeighbourReach();
     const Fit before{slope_, intercept_};
@@ -892,7 +942,14 @@ void Servo::judgeOutliers() {
             if (residual(v->index, current) >= -config_.hullLiftNs && !cameEarly(v->index) &&
                 std::fabs(samples_[v->index].arrivalNs) > config_.hullLiftNs &&
                 agreeingNeighbours(v->index, current) < config_.hullSupportSyncs) {
-                outlierCandidates_.push_back(v->index);
+                // Of a Sync and its repeats, the highest stands for all
+                if (!outlierCandidates_.empty() &&
+                    withRepeats(v->index).first == withRepeats(outlierCandidates_.back()).first) {
+                    size_t& last = outlierCandidates_.back();
+                    if (residual(v->index, current) > residual(last, current)) last = v->index;
+                } else {
+                    outlierCandidates_.push_back(v->index);
+                }
             }
         }
         bool dropped = false;
@@ -902,10 +959,14 @@ void Servo::judgeOutliers() {
             if (residual(candidate, without) <= outlierToleranceNs(candidate)) continue;
             if (agreeingNeighbours(candidate, without) >= config_.hullSupportSyncs) continue;
             if (!restsOnEnoughSyncs(candidate, without)) continue;
-            samples_[candidate].outlier = true;
             changed(candidate);
             slope_ = without.slope;
             intercept_ = without.intercept;
+            if (leaveOutWithRepeats(candidate, without)) {
+                const Fit fit = fitLine(samples_.size());
+                slope_ = fit.slope;
+                intercept_ = fit.intercept;
+            }
             dropped = true;
             break;  // hull_ is the hull without it: judge the new line's vertices
         }
@@ -1251,7 +1312,9 @@ std::optional<Servo::UnqueuedDelays> Servo::unqueuedDelays(const LineSnapshot& l
 }
 
 std::optional<Servo::SmallDownStep> Servo::startSmallDownStep(const Sample& sample, double error) const {
-    const Sample& last = samples_.back();
+    // The first of a Sync and its repeats: when all carry the same send time,
+    // the later ones are below the line by their spacing (#469)
+    const Sample& last = samples_[withRepeats(samples_.size() - 1).first];
     const double windowNs = config_.windowSeconds * 1e9;
     if (error >= -config_.hullLiftNs) return std::nullopt;
     if (nanosBetween(sample.host, last.host) > config_.trustMaxGapFraction * windowNs) return std::nullopt;
