@@ -83,6 +83,22 @@ int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
     return -1;
 }
 
+/// Join or leave `group`. On interface 0 the kernel chooses which.
+bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, bool isJoining) {
+    if (interfaceIndex != 0) {
+        group_req request{};
+        request.gr_interface = interfaceIndex;
+        std::memcpy(&request.gr_group, &group, sizeof(group));
+        return ::setsockopt(fd, IPPROTO_IP, isJoining ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &request,
+                            sizeof(request)) == 0;
+    }
+    ip_mreq request{};
+    request.imr_multiaddr = group.sin_addr;
+    request.imr_interface.s_addr = htonl(INADDR_ANY);
+    return ::setsockopt(fd, IPPROTO_IP, isJoining ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &request,
+                        sizeof(request)) == 0;
+}
+
 /// A socket that hears `group`, or -1 with the reason in errno. Bound to the
 /// group's address, so it takes no unicast packet from a receive stream that
 /// uses the same port.
@@ -90,20 +106,10 @@ int openReceiving(const sockaddr_in& group, unsigned interfaceIndex) {
     const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     const int on = 1;
-    bool ok = ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
-              ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == 0 &&
-              ::bind(fd, reinterpret_cast<const sockaddr*>(&group), sizeof(group)) == 0;
-    if (ok && interfaceIndex != 0) {
-        group_req join{};
-        join.gr_interface = interfaceIndex;
-        std::memcpy(&join.gr_group, &group, sizeof(group));
-        ok = ::setsockopt(fd, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
-    } else if (ok) {
-        ip_mreq join{};
-        join.imr_multiaddr = group.sin_addr;
-        join.imr_interface.s_addr = htonl(INADDR_ANY);
-        ok = ::setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0;
-    }
+    const bool ok = ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
+                    ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == 0 &&
+                    ::bind(fd, reinterpret_cast<const sockaddr*>(&group), sizeof(group)) == 0 &&
+                    setMembership(fd, group, interfaceIndex, true);
     if (ok) return fd;
     const int error = errno;
     ::close(fd);
@@ -175,6 +181,7 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
     }
     if (isMulticast(address.sin_addr)) {
         entry.receiving.reset(openReceiving(address, interfaceIndex));
+        entry.isInGroup = entry.receiving.fd() >= 0;
         if (entry.receiving.fd() < 0) {
             AES67_NOTICEF("WARNING: RTCP: can't hear the receivers of '%s' (%s)", name.c_str(), std::strerror(errno));
         }
@@ -201,6 +208,34 @@ std::optional<RtcpSession::Status> RtcpReporter::status(const StreamID& id) cons
         return std::nullopt;
     }
     return it->second->session.status();
+}
+
+bool RtcpReporter::leaveGroup(unsigned interfaceIndex, in_addr group) {
+    return setInGroup(interfaceIndex, group, false);
+}
+
+bool RtcpReporter::joinGroup(unsigned interfaceIndex, in_addr group) {
+    return setInGroup(interfaceIndex, group, true);
+}
+
+bool RtcpReporter::setInGroup(unsigned interfaceIndex, in_addr group, bool isInGroup) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    int error = 0;
+    for (const auto& [id, entry] : entries_) {
+        if (entry->receiving.fd() < 0 || entry->isInGroup == isInGroup) continue;
+        // With 0 the kernel chose the interface, and it may be this one
+        if (entry->interfaceIndex != interfaceIndex && entry->interfaceIndex != 0) continue;
+        const sockaddr_in address = rtcpAddress(entry->stream);
+        if (address.sin_addr.s_addr != group.s_addr) continue;
+        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, isInGroup)) {
+            entry->isInGroup = isInGroup;
+        } else {
+            error = errno;
+        }
+    }
+    if (error == 0) return true;
+    errno = error;
+    return false;
 }
 
 void RtcpReporter::run() {
