@@ -678,24 +678,20 @@ class DriverManager: ObservableObject {
 
         guard status == noErr else { return nil }
 
-        // Find AES67 device by name
+        // By UID, as streams.json can rename the device: see Shared/DeviceIdentity.h
+        let driverUID = "com.aes67.driver.device"
         for device in devices {
-            var namePropertyAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceName,
+            var uidAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceUID,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
             )
+            var value: Unmanaged<CFString>?
+            var valueSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            status = AudioObjectGetPropertyData(device, &uidAddress, 0, nil, &valueSize, &value)
+            guard status == noErr, let uid = value?.takeRetainedValue() as String? else { continue }
 
-            var nameSize: UInt32 = 0
-            status = AudioObjectGetPropertyDataSize(device, &namePropertyAddress, 0, nil, &nameSize)
-            guard status == noErr else { continue }
-
-            var name = [CChar](repeating: 0, count: Int(nameSize))
-            status = AudioObjectGetPropertyData(device, &namePropertyAddress, 0, nil, &nameSize, &name)
-            guard status == noErr else { continue }
-
-            let deviceName = String(cString: name)
-            if deviceName.contains("AES67") {
+            if uid == driverUID || uid.hasPrefix(driverUID + ".") {
                 return device
             }
         }
