@@ -273,7 +273,8 @@ public:
 
     /// Another sender of the same grandmaster: Syncs and Delay_Req
     /// exchanges measured before the line can be kept, and the most Syncs
-    /// to wait for the exchanges before giving up and resetting
+    /// to wait for the exchanges before giving up and resetting. A Sync and
+    /// its repeats count once (#358)
     static constexpr std::size_t kPathCheckSyncs = 4;
     static constexpr std::size_t kPathCheckDelays = 4;
     static constexpr std::size_t kPathCheckMaxSyncs = 64;
@@ -393,6 +394,7 @@ private:
     struct PathCheck {
         std::size_t syncs{0};
         std::size_t delays{0};
+        Servo::SyncTimes lastSync;   // the last one counted
         double syncErrors[2]{};      // the two highest, highest first
         double delayResiduals[2]{};  // the two lowest, lowest first
         void onSync(double error);
