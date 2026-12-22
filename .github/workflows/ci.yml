@@ -252,16 +252,25 @@ jobs:
 
       # Two copies of one test binary at once, as when two checkouts run the
       # suite side by side: each must keep to its own ports (#254). Runs even
-      # when an earlier test step failed, so its result is still reported
+      # when an earlier test step failed, so its result is still reported.
+      # The two PTP tests, which mostly wait, run beside each other. The first
+      # test stays alone: it paces audio packets, and a busy runner makes them late
       - name: Two copies at once
         if: always() && matrix.name == 'release'
         env:
           AES67_TEST_RELAXED_TIMING: "1"
         run: |
+          two_copies() {
+            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$1"
+          }
           status=0
-          for test in TestCriticalPathRegressions TestPtpTimeReceiver TestPtpClockSource TestSAPAnnouncer; do
-            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$test" || status=1
-          done
+          two_copies TestCriticalPathRegressions || status=1
+          two_copies TestPtpTimeReceiver > "$RUNNER_TEMP/two-time-receivers.log" 2>&1 &
+          time_receivers=$!
+          two_copies TestPtpClockSource || status=1
+          wait "$time_receivers" || status=1
+          cat "$RUNNER_TEMP/two-time-receivers.log"
+          two_copies TestSAPAnnouncer || status=1
           exit "$status"
 
       # The report and the log a failing test wrote, kept even when the step
