@@ -269,6 +269,7 @@ bool restartAndWait() {
 int status() {
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
     std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
@@ -350,7 +351,7 @@ int version() {
 /// printed, if it can't be used.
 std::optional<Ptp::Settings> loadPtpSettings() {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), text) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;

@@ -78,12 +78,19 @@ struct TimeReceiverTestAccess {
     /// The running servo's settings. start() makes the servo, and they never
     /// change after that, so any thread may read them once it has returned
     static const Servo::Config& servoConfig(const TimeReceiver& r) { return r.servo_->config(); }
+    /// Never changes, so any thread may read it
+    static const std::vector<ClockIdentity>& expectedGrandmasters(const TimeReceiver& r) {
+        return r.config_.bestMaster.expectedGrandmasters;
+    }
 };
 }  // namespace Ptp
 struct PtpClockSourceTestAccess {
     /// Only once receiving()
     static const Ptp::Servo::Config& servoConfig(const PtpClockSource& s) {
         return Ptp::TimeReceiverTestAccess::servoConfig(s.receiver_);
+    }
+    static const std::vector<Ptp::ClockIdentity>& expectedGrandmasters(const PtpClockSource& s) {
+        return Ptp::TimeReceiverTestAccess::expectedGrandmasters(s.receiver_);
     }
 };
 }  // namespace AES67
@@ -847,6 +854,23 @@ void testPtpServoSettingsReachTheServo() {
                   used.holdoverLimitSeconds == c.holdover && used.maxRateErrorPpm == c.rate,
               c.name << ": window " << used.windowSeconds << " s, lock " << used.lockThresholdNs << " ns, holdover "
                      << used.holdoverLimitSeconds << " s, rate " << used.maxRateErrorPpm << " ppm");
+    }
+    noPtpSettings();
+}
+
+// #419: the same for the list of grandmasters to follow
+void testExpectedGrandmastersReachTheReceiver() {
+    std::cout << "PTP: expectedGrandmasters in ptp.json reaches the device's time receiver" << std::endl;
+    useEmptyConfig("ptp-expected-grandmasters");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0", "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"]})");
+    auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+    device->Initialize();
+    const PtpClockSource* const source = device->GetPtpClockSource();
+    CHECK(source, "PTP is on");
+    if (source) {
+        const std::vector<Ptp::ClockIdentity> expected{
+            Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56}}};
+        CHECK(PtpClockSourceTestAccess::expectedGrandmasters(*source) == expected, "it follows only the one listed");
     }
     noPtpSettings();
 }
@@ -4990,6 +5014,7 @@ int main() {
     testDeviceClockFollowsReceivedStream();
     testPtpIsOffByDefault();
     testPtpServoSettingsReachTheServo();
+    testExpectedGrandmastersReachTheReceiver();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
     testTxLagIsJudgedOverRuns();
