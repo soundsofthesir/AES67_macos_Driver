@@ -40,6 +40,20 @@ check "a group that isn't a multicast address is a usage error" '[ $? -eq 2 ]'
 "$CTL" doctor --group example.com 2>/dev/null >/dev/null
 check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 
+# doctor reads both files, and one it can't use doesn't stop the rest (#354)
+doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
+doctorRun
+check "doctor without a ptp.json says nothing about it" 'grep -q "driver installed" "$DIR/out" && [ ! -s "$DIR/err" ]'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+echo "not json" >"$AES67_CONFIG_PATH"
+doctorRun
+check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+rm "$AES67_PTP_CONFIG_PATH"
+
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
 "$CTL" remove 239.69.250.3 --no-restart 2>/dev/null >/dev/null

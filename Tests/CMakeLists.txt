@@ -73,6 +73,7 @@ add_executable(TestRTPReceiver
     TestRTPReceiver.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/Clock/RecoveredClockSource.cpp
@@ -96,6 +97,7 @@ add_executable(TestRTPTransmitter
     ../NetworkEngine/NetworkInterfaceDetection.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../Driver/SDPParser.cpp
     ../Driver/AudioThreadPriority.cpp
     ../NetworkEngine/StreamChannelMapper.cpp
@@ -112,6 +114,7 @@ target_compile_features(TestRTPTransmitter PRIVATE cxx_std_17)
 add_executable(TestCodecBitExact
     TestCodecBitExact.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../Shared/Types.cpp
 )
 
@@ -256,6 +259,7 @@ add_executable(TestIntegrationAudioPath
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/Clock/RecoveredClockSource.cpp
@@ -280,6 +284,7 @@ add_executable(LoadTest
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/Clock/RecoveredClockSource.cpp
@@ -383,6 +388,7 @@ add_executable(TestClockRecovery
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../Driver/SDPParser.cpp
     ../Driver/AudioThreadPriority.cpp
     ../NetworkEngine/StreamChannelMapper.cpp
@@ -430,6 +436,7 @@ add_executable(TestTxMediaClock
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/Clock/RecoveredClockSource.cpp
@@ -831,10 +838,12 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         DEPENDS ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         COMMENT "Building ManagerApp helper tests"
         VERBATIM
