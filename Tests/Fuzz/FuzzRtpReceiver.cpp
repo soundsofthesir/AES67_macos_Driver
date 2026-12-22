@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace AES67;
@@ -83,6 +84,10 @@ constexpr std::array<PacketTime, 8> kPacketTimes{{
     {96000, 4.0, 384, 384},
 }};
 
+// Mostly narrow streams: the receiver clears a playout buffer of 16384 frames
+// at every start, which for a wide one takes most of the run
+constexpr std::array<size_t, 16> kChannelCounts{1, 2, 3, 4, 5, 6, 7, 8, 1, 1, 2, 2, 10, 12, 16, 64};
+
 struct Format {
     PacketTime time;
     size_t bytesPerSample;
@@ -97,9 +102,8 @@ struct Format {
         format.time = kPacketTimes[kind & 7];
         format.bytesPerSample = (kind & 8) != 0 ? 2 : 3;
         format.startsOnPtp = (kind & 16) != 0;
-        // At most 64, to keep the playout buffer small
         const size_t fits = kMaxReceivePayloadBytes / (format.time.mostFrames * format.bytesPerSample);
-        format.channels = 1 + input.u8() % std::min<size_t>(fits, 64);
+        format.channels = std::min(kChannelCounts[input.u8() & 15], fits);
         format.deviceChannel = input.u8() % (DeviceConfig::kMaxChannels - format.channels + 1);
         format.mediaClockOffset = input.u8() * 1000u;
         return format;
@@ -323,8 +327,43 @@ private:
         nowNs = static_cast<int64_t>(hostAt(lastArrival_));
         const StatisticsSnapshot before = receiver_.getStatistics();
         const RTPReceiver::PlacementStatistics placedBefore = receiver_.getPlacementStatistics();
+        const auto heardBefore = receiver_.getReception();
         RTPReceiverTestAccess::deliver(receiver_, packet, hostAt(lastArrival_));
+        checkReception(packet, before, heardBefore);
         return judge(packet, id, before, placedBefore);
+    }
+
+    /// Checks what an RTCP report would say against the packet and the loss counted for it.
+    void checkReception(const RTP::RTPPacket& packet, const StatisticsSnapshot& before,
+                        const std::optional<RtpReception>& heardBefore) {
+        const StatisticsSnapshot after = receiver_.getStatistics();
+        const auto heard = receiver_.getReception();
+        if (!heard) {
+            FUZZ_CHECK(!heardBefore && after.packetsReceived == 0, "no reception for a stream that is received");
+            return;
+        }
+        const RtpReception was = heardBefore.value_or(RtpReception{});
+        const uint16_t sequence = packet.header.sequenceNumber;
+        const uint64_t lost = after.packetsLost - before.packetsLost;
+        const bool inOrder = after.outOfOrderPackets == before.outOfOrderPackets;
+        FUZZ_CHECK(heard->jitter <= format_.time.sampleRate, "jitter of more than a second");
+        if (heard->restarts != was.restarts) {
+            FUZZ_CHECK(heard->restarts == was.restarts + 1 && heard->received == 1 &&
+                           heard->ssrc == packet.header.ssrc && heard->address == packet.source.s_addr &&
+                           heard->firstSequence == sequence && heard->highestSequence == sequence,
+                       "the reception didn't start over at the packet");
+            FUZZ_CHECK(lost == 0 && inOrder, "the packet a count starts at was lost or out of order");
+        } else if (heard->received == was.received) {
+            FUZZ_CHECK(heard->highestSequence == was.highestSequence && lost == 0 && inOrder,
+                       "a packet outside the reception changed it");
+        } else {
+            FUZZ_CHECK(heard->received == was.received + 1 && heard->ssrc == packet.header.ssrc,
+                       "the reception counts another sender's packet");
+            FUZZ_CHECK(heard->highestSequence == was.highestSequence + (inOrder ? lost + 1 : 0),
+                       "the highest sequence number and the loss don't agree");
+            FUZZ_CHECK(!inOrder || static_cast<uint16_t>(heard->highestSequence) == sequence,
+                       "a packet in order is not the highest");
+        }
     }
 
     /// Checks what the receiver counted for the packet and where it says it put it.
@@ -357,7 +396,8 @@ private:
                    "the bytes received don't add up");
         FUZZ_CHECK(outOfOrder <= 1 && lost >= -1 && lost < 3000, "one packet changed the loss by too much");
         FUZZ_CHECK(lost >= 0 || outOfOrder == 1, "a packet in order was taken off the loss");
-        FUZZ_CHECK((usable && foreign == 0) || (lost == 0 && outOfOrder == 0),
+        // A timestamp step from the stream's own sender is refused, but not lost
+        FUZZ_CHECK(received == 1 || stepDrops == 1 || (lost == 0 && outOfOrder == 0),
                    "a packet that isn't the stream's changed its loss");
         FUZZ_CHECK(late + early + missed <= 1 && reanchors <= 1, "a packet had more than one outcome");
         const bool judgedInTime = received == 1 && !pending_;
@@ -435,6 +475,12 @@ private:
         FUZZ_CHECK(valid == expectedValid, "the wrong number of frames was written");
     }
 
+    /// {packets lost, packets out of order}
+    std::pair<uint64_t, uint64_t> sequenceCounts() const {
+        const StatisticsSnapshot stats = receiver_.getStatistics();
+        return {stats.packetsLost, stats.outOfOrderPackets};
+    }
+
     /// Sender 0 sends steadily and alone: it must be heard, and stay so.
     void checkRecovery() {
         finishRestart();
@@ -442,16 +488,22 @@ private:
 
         // A sender takes over, or moves its timeline, after a run of 50 ms and
         // at least 4 packets. It may need both, one after the other, and up to
-        // 16 packets to pass a timestamp it sent before. Enough in a row for
-        // its sender to be confirmed as the stream's: those 16, and a run of 4
+        // 16 packets to pass a timestamp it sent before. A sequence number up
+        // to 100 ahead of the others makes the packets after it out of order
+        // until they pass it; from further ahead, counting starts over.
+        // Enough in a row for the sender to be confirmed as the stream's:
+        // those 16, and a run of 4
         constexpr int kInARow = 24;
+        constexpr int kMostBehind = 100;
         const auto runPackets =
             static_cast<int>(std::max<int64_t>(4, format_.time.sampleRate / 20 / format_.time.fewestFrames + 1));
-        const int most = 3 * runPackets + 64;
+        const int most = 3 * runPackets + kMostBehind + 64;
         int inARow = 0;
         for (int sent = 0; inARow < kInARow; ++sent) {
-            FUZZ_CHECK(sent < most, "a steady sender is not heard");
-            inARow = send(0, {}).outcome == Outcome::Accepted ? inARow + 1 : 0;
+            FUZZ_CHECK(sent < most, "a steady sender is not heard, or not in order");
+            const auto before = sequenceCounts();
+            const bool accepted = send(0, {}).outcome == Outcome::Accepted;
+            inARow = accepted && sequenceCounts() == before ? inARow + 1 : 0;
         }
 
         // Unusable packets in the next one's place, and other senders'
@@ -472,12 +524,10 @@ private:
                        "one packet from another sender was taken as the stream's");
         }
 
-        const StatisticsSnapshot before = receiver_.getStatistics();
+        const auto before = sequenceCounts();
         const Judged good = deliver(senders_[0], slot_, {});
-        const StatisticsSnapshot after = receiver_.getStatistics();
         FUZZ_CHECK(good.outcome == Outcome::Accepted, "bad packets cost the sender its next one");
-        FUZZ_CHECK(after.packetsLost == before.packetsLost && after.outOfOrderPackets == before.outOfOrderPackets,
-                   "bad packets were counted in the sender's sequence");
+        FUZZ_CHECK(sequenceCounts() == before, "bad packets were counted in the sender's sequence");
         play(good.position - frames_ - 1, static_cast<size_t>(2 * frames_ + 2));
 
         nowNs += 1000000000;
