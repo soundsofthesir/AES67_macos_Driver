@@ -75,9 +75,9 @@ First, adding a stream without typing its address, and working with Dante, which
 23. [#131](https://github.com/soundsofthesir/AES67_macos_Driver/issues/131): Tests that don't test the real code.
 24. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): A test kit and compatibility table template, so tester reports are comparable.
     - Measure the `kernelSendTime` setting in `ptp.json` (t3 from the looped-back kernel stamp, #122) on hardware and decide its default.
-26. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
-27. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
-28. [#351](https://github.com/soundsofthesir/AES67_macos_Driver/issues/351): PTP: hybrid mode never falls back to multicast when a unicast Delay_Req can't be sent.
+25. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
+26. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
+27. [#351](https://github.com/soundsofthesir/AES67_macos_Driver/issues/351): PTP: hybrid mode never falls back to multicast when a unicast Delay_Req can't be sent.
 
 ### Phase 5: Shared networks
 
