@@ -9,6 +9,7 @@
 //
 
 #include "../NetworkEngine/Clock/ClockServo.h"
+#include "../NetworkEngine/Clock/ClockSourceSetting.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
