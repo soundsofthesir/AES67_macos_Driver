@@ -189,6 +189,23 @@ double StreamConfigManager::loadLatencyMs() {
     return *ms;
 }
 
+bool StreamConfigManager::loadRtcpEnabled() {
+    // As in loadLatencyMs(), a file that can't be used is reported elsewhere
+    const std::string path = findExistingConfig();
+    std::string contents;
+    if (path.empty() || !readWholeFile(path, contents)) return false;
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return false;
+    const JsonValue* value = document->find("rtcp");
+    if (!value) return false;
+    const auto enabled = value->asBool();
+    if (!enabled) {
+        AES67_NOTICEF("WARNING: \"rtcp\" in %s must be true or false; RTCP stays off", path.c_str());
+        return false;
+    }
+    return *enabled;
+}
+
 StreamConfigManager::~StreamConfigManager() = default;
 
 std::string StreamConfigManager::getConfigPath() const {

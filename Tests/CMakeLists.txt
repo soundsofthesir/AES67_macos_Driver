@@ -414,6 +414,19 @@ target_include_directories(TestTxMediaClock PRIVATE
 
 target_compile_features(TestTxMediaClock PRIVATE cxx_std_17)
 
+# Test: RTCP packets, timing and sessions, without sockets
+add_executable(TestRtcp
+    TestRtcp.cpp
+    ../NetworkEngine/RTP/RtcpPacket.cpp
+    ../NetworkEngine/RTP/RtcpSession.cpp
+)
+
+target_include_directories(TestRtcp PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestRtcp PRIVATE cxx_std_17)
+
 # Test: SAP announcements (RFC 2974)
 add_executable(TestSAPAnnouncer
     TestSAPAnnouncer.cpp
@@ -697,6 +710,7 @@ add_test(NAME PtpClockControl COMMAND TestPtpClockControl)
 add_test(NAME PtpSettings COMMAND TestPtpSettings)
 add_test(NAME PtpClockSource COMMAND TestPtpClockSource)
 add_test(NAME TxMediaClock COMMAND TestTxMediaClock)
+add_test(NAME Rtcp COMMAND TestRtcp)
 
 # The driver bundle must carry a valid signature over its resources: Core
 # Audio loads plug-ins from /Library/Audio/Plug-Ins/HAL, and the linker's
@@ -800,6 +814,7 @@ if(APPLE)
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
@@ -811,6 +826,7 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
         COMMENT "Building ManagerApp helper tests"
         VERBATIM
     )

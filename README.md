@@ -28,6 +28,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Rejoining streams after a network change (new IP address, Wi-Fi roam, cable replug).
 - Returning an error instead of terminating coreaudiod when a Core Audio callback hits a C++ exception, such as a failed allocation. A start that fails partway is rolled back.
 - A main volume and mute for input and for output.
+- RTCP reports for send streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
 
 PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](#setting-up-a-stream)), the device clock runs on PTP time, received audio is placed by it, and sent streams are stamped with it and name the grandmaster in their SAP announcements.
 
@@ -230,7 +231,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
+| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |

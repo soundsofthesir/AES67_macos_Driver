@@ -461,30 +461,29 @@ struct PTPDiagnosticView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                // Health Indicator at the top
-                healthIndicator
-
-                // Contextual Guidance
-                healthGuidance
+                if ptpDiagnostics != nil {
+                    healthIndicator
+                    healthGuidance
+                }
 
                 // Connection Status
                 GroupBox("Connection Status") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Connected to PTP Master:", status: isConnected ? "Yes" : "No")
-                        StatusRow(title: "Locked:", status: isLocked ? "Yes" : "No")
-                        StatusRow(title: "Master Clock ID:", status: masterClockID ?? "Unknown")
-                        StatusRow(title: "PTP Domain:", status: "\(currentDomain)")
-                        StatusRow(title: "Clock Class:", status: "\(clockClass)")
+                        StatusRow(title: "Connected to PTP Master:", status: text(ptpDiagnostics?.isConnected) { $0 ? "Yes" : "No" })
+                        StatusRow(title: "Locked:", status: text(ptpDiagnostics?.isLocked) { $0 ? "Yes" : "No" })
+                        StatusRow(title: "Master Clock ID:", status: text(ptpDiagnostics?.masterClockID))
+                        StatusRow(title: "PTP Domain:", status: text(ptpDiagnostics?.currentDomain))
+                        StatusRow(title: "Clock Class:", status: text(ptpDiagnostics?.clockClass))
                     }
                 }
 
                 // Network Diagnostics
                 GroupBox("Network Diagnostics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Firewall Blocking PTP:", status: firewallBlockingPTP ? "Yes" : "No", invertColors: true)
-                        StatusRow(title: "Firewall Blocking RTP:", status: firewallBlockingRTP ? "Yes" : "No", invertColors: true)
-                        StatusRow(title: "Last Message Type:", status: "\(lastMessageReceived)")
-                        StatusRow(title: "Last Message Time:", status: formatTime(lastMessageTime))
+                        StatusRow(title: "Firewall Blocking PTP:", status: text(ptpDiagnostics?.firewallBlockingPTP) { $0 ? "Yes" : "No" }, invertColors: true)
+                        StatusRow(title: "Firewall Blocking RTP:", status: text(ptpDiagnostics?.firewallBlockingRTP) { $0 ? "Yes" : "No" }, invertColors: true)
+                        StatusRow(title: "Last Message Type:", status: text(ptpDiagnostics?.lastMessageReceived))
+                        StatusRow(title: "Last Message Time:", status: text(ptpDiagnostics?.lastMessageTime, formatTime))
                     }
                 }
 
@@ -494,46 +493,31 @@ struct PTPDiagnosticView: View {
                 // Quality Metrics
                 GroupBox("Quality Metrics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Current Offset (ns):", status: "\(Int(currentOffset))")
-                        StatusRow(title: "Mean Offset (ns):", status: "\(Int(meanOffset))")
-                        StatusRow(title: "Offset Std Dev (ns):", status: "\(Int(offsetStdDev))")
-                        StatusRow(title: "Frequency Offset (PPM):", status: String(format: "%.3f", frequencyOffset))
+                        StatusRow(title: "Current Offset (ns):", status: text(ptpDiagnostics?.currentOffset) { "\(Int($0))" })
+                        StatusRow(title: "Mean Offset (ns):", status: text(ptpDiagnostics?.meanOffset) { "\(Int($0))" })
+                        StatusRow(title: "Offset Std Dev (ns):", status: text(ptpDiagnostics?.offsetStdDev) { "\(Int($0))" })
+                        StatusRow(title: "Frequency Offset (PPM):", status: text(ptpDiagnostics?.frequencyOffset) { String(format: "%.3f", $0) })
                     }
                 }
 
                 // Message Counts
                 GroupBox("Message Counts") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Sync Messages Received:", status: "\(syncMessagesReceived)")
-                        StatusRow(title: "Follow-Up Messages Received:", status: "\(followUpMessagesReceived)")
-                        StatusRow(title: "Delay Requests Sent:", status: "\(delayReqMessagesSent)")
-                        StatusRow(title: "Delay Responses Received:", status: "\(delayRespMessagesReceived)")
-                        StatusRow(title: "Announce Messages Received:", status: "\(announceMessagesReceived)")
+                        StatusRow(title: "Sync Messages Received:", status: text(ptpDiagnostics?.syncMessagesReceived))
+                        StatusRow(title: "Follow-Up Messages Received:", status: text(ptpDiagnostics?.followUpMessagesReceived))
+                        StatusRow(title: "Delay Requests Sent:", status: text(ptpDiagnostics?.delayReqMessagesSent))
+                        StatusRow(title: "Delay Responses Received:", status: text(ptpDiagnostics?.delayRespMessagesReceived))
+                        StatusRow(title: "Announce Messages Received:", status: text(ptpDiagnostics?.announceMessagesReceived))
                     }
                 }
 
                 // Error Counters
                 GroupBox("Error Counters") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "State Transitions:", status: "\(stateTransitions)")
-                        StatusRow(title: "Ignored Announces:", status: "\(ignoredAnnounce)")
-                        StatusRow(title: "Domain Mismatch Errors:", status: "\(domainMismatchErrors)")
+                        StatusRow(title: "State Transitions:", status: text(ptpDiagnostics?.stateTransitions))
+                        StatusRow(title: "Ignored Announces:", status: text(ptpDiagnostics?.ignoredAnnounce))
+                        StatusRow(title: "Domain Mismatch Errors:", status: text(ptpDiagnostics?.domainMismatchErrors))
                     }
-                }
-
-                // Action Buttons
-                HStack {
-                    Button("Refresh Diagnostics") {
-                        refreshDiagnostics()
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("Reset Counters") {
-                        resetCounters()
-                    }
-                    .buttonStyle(.bordered)
-
-                    Spacer()
                 }
             }
             .padding()
@@ -549,16 +533,8 @@ struct PTPDiagnosticView: View {
         return ptpDiagnostics?.isLocked ?? false
     }
     
-    private var masterClockID: String? {
-        return ptpDiagnostics?.masterClockID
-    }
-    
     private var currentDomain: Int {
         return ptpDiagnostics?.currentDomain ?? 0
-    }
-    
-    private var clockClass: Int {
-        return ptpDiagnostics?.clockClass ?? 0
     }
     
     private var firewallBlockingPTP: Bool {
@@ -569,20 +545,8 @@ struct PTPDiagnosticView: View {
         return ptpDiagnostics?.firewallBlockingRTP ?? false
     }
     
-    private var lastMessageReceived: Int {
-        return ptpDiagnostics?.lastMessageReceived ?? 0
-    }
-    
-    private var lastMessageTime: Date {
-        return ptpDiagnostics?.lastMessageTime ?? Date()
-    }
-    
     private var currentOffset: Double {
         return ptpDiagnostics?.currentOffset ?? 0.0
-    }
-    
-    private var meanOffset: Double {
-        return ptpDiagnostics?.meanOffset ?? 0.0
     }
     
     private var offsetStdDev: Double {
@@ -597,70 +561,10 @@ struct PTPDiagnosticView: View {
         return ptpDiagnostics?.syncMessagesReceived ?? 0
     }
     
-    private var followUpMessagesReceived: Int {
-        return ptpDiagnostics?.followUpMessagesReceived ?? 0
+    private func text<Value>(_ value: Value?, _ format: (Value) -> String = { "\($0)" }) -> String {
+        value.map(format) ?? "Unknown"
     }
-    
-    private var delayReqMessagesSent: Int {
-        return ptpDiagnostics?.delayReqMessagesSent ?? 0
-    }
-    
-    private var delayRespMessagesReceived: Int {
-        return ptpDiagnostics?.delayRespMessagesReceived ?? 0
-    }
-    
-    private var announceMessagesReceived: Int {
-        return ptpDiagnostics?.announceMessagesReceived ?? 0
-    }
-    
-    private var stateTransitions: Int {
-        return ptpDiagnostics?.stateTransitions ?? 0
-    }
-    
-    private var ignoredAnnounce: Int {
-        return ptpDiagnostics?.ignoredAnnounce ?? 0
-    }
-    
-    private var domainMismatchErrors: Int {
-        return ptpDiagnostics?.domainMismatchErrors ?? 0
-    }
-    
-    private func refreshDiagnostics() {
-        // In a real implementation, this would fetch updated diagnostics from the driver
-        // For now, we'll simulate with mock data
-        ptpDiagnostics = PTPDiagnostics(
-            isConnected: true,
-            isLocked: true,
-            masterClockID: "00-11-22-FF-FE-33-44-55",
-            clockClass: 6,
-            clockAccuracy: 32,
-            offsetNs: 450,
-            firewallBlockingPTP: false,
-            firewallBlockingRTP: false,
-            lastMessageReceived: 12,
-            lastMessageTime: Date(),
-            currentOffset: 450.0,
-            meanOffset: 445.0,
-            offsetStdDev: 15.0,
-            frequencyOffset: 0.5,
-            syncMessagesReceived: 1250,
-            followUpMessagesReceived: 1248,
-            delayReqMessagesSent: 890,
-            delayRespMessagesReceived: 888,
-            announceMessagesReceived: 120,
-            stateTransitions: 2,
-            ignoredAnnounce: 0,
-            domainMismatchErrors: 0,
-            currentDomain: 0,
-            preferredDomain: 0
-        )
-    }
-    
-    private func resetCounters() {
-        // In a real implementation, this would send a command to reset counters in the driver
-        print("Resetting PTP counters...")
-    }
-    
+
     private func formatTime(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateStyle = .none

@@ -36,6 +36,7 @@
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
+#include "../NetworkEngine/RTP/RtcpPacket.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/RTP/TxContext.h"
@@ -59,6 +60,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -68,6 +70,7 @@
 #include <optional>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -78,12 +81,19 @@ struct TimeReceiverTestAccess {
     /// The running servo's settings. start() makes the servo, and they never
     /// change after that, so any thread may read them once it has returned
     static const Servo::Config& servoConfig(const TimeReceiver& r) { return r.servo_->config(); }
+    /// Never changes, so any thread may read it
+    static const std::vector<ClockIdentity>& expectedGrandmasters(const TimeReceiver& r) {
+        return r.config_.bestMaster.expectedGrandmasters;
+    }
 };
 }  // namespace Ptp
 struct PtpClockSourceTestAccess {
     /// Only once receiving()
     static const Ptp::Servo::Config& servoConfig(const PtpClockSource& s) {
         return Ptp::TimeReceiverTestAccess::servoConfig(s.receiver_);
+    }
+    static const std::vector<Ptp::ClockIdentity>& expectedGrandmasters(const PtpClockSource& s) {
+        return Ptp::TimeReceiverTestAccess::expectedGrandmasters(s.receiver_);
     }
 };
 }  // namespace AES67
@@ -264,28 +274,25 @@ std::string dropSummary(const RTPReceiver::PlacementStatistics& stats, const Sen
     return out.str();
 }
 
-// A send made late may arrive past its playout point and be dropped, and a
-// packet the receive thread wrote after playout had passed it is counted as
-// missedPlayout (#185): each one may cost up to one packet of tone, which
-// becomes silence inside the heard region or shortens it at either end. A
-// packet that arrives while its playout passes is heard in part, so the
-// counts need not be whole packets. With neither, every count is exact.
-void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets,
-                   const RTPReceiver::PlacementStatistics& stats, const SendPacer& pacer, const char* what) {
-    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+// `late` packets may each cost up to one packet of tone, which becomes silence
+// inside the heard region or shortens it at either end. A packet that arrives
+// while its playout passes is heard in part, so the counts need not be whole
+// packets. With none late, every count is exact.
+void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets, size_t late,
+                   const std::string& why, const char* what) {
     const size_t tone = countNear(region, 0.25f);
     const size_t silence = countNear(region, 0.0f);
     const size_t want = (tonePackets + silentPackets) * kFramesPerPacket;
     CHECK(tone <= tonePackets * kFramesPerPacket && tone + late * kFramesPerPacket >= tonePackets * kFramesPerPacket,
           "every received packet should be played (got " << tone << " of " << tonePackets * kFramesPerPacket
-                                                         << " samples; " << dropSummary(stats, pacer) << ")");
+                                                         << " samples; " << why << ")");
     CHECK(region.size() <= want && region.size() + late * kFramesPerPacket >= want,
           what << " must not add latency: the stream should keep its length (got " << region.size() << " samples, want "
-               << want << "; " << dropSummary(stats, pacer) << ")");
+               << want << "; " << why << ")");
     CHECK(region.size() == tone + silence && silence >= silentPackets * kFramesPerPacket &&
               silence <= (silentPackets + late) * kFramesPerPacket,
           what << " should be exactly its own length of silence (got " << silence << " samples, want "
-               << silentPackets * kFramesPerPacket << "; " << dropSummary(stats, pacer) << ")");
+               << silentPackets * kFramesPerPacket << "; " << why << ")");
 }
 
 // Records when each packet sent to a group reached this host, by the kernel
@@ -847,6 +854,23 @@ void testPtpServoSettingsReachTheServo() {
                   used.holdoverLimitSeconds == c.holdover && used.maxRateErrorPpm == c.rate,
               c.name << ": window " << used.windowSeconds << " s, lock " << used.lockThresholdNs << " ns, holdover "
                      << used.holdoverLimitSeconds << " s, rate " << used.maxRateErrorPpm << " ppm");
+    }
+    noPtpSettings();
+}
+
+// #419: the same for the list of grandmasters to follow
+void testExpectedGrandmastersReachTheReceiver() {
+    std::cout << "PTP: expectedGrandmasters in ptp.json reaches the device's time receiver" << std::endl;
+    useEmptyConfig("ptp-expected-grandmasters");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0", "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"]})");
+    auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+    device->Initialize();
+    const PtpClockSource* const source = device->GetPtpClockSource();
+    CHECK(source, "PTP is on");
+    if (source) {
+        const std::vector<Ptp::ClockIdentity> expected{
+            Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56}}};
+        CHECK(PtpClockSourceTestAccess::expectedGrandmasters(*source) == expected, "it follows only the one listed");
     }
     noPtpSettings();
 }
@@ -2104,6 +2128,107 @@ void testTxThatCannotMoveIsWithdrawn() {
 }
 
 // ---------------------------------------------------------------------------
+// #174: with "rtcp" on in streams.json, a send stream sends RTCP sender reports
+// on the port after its own and hears its receivers' reports.
+// ---------------------------------------------------------------------------
+void testRtcpReportsOnSendStreams() {
+    std::cout << "#174: send streams report over RTCP, only when it is turned on" << std::endl;
+    const char* group = "239.69.110.206";
+    const uint16_t port = testPort(26920);
+    const auto rtcpPort = static_cast<uint16_t>(port + 1);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+
+    useEmptyConfig("rtcpoff");
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        const StreamID id = manager.createTxStream("No RTCP", group, port, 2, makeMapping(2, 0), kHostOnly);
+        CHECK(!id.isNull() && !manager.getRtcpStatus(id), "RTCP is off by default");
+    }
+
+    std::ofstream(useEmptyConfig("rtcpon")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    RTP::RTPSocket rtp;
+    CHECK(rtp.openReceiver(group, port), "RTP capture socket should open");
+    const int rtcp = socket(AF_INET, SOCK_DGRAM, 0);
+    const int on = 1;
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+    const uint8_t hostOnly = 0;
+    setsockopt(rtcp, IPPROTO_IP, IP_MULTICAST_TTL, &hostOnly, sizeof(hostOnly));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(rtcpPort);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    CHECK(bind(rtcp, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "RTCP socket should bind");
+    ip_mreq join{};
+    join.imr_multiaddr.s_addr = inet_addr(group);
+    join.imr_interface.s_addr = htonl(INADDR_ANY);
+    CHECK(setsockopt(rtcp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0, "RTCP socket should join");
+    address.sin_addr = join.imr_multiaddr;
+
+    StreamManager manager(harness.context(), txContext, testSap());
+    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull() && manager.getRtcpStatus(id), "a send stream has an RTCP session once it is turned on");
+
+    // The stream's packets are read all the while, so the last one is recent
+    // when the report comes
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    std::optional<RTP::RTPHeader> lastRtp;
+    const auto readRtp = [&] {
+        while (rtp.receive(packet, buffer, sizeof(buffer)) > 0) lastRtp = packet.header;
+    };
+    const auto nextRtcp = [&](auto&& wanted) {
+        std::optional<Rtcp::Compound> found;
+        TestWait::waitUntil([&] {
+            uint8_t datagram[2048];
+            const ssize_t size = recv(rtcp, datagram, sizeof(datagram), MSG_DONTWAIT);
+            if (size > 0) {
+                auto compound = Rtcp::parse(datagram, static_cast<size_t>(size));
+                if (compound && wanted(*compound)) found = std::move(compound);
+            }
+            readRtp();
+            return found.has_value();
+        }, std::chrono::seconds(15));  // the first report comes after 1 to 3 s
+        return found;
+    };
+    const auto report = nextRtcp([](const Rtcp::Compound& c) { return c.reports[0].sender.has_value(); });
+    CHECK(report && lastRtp, "a sender report arrives on the next port, and the stream's packets on its own");
+    if (report && lastRtp) {
+        const Rtcp::SenderInfo& info = *report->reports[0].sender;
+        CHECK(report->reports[0].ssrc == lastRtp->ssrc, "it names the stream's SSRC");
+        // The counters are read while the stream runs, so one may be a packet ahead
+        const int64_t extra = static_cast<int64_t>(info.octets) - static_cast<int64_t>(info.packets) * 288;
+        CHECK(info.packets > 0 && std::abs(extra) <= 288,
+              "it counts packets and their payload (" << info.packets << " and " << info.octets << ")");
+        // The timestamps start at a random value, so a wrong mapping is far off
+        const auto apart = static_cast<int32_t>(info.rtpTimestamp - lastRtp->timestamp);
+        CHECK(std::abs(apart) < 48000, "its RTP time is the stream's (" << apart << " samples apart)");
+        const auto seconds = static_cast<int64_t>(info.ntpTimestamp >> 32) - 2208988800ll;
+        CHECK(std::abs(seconds - static_cast<int64_t>(time(nullptr))) < 15, "its wall clock is this Mac's");
+        CHECK(report->names.size() == 1 && report->names[0].cname.size() == 16, "it has a random CNAME");
+
+        Rtcp::Report receiver;
+        receiver.ssrc = lastRtp->ssrc + 1;
+        receiver.blocks.push_back({lastRtp->ssrc, 64, 3, lastRtp->sequenceNumber, 2, 0, 0});
+        const auto answer = Rtcp::build(receiver, "receiver");
+        sendto(rtcp, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        CHECK(TestWait::waitUntil([&] {
+            const auto status = manager.getRtcpStatus(id);
+            return status && status->receivers.size() == 1 && status->lossReports == 1;
+        }), "a receiver's report on the stream is heard");
+
+        const uint32_t ssrc = lastRtp->ssrc;
+        CHECK(manager.removeStream(id), "the stream is removed");
+        CHECK(nextRtcp([&](const Rtcp::Compound& c) { return c.byes == std::vector<uint32_t>{ssrc}; }).has_value(),
+              "and says goodbye");
+        CHECK(!manager.getRtcpStatus(id), "its session is over");
+    }
+    close(rtcp);
+}
+
+// ---------------------------------------------------------------------------
 // An RX stream's ts-refclk:ptp is compared with the grandmaster the device
 // follows (#49). A 6-byte MAC is the same grandmaster as its EUI-64, case is
 // ignored, and streams without a PTP refclk are skipped.
@@ -3230,8 +3355,12 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    std::mutex reportedMutex;  // the retry reports on the monitor's thread
     std::vector<bool> reported;
-    manager.setStreamStatusCallback([&](const StreamInfo& info) { reported.push_back(info.isActive); });
+    manager.setStreamStatusCallback([&](const StreamInfo& info) {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        reported.push_back(info.isActive);
+    });
     const StreamID id = manager.addStream(makeRxSDP("239.69.110.204", testPort(26908), 2), makeMapping(2, 0));
     CHECK(!id.isNull(), "the stream is added while IO is stopped");
 
@@ -3248,9 +3377,212 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
           "once a route is free a retry starts it");
     CHECK(manager.getStartRetryCount() >= 1 && manager.getNetworkRestartCount() == 0,
           "by a retry, not an interface change or IO start");
-    CHECK(reported.size() == 2 && !reported[0] && reported[1],
-          "the status callback reports it stopped, then running (" << reported.size() << " calls)");
+    // Reported just after the stream is seen running, once the lock is free
+    TestWait::waitUntil([&] {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        return reported.size() >= 2;
+    });
+    {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        CHECK(reported.size() == 2 && !reported[0] && reported[1],
+              "the status callback reports it stopped, then running (" << reported.size() << " calls)");
+    }
     manager.setIOActive(false);
+}
+
+// Runs `body` on its own thread, and ends the test program with a failure if
+// it isn't done in time: a deadlocked thread can't be joined.
+template<typename Body>
+void mustFinish(const char* what, Body body) {
+    std::promise<void> done;
+    auto finished = done.get_future();
+    std::thread thread([&] {
+        body();
+        done.set_value();
+    });
+    if (finished.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+        std::cerr << "  FAIL: " << what << " did not finish: a deadlock" << std::endl;
+        std::_Exit(1);
+    }
+    thread.join();
+}
+
+// #159: the added, removed and status callbacks ran with the streams lock
+// held, so one that asked the manager anything waited for itself forever
+void testStreamCallbacksMayUseTheManager() {
+    std::cout << "#159: stream callbacks may query and change the streams" << std::endl;
+    useEmptyConfig("callbacks");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+
+    std::mutex eventsMutex;
+    std::vector<std::string> events;  // each with the number of streams the callback saw
+    const auto record = [&](const std::string& what) {
+        const std::string event = what + " " + std::to_string(manager.getActiveStreams().size()) + "/" +
+                                  std::to_string(manager.getStreamCount());
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        events.push_back(event);
+    };
+    const auto expect = [&](const std::vector<std::string>& expected, const char* what) {
+        TestWait::waitUntil([&] {
+            std::lock_guard<std::mutex> lock(eventsMutex);
+            return events.size() >= expected.size();
+        });
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        std::string got;
+        for (const auto& event : events) got += "[" + event + "]";
+        CHECK(events == expected, what << " (got " << got << ")");
+        events.clear();
+    };
+    const auto rx = [](const char* name, const char* group, int port) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionName = name;
+        return sdp;
+    };
+
+    mustFinish("a stream callback that uses the manager", [&] {
+        // Adding One adds Two from the callback: that is reported after the
+        // callback returns, not inside it
+        manager.setStreamAddedCallback([&](const StreamInfo& info) {
+            record("added " + info.name);
+            if (info.name == "One") {
+                CHECK(!manager.addStream(rx("Two", "239.69.110.207", 26914), makeMapping(2, 2)).isNull(),
+                      "a callback can add a stream");
+                record("still in One");
+            }
+        });
+        manager.setStreamRemovedCallback([&](const StreamInfo& info) { record("removed " + info.name); });
+        manager.setStreamStatusCallback([&](const StreamInfo& info) {
+            record(info.name + (info.isActive ? " active" : " inactive"));
+        });
+
+        const StreamID one = manager.addStream(rx("One", "239.69.110.206", 26912), makeMapping(2, 0));
+        CHECK(!one.isNull(), "the stream is added");
+        expect({"added One 1/1", "still in One 2/2", "added Two 2/2"}, "adds are reported in order");
+
+        CHECK(manager.updateMapping(one, makeMapping(2, 8)), "the stream moves");
+        expect({"One active 2/2"}, "a move is reported");
+        CHECK(manager.removeStream(one), "the stream is removed");
+        expect({"removed One 1/1"}, "a removal is reported");
+
+        // From setIOActive(), then from the retry on the monitor's thread
+        std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+        for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+            blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+            CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+        }
+        manager.setIOActive(true);
+        expect({"Two inactive 0/1"}, "a failed start is reported");
+        for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+        expect({"Two active 1/1"}, "a retry that works is reported");
+        manager.setIOActive(false);
+
+        // An exception ends neither the call nor the reports after it
+        manager.setStreamAddedCallback([&](const StreamInfo& info) {
+            record("added " + info.name);
+            throw std::runtime_error("from a test callback");
+        });
+        CHECK(!manager.createTxStream("Three", "239.69.110.208", testPort(26916), 2, makeMapping(2, 0), kHostOnly)
+                   .isNull(), "a stream is added although its callback throws");
+        expect({"added Three 2/2"}, "and is reported");
+
+        manager.removeAllStreams();
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        std::sort(events.begin(), events.end());  // removed in the order of their random IDs
+        CHECK(events == (std::vector<std::string>{"removed Three 0/0", "removed Two 0/0"}),
+              "each stream is reported removed, once all are gone");
+    });
+}
+
+// #159: a callback replaced while it runs keeps what it holds until it
+// returns, and a change made meanwhile is reported after it, not beside it
+void testStreamCallbackReplacedWhileItRuns() {
+    std::cout << "#159: a stream callback can be replaced while it runs, and events stay in order" << std::endl;
+    useEmptyConfig("callbackreplaced");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+
+    std::mutex eventsMutex;
+    std::vector<std::string> events;
+    const auto record = [&](const std::string& what) {
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        events.push_back(what);
+    };
+    std::atomic<bool> isRunning{false};
+    std::atomic<bool> mayReturn{false};
+    auto held = std::make_shared<std::string>("held by the callback");
+    const std::weak_ptr<std::string> alive = held;
+    manager.setStreamAddedCallback([&, held](const StreamInfo&) {
+        isRunning = true;
+        TestWait::waitUntil([&] { return mayReturn.load(); }, std::chrono::seconds(20));
+        record("added, " + *held);
+    });
+    held.reset();
+    manager.setStreamRemovedCallback([&](const StreamInfo&) { record("removed"); });
+
+    mustFinish("replacing a running callback", [&] {
+        std::thread adder([&] {
+            CHECK(!manager.addStream(makeRxSDP("239.69.110.209", testPort(26918), 2), makeMapping(2, 0)).isNull(),
+                  "the stream is added");
+        });
+        const bool started = TestWait::waitUntil([&] { return isRunning.load(); });
+        manager.setStreamAddedCallback([&](const StreamInfo&) { record("added, new callback"); });
+        const bool isHeld = !alive.expired();
+        const auto streams = manager.getActiveStreams();
+        const bool removed = streams.size() == 1 && manager.removeStream(streams[0].id);
+        size_t early = 0;
+        {
+            std::lock_guard<std::mutex> lock(eventsMutex);
+            early = events.size();
+        }
+        mayReturn = true;
+        adder.join();
+        CHECK(started, "the callback runs");
+        CHECK(isHeld, "a replaced callback keeps what it holds while it runs");
+        CHECK(removed, "another thread can remove the stream meanwhile");
+        CHECK(early == 0, "the removal is not reported before the add is");
+        CHECK(events == (std::vector<std::string>{"added, held by the callback", "removed"}),
+              "both are reported in order (" << events.size() << " events)");
+        CHECK(alive.expired(), "and the old callback is gone once it has returned");
+
+        events.clear();
+        manager.setStreamAddedCallback(nullptr);
+        CHECK(!manager.addStream(makeRxSDP("239.69.110.209", testPort(26918), 2), makeMapping(2, 0)).isNull(),
+              "the stream is added again");
+        CHECK(events.empty(), "a cleared callback is not called");
+    });
+}
+
+// #159: removeAllStreams() was the one change that wasn't saved, so the
+// streams were back at the next start
+void testRemoveAllStreamsIsSaved() {
+    std::cout << "#159: streams removed by removeAllStreams() stay gone after a reload" << std::endl;
+    const std::string path = useEmptyConfig("removeall");
+    const ChannelMapping parked = makeMapping(2, 8);
+    writeStreamsFile(path, {savedEntry(makeRxSDP("239.69.110.210", testPort(26920), 2), makeMapping(2, 0), true),
+                            savedEntry(makeRxSDP("239.69.110.211", testPort(26922), 2), makeMapping(2, 2), true),
+                            savedEntry(makeRxSDP("239.69.110.212", testPort(26924), 2), parked, false)});
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "two streams run");
+    }
+    CHECK(savedEntries(path).size() == 3, "the manager going away removes nothing from the file");
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "both run again");
+        manager.removeAllStreams();
+    }
+    StreamManager reloaded(harness.context(), txContext, testSap());
+    CHECK(!reloaded.loadSavedStreams() && reloaded.getStreamCount() == 0, "removed streams should not come back");
+    const auto kept = reloaded.getStreamsNotLoaded();
+    CHECK(kept.size() == 1 && kept[0].id == parked.streamID, "the disabled stream stays in the file");
 }
 
 // #158: a stream's connection state and statistics come from its receiver
@@ -4393,11 +4725,20 @@ void testLostPacketKeepsTimeline() {
     constexpr uint16_t kPackets = 30;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.4", testPort(25014));
     const auto region = heardRegion(receiveAndListen("239.69.99.4", testPort(25014), [&pacer](LoopbackSender& sender) {
         sendRun(sender, pacer, 2000, 0, kPackets, 0.25f, 0x12345678, [](uint16_t i) { return i == 15; });
     }, &stats));
 
-    checkHeardRun(region, kPackets - 1, 1, stats, pacer, "the lost packet");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 2000, kPackets);
+
+    // Only a packet that reached the host too late to be heard in full, or one
+    // counted as missedPlayout, may cost tone (#395). The lost packet was never
+    // sent, so the log must hold all the others and it can't count as late.
+    CHECK(arrivals.seen == kPackets - 1,
+          "every packet but the lost one should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, kPackets - 1, 1, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the lost packet");
 }
 
 void testLatePacketIsIgnored() {
@@ -4504,13 +4845,20 @@ void testOutageKeepsTimeline() {
     constexpr uint16_t kOutagePackets = 40;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.9", testPort(25024));
     const auto region = heardRegion(receiveAndListen("239.69.99.9", testPort(25024), [&pacer](LoopbackSender& sender) {
         // Packets 30..69 are lost in a 40 ms outage
         sendRun(sender, pacer, 7000, 0, 100, 0.25f, 0x12345678,
                 [](uint16_t i) { return i >= 30 && i < 30 + kOutagePackets; });
     }, &stats));
 
-    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, stats, pacer, "the outage");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 7000, 100);
+
+    // Judged by arrival, as the lost packet above (#395)
+    CHECK(arrivals.seen == 100 - kOutagePackets,
+          "every packet outside the outage should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the outage");
 }
 
 // ---------------------------------------------------------------------------
@@ -4990,6 +5338,7 @@ int main() {
     testDeviceClockFollowsReceivedStream();
     testPtpIsOffByDefault();
     testPtpServoSettingsReachTheServo();
+    testExpectedGrandmastersReachTheReceiver();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
     testTxLagIsJudgedOverRuns();
@@ -5011,6 +5360,9 @@ int main() {
     testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
+    testStreamCallbacksMayUseTheManager();
+    testStreamCallbackReplacedWhileItRuns();
+    testRemoveAllStreamsIsSaved();
     testStreamInfoReportsLiveConnectionAndStatistics();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
@@ -5028,6 +5380,7 @@ int main() {
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
     testTxThatCannotMoveIsWithdrawn();
+    testRtcpReportsOnSendStreams();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();

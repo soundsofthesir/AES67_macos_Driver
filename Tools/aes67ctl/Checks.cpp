@@ -151,6 +151,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
+    static const std::string kIgnoring = "ignoring ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
     PtpLog log;
     size_t from = 0;
@@ -169,6 +170,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         } else if (message.rfind(kNoMaster, 0) == 0) {
             log.otherDomain = message + logged;
             log.pathDelay.clear();
+        } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
+            log.ignored = message.substr(kIgnoring.size()) + logged;
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
             if (message.rfind("not locked (no master)", 0) == 0) {
@@ -185,6 +188,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             }
         }
     }
+    // Logged once, maybe before the lock was lost, so it is kept until here
+    if (log.lock.rfind("locked", 0) == 0) log.ignored.clear();
     return log;
 }
 

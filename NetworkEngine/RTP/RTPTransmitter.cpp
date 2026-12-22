@@ -91,7 +91,7 @@ bool RTPTransmitter::start() {
         return false;
     }
 
-    if (sdp_.numChannels == 0 || sdp_.numChannels > 128) {
+    if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
         AES67_LOGF("RTPTransmitter::start: invalid channel count %u (stream=%s)",
                    sdp_.numChannels, sdp_.sessionName.c_str());
         return false;
@@ -257,6 +257,9 @@ void RTPTransmitter::transmitLoop() {
         }
 
         const uint32_t timestamp = timeline_.timestampFor(ptpOffsetFor(clock.generation));
+        rtpLine_.store((static_cast<uint64_t>(clock.generation) << 32) |
+                           static_cast<uint32_t>(timestamp - static_cast<uint32_t>(position)),
+                       std::memory_order_relaxed);
 #ifdef AES67_LOAD_TEST_HOOK
         if (sendingObserverForTesting != nullptr) {
             sendingObserverForTesting(sendLatenessContextForTesting, timestamp, due);
@@ -312,9 +315,18 @@ RTPTransmitter::TransmitStatistics RTPTransmitter::getTransmitStatistics() const
     return s;
 }
 
+std::optional<uint32_t> RTPTransmitter::rtpTimestampAt(uint64_t hostTime) const {
+    const uint64_t line = rtpLine_.load(std::memory_order_relaxed);
+    const MediaClock::Snapshot clock = context_.clock.snapshot();
+    if (!clock.valid() || static_cast<uint32_t>(line >> 32) != clock.generation) {
+        return std::nullopt;
+    }
+    return static_cast<uint32_t>(clock.sampleAt(hostTime)) + static_cast<uint32_t>(line);
+}
+
 bool RTPTransmitter::updateMapping(const ChannelMapping& newMapping) {
     // Validate mapping
-    if (newMapping.deviceChannelStart + sdp_.numChannels > 128) {
+    if (newMapping.deviceChannelStart + sdp_.numChannels > DeviceConfig::kMaxChannels) {
         return false;
     }
 

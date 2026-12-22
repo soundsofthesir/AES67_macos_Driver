@@ -88,11 +88,11 @@ struct AddStreamView: View {
     @State private var streamName = ""
     @State private var streamDescription = ""
     @State private var multicastIP = "239.0.0.1"
-    @State private var port = "5004"
+    @State private var port = String(AppSettings().defaultPort)
     @State private var numChannels = 8
     @State private var sampleRate = 48000
     @State private var encoding = "L24"
-    @State private var ttl = 32
+    @State private var ttl = Int(AppSettings().defaultTTL)
     @State private var ptpDomain = 0
     @State private var showMismatchAlert = false
     @State private var pendingAddition = false
