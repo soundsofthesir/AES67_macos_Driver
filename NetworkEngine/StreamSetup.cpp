@@ -466,13 +466,13 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
     return result;
 }
 
-std::string toFileText(const std::vector<SavedStreamEntry>& entries) {
+std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing) {
     std::vector<JsonValue> raw;
     raw.reserve(entries.size());
     for (const auto& entry : entries) {
         raw.push_back(entry.raw);  // as written: fields this version doesn't know survive
     }
-    return StreamConfigManager::toJSON({}, raw);
+    return StreamConfigManager::toJSON({}, raw, StreamConfigManager::fileSettings(existing));
 }
 
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,

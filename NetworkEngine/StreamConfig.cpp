@@ -113,6 +113,41 @@ std::string StreamConfigManager::findExistingConfig() {
     return "";
 }
 
+namespace {
+
+/// Parses a whole file's text.
+std::optional<JsonValue> parseDocument(std::string_view text, std::string* error = nullptr) {
+    // Some editors start a UTF-8 file with a byte order mark
+    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+    return JsonValue::parse(text, error);
+}
+
+/// The file's contents, or "" if it can't be read.
+std::string readWholeFile(const std::string& path) {
+    std::ifstream file(path);
+    std::stringstream buffer;
+    if (file) buffer << file.rdbuf();
+    return buffer.str();
+}
+
+} // namespace
+
+double StreamConfigManager::loadLatencyMs() {
+    const std::string path = findExistingConfig();
+    if (path.empty()) return kDefaultLatencyMs;
+    // A file that isn't JSON is reported when the streams are loaded
+    const auto document = parseDocument(readWholeFile(path));
+    const JsonValue* value = document ? document->find("latencyMs") : nullptr;
+    if (!value) return kDefaultLatencyMs;
+    const auto ms = value->asDouble();
+    if (!ms || *ms < kMinLatencyMs || *ms > kMaxLatencyMs) {
+        AES67_NOTICEF("WARNING: \"latencyMs\" in %s must be a number from %g to %g; using %g", path.c_str(),
+                      kMinLatencyMs, kMaxLatencyMs, kDefaultLatencyMs);
+        return kDefaultLatencyMs;
+    }
+    return *ms;
+}
+
 StreamConfigManager::~StreamConfigManager() = default;
 
 std::string StreamConfigManager::getConfigPath() const {
@@ -233,7 +268,7 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         target = resolved.string();
     }
 
-    if (!replaceFileAtomically(target, toJSON(configs, kept) + "\n")) {
+    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(readWholeFile(target))) + "\n")) {
         return false;
     }
 
@@ -293,7 +328,8 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
 // ============================================================================
 
 std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>& configs,
-                                        const std::vector<JsonValue>& kept) {
+                                        const std::vector<JsonValue>& kept,
+                                        const JsonValue::Object& settings) {
     JsonValue streams = JsonValue::array();
     for (const auto& config : configs) {
         streams.push(configToJSON(config));
@@ -302,10 +338,22 @@ std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>
         streams.push(entry);
     }
 
-    return JsonValue::object()
-        .add("version", JsonValue::string("1.0"))
-        .add("streams", std::move(streams))
-        .dump();
+    JsonValue document = JsonValue::object();
+    document.add("version", JsonValue::string("1.0"));
+    for (const auto& setting : settings) {
+        document.add(setting.key, setting.value);
+    }
+    return document.add("streams", std::move(streams)).dump();
+}
+
+JsonValue::Object StreamConfigManager::fileSettings(const std::string& json) {
+    JsonValue::Object settings;
+    const auto document = parseDocument(json);
+    if (!document || !document->asObject()) return settings;
+    for (const auto& member : *document->asObject()) {
+        if (member.key != "version" && member.key != "streams") settings.push_back(member);
+    }
+    return settings;
 }
 
 JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config) {
@@ -520,12 +568,8 @@ bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
 } // namespace
 
 std::optional<std::vector<SavedStreamEntry>> StreamConfigManager::fromJSON(const std::string& json) {
-    // Some editors start a UTF-8 file with a byte order mark
-    std::string_view text = json;
-    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-
     std::string error;
-    auto document = JsonValue::parse(text, &error);
+    auto document = parseDocument(json, &error);
     if (!document) {
         AES67_LOGF("StreamConfigManager: Config is not valid JSON (%s)", error.c_str());
         return std::nullopt;

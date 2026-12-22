@@ -808,6 +808,15 @@ size_t StreamManager::loadSavedStreamsAtDeviceRate() {
     return loadedCount;
 }
 
+uint32_t StreamManager::longestSendPacketFrames() const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    uint32_t longest = 0;
+    for (const auto& pair : streams_) {
+        if (pair.second.transmitter) longest = std::max(longest, pair.second.transmitter->framesPerPacket());
+    }
+    return longest;
+}
+
 std::optional<double> StreamManager::otherRateOfSavedStreams() const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const double rate = currentDeviceSampleRate_.load();

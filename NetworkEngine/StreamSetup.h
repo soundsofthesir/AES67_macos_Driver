@@ -105,8 +105,9 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
                                             const std::string& group,
                                             size_t* removed = nullptr);
 
-/// The file text for `entries`, in their order.
-std::string toFileText(const std::vector<SavedStreamEntry>& entries);
+/// The file text for `entries`, in their order, with the settings that
+/// `existing`, the file's text now, has besides its streams ("latencyMs").
+std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "");
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
 /// "kernelSendTime" and "servo" as `existing`, the file's text now (nullopt
