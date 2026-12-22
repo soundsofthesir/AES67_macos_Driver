@@ -593,6 +593,46 @@ void testLatencySetting() {
     unsetenv("AES67_CONFIG_PATH");
 }
 
+// #170: what may steer the device clock
+void testClockSourceSetting() {
+    std::cout << "#170: clockSource is read, checked and kept across saves" << std::endl;
+    using Kind = ClockSourceSetting::Kind;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Automatic, "automatic without a file");
+    const struct {
+        const char* text;
+        Kind kind;
+        const char* stream;
+    } cases[] = {
+        {R"({"streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "auto", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "ptp", "streams": []})", Kind::Ptp, ""},
+        {R"({"clockSource": "mac", "streams": []})", Kind::Mac, ""},
+        {R"({"clockSource": "239.69.1.1:5004", "streams": []})", Kind::Stream, "239.69.1.1:5004"},
+        {R"({"clockSource": "239.69.1.1", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:0", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:65536", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:5004 ", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1:5004", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "PTP", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": 1, "streams": []})", Kind::Automatic, ""},
+        {R"({"version": "2.0", "clockSource": "mac", "streams": []})", Kind::Automatic, ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const ClockSourceSetting setting = StreamConfigManager::loadClockSource();
+        CHECK(setting.kind == c.kind && setting.stream == c.stream, c.text << " is read as expected");
+    }
+
+    writeFile(path, R"({"version": "1.0", "clockSource": "mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Mac, "a save keeps clockSource");
+    unsetenv("AES67_CONFIG_PATH");
+}
+
 // #172: the device's name, and the UID that goes with it
 void testDeviceNameSetting() {
     std::cout << "#172: deviceName is read, checked and kept across saves" << std::endl;
@@ -967,6 +1007,7 @@ int main() {
     testEveryFieldRoundTrips();
     testFileVersion();
     testLatencySetting();
+    testClockSourceSetting();
     testDeviceNameSetting();
     testRtcpSetting();
     testSaveIsAtomic();

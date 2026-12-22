@@ -120,6 +120,37 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
 
+### Clock source
+
+`clockSource`, next to `streams`, sets what the device clock may follow:
+
+```json
+{ "version": "1.0", "clockSource": "239.69.1.1:5004", "streams": [] }
+```
+
+| Value | The device clock follows |
+|---|---|
+| `"auto"`, or no `clockSource` | PTP while `ptp.json` turns it on and it is locked. Otherwise the first receive stream that is heard, and if that one is silent for a second, the next one heard. |
+| `"ptp"` | PTP only. Receive streams never steer the clock. |
+| `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
+| `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
+
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`.
+
+When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
+
+- A chosen stream counts as gone after 5 seconds without a packet the clock can follow. The log says `Clock source: nothing to follow from stream ...` once, and `Clock source: following stream ... again` when it is back.
+- PTP first holds over, up to its [holdover limit](#servo-settings). The log says `PTP: not locked` once.
+- Each start of audio on the device begins at the Mac's own rate, so that is the rate if the source is still away then. It is also the rate if the chosen stream isn't in the file or doesn't load, or if `ptp.json` leaves PTP off. The log says so when the driver loads.
+
+A receive stream that isn't on the clock the device follows drifts against it. When the drift has used up the latency, the driver places that stream again, which can be heard.
+
+The device's clock domain tells an aggregate device whether two devices share a clock. Core Audio takes two devices with the same domain, other than 0, to need no drift correction.
+
+- With PTP it comes from the grandmaster and the PTP domain.
+- With a chosen stream it comes from the stream's address and port, its sender's address and its SSRC. Two Macs have the same one only if they follow the same stream from the same sender, with one exception. If another device takes over the stream with the same SSRC in less than 5 seconds, a Mac that was already following keeps the first sender's domain. The device has it once the clock has settled on the sender, which takes from 10 seconds to a few minutes, and loses it when the stream is gone or audio stops.
+- Otherwise it is 0, also when `"auto"` follows a stream.
+
 ### Device and channel names
 
 `deviceName`, next to `streams`, names the device in Core Audio, so that two Macs can be told apart:
@@ -172,7 +203,7 @@ To put this right for the usual directory, install the driver again. `sudo aes67
 
 A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
-`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs` and `deviceName`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
+`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, `clockSource`, `deviceName` and `rtcp`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 

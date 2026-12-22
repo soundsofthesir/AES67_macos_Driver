@@ -725,6 +725,15 @@ std::optional<StreamInfo> StreamManager::getStreamInfo(const StreamID& id) const
     return std::nullopt;
 }
 
+bool StreamManager::hasReceiveStream(const std::string& streamKey) const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    return std::any_of(streams_.begin(), streams_.end(), [&](const auto& entry) {
+        const ManagedStream& managed = entry.second;
+        return !managed.isTransmit &&
+               ClockSourceSetting::streamKey(managed.sdp.connectionAddress, managed.sdp.port) == streamKey;
+    });
+}
+
 bool StreamManager::hasStream(const StreamID& id) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     return streams_.find(id) != streams_.end();

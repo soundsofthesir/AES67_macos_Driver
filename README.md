@@ -19,7 +19,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 **Works today (tested in Core Audio with test streams):**
 
 - Receives AES67 streams at a fixed latency, 8 ms unless [`latencyMs`](Docs/StreamConfig.md#latency) sets it from 2 to 20. Streams from senders on the same clock stay sample-aligned, and several apps can record at once.
-- Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts.
+- Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts. [`clockSource`](Docs/StreamConfig.md#clock-source) can limit it to one stream, PTP or the Mac's own clock.
 - Rides out short network stalls without losing sync.
 - Sends AES67 streams continuously, on the device clock or PTP time, and announces them over SAP.
 
