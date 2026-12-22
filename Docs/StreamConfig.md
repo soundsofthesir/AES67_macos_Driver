@@ -85,7 +85,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | Field | Meaning |
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
-| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running receive stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
+| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
