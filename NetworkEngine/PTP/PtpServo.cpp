@@ -154,8 +154,10 @@ void Servo::tick(uint64_t hostNowNs) {
         // to holdover between Syncs. The window's average is only for Syncs
         // that carry no interval: a gap in the window inflates it, and a
         // master that goes silent after one is noticed late
-        const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs())
-            : nanosBetween(samples_.back().host, samples_.front().host) / static_cast<double>(samples_.size() - 1);
+        // Repeats are left out of both: microseconds apart, they would make
+        // the interval too short (#358)
+        const double intervalNs = syncIntervalNs_ ? std::max(*syncIntervalNs_, recentSyncGapNs(false))
+                                                  : averageSyncGapNs();
         const double timeoutNs = std::max(static_cast<double>(config_.syncReceiptTimeout) * intervalNs,
                                           config_.minSyncReceiptTimeoutSeconds * 1e9);
         if (nanosBetween(hostNowNs, lastSyncNs_) > timeoutNs) {
@@ -306,9 +308,13 @@ double Servo::burstGapNs() const {
     return config_.stepBurstIntervals * intervalNs;
 }
 
+bool Servo::repeats(const SyncTimes& later, const SyncTimes& earlier) const {
+    return std::fabs(nanosBetween(later.hostReceiveNs, earlier.hostReceiveNs)) < config_.repeatGapNs &&
+           std::fabs(nanosBetween(later.masterSendNs, earlier.masterSendNs)) < config_.repeatGapNs;
+}
+
 bool Servo::repeats(const Sample& later, const Sample& earlier) const {
-    return std::fabs(nanosBetween(later.host, earlier.host)) < config_.repeatGapNs &&
-           std::fabs(nanosBetween(later.master, earlier.master)) < config_.repeatGapNs;
+    return repeats(SyncTimes{later.host, later.master}, SyncTimes{earlier.host, earlier.master});
 }
 
 void Servo::markRejected() {
@@ -882,18 +888,31 @@ double Servo::syncIntervalNs() const {
     return std::max(syncIntervalNs_.value_or(0.0), recentSyncGapNs());
 }
 
-double Servo::recentSyncGapNs() const {
+double Servo::recentSyncGapNs(bool withRepeats) const {
     // Up to the latest 15 gaps; with an even count the upper middle one is taken
     std::array<double, 15> gaps{};
-    if (samples_.size() < 2) return 0.0;
     size_t count = 0;
-    for (size_t i = samples_.size() - 1; i > 0 && count < gaps.size(); --i) {
-        gaps[count++] = nanosBetween(samples_[i].host, samples_[i - 1].host);
+    std::optional<uint64_t> next;  // the Sync after the gap
+    for (auto s = samples_.rbegin(); s != samples_.rend() && count < gaps.size(); ++s) {
+        if (s->repeated && !withRepeats) continue;
+        if (next) gaps[count++] = nanosBetween(*next, s->host);
+        next = s->host;
     }
     if (count == 0) return 0.0;
     const auto middle = gaps.begin() + static_cast<std::ptrdiff_t>(count / 2);
     std::nth_element(gaps.begin(), middle, gaps.begin() + static_cast<std::ptrdiff_t>(count));
     return *middle;
+}
+
+double Servo::averageSyncGapNs() const {
+    size_t syncs = 0;
+    uint64_t firstNs = 0, lastNs = 0;
+    for (const Sample& s : samples_) {
+        if (s.repeated) continue;
+        if (syncs++ == 0) firstNs = s.host;
+        lastNs = s.host;
+    }
+    return syncs < 2 ? 0.0 : nanosBetween(lastNs, firstNs) / static_cast<double>(syncs - 1);
 }
 
 bool Servo::settled() const {
