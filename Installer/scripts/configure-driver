@@ -48,8 +48,10 @@ else
     exit 1
 fi
 
-chown -R root:wheel "$DRIVER_PATH" || log "WARNING: Failed to set driver ownership"
-chmod -R 755 "$DRIVER_PATH" || log "WARNING: Failed to set driver permissions"
+if ! chown -R root:wheel "$DRIVER_PATH" || ! chmod -R 755 "$DRIVER_PATH"; then
+    log "ERROR: Failed to set the owner and permissions of $DRIVER_PATH"
+    exit 1
+fi
 
 # aes67ctl keepalive keeps the device's IO running while a send stream is
 # configured; without a client running IO, macOS throttles the driver and
@@ -59,7 +61,7 @@ KEEPALIVE_PLIST="/Library/LaunchDaemons/$KEEPALIVE_LABEL.plist"
 KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"
 if [ -x /usr/local/bin/aes67ctl ]; then
     launchctl bootout "system/$KEEPALIVE_LABEL" 2>/dev/null || true
-    cat > "$KEEPALIVE_PLIST" <<PLIST
+    if ! cat > "$KEEPALIVE_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -84,8 +86,18 @@ if [ -x /usr/local/bin/aes67ctl ]; then
 </dict>
 </plist>
 PLIST
-    chown root:wheel "$KEEPALIVE_PLIST" && chmod 644 "$KEEPALIVE_PLIST"
-    touch "$KEEPALIVE_LOG" && chown nobody:wheel "$KEEPALIVE_LOG" && chmod 644 "$KEEPALIVE_LOG"
+    then
+        log "ERROR: Failed to write $KEEPALIVE_PLIST"
+        exit 1
+    fi
+    if ! chown root:wheel "$KEEPALIVE_PLIST" || ! chmod 644 "$KEEPALIVE_PLIST"; then
+        log "ERROR: Failed to set the owner and permissions of $KEEPALIVE_PLIST"
+        exit 1
+    fi
+    if ! touch "$KEEPALIVE_LOG" || ! chown nobody:wheel "$KEEPALIVE_LOG" || ! chmod 644 "$KEEPALIVE_LOG"; then
+        log "ERROR: Failed to prepare $KEEPALIVE_LOG; the keepalive service can't start without it"
+        exit 1
+    fi
     if launchctl bootstrap system "$KEEPALIVE_PLIST"; then
         log "Keepalive service: $KEEPALIVE_LABEL"
     else
