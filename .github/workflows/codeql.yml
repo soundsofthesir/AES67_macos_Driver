@@ -29,18 +29,56 @@ env:
   ASPL_VERSION: v3.1.2
 
 jobs:
+  changes:
+    # A PR is analysed only for the languages it can affect. The c-cpp build
+    # is the driver and aes67ctl, without the tests, and all the Swift code is
+    # in ManagerApp. Pushes to main and the weekly run analyse both, and so
+    # does an empty or failed diff.
+    name: Languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      languages: ${{ steps.diff.outputs.languages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # The PR merge commit's first parent is the base branch tip. A path that
+      # isn't listed counts as C++.
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          changed=0
+          cpp=
+          swift=
+          while IFS= read -r -d '' path; do
+            echo "$path"
+            changed=1
+            case "$path" in
+              .github/workflows/codeql.yml) cpp='"c-cpp"'; swift='"swift"' ;;
+              ManagerApp/*) swift='"swift"' ;;
+              *.md|.github/*|Installer/*|Tests/*) ;;
+              *) cpp='"c-cpp"' ;;
+            esac
+          done < <(git diff --no-renames --name-only -z HEAD^1 HEAD)
+          if [ "$changed" = 1 ]; then
+            echo "languages=[$cpp${cpp:+${swift:+,}}$swift]" >> "$GITHUB_OUTPUT"
+          fi
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.languages != '[]' }}
     runs-on: macos-15
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: c-cpp
-            build-mode: manual
-          - language: swift
-            build-mode: manual
+        language: ${{ fromJSON(needs.changes.outputs.languages || '["c-cpp","swift"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,7 +116,7 @@ jobs:
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          build-mode: manual
 
       - name: Build the driver and aes67ctl
         if: matrix.language == 'c-cpp'
