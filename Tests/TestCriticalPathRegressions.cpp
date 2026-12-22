@@ -3164,6 +3164,20 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     std::filesystem::remove(path + ".bak", ec);
 }
 
+// Opens a FIFO that stands in for streams.json for writing, once the manager
+// has it open for reading. The manager's read ends when this end is closed.
+// @return -1 if the manager doesn't read it in time.
+int openWhenRead(const std::string& fifo) {
+    // A FIFO opens for writing without waiting only once a reader has it open
+    int disk = -1;
+    TestWait::waitUntil([&] {
+        disk = open(fifo.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        return disk >= 0;
+    });
+    if (disk >= 0) fcntl(disk, F_SETFL, 0);  // a write waits for room from here on
+    return disk;
+}
+
 // #120: a save used to flush the disk with the streams lock held, so the PTP
 // thread waited for the disk. A FIFO in place of the file is the slow disk
 // here: the save reads the old file first, and that read ends only when the
@@ -3183,14 +3197,9 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     };
 
     auto first = std::async(std::launch::async, [&] { return add("Slow One", "239.69.99.246", 25434, 0); });
-    // A FIFO opens for writing without waiting only once a reader has it open
-    int disk = -1;
-    const bool saving = TestWait::waitUntil([&] {
-        disk = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-        return disk >= 0;
-    });
-    CHECK(saving, "the add should be saving");
-    if (!saving) return;
+    const int disk = openWhenRead(path);
+    CHECK(disk >= 0, "the add should be saving");
+    if (disk < 0) return;
 
     auto ptp = std::async(std::launch::async, [&] {
         manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
@@ -3227,6 +3236,91 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     const auto saved = savedEntries(path);
     CHECK(saved.size() == 1 && saved[0].config && saved[0].config->mapping.streamID == secondID,
           "only the second stream should be in the file (" << saved.size() << " entries)");
+}
+
+// #447: a stream added while the first load read the file was saved before
+// the streams in the file were loaded, so that save dropped them all
+void testAddDuringTheFirstLoadKeepsTheSavedStreams() {
+    std::cout << "#447: a stream added while the saved ones are read doesn't replace them" << std::endl;
+    const std::string path = useNoConfig("addduringload");
+    const std::string regularFile = path + ".regular";
+    SDPSession enabled = makeRxSDP("239.69.110.213", testPort(26944), 2);
+    enabled.sessionName = "Saved Enabled";
+    SDPSession disabled = makeRxSDP("239.69.110.214", testPort(26946), 2);
+    disabled.sessionName = "Saved Disabled";
+    writeStreamsFile(regularFile, {savedEntry(enabled, makeMapping(2, 0), true),
+                                   savedEntry(disabled, makeMapping(2, 2), false)});
+    const std::string text = readText(regularFile);
+    CHECK(mkfifo(path.c_str(), 0644) == 0, "the FIFO should be made");
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    auto loaded = std::async(std::launch::async, [&] { return manager.loadSavedStreams(); });
+    const int disk = openWhenRead(path);
+    CHECK(disk >= 0, "the load should be reading the file");
+    if (disk < 0) return;
+    CHECK(write(disk, text.data(), text.size()) == static_cast<ssize_t>(text.size()), "the file's text should be written");
+    // The load has the FIFO open. Whatever opens the path next gets the regular file
+    CHECK(std::rename(regularFile.c_str(), path.c_str()) == 0, "the regular file should take the FIFO's place");
+
+    auto added = std::async(std::launch::async, [&] {
+        SDPSession sdp = makeRxSDP("239.69.110.215", testPort(26948), 2);
+        sdp.sessionName = "Added Meanwhile";
+        return manager.addStream(sdp, makeMapping(2, 4));
+    });
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 1; }), "a stream should be added during the read");
+    close(disk);
+
+    CHECK(loaded.get(), "the enabled stream should load");
+    const StreamID addedID = added.get();
+    CHECK(manager.getStreamCount() == 2 && manager.hasStream(addedID), "it should run next to the added one");
+    CHECK(manager.getStreamsNotLoaded().size() == 1, "the disabled stream should be listed");
+    const std::string saved = readText(path);
+    for (const char* name : {"Saved Enabled", "Saved Disabled", "Added Meanwhile"}) {
+        CHECK(saved.find(name) != std::string::npos, name << " should be in the file");
+    }
+    CHECK(savedEntries(path).size() == 3, "and nothing else");
+}
+
+// #447: removeAllStreams() while an earlier edit is being saved, or still
+// waits to be, leaves the file as the last change made it
+void testRemoveAllStreamsDuringASave() {
+    std::cout << "#447: removeAllStreams() during another edit's save ends up in the file" << std::endl;
+    for (const bool withWaitingEdit : {false, true}) {
+        const char* what = withWaitingEdit ? "with an edit waiting: " : "with one save: ";
+        const std::string path = useNoConfig("removeallduringsave");
+        CHECK(mkfifo(path.c_str(), 0644) == 0, what << "the FIFO should be made");
+        RxHarness harness;
+        TxRouting txRouting;
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        const auto add = [&manager](const char* group, int port, uint16_t deviceStart) {
+            return manager.addStream(makeRxSDP(group, testPort(port), 2), makeMapping(2, deviceStart));
+        };
+
+        // This save has copied the first stream when it reads the old file
+        auto first = std::async(std::launch::async, [&] { return add("239.69.110.216", 26950, 0); });
+        const int disk = openWhenRead(path);
+        CHECK(disk >= 0, what << "the first add should be saving");
+        if (disk < 0) return;
+        std::future<StreamID> second;
+        if (withWaitingEdit) {
+            second = std::async(std::launch::async, [&] { return add("239.69.110.217", 26952, 2); });
+            CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 2; }), what << "another should be added");
+        }
+        auto removed = std::async(std::launch::async, [&] {
+            manager.removeAllStreams();
+            return readText(path);
+        });
+        CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 0; }), what << "all should be removed");
+        close(disk);
+
+        CHECK(!first.get().isNull(), what << "the first add should succeed");
+        CHECK(!withWaitingEdit || !second.get().isNull(), what << "so should the second");
+        const auto entries = StreamConfigManager::fromJSON(removed.get());
+        CHECK(entries && entries->empty(), what << "no stream should be in the file when removeAllStreams() returns");
+        CHECK(savedEntries(path).empty(), what << "nor once every save is done");
+    }
 }
 
 void testStreamThatFailsToLoadIsKeptEnabled() {
@@ -5391,6 +5485,8 @@ int main() {
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
     testSlowSaveDoesNotHoldTheStreamsLock();
+    testAddDuringTheFirstLoadKeepsTheSavedStreams();
+    testRemoveAllStreamsDuringASave();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();
