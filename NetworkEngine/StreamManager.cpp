@@ -5,6 +5,7 @@
 //
 
 #include "StreamManager.h"
+#include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
@@ -159,6 +160,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            rejoinSilentGroups();
             logTroubledStreams();
         });
 }
@@ -1387,6 +1389,19 @@ StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
         info.stats = managed.transmitter->getStatistics();
     }
     return info;
+}
+
+void StreamManager::rejoinSilentGroups() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::vector<GroupRejoin::Member> members;
+    for (auto& [id, managed] : streams_) {
+        if (!managed.receiver || !managed.receiver->isRunning()) continue;
+        const StatisticsSnapshot stats = managed.receiver->getStatistics();
+        // Packets the stream cannot use still show that the network sends the group
+        const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
+        members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
+    }
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
 }
 
 void StreamManager::retryFailedStarts() {
