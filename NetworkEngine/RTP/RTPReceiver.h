@@ -212,7 +212,6 @@ private:
     ChannelMapping mapping_;
     RxContext context_;
     size_t bytesPerSample_;
-    std::pair<size_t, size_t> packetFrames_;  // frames a packet may hold, fewest and most
 
     // RTP socket
     RTP::RTPSocket rtpSocket_;
