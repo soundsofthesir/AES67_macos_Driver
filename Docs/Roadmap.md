@@ -116,7 +116,6 @@ Example for a service or live show, with up to 8 channels per stream:
 | Reaper | Virtual soundcheck playback, picks its own channels | 15-46 | Streams 5-8 |
 | Everything else | Notifications and system sounds | - | Not sent |
 
-1. [#156](https://github.com/soundsofthesir/AES67_macos_Driver/issues/156): DSD over PCM.
 2. [#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142): What the driver needs first for per-app routing.
 3. [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47): More than one Core Audio device.
 4. [#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43): Resampling for senders on unrelated clocks that can't follow PTP.

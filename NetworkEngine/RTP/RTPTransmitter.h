@@ -180,7 +180,7 @@ private:
     std::atomic<uint64_t> rtpLine_{0};
 
     // RTP state (transmit thread only while running)
-    uint16_t sequenceNumber_{0};
+    uint16_t sequenceNumber_{0};  // the next packet's; the constructor picks the first
     uint32_t nextTimestamp_{0};
     bool timestampSent_{false};  // nextTimestamp_ follows a packet that was sent
     uint32_t ssrc_{0};

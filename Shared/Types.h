@@ -48,7 +48,6 @@ private:
 enum class AudioEncoding {
     L16,     ///< 16-bit linear PCM (AES67 standard)
     L24,     ///< 24-bit linear PCM (AES67 standard)
-    DoP,     ///< DSD over PCM
     Unknown
 };
 

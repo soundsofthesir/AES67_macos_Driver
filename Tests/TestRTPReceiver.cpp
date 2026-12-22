@@ -81,10 +81,10 @@ bool testL16Encoding() {
     float decoded[4];
     L16Codec::decode(encoded, 8, decoded);
 
-    // Verify round-trip (allow small tolerance)
+    // At most one step, which only +1.0 reaches: it has no code (#136)
     for (int i = 0; i < 4; ++i) {
         float diff = std::abs(decoded[i] - audio[i]);
-        TEST_ASSERT(diff < 0.01f, "L16 round-trip should preserve audio");
+        TEST_ASSERT(diff <= 1.0f / 32768.0f, "L16 round-trip should be within one step");
     }
 
     std::cout << "PASS" << std::endl;
@@ -105,10 +105,10 @@ bool testL24Encoding() {
     float decoded[4];
     L24Codec::decode(encoded, 12, decoded);
 
-    // Verify round-trip (L24 has better precision)
+    // At most one step, as for L16
     for (int i = 0; i < 4; ++i) {
         float diff = std::abs(decoded[i] - audio[i]);
-        TEST_ASSERT(diff < 0.001f, "L24 round-trip should preserve audio with high precision");
+        TEST_ASSERT(diff <= 1.0f / 8388608.0f, "L24 round-trip should be within one step");
     }
 
     std::cout << "PASS" << std::endl;

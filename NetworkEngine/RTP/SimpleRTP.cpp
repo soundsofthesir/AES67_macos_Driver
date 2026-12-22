@@ -425,11 +425,19 @@ bool RTPSocket::isValid() const {
 
 namespace {
 
-/// A sample clipped to [-1, 1]. NaN, for which every comparison in a clamp
-/// is false and so came out as +1, is silence (#60).
-float clipSample(float sample) {
-    if (std::isnan(sample)) return 0.0f;
-    return std::max(-1.0f, std::min(1.0f, sample));
+// What decode() divides by. Encoding multiplies by the same number, so a
+// received sample goes out again unchanged (#136)
+constexpr float kFullScaleL16 = 32768.0f;    // 2^15
+constexpr float kFullScaleL24 = 8388608.0f;  // 2^23
+
+/// The PCM code nearest to `sample`, exact halves to the even one. Samples
+/// outside the range get the lowest or highest code, NaN is silence (#60).
+int32_t nearestCode(float sample, float fullScale) {
+    if (std::isnan(sample)) return 0;
+    // Clamped before the conversion, which is undefined for a value that
+    // doesn't fit. A float holds both limits exactly.
+    const float scaled = std::clamp(sample * fullScale, -fullScale, fullScale - 1.0f);
+    return static_cast<int32_t>(std::lrintf(scaled));
 }
 
 } // namespace
@@ -440,10 +448,7 @@ float clipSample(float sample) {
 
 void L16Codec::encode(const float* samples, size_t numSamples, uint8_t* output) {
     for (size_t i = 0; i < numSamples; i++) {
-        const float sample = clipSample(samples[i]);
-
-        // Convert to 16-bit signed integer
-        int16_t pcm = static_cast<int16_t>(sample * 32767.0f);
+        const int32_t pcm = nearestCode(samples[i], kFullScaleL16);
 
         // Store as big-endian (network byte order)
         output[i * 2 + 0] = (pcm >> 8) & 0xFF;  // MSB
@@ -471,10 +476,7 @@ void L16Codec::decode(const uint8_t* input, size_t numBytes, float* samples) {
 
 void L24Codec::encode(const float* samples, size_t numSamples, uint8_t* output) {
     for (size_t i = 0; i < numSamples; i++) {
-        const float sample = clipSample(samples[i]);
-
-        // Convert to 24-bit signed integer
-        int32_t pcm = static_cast<int32_t>(sample * 8388607.0f); // 2^23 - 1
+        const int32_t pcm = nearestCode(samples[i], kFullScaleL24);
 
         // Store as big-endian 24-bit (network byte order)
         output[i * 3 + 0] = (pcm >> 16) & 0xFF;  // MSB

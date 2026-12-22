@@ -291,7 +291,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Add mapping to mapper
     if (!inputMapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
+        AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
                    sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
         return StreamID::null();
     }
@@ -530,7 +530,7 @@ StreamID StreamManager::createTxStream(
 
     // Add mapping
     if (!outputMapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
+        AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
                    name.c_str(), mapping.deviceChannelStart, numChannels);
         return StreamID::null();
     }
