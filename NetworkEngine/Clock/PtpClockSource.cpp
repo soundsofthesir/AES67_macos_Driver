@@ -70,14 +70,14 @@ void PtpClockSource::start() {
         std::lock_guard<std::mutex> lock(wakeMutex_);
         stopping_ = false;
     }
-    monitor_ = std::make_unique<NetworkMonitor>(config_.monitor, [this](const std::string&) {
+    monitor_ = std::make_unique<NetworkMonitor>(config_.monitor, [this](const std::string&, const std::string&) {
         {
             std::lock_guard<std::mutex> lock(wakeMutex_);
             interfaceChanged_ = true;
         }
         wake_.notify_all();
     });
-    monitor_->watch(config_.receiver.networkInterface);
+    monitor_->watch(config_.receiver.networkInterface, config_.receiver.group);
     thread_ = std::thread([this] { run(); });
 }
 
@@ -155,8 +155,9 @@ void PtpClockSource::run() {
 
 bool PtpClockSource::interfaceExists() const {
     const std::string& setting = config_.receiver.networkInterface;
-    return config_.monitor.provider ? config_.monitor.provider(setting).has_value()
-                                    : NetworkInterfaceDetection::currentState(setting).has_value();
+    const std::string& group = config_.receiver.group;
+    return config_.monitor.provider ? config_.monitor.provider(setting, group).has_value()
+                                    : NetworkInterfaceDetection::currentState(setting, group).has_value();
 }
 
 void PtpClockSource::restartReceiver() {

@@ -50,33 +50,20 @@ ClockIdentity TimeReceiver::identityFor(const std::string& interfaceName) {
 }
 
 bool TimeReceiver::openSockets() {
-    unsigned index = 0;
-    std::string description;
-    if (!NetworkInterfaceDetection::socketInterfaceIndex(config_.networkInterface, index, description)) {
+    // Looked up once, so that joining, sending, our identity and our address
+    // are all of the same interface, the one PtpClockSource's monitor watches
+    const std::string& setting = config_.networkInterface;
+    const auto state = NetworkInterfaceDetection::currentState(setting, config_.group);
+    if (!state && !NetworkInterfaceDetection::isAuto(setting)) {
         return false;
     }
-    std::string interfaceName = description;
-    if (const auto state = NetworkInterfaceDetection::currentState(config_.networkInterface)) {
-        interfaceName = state->name;
-    }
-    self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName), 1};
-    selfAddress_ = 0;
-    if (const auto address = NetworkInterfaceDetection::getInterfaceIPAddress(interfaceName); !address.empty()) {
-        in_addr parsed{};
-        if (::inet_pton(AF_INET, address.c_str(), &parsed) == 1) selfAddress_ = parsed.s_addr;
-    }
-
+    const unsigned index = state ? state->index : 0;  // 0: the kernel chooses
+    interfaceName_ = state ? state->name : "default route";
+    self_ = PortIdentity{config_.identity ? *config_.identity : identityFor(interfaceName_), 1};
+    in_addr address{};
+    selfAddress_ = state && ::inet_pton(AF_INET, state->ipv4.c_str(), &address) == 1 ? address.s_addr : 0;
     groupInterface_ = index;
     groupAddress_ = selfAddress_;
-    interfaceName_ = interfaceName;
-    if (index == 0) {
-        if (const auto routed = NetworkInterfaceDetection::routedInterface(config_.group)) {
-            in_addr parsed{};
-            groupInterface_ = routed->index;
-            groupAddress_ = ::inet_pton(AF_INET, routed->ipv4.c_str(), &parsed) == 1 ? parsed.s_addr : 0;
-            interfaceName_ = routed->name;
-        }
-    }
 
     // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
     // cannot leave by another route on a multi-homed Mac

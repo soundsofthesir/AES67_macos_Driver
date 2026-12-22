@@ -236,7 +236,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     config.receiver = receiverConfig();
     config.retryPeriod = std::chrono::milliseconds(100);
     config.monitor.interval = std::chrono::milliseconds(100);
-    config.monitor.provider = [&](const std::string&) {
+    config.monitor.provider = [&](const std::string&, const std::string&) {
         std::lock_guard<std::mutex> lock(stateMutex);
         return state;
     };
@@ -317,7 +317,7 @@ void testInterfaceLossClearsTheOtherDomain() {
     config.receiver.otherDomainAfterSeconds = 0.5;
     config.retryPeriod = std::chrono::milliseconds(100);
     config.monitor.interval = std::chrono::milliseconds(100);
-    config.monitor.provider = [&](const std::string&) {
+    config.monitor.provider = [&](const std::string&, const std::string&) {
         std::lock_guard<std::mutex> lock(stateMutex);
         return state;
     };
@@ -347,13 +347,13 @@ void testSurvivesExceptionsInItsThread() {
     config.receiver = receiverConfig();
     config.retryPeriod = std::chrono::milliseconds(100);
     config.monitor.interval = std::chrono::milliseconds(100);
-    config.monitor.provider = [&](const std::string& setting) {
+    config.monitor.provider = [&](const std::string& setting, const std::string& destination) {
         // The first lookup is start()'s own, on this thread; the next few throw
         const int lookup = ++lookups;
         if (lookup > 1 && lookup <= 4) {
             throw std::system_error(std::make_error_code(std::errc::not_enough_memory));
         }
-        return NetworkInterfaceDetection::currentState(setting);
+        return NetworkInterfaceDetection::currentState(setting, destination);
     };
     PtpClockSource source(config, device.clock, device.sampleRate, [&](uint32_t generation, double samplesPerTick) {
         if (writeThrowsLeft.fetch_sub(1) > 0) {

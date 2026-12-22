@@ -124,7 +124,7 @@ public:
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping);
 
     /// As above, received on a given interface ("en0", an IPv4 address, or ""
-    /// for the primary interface), resolved each time the stream starts.
+    /// for the one that routes its group), resolved each time the stream starts.
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping, const std::string& networkInterface);
 
     /// Remove a stream, running or only saved (see getStreamsNotLoaded()).
@@ -322,7 +322,7 @@ public:
     bool stopTransmitterForTesting(const StreamID& id);
     bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
     void failNewTransmitterStartsForTesting(bool fail);
-    void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface); }
+    void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface, {}); }
 #endif
 
 private:
@@ -385,8 +385,9 @@ private:
     void announceTx(const StreamID& id, ManagedStream& managed);
 
     // An interface streams use changed: restart those streams on it as it
-    // is now (called on the network monitor's thread)
-    void onInterfaceChanged(const std::string& networkInterface);
+    // is now (called on the network monitor's thread). With auto only those on
+    // `group`, whose route it is; empty for every stream with that setting
+    void onInterfaceChanged(const std::string& networkInterface, const std::string& group);
 
     // Start again the streams whose retry is due (on the network monitor's thread)
     void retryFailedStarts();

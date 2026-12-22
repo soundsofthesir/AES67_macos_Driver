@@ -53,7 +53,37 @@ void testCurrentStateOfRealInterfaces() {
     const auto automatic = NetworkInterfaceDetection::currentState("");
     const auto autoWord = NetworkInterfaceDetection::currentState("auto");
     CHECK(automatic.has_value() == autoWord.has_value() && (!automatic || automatic->name == autoWord->name),
-          "\"\" and \"auto\" both mean the primary interface");
+          "\"\" and \"auto\" both mean the same interface");
+}
+
+// #119: joins and sends went by the routing table while announcements and the
+// monitor took the first en* interface. The route to 127.0.0.1 is lo0 on any
+// Mac, which is never the first en* one.
+void testAutoFollowsTheRoute() {
+    std::cout << "#119: \"auto\" is the interface that routes the destination, everywhere" << std::endl;
+    using Detection = NetworkInterfaceDetection;
+    for (const char* setting : {"", "auto"}) {
+        const auto state = Detection::currentState(setting, "127.0.0.1");
+        CHECK(state && state->name == "lo0", "the state is that of the interface with the route");
+        CHECK(Detection::resolveIPv4Address(setting, "127.0.0.1") == "127.0.0.1", "and so is the announced address");
+    }
+    const auto named = Detection::currentState("lo0", "239.69.99.1");
+    CHECK(named && named->name == "lo0", "a named interface is used whatever the route");
+
+    unsigned index = 99;
+    std::string description;
+    CHECK(Detection::socketInterfaceIndex("auto", "127.0.0.1", index, description) && index == 0,
+          "a unicast destination is left to the routing table");
+    const std::string group = "239.69.99.1";
+    const auto watched = Detection::currentState("auto", group);
+    if (!watched) {
+        std::cout << "  no interface for a multicast group: the rest is not checked" << std::endl;
+        return;
+    }
+    CHECK(Detection::socketInterfaceIndex("auto", group, index, description) && index == watched->index,
+          "a group is joined and sent to on the interface that is watched (" << index << ", " << watched->index << ")");
+    const auto routed = Detection::routedInterface(group);
+    CHECK(!routed || *routed == *watched, "which is the one that routes it");
 }
 
 // Monitors on several threads resolve interfaces at once. inet_ntoa's single
@@ -153,8 +183,8 @@ void testMonitorReportsChanges() {
     ChangeLog log;
     NetworkMonitor::Config config;
     config.interval = std::chrono::milliseconds(20);
-    config.provider = [&](const std::string& setting) { return network.get(setting); };
-    NetworkMonitor monitor(config, [&](const std::string& setting) { log.add(setting); });
+    config.provider = [&](const std::string& setting, const std::string&) { return network.get(setting); };
+    NetworkMonitor monitor(config, [&](const std::string& setting, const std::string&) { log.add(setting); });
     monitor.watch("en0");
     monitor.watch("en1");
     monitor.watch("en0");  // watching twice is harmless
@@ -188,12 +218,43 @@ void testMonitorFollowsAuto() {
     ChangeLog log;
     NetworkMonitor::Config config;
     config.interval = std::chrono::milliseconds(20);
-    config.provider = [&](const std::string& setting) { return network.get(setting); };
-    NetworkMonitor monitor(config, [&](const std::string& setting) { log.add(setting); });
+    config.provider = [&](const std::string& setting, const std::string&) { return network.get(setting); };
+    NetworkMonitor monitor(config, [&](const std::string& setting, const std::string&) { log.add(setting); });
     monitor.watch("");
     network.set("", state("en0", 4, "10.46.75.146"));  // Ethernet plugged in, now primary
     awaitChanges(log, 1);
     CHECK(log.take() == std::vector<std::string>{""}, "a different primary interface is reported for \"auto\"");
+}
+
+// #119: two groups can be routed by different interfaces
+void testMonitorFollowsEachRoute() {
+    std::cout << "#119: with \"auto\" each destination's route is watched on its own" << std::endl;
+    FakeNetwork network;  // by destination here
+    network.set("239.1.1.1", state("en0", 4, "10.46.75.146"));
+    network.set("239.2.2.2", state("en7", 9, "192.168.1.20"));
+    ChangeLog log;
+    NetworkMonitor::Config config;
+    config.interval = std::chrono::milliseconds(20);
+    config.provider = [&](const std::string&, const std::string& destination) { return network.get(destination); };
+    NetworkMonitor monitor(config,
+                           [&](const std::string&, const std::string& destination) { log.add(destination); });
+    monitor.watch("", "239.1.1.1");
+    monitor.watch("", "239.2.2.2");
+    monitor.watch("", "239.2.2.2");  // a second stream on the group
+
+    network.set("239.2.2.2", state("en7", 9, "192.168.1.21"));
+    awaitChanges(log, 1);
+    CHECK(log.take() == std::vector<std::string>{"239.2.2.2"}, "a change is reported for the group routed there only");
+
+    monitor.unwatch("", "239.2.2.2");
+    network.set("239.2.2.2", state("en7", 9, "192.168.1.22"));
+    awaitChanges(log, 1);
+    CHECK(log.take() == std::vector<std::string>{"239.2.2.2"}, "still watched for the other stream");
+
+    monitor.unwatch("", "239.2.2.2");
+    network.set("239.2.2.2", state("en7", 9, "192.168.1.23"));
+    settle();
+    CHECK(log.take().empty(), "not watched once no stream is left on it");
 }
 
 // A handler that throws used to escape the monitor's thread and terminate
@@ -207,8 +268,8 @@ void testMonitorSurvivesAThrowingHandler() {
     std::atomic<int> throwsLeft{1};
     NetworkMonitor::Config config;
     config.interval = std::chrono::milliseconds(20);
-    config.provider = [&](const std::string& setting) { return network.get(setting); };
-    NetworkMonitor monitor(config, [&](const std::string& setting) {
+    config.provider = [&](const std::string& setting, const std::string&) { return network.get(setting); };
+    NetworkMonitor monitor(config, [&](const std::string& setting, const std::string&) {
         if (throwsLeft.fetch_sub(1) > 0) {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         }
@@ -235,13 +296,13 @@ void testMonitorSurvivesAThrowingLookup() {
     std::atomic<bool> failing{false};
     NetworkMonitor::Config config;
     config.interval = std::chrono::milliseconds(20);
-    config.provider = [&](const std::string& setting) {
+    config.provider = [&](const std::string& setting, const std::string&) {
         if (failing.load()) {
             throw std::bad_alloc();
         }
         return network.get(setting);
     };
-    NetworkMonitor monitor(config, [&](const std::string& setting) { log.add(setting); });
+    NetworkMonitor monitor(config, [&](const std::string& setting, const std::string&) { log.add(setting); });
     monitor.watch("en0");
 
     failing = true;
@@ -258,7 +319,7 @@ void testMonitorStopsPromptly() {
     config.interval = std::chrono::seconds(10);
     const auto start = std::chrono::steady_clock::now();
     {
-        NetworkMonitor monitor(config, [](const std::string&) {});
+        NetworkMonitor monitor(config, [](const std::string&, const std::string&) {});
         monitor.watch("lo0");
     }
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500),
@@ -269,9 +330,11 @@ void testMonitorStopsPromptly() {
 
 int main() {
     testCurrentStateOfRealInterfaces();
+    testAutoFollowsTheRoute();
     testCurrentStateIsThreadSafe();
     testMonitorReportsChanges();
     testMonitorFollowsAuto();
+    testMonitorFollowsEachRoute();
     testMonitorSurvivesAThrowingHandler();
     testMonitorSurvivesAThrowingLookup();
     testMonitorStopsPromptly();

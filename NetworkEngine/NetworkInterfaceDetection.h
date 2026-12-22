@@ -30,21 +30,32 @@ public:
 
     /**
      * Current state of the interface a stream's setting names: an interface
-     * name ("en0"), an IPv4 address (the interface holding it), or "" / "auto"
-     * (the primary ethernet interface). Resolved afresh on every call, so a
-     * new address, link state or interface index is always seen.
+     * name ("en0"), an IPv4 address (the interface holding it), or "" / "auto".
+     * Auto is the interface the routing table sends `destination` by, or the
+     * primary ethernet interface if there is no route to it. Everything that
+     * needs to know what auto means asks here, so joins, sends, announcements
+     * and the monitor agree (#119). Resolved afresh on every call, so a new
+     * address, link state, interface index or route is always seen.
+     * @param destination The stream's IPv4 address or the PTP group. Only used
+     *        for auto; empty stands for 239.255.255.255
      * @return The interface's state, or nullopt if no interface matches
      */
-    static std::optional<InterfaceState> currentState(const std::string& setting);
+    static std::optional<InterfaceState> currentState(const std::string& setting,
+                                                      const std::string& destination = {});
+
+    /// Whether a setting leaves the interface to us: "" or "auto"
+    static bool isAuto(const std::string& setting) { return setting.empty() || setting == "auto"; }
 
     /**
      * Interface index a socket should join or send on for a stream's setting:
-     * 0 (the kernel's choice) for "" / "auto", otherwise the named interface's
-     * current index. Resolved when a stream starts, never cached.
+     * that of currentState(). It is 0 (the kernel's choice) for auto if no
+     * interface is found or `destination` is unicast, which follows the
+     * routing table. Resolved when a stream starts, never cached.
      * @param description Set to the interface used, for logs
      * @return false if the setting names an interface that does not exist now
      */
-    static bool socketInterfaceIndex(const std::string& setting, unsigned& index, std::string& description);
+    static bool socketInterfaceIndex(const std::string& setting, const std::string& destination, unsigned& index,
+                                     std::string& description);
 
     /**
      * The interface the routing table sends an IPv4 address by now. For a
@@ -85,11 +96,11 @@ public:
 
     /**
      * IPv4 address for an interface setting as streams store it: an
-     * interface name ("en0"), an IPv4 address, or empty for the primary
-     * ethernet interface
+     * interface name ("en0"), an IPv4 address, or auto (see currentState)
      * @return IPv4 address, or empty string if it cannot be resolved
      */
-    static std::string resolveIPv4Address(const std::string& interfaceSetting);
+    static std::string resolveIPv4Address(const std::string& interfaceSetting,
+                                          const std::string& destination = {});
 };
 
 } // namespace AES67

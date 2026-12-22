@@ -100,7 +100,8 @@ bool RTPTransmitter::start() {
     // Send on the configured interface as it is now (resolved at each start)
     unsigned interfaceIndex = 0;
     std::string interfaceDescription;
-    if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, interfaceIndex, interfaceDescription)) {
+    if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
+                                                         interfaceDescription)) {
         AES67_LOGF("RTPTransmitter::start: interface %s (stream=%s)", interfaceDescription.c_str(),
                    sdp_.sessionName.c_str());
         return false;
