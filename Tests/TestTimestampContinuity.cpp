@@ -188,6 +188,45 @@ void testNewSource() {
     CHECK(s.sendNext() == Verdict::Accept && s.is(State::Unproven, 0), "the first source is unproven when it is back");
 }
 
+// #457: the check runs before placement refuses another sender's packets
+void testStrayPacketsTakeNothingAway() {
+    std::cout << "Packets from other sources take nothing from the one in use" << std::endl;
+    Stream s;
+    TimestampContinuity::Packet stray{kSource + 1, 7, 7000, kFrames, false};
+    CHECK(s.send() == Verdict::Accept, "the first packet is accepted");
+    for (uint32_t i = 0; i < TimestampContinuity::kProvenSteps; ++i) {
+        ++stray.ssrc;  // another one each time
+        s.continuity.onPacket(stray);
+        CHECK(s.sendNext() == Verdict::Accept, "correct step " << i + 1 << " is accepted");
+    }
+    CHECK(s.is(State::Proven, 0), "the steps count with a stray packet before each");
+
+    s.continuity.onPacket(stray);
+    CHECK(s.sendNext(1000) == Verdict::Follow, "a jump straight after a stray packet is followed");
+    s.continuity.onPacket(stray);
+    CHECK(s.sendNext() == Verdict::Accept && s.sendNext(1000) == Verdict::Follow, "and one a packet later");
+
+    Stream early;
+    early.start(1);
+    early.continuity.onPacket(stray);
+    CHECK(early.sendNext(1000, true) == Verdict::Follow, "a marked jump is still followed after one correct step");
+    early.continuity.onPacket(stray);
+    CHECK(early.sendNext(1000) == Verdict::Drop, "an unmarked one is still dropped");
+}
+
+void testWrongPacketSizeAmongStrayPackets() {
+    std::cout << "Stray packets don't let a stream of another packet size through (#59)" << std::endl;
+    Stream s;
+    s.start(0);
+    TimestampContinuity::Packet stray{kSource + 1, 7, 7000, kFrames, false};
+    int dropped = 0;
+    for (int i = 0; i < 100; ++i) {
+        s.continuity.onPacket(stray);
+        if (s.sendNext(kFrames, i % 2 == 0) == Verdict::Drop) ++dropped;
+    }
+    CHECK(dropped == 100 && s.is(State::Unproven, 0), "all but the first packet (" << dropped << " of 100)");
+}
+
 void testStepIsThePreviousPacketsFrames() {
     std::cout << "The step is the frame count of the packet before" << std::endl;
     Stream s;
@@ -232,6 +271,8 @@ int main() {
     testMarker();
     testGapSkipsTheTimestampCheck();
     testNewSource();
+    testStrayPacketsTakeNothingAway();
+    testWrongPacketSizeAmongStrayPackets();
     testStepIsThePreviousPacketsFrames();
     testWrongPacketSizeIsNeverProven();
     testReset();
