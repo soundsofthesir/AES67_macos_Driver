@@ -286,7 +286,7 @@ Hardware test reports are the most useful thing right now, especially with Dante
 
 ## License
 
-GPL-3.0. Uses [libASPL](https://github.com/gavv/libASPL) (MIT).
+[MIT](LICENSE). Releases made before the change from GPL-3.0 stay under GPL-3.0. Uses [libASPL](https://github.com/gavv/libASPL) (MIT).
 
 ## Thanks
 
