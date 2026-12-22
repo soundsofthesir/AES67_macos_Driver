@@ -63,9 +63,24 @@ bool BestMaster::usable(const Message& message) {
            message.header.logMessageInterval <= kMaxLogAnnounceInterval;
 }
 
+bool BestMaster::expects(const ClockIdentity& grandmaster) const {
+    const auto& expected = config_.expectedGrandmasters;
+    return expected.empty() || std::find(expected.begin(), expected.end(), grandmaster) != expected.end();
+}
+
+bool BestMaster::announced(const ClockIdentity& grandmaster, double now) const {
+    return std::any_of(masters_.begin(), masters_.end(), [&](const auto& entry) {
+        return entry.second.latest.announce.grandmasterIdentity == grandmaster && alive(entry.second, now);
+    });
+}
+
 bool BestMaster::onAnnounce(const Message& message, double now) {
     if (!usable(message) || message.header.domain != config_.domain || message.header.source.clock == config_.self) {
         return false;
+    }
+    if (!expects(message.announce->grandmasterIdentity)) {
+        masters_.erase(message.header.source);
+        return reselect(now);
     }
 
     // Announces from many identities must not grow the table without bound.
