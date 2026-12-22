@@ -109,8 +109,6 @@ struct StreamDetailView: View {
                 if stream.ptpDomain >= 0 {
                     GroupBox("PTP Synchronization") {
                         InfoRow(label: localized("Domain"), value: "\(stream.ptpDomain)")
-                        InfoRow(label: localized("Status"), value: localized("Enabled"))
-                            .foregroundColor(.green)
                     }
                 }
 

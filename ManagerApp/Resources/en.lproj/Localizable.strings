@@ -333,7 +333,6 @@
 "Overruns" = "Overruns";
 "PTP Synchronization" = "PTP Synchronization";
 "Domain" = "Domain";
-"Enabled" = "Enabled";
 "%@ Mbps" = "%@ Mbps";
 "%@ kbps" = "%@ kbps";
 "Connected" = "Connected";
