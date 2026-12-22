@@ -2013,7 +2013,7 @@ void testTxThatCannotMoveIsWithdrawn() {
 void testRtcpReportsOnSendStreams() {
     std::cout << "#174: send streams report over RTCP, only when it is turned on" << std::endl;
     const char* group = "239.69.110.206";
-    const uint16_t port = testPort(26920);
+    const uint16_t port = testPort(26940);
     const auto rtcpPort = static_cast<uint16_t>(port + 1);
     RxHarness harness;
     TxRouting txRouting;
