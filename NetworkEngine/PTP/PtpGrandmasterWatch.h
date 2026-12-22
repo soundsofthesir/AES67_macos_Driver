@@ -4,7 +4,10 @@
 #pragma once
 
 #include "PtpBestMaster.h"
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -18,14 +21,15 @@ namespace Ptp {
 /// Announces are not authenticated, so forged ones could flood the log. Lines
 /// about changes are at least kChangeLogEveryNs apart. A change within that
 /// time is logged after it, with how many there were. Lines about ignored
-/// grandmasters are at least kIgnoredLogEveryNs apart, and one that keeps
-/// announcing is logged once.
+/// grandmasters are at least kIgnoredLogEveryNs apart, and each that keeps
+/// announcing is logged once, up to kMaxIgnored of them at a time.
 ///
 /// Not thread-safe: the TimeReceiver's thread owns it.
 class GrandmasterWatch {
 public:
     static constexpr uint64_t kChangeLogEveryNs = 10000000000ULL;
     static constexpr uint64_t kIgnoredLogEveryNs = 60000000000ULL;  // over the longest Announce timeout, 48 s
+    static constexpr std::size_t kMaxIgnored = 16;  // as many as BestMaster tracks: more are not logged
 
     /// The receiver now follows `master`. The first one after forget() is no change.
     /// @param previousStillAnnounced Whether the one followed before is still
@@ -61,15 +65,20 @@ public:
     /// An Announce was ignored because of its grandmaster.
     /// @return the line to log now, without its "PTP: ", if any.
     std::optional<std::string> ignored(const AnnounceBody& announce, const std::string& address, uint64_t nowNs) {
-        if (ignored_ == announce.grandmasterIdentity && nowNs < ignoredHeardNs_ + kIgnoredLogEveryNs) {
-            ignoredHeardNs_ = nowNs;
+        const ClockIdentity& grandmaster = announce.grandmasterIdentity;
+        const auto logged = ignoredHeardNs_.find(grandmaster);
+        if (logged != ignoredHeardNs_.end() && nowNs < logged->second + kIgnoredLogEveryNs) {
+            logged->second = nowNs;
             return std::nullopt;
         }
         if (ignoredLogNs_ && nowNs < *ignoredLogNs_ + kIgnoredLogEveryNs) return std::nullopt;
-        ignored_ = announce.grandmasterIdentity;
-        ignoredHeardNs_ = nowNs;
+        for (auto it = ignoredHeardNs_.begin(); it != ignoredHeardNs_.end();) {
+            it = nowNs < it->second + kIgnoredLogEveryNs ? std::next(it) : ignoredHeardNs_.erase(it);
+        }
+        if (ignoredHeardNs_.size() >= kMaxIgnored) return std::nullopt;
+        ignoredHeardNs_[grandmaster] = nowNs;
         ignoredLogNs_ = nowNs;
-        return "ignoring grandmaster " + ignored_->toString() + " announced from " + address + quality(announce) +
+        return "ignoring grandmaster " + grandmaster.toString() + " announced from " + address + quality(announce) +
                ": not in expectedGrandmasters";
     }
 
@@ -83,8 +92,7 @@ private:
     std::string latestChange_;
     uint64_t unloggedChanges_{0};
     std::optional<uint64_t> changeLogNs_;
-    std::optional<ClockIdentity> ignored_;  // the one logged last
-    uint64_t ignoredHeardNs_{0};            // and when it was last heard
+    std::map<ClockIdentity, uint64_t> ignoredHeardNs_;  // those logged, and when each was last heard
     std::optional<uint64_t> ignoredLogNs_;
 };
 
