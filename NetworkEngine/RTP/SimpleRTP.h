@@ -96,6 +96,7 @@ struct RTPPacket {
     RTPHeader header;
     uint8_t* payload;
     size_t payloadSize;
+    in_addr source{};  // the sender's address, set by RTPSocket::receive()
 
     RTPPacket() : payload(nullptr), payloadSize(0) {
         header.version = 2;

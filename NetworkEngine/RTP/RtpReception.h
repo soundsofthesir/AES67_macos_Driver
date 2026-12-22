@@ -21,6 +21,9 @@ struct RtpReception {
     uint64_t highestSequence{0};  // extended with the count of wraps
     uint64_t received{0};         // late packets and duplicates too, as the RFC has it
     uint32_t jitter{0};           // in RTP timestamp units
+    /// Where its first packet came from: IPv4, network byte order. Kept until
+    /// the counts start over, so a later packet can't change it.
+    uint32_t address{0};
 };
 
 /// Written by the receive thread, read by any other. Neither waits for the
@@ -29,11 +32,13 @@ class RtpReceptionStats {
 public:
     /// Receive thread, once for each packet of the stream.
     /// @param update what the stream's RtpSequenceTracker said of the packet
-    void onPacket(const RtpSequenceTracker::Update& update, const RTP::RTPHeader& header, uint64_t arrivalNs,
+    void onPacket(const RtpSequenceTracker::Update& update, const RTP::RTPPacket& packet, uint64_t arrivalNs,
                   uint32_t sampleRate) noexcept {
         if (!update.counted) return;
+        const RTP::RTPHeader& header = packet.header;
         if (update.restarted) {
-            current_ = {header.ssrc, current_.restarts + 1, header.sequenceNumber, header.sequenceNumber, 0, 0};
+            current_ = {header.ssrc, current_.restarts + 1, header.sequenceNumber, header.sequenceNumber, 0, 0,
+                        packet.source.s_addr};
             jitter_ = 0.0;
         } else {
             if (!update.outOfOrder) current_.highestSequence += static_cast<uint64_t>(update.lostDelta + 1);
@@ -46,6 +51,14 @@ public:
         publish();
     }
 
+    /// Forget what was received. Only while no receive thread runs.
+    void reset() noexcept {
+        const uint32_t restarts = current_.restarts;  // so that the next counts are seen to start over
+        current_ = {};
+        current_.restarts = restarts;
+        publish();
+    }
+
     /// Any thread. Empty before the first packet.
     std::optional<RtpReception> snapshot() const noexcept {
         for (;;) {
@@ -53,7 +66,7 @@ public:
             const RtpReception copy = slots_[before & 1u].load();
             std::atomic_thread_fence(std::memory_order_acquire);
             if (version_.load(std::memory_order_relaxed) != before) continue;
-            if (copy.restarts == 0) return std::nullopt;
+            if (copy.received == 0) return std::nullopt;
             return copy;
         }
     }
@@ -83,11 +96,13 @@ private:
         std::atomic<uint64_t> highestSequence{0};
         std::atomic<uint64_t> received{0};
         std::atomic<uint32_t> jitter{0};
+        std::atomic<uint32_t> address{0};
 
         RtpReception load() const noexcept {
             constexpr auto relaxed = std::memory_order_relaxed;
             return {ssrc.load(relaxed),            restarts.load(relaxed), firstSequence.load(relaxed),
-                    highestSequence.load(relaxed), received.load(relaxed), jitter.load(relaxed)};
+                    highestSequence.load(relaxed), received.load(relaxed), jitter.load(relaxed),
+                    address.load(relaxed)};
         }
 
         void store(const RtpReception& from) noexcept {
@@ -98,6 +113,7 @@ private:
             highestSequence.store(from.highestSequence, relaxed);
             received.store(from.received, relaxed);
             jitter.store(from.jitter, relaxed);
+            address.store(from.address, relaxed);
         }
     };
 

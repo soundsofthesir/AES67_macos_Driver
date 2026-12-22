@@ -84,11 +84,27 @@ public:
     /// Call once due() is reached. @return the packet to send, if one is due.
     std::optional<std::vector<uint8_t>> onTimer(double now, const SenderState& state);
 
+    /// The packet onTimer() just returned did not go out: the next report covers
+    /// its time too.
+    void notSent() { reports_ = reportsBefore_; }
+
     /// A datagram from the RTCP port. @param address the sender's IPv4
     /// address, network byte order. @param reception a receive stream's, now.
-    /// @return true if it has a report from the sender the stream receives.
-    bool onPacket(const uint8_t* data, size_t size, uint32_t address, double now,
-                  const std::optional<RtpReception>& reception = std::nullopt);
+    /// @param port the sender's, network byte order; only answerTo() needs it.
+    void onPacket(const uint8_t* data, size_t size, uint32_t address, double now,
+                  const std::optional<RtpReception>& reception = std::nullopt, uint16_t port = 0);
+
+    struct Endpoint {
+        uint32_t address{0};  // both in network byte order
+        uint16_t port{0};
+    };
+
+    /// Where a unicast receive stream's reports go: where its sender's reports
+    /// come from. That has to be the address its RTP comes from, or one made-up
+    /// packet could send ours to another host. Empty before the first such
+    /// report, and once the sender said goodbye or reported nothing for as long
+    /// as a member may be silent.
+    std::optional<Endpoint> answerTo(double now, const std::optional<RtpReception>& reception) const;
 
     /// The stream ends. @return the BYE to send, if there should be one.
     std::optional<std::vector<uint8_t>> leave(const SenderState& state) const;
@@ -123,6 +139,7 @@ private:
                         const std::optional<RtpReception>& reception);
     std::map<uint32_t, Member>::iterator forget(std::map<uint32_t, Member>::iterator member);
     void forgetSilentMembers(double now);
+    double timeout(double now) const;
     RtcpSchedule::Group group(double now) const;
 
     const uint32_t ssrc_;
@@ -130,12 +147,25 @@ private:
     const Role role_;
     std::map<uint32_t, Member> members_;  // by SSRC, without ourselves
     bool isSending_;
-    uint64_t packetsAtReports_[2]{0, 0};  // the stream's count at our last two reports, latest first
-    uint64_t reportsSent_{0};
+
+    /// What our reports so far covered
+    struct Reports {
+        uint64_t sent{0};
+        uint64_t packets[2]{0, 0};  // the stream's count at the last two, latest first
+        std::optional<RtpReception> reception;  // at the last one
+    };
+    Reports reports_;
+    Reports reportsBefore_;  // the last onTimer(), for notSent()
+
+    struct Answer {
+        uint32_t ssrc{0};
+        Endpoint to;
+        double heard{0.0};
+    };
+    std::optional<Answer> answer_;  // see answerTo()
     uint64_t receiversHeard_{0};
     uint64_t receiversLeft_{0};
     uint64_t lossReports_{0};
-    std::optional<RtpReception> reported_;  // at our last report
     std::optional<uint32_t> sender_;        // Status::sender's SSRC
     uint64_t unheardReports_{0};
     RtcpSchedule schedule_;

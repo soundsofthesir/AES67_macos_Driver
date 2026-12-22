@@ -28,7 +28,7 @@ namespace AES67 {
 /// heard there: every member counts the others to know how often it may report
 /// (RFC 3550 6.2). A unicast stream's go to the other side. A unicast receiver
 /// is heard only if it answers to the address and port our reports come from,
-/// and our own receivers answer that way, once a report of their sender came.
+/// and our own receivers answer that way: see RtcpSession::answerTo().
 class RtcpReporter : public GroupRejoin::OtherSockets {
 public:
     /// A stream's counters now. rtpTimestamp is what a sample at `hostTime`
@@ -95,7 +95,6 @@ private:
         unsigned interfaceIndex{0};
         Socket sending;    // none for a unicast receive stream
         Socket receiving;  // none for a unicast send stream
-        std::optional<sockaddr_in> senderAt;  // where a unicast receive stream's sender reports from
         bool isInGroup{false};  // the receiving socket
         TroubleLog<3> receiverLog{};  // receivers heard, receivers left, reports of loss
     };
@@ -106,7 +105,7 @@ private:
     static bool openSockets(Entry& entry, unsigned interfaceIndex);
     static bool isUnicastReceiver(const Entry& entry);
     static bool readSocket(Entry& entry, int fd);  // true if more may be waiting
-    static void send(Entry& entry, const std::vector<uint8_t>& packet);
+    static bool send(Entry& entry, const std::vector<uint8_t>& packet, const std::optional<RtpReception>& reception);
     static RtcpSession::SenderState stateOf(const Entry& entry);
     static void logReceivers(Entry& entry);
 

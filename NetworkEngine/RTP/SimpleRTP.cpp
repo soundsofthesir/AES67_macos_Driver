@@ -350,6 +350,7 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {
         return kUnreadable;
     }
+    packet.source = from.sin_addr;
 
     return bytesReceived;
 }

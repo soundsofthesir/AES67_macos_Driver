@@ -39,10 +39,10 @@ RtcpSession::RtcpSession(uint32_t ssrc, std::string cname, double rtpBytesPerSec
 
 std::optional<std::vector<uint8_t>> RtcpSession::onTimer(double now, const SenderState& state) {
     // A sender is one that has sent RTP since its report before last
-    isSending_ = state.packets > packetsAtReports_[1];
+    isSending_ = state.packets > reports_.packets[1];
     // RFC 3550 6.4: a block only for a sender heard since our last report. Its
     // RTP makes it a member and a sender, whether it reports or not (6.3.3)
-    const bool hasNews = state.reception && heard(state.reception) != heard(reported_);
+    const bool hasNews = state.reception && heard(state.reception) != heard(reports_.reception);
     if (hasNews) {
         if (Member* source = memberFor(state.reception->ssrc, now)) source->lastSent = now;
     }
@@ -53,12 +53,11 @@ std::optional<std::vector<uint8_t>> RtcpSession::onTimer(double now, const Sende
     Rtcp::Report report = reportFor(state, isSending_);
     if (hasNews) {
         report.blocks.push_back(blockFor(*state.reception, now));
-        reported_ = state.reception;
     }
     auto packet = Rtcp::build(report, cname_);
-    packetsAtReports_[1] = packetsAtReports_[0];
-    packetsAtReports_[0] = state.packets;
-    ++reportsSent_;
+    reportsBefore_ = reports_;
+    reports_ = {reportsBefore_.sent + 1, {state.packets, reportsBefore_.packets[0]},
+                hasNews ? state.reception : reportsBefore_.reception};
     schedule_.sent(now, wireBytes(packet.size()), group(now));
     return packet;
 }
@@ -83,9 +82,10 @@ Rtcp::ReportBlock RtcpSession::blockFor(const RtpReception& reception, double no
     int64_t expectedSince = expected(reception);
     int64_t receivedSince = static_cast<int64_t>(reception.received);
     const int64_t lost = expectedSince - receivedSince;
-    if (reported_ && reported_->restarts == reception.restarts) {
-        expectedSince -= expected(*reported_);
-        receivedSince -= static_cast<int64_t>(reported_->received);
+    const auto& reported = reports_.reception;
+    if (reported && reported->restarts == reception.restarts) {
+        expectedSince -= expected(*reported);
+        receivedSince -= static_cast<int64_t>(reported->received);
     }
     const int64_t lostSince = expectedSince - receivedSince;
 
@@ -114,18 +114,19 @@ RtcpSession::Heard RtcpSession::heard(const std::optional<RtpReception>& recepti
     return reception ? Heard{reception->restarts, reception->received} : Heard{};
 }
 
-bool RtcpSession::onPacket(const uint8_t* data, size_t size, uint32_t address, double now,
-                           const std::optional<RtpReception>& reception) {
+void RtcpSession::onPacket(const uint8_t* data, size_t size, uint32_t address, double now,
+                           const std::optional<RtpReception>& reception, uint16_t port) {
     const auto compound = Rtcp::parse(data, size);
     // Our own reports come back to us from the group
     if (!compound || compound->reports.front().ssrc == ssrc_) {
-        return false;
+        return;
     }
     schedule_.received(wireBytes(size));
-    bool isFromSource = false;
     for (const auto& report : compound->reports) {
         onReport(report, address, now, reception);
-        isFromSource = isFromSource || (report.sender && reception && report.ssrc == reception->ssrc);
+        if (report.sender && reception && report.ssrc == reception->ssrc && address == reception->address) {
+            answer_ = Answer{report.ssrc, {address, port}, now};
+        }
     }
     for (const auto& name : compound->names) {
         memberFor(name.ssrc, now);
@@ -135,7 +136,15 @@ bool RtcpSession::onPacket(const uint8_t* data, size_t size, uint32_t address, d
         if (member != members_.end()) forget(member);
     }
     schedule_.membersLeft(now, members_.size() + 1);
-    return isFromSource;
+}
+
+std::optional<RtcpSession::Endpoint> RtcpSession::answerTo(double now,
+                                                           const std::optional<RtpReception>& reception) const {
+    if (!answer_ || !reception || answer_->ssrc != reception->ssrc || answer_->to.address != reception->address ||
+        now - answer_->heard > timeout(now)) {
+        return std::nullopt;
+    }
+    return answer_->to;
 }
 
 void RtcpSession::onReport(const Rtcp::Report& report, uint32_t address, double now,
@@ -185,14 +194,19 @@ RtcpSession::Member* RtcpSession::memberFor(uint32_t ssrc, double now) {
 
 std::map<uint32_t, RtcpSession::Member>::iterator RtcpSession::forget(std::map<uint32_t, Member>::iterator member) {
     if (member->second.aboutUs) ++receiversLeft_;
+    if (answer_ && answer_->ssrc == member->first) answer_.reset();
     return members_.erase(member);
 }
 
 void RtcpSession::forgetSilentMembers(double now) {
-    const double timeout = kTimeoutIntervals * schedule_.interval(group(now));
+    const double longest = timeout(now);
     for (auto it = members_.begin(); it != members_.end();) {
-        it = now - it->second.lastHeard > timeout ? forget(it) : std::next(it);
+        it = now - it->second.lastHeard > longest ? forget(it) : std::next(it);
     }
+}
+
+double RtcpSession::timeout(double now) const {
+    return kTimeoutIntervals * schedule_.interval(group(now));
 }
 
 RtcpSchedule::Group RtcpSession::group(double now) const {
@@ -207,7 +221,7 @@ RtcpSchedule::Group RtcpSession::group(double now) const {
 }
 
 std::optional<std::vector<uint8_t>> RtcpSession::leave(const SenderState& state) const {
-    if (reportsSent_ == 0 || members_.size() + 1 > kMaxMembersForBye) {
+    if (reports_.sent == 0 || members_.size() + 1 > kMaxMembersForBye) {
         return std::nullopt;
     }
     return Rtcp::build(reportFor(state, isSending_), cname_, true);
@@ -215,7 +229,7 @@ std::optional<std::vector<uint8_t>> RtcpSession::leave(const SenderState& state)
 
 RtcpSession::Status RtcpSession::status() const {
     Status status;
-    status.reportsSent = reportsSent_;
+    status.reportsSent = reports_.sent;
     status.receiversHeard = receiversHeard_;
     status.receiversLeft = receiversLeft_;
     status.lossReports = lossReports_;

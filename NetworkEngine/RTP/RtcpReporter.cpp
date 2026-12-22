@@ -64,11 +64,9 @@ sockaddr_in rtcpAddress(const RtcpReporter::Stream& stream) {
     return address;
 }
 
-/// A socket that sends to `to`, or -1 with the reason in errno.
-int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
-    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return -1;
-    const bool multicast = isMulticast(to.sin_addr);
+/// The TTL and interface for sending, which multicast and unicast take from
+/// different options. False with the reason in errno.
+bool setSendOptions(int fd, bool multicast, unsigned interfaceIndex, uint8_t ttl) {
     const int unicastTtl = ttl;
     bool ok = multicast ? ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) == 0
                         : ::setsockopt(fd, IPPROTO_IP, IP_TTL, &unicastTtl, sizeof(unicastTtl)) == 0;
@@ -76,7 +74,13 @@ int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
         ok = ::setsockopt(fd, IPPROTO_IP, multicast ? IP_MULTICAST_IFINDEX : IP_BOUND_IF, &interfaceIndex,
                           sizeof(interfaceIndex)) == 0;
     }
-    if (ok) return fd;
+    return ok;
+}
+
+/// A socket that sends to `to`, or -1 with the reason in errno.
+int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0 || setSendOptions(fd, isMulticast(to.sin_addr), interfaceIndex, ttl)) return fd;
     const int error = errno;
     ::close(fd);
     errno = error;
@@ -139,12 +143,16 @@ int openReceiving(const sockaddr_in& group, unsigned interfaceIndex, in_addr sou
     return -1;
 }
 
-/// A socket on a unicast receive stream's RTCP port, or -1 with the reason in
-/// errno. Not shared: macOS gives a unicast packet to one socket only, and it
-/// could be another program's.
-int openUnicastReceiving(const sockaddr_in& address) {
+/// A socket on a unicast receive stream's RTCP port, which its reports are sent
+/// from too, or -1 with the reason in errno. Not shared: macOS gives a unicast
+/// packet to one socket only, and it could be another program's.
+int openUnicastReceiving(const sockaddr_in& address, unsigned interfaceIndex, uint8_t ttl) {
     const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0 || ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) return fd;
+    if (fd < 0) return -1;
+    if (setSendOptions(fd, false, interfaceIndex, ttl) &&
+        ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+        return fd;
+    }
     const int error = errno;
     ::close(fd);
     errno = error;
@@ -209,9 +217,8 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
     const std::string name = forLog(entry.stream.name, kMaxLoggedName);
     entry.interfaceIndex = interfaceIndex;
     if (isUnicastReceiver(entry)) {
-        entry.senderAt.reset();
         entry.receiving.reset(-1);  // the new one needs its port
-        entry.receiving.reset(openUnicastReceiving(address));
+        entry.receiving.reset(openUnicastReceiving(address, interfaceIndex, entry.stream.ttl));
         if (entry.receiving.fd() >= 0) return true;
         AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't use port %u (%s)", name.c_str(),
                       static_cast<unsigned>(ntohs(address.sin_port)), std::strerror(errno));
@@ -243,8 +250,9 @@ void RtcpReporter::stop(const StreamID& id) {
     if (it == entries_.end()) {
         return;
     }
-    if (const auto bye = it->second->session.leave(stateOf(*it->second))) {
-        send(*it->second, *bye);
+    const RtcpSession::SenderState state = stateOf(*it->second);
+    if (const auto bye = it->second->session.leave(state)) {
+        send(*it->second, *bye, state.reception);
     }
     entries_.erase(it);
 }
@@ -323,9 +331,9 @@ bool RtcpReporter::runOnce() {
             isFlooded = isFlooded || sendingLeft || receivingLeft;
             const double now = secondsNow();
             if (entry->session.due() <= now) {
-                if (const auto packet = entry->session.onTimer(now, stateOf(*entry))) {
-                    send(*entry, *packet);
-                }
+                const RtcpSession::SenderState state = stateOf(*entry);
+                const auto packet = entry->session.onTimer(now, state);
+                if (packet && !send(*entry, *packet, state.reception)) entry->session.notSent();
             }
             logReceivers(*entry);
         }
@@ -348,9 +356,8 @@ bool RtcpReporter::readSocket(Entry& entry, int fd) {
         const in_addr source = entry.stream.source;
         if (source.s_addr != 0 && source.s_addr != from.sin_addr.s_addr) continue;
         const Counters counters = entry.stream.counters(hostTimeNow());
-        const bool isFromSource = entry.session.onPacket(datagram, static_cast<size_t>(size), from.sin_addr.s_addr,
-                                                         secondsNow(), counters.reception);
-        if (isFromSource && isUnicastReceiver(entry)) entry.senderAt = from;
+        entry.session.onPacket(datagram, static_cast<size_t>(size), from.sin_addr.s_addr, secondsNow(),
+                               counters.reception, from.sin_port);
     }
     return true;
 }
@@ -366,15 +373,23 @@ RtcpSession::SenderState RtcpReporter::stateOf(const Entry& entry) {
             counters.rtpTimestamp, counters.reception};
 }
 
-void RtcpReporter::send(Entry& entry, const std::vector<uint8_t>& packet) {
+bool RtcpReporter::send(Entry& entry, const std::vector<uint8_t>& packet,
+                        const std::optional<RtpReception>& reception) {
     const bool isAnswer = isUnicastReceiver(entry);
-    if (isAnswer && !entry.senderAt) return;  // nobody to send it to yet
-    const sockaddr_in to = isAnswer ? *entry.senderAt : rtcpAddress(entry.stream);
+    sockaddr_in to = rtcpAddress(entry.stream);
+    if (isAnswer) {
+        const auto sender = entry.session.answerTo(secondsNow(), reception);
+        if (!sender) return false;  // nobody to send it to
+        to.sin_addr.s_addr = sender->address;
+        to.sin_port = sender->port;
+    }
     if (::sendto(isAnswer ? entry.receiving.fd() : entry.sending.fd(), packet.data(), packet.size(), MSG_DONTWAIT,
                  reinterpret_cast<const sockaddr*>(&to), sizeof(to)) < 0) {
         AES67_LOGF("RTCP: sending a report for '%s' failed (%s)",
                    forLog(entry.stream.name, kMaxLoggedName).c_str(), std::strerror(errno));
+        return false;
     }
+    return true;
 }
 
 void RtcpReporter::logReceivers(Entry& entry) {

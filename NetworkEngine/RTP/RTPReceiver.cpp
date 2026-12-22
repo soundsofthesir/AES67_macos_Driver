@@ -144,6 +144,7 @@ bool RTPReceiver::startStreaming() {
     // The sequence numbers start over with them: packets sent while this
     // receiver was stopped are not lost
     resetStatistics();
+    reception_.reset();
     reanchorsKeptCount_ = 0;
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
@@ -556,7 +557,7 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
         sequence_.reset();
     }
     const RtpSequenceTracker::Update update = sequence_.onPacket(packet.header.ssrc, packet.header.sequenceNumber);
-    reception_.onPacket(update, packet.header, HostTimebase::current().ticksToNanos(arrivalHostTime_), sdp_.sampleRate);
+    reception_.onPacket(update, packet, HostTimebase::current().ticksToNanos(arrivalHostTime_), sdp_.sampleRate);
     if (update.lostDelta > 0) {
         stats_.packetsLost.fetch_add(static_cast<uint64_t>(update.lostDelta), std::memory_order_relaxed);
     } else if (update.lostDelta < 0 && stats_.packetsLost.load(std::memory_order_relaxed) > 0) {
