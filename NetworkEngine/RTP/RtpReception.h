@@ -21,8 +21,9 @@ struct RtpReception {
     uint64_t highestSequence{0};  // extended with the count of wraps
     uint64_t received{0};         // late packets and duplicates too, as the RFC has it
     uint32_t jitter{0};           // in RTP timestamp units
-    /// Where its first packet came from: IPv4, network byte order. Kept until
-    /// the counts start over, so a later packet can't change it.
+    /// Where its packets come from: IPv4, network byte order. A new address
+    /// counts only after a second of packets from it alone, so a few made-up
+    /// ones can't change it, and a sender that moved is followed.
     uint32_t address{0};
 };
 
@@ -40,9 +41,11 @@ public:
             current_ = {header.ssrc, current_.restarts + 1, header.sequenceNumber, header.sequenceNumber, 0, 0,
                         packet.source.s_addr};
             jitter_ = 0.0;
+            newAddressPackets_ = 0;
         } else {
             if (!update.outOfOrder) current_.highestSequence += static_cast<uint64_t>(update.lostDelta + 1);
             addJitter(header.timestamp, arrivalNs, sampleRate);
+            followAddress(packet.source.s_addr);
         }
         lastTimestamp_ = header.timestamp;
         lastArrivalNs_ = arrivalNs;
@@ -52,7 +55,9 @@ public:
     }
 
     /// Forget what was received. Only while no receive thread runs.
-    void reset() noexcept {
+    /// @param packetsPerSecond the stream's
+    void reset(uint32_t packetsPerSecond) noexcept {
+        packetsPerSecond_ = packetsPerSecond;
         const uint32_t restarts = current_.restarts;  // so that the next counts are seen to start over
         current_ = {};
         current_.restarts = restarts;
@@ -72,6 +77,13 @@ public:
     }
 
 private:
+    void followAddress(uint32_t address) noexcept {
+        if (address == current_.address || address != newAddress_) newAddressPackets_ = 0;
+        if (address == current_.address) return;
+        newAddress_ = address;
+        if (++newAddressPackets_ >= packetsPerSecond_) current_.address = address;
+    }
+
     void addJitter(uint32_t timestamp, uint64_t arrivalNs, uint32_t sampleRate) noexcept {
         const double arrived = static_cast<double>(static_cast<int64_t>(arrivalNs - lastArrivalNs_)) * sampleRate / 1e9;
         const double apart = std::abs(arrived - static_cast<double>(static_cast<int32_t>(timestamp - lastTimestamp_)));
@@ -122,6 +134,9 @@ private:
     double jitter_{0.0};
     uint32_t lastTimestamp_{0};
     uint64_t lastArrivalNs_{0};
+    uint32_t packetsPerSecond_{1000};
+    uint32_t newAddress_{0};         // other than current_.address
+    uint32_t newAddressPackets_{0};  // from it, with none from elsewhere between them
 
     std::atomic<uint32_t> version_{0};
     Slot slots_[2];

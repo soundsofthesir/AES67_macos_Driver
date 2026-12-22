@@ -144,7 +144,7 @@ bool RTPReceiver::startStreaming() {
     // The sequence numbers start over with them: packets sent while this
     // receiver was stopped are not lost
     resetStatistics();
-    reception_.reset();
+    reception_.reset(sdp_.sampleRate / framesPerPacket(sdp_));
     reanchorsKeptCount_ = 0;
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 

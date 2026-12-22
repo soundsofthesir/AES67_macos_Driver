@@ -414,7 +414,7 @@ void testReception() {
     jitter.packet(902, 96, 17, 2, 7);
     CHECK(jitter.stats.snapshot()->address == 9, "and a packet from another address doesn't change it");
 
-    jitter.stats.reset();
+    jitter.stats.reset(1000);
     CHECK(!jitter.stats.snapshot(), "nothing is left after a reset");
     jitter.tracker.reset();
     jitter.packet(903, 144, 18, 2, 7);
@@ -518,6 +518,58 @@ void testAnswerAddress() {
     CHECK(!session.answerTo(31.0, reception), "after 26 s it is not");
 }
 
+void testSenderMoves() {
+    std::cout << "A sender that goes on from a new address is followed, made-up packets are not" << std::endl;
+    constexpr uint32_t kSsrc = 0x11223344;
+    constexpr uint32_t kPerSecond = 250;  // 4 ms packets
+    Reception stream;
+    stream.stats.reset(kPerSecond);
+    uint16_t sequence = 0;
+    const auto send = [&](uint32_t address, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i, ++sequence) {
+            stream.packet(sequence, sequence * 192u, sequence * 4.0, kSsrc, address);
+        }
+    };
+    const auto address = [&] { return stream.stats.snapshot()->address; };
+    RtcpSession session = makeReceiverSession();
+    const auto isAnswered = [&](uint32_t from) {
+        session.onPacket(kSenderReport.data(), kSenderReport.size(), from, 1.0, stream.stats.snapshot(), 5005);
+        const auto to = session.answerTo(1.0, stream.stats.snapshot());
+        return to && to->address == from;
+    };
+
+    send(9, 10);
+    CHECK(address() == 9 && isAnswered(9), "the first address is used at once");
+    send(7, 3);
+    send(9, 1);
+    CHECK(address() == 9, "a few packets from another address change nothing");
+    for (uint32_t i = 0; i < 2 * kPerSecond; ++i) {
+        send(7, 1);
+        send(9, 1);
+    }
+    CHECK(address() == 9, "nor do many, mixed with the sender's own");
+    send(7, kPerSecond - 1);
+    send(8, kPerSecond - 1);
+    CHECK(address() == 9, "nor two other addresses, each for less than a second");
+    CHECK(!isAnswered(8), "whose reports are not followed");
+    send(9, 1);
+
+    const uint32_t restarts = stream.stats.snapshot()->restarts;
+    send(7, kPerSecond - 1);
+    CHECK(address() == 9, "just under a second from a new address is not enough");
+    send(7, 1);
+    CHECK(address() == 7 && stream.stats.snapshot()->restarts == restarts, "a second is, and the counts go on");
+    CHECK(isAnswered(7), "and the reports follow");
+
+    Reception forged;
+    forged.stats.reset(kPerSecond);
+    forged.packet(0, 0, 0, kSsrc, 66);
+    forged.packet(1, 192, 4, kSsrc, 66);
+    CHECK(forged.stats.snapshot()->address == 66, "made-up packets came first");
+    for (uint16_t i = 2; i < 2 + kPerSecond; ++i) forged.packet(i, i * 192u, i * 4.0, kSsrc, 9);
+    CHECK(forged.stats.snapshot()->address == 9, "the real sender replaces them after a second");
+}
+
 void testReportsNotSent() {
     std::cout << "A report that could not be sent doesn't count" << std::endl;
     RtcpSession session = makeReceiverSession();
@@ -574,6 +626,7 @@ int main() {
     testReception();
     testReceiverReports();
     testAnswerAddress();
+    testSenderMoves();
     testReportsNotSent();
     testUnheardSender();
 
