@@ -473,7 +473,54 @@ struct LoopbackRun {
     uint32_t sent{0};
     uint32_t lateSends{0};
     double maxBehindMs{0.0};
+    // Counted by the test, not the receiver: packets that reached this host,
+    // packets the receive thread took up, and how many of each were late
+    size_t arrived{0};
+    size_t arrivedLate{0};
+    size_t taken{0};
+    size_t takenLate{0};
 };
+
+struct PacketTime {
+    uint32_t timestamp{0};
+    uint64_t hostTime{0};
+};
+
+// Packets too far behind the sender's own schedule, which starts at the first
+// arrival. The receiver plays the first packet a link offset (8 ms) after it
+// arrived. A later one is missed in part from 7 ms behind and dropped from 8.
+// The servo moves those points a little, so 6 ms already counts here.
+size_t packetsBehind(const std::vector<PacketTime>& times, const PacketTime& first, double senderPpm) {
+    constexpr double kLateFrames = kTestLinkOffset - 2.0 * kFramesPerPacket;
+    const double framesPerTick = kSampleRate * (1.0 + senderPpm * 1e-6) / HostTimebase::current().ticksPerSecond();
+    return static_cast<size_t>(std::count_if(times.begin(), times.end(), [&](const PacketTime& time) {
+        const auto ticks = static_cast<int64_t>(time.hostTime - first.hostTime);
+        const auto sentFrames = static_cast<int32_t>(time.timestamp - first.timestamp);
+        return static_cast<double>(ticks) * framesPerTick - sentFrames > kLateFrames;
+    }));
+}
+
+// The checks on a run's packets (#364). A machine that holds a thread up makes
+// packets late, and silence with them. The receiver's own counts say how much
+// silence that explains, and the test's times say whether those counts are
+// true, so a receiver can't excuse a good packet it threw away.
+uint64_t droppedPackets(const LoopbackRun& run) { return run.stats.lateDrops + run.stats.earlyDrops; }
+
+bool everyPacketReceived(const LoopbackRun& run) {
+    return run.packets.packetsReceived == run.sent && run.packets.packetsLost == 0;
+}
+
+bool dropsArrivedLate(const LoopbackRun& run) { return droppedPackets(run) <= run.arrivedLate; }
+
+// One more is allowed: the thread can be held up between the test's look at
+// the clock and the write, which only the receiver sees
+bool missedWereTakenLate(const LoopbackRun& run) {
+    return droppedPackets(run) + run.stats.missedPlayout <= run.takenLate + 1;
+}
+
+size_t silenceLimit(const LoopbackRun& run) {
+    return (droppedPackets(run) + run.stats.missedPlayout) * kFramesPerPacket;
+}
 
 // Where the silence came from (#364). A late drop reached this host too late,
 // by the kernel's arrival time. A missed playout arrived in time but the
@@ -485,7 +532,9 @@ std::string lossSummary(const LoopbackRun& run) {
         << run.packets.packetsReceived << " of " << run.sent << " packets received, " << run.packets.packetsLost
         << " lost, " << run.packets.malformedPackets << " refused, " << run.stats.lateDrops << " late, "
         << run.stats.earlyDrops << " early, " << run.stats.foreignDrops << " foreign, " << run.stats.missedPlayout
-        << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind";
+        << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind; "
+        << run.arrivedLate << " of " << run.arrived << " arrived late, " << run.takenLate << " of " << run.taken
+        << " taken up late";
     return out.str();
 }
 
@@ -516,17 +565,34 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     mapping.deviceChannelStart = 0;
     mapping.deviceChannelCount = 2;
 
+    std::vector<PacketTime> taken;  // before the receiver, whose thread fills it
+
     // On lo0 by name, both ends: joining on the default interface needs a
     // route for the group, and a machine without one at that moment (a VPN
     // or a network change) refuses the join with EADDRNOTAVAIL (#256)
     RTPReceiver receiver(sdp, mapping, context, "lo0");
-    CHECK(receiver.start(), "receiver should start");
+#ifdef AES67_LOAD_TEST_HOOK
+    receiver.placementContextForTesting = &taken;
+    receiver.placementObserverForTesting = [](void* log, uint32_t timestamp, uint64_t, RtpPlacement::Verdict, bool) {
+        static_cast<std::vector<PacketTime>*>(log)->push_back({timestamp, hostTimeNow()});
+    };
+#endif
+    ArrivalLog arrivalLog(group, port, INADDR_LOOPBACK);
+    std::vector<PacketTime> arrived;
+    const auto readArrivals = [&] {
+        for (const ArrivalLog::Arrival& arrival : arrivalLog.read()) {
+            if (arrival.hostTime != 0) arrived.push_back({arrival.timestamp, arrival.hostTime});
+        }
+    };
 
     PlayoutReader reader(harness, 0);
     LoopbackSender sender(group, port, "lo0");
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / (1.0 + senderPpm * 1e-6)));
     const auto packets = static_cast<uint32_t>(seconds * 1000.0);
+    taken.reserve(packets);
+    arrived.reserve(packets);
+    CHECK(receiver.start(), "receiver should start");
     const uint32_t measureFrom = packets > 3000 ? packets - 3000 : 0;
     uint64_t measureHost = 0;
     double measurePosition = 0.0;
@@ -541,11 +607,13 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
             measurePosition = positionNow(measureHost);
         }
         sender.sendL24(static_cast<uint16_t>(i), i * kFramesPerPacket, 2, 0.5f);
+        if (i % 100 == 99) readArrivals();  // the socket can't hold the whole run
         pacer.wait();
     }
     const uint64_t endHost = hostTimeNow();
     const double elapsedSeconds = static_cast<double>(endHost - measureHost) / HostTimebase::current().ticksPerSecond();
     AudioThreadPriority::restoreNormalPriority();
+    waitForDatagrams(receiver, packets);  // checked by everyPacketReceived()
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     const auto region = heardRegion(reader.stop());
@@ -563,6 +631,13 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     run.sent = packets;
     run.lateSends = pacer.lateSends();
     run.maxBehindMs = pacer.maxBehindMs();
+    readArrivals();
+    run.arrived = arrived.size();
+    run.taken = taken.size();
+    if (!arrived.empty()) {
+        run.arrivedLate = packetsBehind(arrived, arrived.front(), senderPpm);
+        run.takenLate = packetsBehind(taken, arrived.front(), senderPpm);
+    }
     CHECK(recovery.reference() == nullptr, "a stopped receiver should release the reference");
     return run;
 }
@@ -646,6 +721,64 @@ void testChosenStream() {
     other->stop();
 }
 
+// #364: late packets on a held-up machine pass, and each fault of a receiver
+// fails the one check that is there for it
+void testLoopbackChecks() {
+    std::cout << "#364: the loopback checks tell late packets from a receiver's fault" << std::endl;
+    LoopbackRun good;
+    good.sent = 8000;
+    good.packets.packetsReceived = 8000;
+    const auto verdicts = [](const LoopbackRun& run) {
+        std::string failed;
+        if (!everyPacketReceived(run)) failed += "lost ";
+        if (!dropsArrivedLate(run)) failed += "dropped ";
+        if (!missedWereTakenLate(run)) failed += "missed ";
+        if (run.gaps > silenceLimit(run)) failed += "silent ";
+        return failed;
+    };
+    CHECK(verdicts(good).empty(), "a clean run passes");
+
+    LoopbackRun heldUp = good;  // the failure of #364, with the 7 packets it must have missed
+    heldUp.stats.lateDrops = 21;
+    heldUp.stats.missedPlayout = 7;
+    heldUp.gaps = 1340;
+    heldUp.arrivedLate = 21;
+    heldUp.takenLate = 28;
+    CHECK(verdicts(heldUp).empty(), "late packets pass (" << verdicts(heldUp) << ")");
+
+    LoopbackRun lost = good;
+    lost.packets.packetsReceived = 7999;
+    lost.packets.packetsLost = 1;
+    CHECK(verdicts(lost) == "lost ", "a lost packet fails (" << verdicts(lost) << ")");
+
+    LoopbackRun silent = heldUp;
+    silent.gaps = 28 * kFramesPerPacket + 1;
+    CHECK(verdicts(silent) == "silent ", "silence that no count explains fails (" << verdicts(silent) << ")");
+
+    LoopbackRun dropped = heldUp;  // one of the 7 taken up late had arrived in time
+    dropped.stats.lateDrops = 22;
+    dropped.stats.missedPlayout = 6;
+    CHECK(verdicts(dropped) == "dropped ", "dropping a packet that came in time fails (" << verdicts(dropped) << ")");
+
+    LoopbackRun misplaced = heldUp;
+    misplaced.stats.missedPlayout = 9;
+    CHECK(verdicts(misplaced) == "missed ", "writing prompt packets too late fails (" << verdicts(misplaced) << ")");
+
+    // The times: a sender 1500 ppm fast gains 12 ms in 8 s, so by the nominal
+    // rate its last packets would never look late
+    const auto behind = [](double heldMs) {
+        std::vector<PacketTime> times;
+        for (uint32_t i = 0; i < 8000; ++i) {
+            const double ms = 1000.0 + i / 1.0015 + (i == 7990 ? heldMs : 0.0);
+            times.push_back({i * kFramesPerPacket,
+                             static_cast<uint64_t>(ms / 1000.0 * HostTimebase::current().ticksPerSecond())});
+        }
+        return packetsBehind(times, times.front(), 1500.0);
+    };
+    CHECK(behind(0.0) == 0 && behind(5.5) == 0, "packets with time to spare are not late");
+    CHECK(behind(6.5) == 1, "a packet about to miss playout is late");
+}
+
 void testLoopbackDriftingSender() {
     std::cout << "Loopback: a 1500 ppm fast sender through a real receiver" << std::endl;
     constexpr double kPpm = 1500.0;
@@ -660,13 +793,13 @@ void testLoopbackDriftingSender() {
     std::cout << recovered.stats.reanchors << " re-anchors, mean rate " << (recovered.meanRatio - 1.0) * 1e6 << " ppm, "
               << why << std::endl;
     CHECK(recovered.stats.reanchors == 0, "recovered: no re-anchors (got " << recovered.stats.reanchors << ")");
-    // A loaded machine can stall the sender: what it sent late may miss the window
-    const uint64_t outsideLimit = 2 + recovered.lateSends;
-    const size_t gapLimit = outsideLimit * kFramesPerPacket;
-    CHECK(recovered.stats.lateDrops + recovered.stats.earlyDrops <= outsideLimit,
-          "recovered: no packets outside the window (" << why << ")");
-    CHECK(recovered.gaps <= gapLimit && recovered.heard > 6 * 48000,
-          "recovered: continuous audio (" << why << "; limit " << gapLimit << " silent samples)");
+    CHECK(recovered.arrived == recovered.sent && recovered.taken == recovered.sent,
+          "recovered: the test timed every packet (" << why << ")");
+    CHECK(everyPacketReceived(recovered), "recovered: no packet lost (" << why << ")");
+    CHECK(dropsArrivedLate(recovered), "recovered: only packets that arrived late are dropped (" << why << ")");
+    CHECK(missedWereTakenLate(recovered), "recovered: only packets taken up late miss playout (" << why << ")");
+    CHECK(recovered.gaps <= silenceLimit(recovered) && recovered.heard > 6 * 48000,
+          "recovered: continuous audio (" << why << "; limit " << silenceLimit(recovered) << " silent samples)");
     CHECK(std::fabs((recovered.meanRatio - 1.0) * 1e6 - kPpm) < 100.0,
           "recovered: device clock runs at the sender's rate (" << (recovered.meanRatio - 1.0) * 1e6 << " ppm)");
 }
@@ -686,6 +819,7 @@ int main() {
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
     testChosenStream();
+    testLoopbackChecks();
     testLoopbackDriftingSender();
 
     std::cout << "\nClock recovery: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

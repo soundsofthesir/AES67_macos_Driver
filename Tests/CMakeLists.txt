@@ -425,6 +425,8 @@ target_include_directories(TestClockRecovery PRIVATE
 )
 
 target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
+# When the receive thread took up each packet (#364)
+target_compile_definitions(TestClockRecovery PRIVATE AES67_LOAD_TEST_HOOK)
 
 # Test: SAP announcement parsing (RFC 2974)
 add_executable(TestSAPListener
