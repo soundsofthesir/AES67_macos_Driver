@@ -166,7 +166,9 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
 
     std::string ifconfig;
-    if (run({"/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    // As AES67_DRIVER_PATH: tests can't make a real bridge without root
+    const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
+    if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
     for (const auto& used : configured) {
         facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name)});
     }

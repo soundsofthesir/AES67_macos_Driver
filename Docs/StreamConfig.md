@@ -330,7 +330,7 @@ A switch with IGMP snooping sends PTP only to ports where a device has reported 
 
 Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows, or has started again because the interface went away and came back. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
 
-1. Internet Sharing. `aes67ctl doctor` says whether an interface that `ptp.json` or `streams.json` uses is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. For `"auto"`, `doctor` checks the interface that routes the group now.
+1. Internet Sharing. `aes67ctl doctor` says whether an interface that `ptp.json` or `streams.json` uses is in a bridge, or is a bridge itself. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. For `"auto"`, `doctor` checks the interface that routes the group now.
 2. The switch's IGMP snooping and querier. With snooping on, one device on the network must be the querier. Without one, the Mac is never asked to report and the switch forgets its port. Turn the querier on, or turn snooping off.
 3. The master, the cable and the PTP VLAN, if the line comes once and PTP doesn't return.
 

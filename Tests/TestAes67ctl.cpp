@@ -90,6 +90,9 @@ void testParsers() {
     CHECK(bridgeOf(kBridgedIfconfig, "en19") == "bridge100", "en19 too");
     CHECK(bridgeOf(kBridgedIfconfig, "en1").empty(), "en1 is not (a prefix of en19 is no match)");
     CHECK(bridgeOf(kBridgedIfconfig, "lo0").empty(), "lo0 is not");
+    CHECK(bridgeOf(kBridgedIfconfig, "bridge100") == "bridge100", "bridge100 is a bridge itself (#448)");
+    CHECK(bridgeOf("bridge0: flags=8863<UP> mtu 1500\n\tstatus: inactive\n", "bridge0").empty(),
+          "a bridge with no members bridges nothing");
     CHECK(routeInterface(kRouteViaVpn) == "utun4", "the route's interface is read");
     CHECK(routeInterface("route: writing to routing socket: not in table\n").empty(), "no route reads as unknown");
     CHECK(isPlainInterfaceName("en10") && isPlainInterfaceName("bridge100"), "plain names pass");
@@ -112,6 +115,19 @@ void testProblems() {
     auto findings = diagnose(bridged);
     CHECK(hasFailure(findings) && mentions(findings, Finding::Level::Fail, "member of bridge100"), "a bridged interface fails");
     CHECK(!mentions(findings, Finding::Level::Warn, "Internet Sharing is on"), "the bridge finding covers sharing");
+
+    // #448
+    Facts bridge = healthy();
+    bridge.interfaceName = "bridge100";
+    bridge.bridge = "bridge100";
+    findings = diagnose(bridge);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "bridge100 is a bridge;"),
+          "the bridge itself warns");
+    bridge = healthy();
+    bridge.configured = {{"bridge100", "ptp.json", "bridge100"}};
+    findings = diagnose(bridge);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "bridge100 (ptp.json) is a bridge;"),
+          "and so does one that a file names");
 
     Facts sharing = healthy();
     sharing.internetSharing = true;

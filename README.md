@@ -119,7 +119,7 @@ aes67ctl doctor --interface en0
 sudo aes67ctl setup --interface en0 --send 239.69.1.2
 ```
 
-`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. It only reads.
+`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
 
 `setup` does these steps in order:
 
