@@ -35,7 +35,7 @@ struct PersistedStreamConfig {
     uint64_t modifiedTimestamp{0};   // Last modification
 
     // Network interface for multicast binding (e.g., "en0" or "192.168.1.10").
-    // Empty string = bind to INADDR_ANY (all interfaces).
+    // Empty string = the interface that routes the stream's group.
     std::string networkInterface;
 
     // Send streams: DSCP mark on their packets, 0 to 63. Saved only when not
