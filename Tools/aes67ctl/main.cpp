@@ -209,6 +209,15 @@ bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
     return true;
 }
 
+/// False, with a message, for a streams file a newer version wrote (#157).
+bool knowsVersion(const std::string& path, const std::string& text) {
+    const auto version = StreamConfigManager::unknownVersion(text);
+    if (!version) return true;
+    std::cerr << path << " has version \"" << *version << "\", which this aes67ctl doesn't know; "
+              << "it was left as it is. Install the version that wrote it, or remove the file" << std::endl;
+    return false;
+}
+
 /// The streams file's entries ({} if there is none). Read here rather than
 /// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
 /// and as root in a directory _coreaudiod can write, a planted .bak symlink
@@ -218,6 +227,7 @@ std::optional<std::vector<SavedStreamEntry>> loadStreams() {
     std::optional<std::string> text;
     if (!readConfigFile(path, text)) return std::nullopt;
     if (!text) return std::vector<SavedStreamEntry>{};
+    if (!knowsVersion(path, *text)) return std::nullopt;
     auto entries = StreamConfigManager::fromJSON(*text);
     if (!entries) {
         std::cerr << path << " is not a streams file; fix or remove it" << std::endl;
@@ -230,6 +240,7 @@ bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), existing)) return false;
+    if (existing && !knowsVersion(streamsPath(), *existing)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
     if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;

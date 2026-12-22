@@ -513,6 +513,38 @@ void testEveryFieldRoundTrips() {
     CHECK(manager.saveConfig({kept}) && readFile(path) == once, "saving again changes nothing");
 }
 
+// #157: the file's version is read
+void testFileVersion() {
+    std::cout << "#157: a file of an unknown version is neither loaded nor saved over" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    const std::string file = fileWithEntries({entryText(makeConfig("Versioned"))});
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+
+    for (const char* known : {"\"version\": \"1.0\", ", "", "\"version\": 1.0, ", "\"version\": 1, "}) {
+        writeFile(path, replaced(file, "\"version\": \"1.0\", ", known));
+        const auto loaded = manager.loadConfig();
+        CHECK(loaded.status == LoadedStreamConfig::Status::Loaded && loaded.entries.size() == 1 && loaded.entries[0].config,
+              "a file with <" << known << "> should load");
+        CHECK(manager.saveConfig({makeConfig("Saved")}), "a file with <" << known << "> should be saved over");
+        CHECK(readFile(path).find("\"version\": \"1.0\"") != std::string::npos, "and be version 1.0 then");
+    }
+
+    for (const char* unknown : {"\"1.1\"", "\"2.0\"", "\"10.0\"", "2", "\"next\"", "null"}) {
+        const std::string text = replaced(file, "\"1.0\"", unknown);
+        writeFile(path, text);
+        const auto loaded = manager.loadConfig();
+        CHECK(loaded.status == LoadedStreamConfig::Status::UnknownVersion && loaded.entries.empty(),
+              "version " << unknown << " should not load");
+        CHECK(!StreamConfigManager::fromJSON(text), "nor be read as a list of streams");
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "version " << unknown << " should not be saved over");
+        CHECK(readFile(path) == text, "version " << unknown << " should stay as it was");
+    }
+    CHECK(!std::filesystem::exists(path + ".bak"), "it isn't treated as corrupt");
+    CHECK(StreamConfigManager::unknownVersion("{\"version\": \"2\\u001b[2J\"}") == std::optional<std::string>("2?[2J"),
+          "control characters in a version are not printed");
+}
+
 // #169: the device's receive latency
 void testLatencySetting() {
     std::cout << "#169: latencyMs is read, checked and kept across saves" << std::endl;
@@ -722,6 +754,7 @@ int main() {
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();
+    testFileVersion();
     testLatencySetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();

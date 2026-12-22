@@ -126,6 +126,8 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
 
+`version` is `"1.0"`, and a file without it is read as that. If it is anything else, a newer driver wrote the file. This driver then loads no streams from it, never saves over it, and logs a warning that names the version. `aes67ctl` refuses to change it.
+
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 
 ## ptp.json

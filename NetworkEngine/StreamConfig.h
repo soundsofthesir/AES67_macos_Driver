@@ -65,6 +65,7 @@ struct LoadedStreamConfig {
     enum class Status {
         Missing,  ///< no config file
         Corrupt,  ///< not JSON, or not shaped like streams.json (copied to .bak)
+        UnknownVersion,  ///< of a version this driver doesn't know (see unknownVersion())
         Loaded,
     };
     Status status{Status::Missing};
@@ -127,7 +128,8 @@ public:
     /// Write all stream configurations, followed by `kept` (entries from the
     /// file that weren't loaded, written back unchanged). The file's own
     /// settings, such as "latencyMs", stay as they are in it now. The file is
-    /// replaced atomically: on any error the old file is left as it was.
+    /// replaced atomically: on any error the old file is left as it was. A
+    /// file of a version this driver doesn't know is an error too (#157).
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {});
 
@@ -154,8 +156,19 @@ public:
     /// back with toJSON(). Empty if it isn't a JSON object.
     static JsonValue::Object fileSettings(const std::string& json);
 
+    /// The file's "version" if this driver doesn't know it, fit for a log
+    /// line. Such a file is neither loaded nor saved over: a newer driver
+    /// wrote it, and its fields may mean something else. nullopt for a file
+    /// to go on with: version 1.0, no version, or not a JSON object.
+    ///
+    /// Fields that a driver may ignore don't need a new version, as unknown
+    /// fields are kept. When 1.0 is no longer the only version, fromJSON() is
+    /// where to convert an older file.
+    static std::optional<std::string> unknownVersion(const std::string& json);
+
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"
-    /// array; a bad entry only makes that entry unreadable.
+    /// array, or its version is unknown; a bad entry only makes that entry
+    /// unreadable.
     static std::optional<std::vector<SavedStreamEntry>> fromJSON(const std::string& json);
 
     static JsonValue configToJSON(const PersistedStreamConfig& config);

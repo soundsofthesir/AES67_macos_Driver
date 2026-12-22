@@ -2700,6 +2700,23 @@ void testRunningStreamKeepsItsSavedFields() {
     }
 }
 
+void testFileOfUnknownVersionIsLeftAlone() {
+    std::cout << "#157: a streams.json of a newer version is not saved over" << std::endl;
+    const std::string path = useEmptyConfig("newerfile");
+    writeStreamsFile(path, {savedEntry(makeRxSDP("239.69.99.65", testPort(25095), 2), makeMapping(2, 0), true)});
+    const std::string newer = replaced(readText(path), "\"1.0\"", "\"2.0\"");
+    std::ofstream(path) << newer;
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(!manager.loadSavedStreams() && manager.getStreamCount() == 0, "none of its streams should run");
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.66", testPort(25096), 2), makeMapping(2, 0)).isNull(),
+          "a stream can still be added");
+    CHECK(!manager.saveAllStreams(), "a save should fail");
+    CHECK(readText(path) == newer, "the file should be as it was");
+}
+
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");

@@ -5,6 +5,7 @@
 //
 
 #include "StreamConfig.h"
+#include "LogText.h"
 #include "NetworkUtils.h"
 #include "../Driver/DebugLog.h"
 #include <fstream>
@@ -132,7 +133,25 @@ std::string readWholeFile(const std::string& path) {
     return buffer.str();
 }
 
+/// The version toJSON() writes, and the only one there has been.
+constexpr const char* kFileVersion = "1.0";
+
+/// See StreamConfigManager::unknownVersion().
+std::optional<std::string> unknownVersionOf(const JsonValue& document) {
+    const JsonValue* version = document.find("version");
+    if (!version) return std::nullopt;
+    // Edited by hand it can be a number: 1.0 or 1
+    const std::string text = version->asString() ? *version->asString() : version->dump();
+    if (text == kFileVersion || text == "1") return std::nullopt;
+    return forLog(text, 32);
+}
+
 } // namespace
+
+std::optional<std::string> StreamConfigManager::unknownVersion(const std::string& json) {
+    const auto document = parseDocument(json);
+    return document ? unknownVersionOf(*document) : std::nullopt;
+}
 
 double StreamConfigManager::loadLatencyMs() {
     const std::string path = findExistingConfig();
@@ -271,7 +290,13 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         target = resolved.string();
     }
 
-    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(readWholeFile(target))) + "\n")) {
+    const std::string existing = readWholeFile(target);
+    if (const auto version = unknownVersion(existing)) {
+        AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: streams are not saved",
+                      configPath_.c_str(), version->c_str());
+        return false;
+    }
+    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(existing)) + "\n")) {
         return false;
     }
 
@@ -302,6 +327,13 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
     buffer << file.rdbuf();
     std::string json = buffer.str();
     file.close();
+
+    if (const auto version = unknownVersion(json)) {
+        AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
+                      "the file is left as it is", configPath_.c_str(), version->c_str());
+        result.status = LoadedStreamConfig::Status::UnknownVersion;
+        return result;
+    }
 
     auto entries = fromJSON(json);
     if (entries) {
@@ -342,7 +374,7 @@ std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>
     }
 
     JsonValue document = JsonValue::object();
-    document.add("version", JsonValue::string("1.0"));
+    document.add("version", JsonValue::string(kFileVersion));
     for (const auto& setting : settings) {
         document.add(setting.key, setting.value);
     }
@@ -649,6 +681,11 @@ std::optional<std::vector<SavedStreamEntry>> StreamConfigManager::fromJSON(const
     auto document = parseDocument(json, &error);
     if (!document) {
         AES67_LOGF("StreamConfigManager: Config is not valid JSON (%s)", error.c_str());
+        return std::nullopt;
+    }
+
+    if (const auto version = unknownVersionOf(*document)) {
+        AES67_LOGF("StreamConfigManager: Config has unknown version \"%s\"", version->c_str());
         return std::nullopt;
     }
 
