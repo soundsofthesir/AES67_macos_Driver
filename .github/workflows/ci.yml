@@ -97,9 +97,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The configuration the README tells people to build: universal, Release
+          # The configuration the README tells people to build: universal,
+          # Release. Also the spikes in Tools/, which nothing else compiles.
           - name: release
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
+            cmake_args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SPIKES=ON
           # ASan + UBSan over the whole suite, arm64 only to keep it quick
           - name: sanitizers
             cmake_args: -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64
@@ -229,7 +230,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' }}
         run: |
           status=0
-          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh; do
+          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh Tests/test-control-probe-scripts.sh; do
             echo "== $test"
             bash "$test" || status=1
           done
@@ -425,6 +426,7 @@ jobs:
           cmake -S . -B build-tidy -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DBUILD_SPIKES=ON
           -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
 
       - name: Fetch the base branch
