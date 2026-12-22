@@ -367,7 +367,8 @@ private:
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
     void sendPeerDelayRequestIfDue(uint64_t nowNs);
-    void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs);
+    void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
+    bool isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const;
     void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
@@ -445,11 +446,12 @@ private:
     uint16_t delaySequence_{0};
     DelayReqTimes delayTimes_;             // t3 of the outstanding Delay_Req
     PathDelayMonitor pathDelayMonitor_;    // whether the path delay is being measured, for the log (#173)
-    uint64_t ignoredDelayResps_{0};        // since the last log line about them
+    uint64_t ignoredDelayResps_{0};        // or Pdelay_Resp, since the last log line about them
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
     static constexpr uint64_t kPeerRequestIntervalNs = 1000000000;
     PeerDelay peerDelay_;
-    PdelayAnswerLimit peerAnswerLimit_;
+    PdelayAnswerLimit neighbourAnswers_;  // its own, so that a flood from others doesn't use it up
+    PdelayAnswerLimit otherPeerAnswers_;
     uint16_t peerSequence_{0};
     uint64_t nextPeerRequestNs_{0};
     PeerDelay::State loggedPeerState_{PeerDelay::State::Waiting};

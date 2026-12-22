@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <tuple>
 
 namespace AES67 {
 namespace Ptp {
@@ -94,6 +95,7 @@ bool TimeReceiver::openSockets() {
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
     event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
+    event.receiveDestination = config_.peerDelay;
     Socket::Options general = event;
     general.port = config_.generalPort;
     std::string failure;
@@ -121,13 +123,17 @@ bool TimeReceiver::openSockets() {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
                    markFailure.c_str());
     }
-    for (const auto& [socket, port] : {std::pair(&event_, config_.eventPort), std::pair(&general_, config_.generalPort)}) {
+    // Without peerDelay the last two are closed, and have nothing to report
+    const char* const peer = " for peer-to-peer delay";
+    for (const auto& [socket, port, use] :
+         {std::tuple(&event_, config_.eventPort, ""), std::tuple(&general_, config_.generalPort, ""),
+          std::tuple(&peerEvent_, config_.eventPort, peer), std::tuple(&peerGeneral_, config_.generalPort, peer)}) {
         if (!socket->timestampFailure().empty()) {
-            AES67_NOTICEF("PTP: no kernel receive times on port %u (%s): using the time the thread wakes, which can be "
-                          "tens of milliseconds late", static_cast<unsigned>(port), socket->timestampFailure().c_str());
+            AES67_NOTICEF("PTP: no kernel receive times on port %u%s (%s): using the time the thread wakes, which can be "
+                          "tens of milliseconds late", static_cast<unsigned>(port), use, socket->timestampFailure().c_str());
         }
         if (!socket->optionFailures().empty()) {
-            AES67_NOTICEF("PTP: cannot set socket options on port %u (%s)", static_cast<unsigned>(port),
+            AES67_NOTICEF("PTP: cannot set socket options on port %u%s (%s)", static_cast<unsigned>(port), use,
                           socket->optionFailures().c_str());
         }
     }
@@ -334,8 +340,18 @@ void TimeReceiver::drain(Socket& socket) {
     for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
         const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
         if (received <= 0) return;
+        if (isStrayPeerDelay(socket, buffer[0])) continue;
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
+}
+
+bool TimeReceiver::isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const {
+    // Peer delay messages belong to the link, and no router forwards their
+    // group. One sent to our own address could come from any network, and any
+    // of our sockets may get it. Unknown if the kernel doesn't tell us, which
+    // openSockets() has logged: taken then, or there would be no peer delay
+    return config_.peerDelay && isPeerDelay(static_cast<MessageType>(firstByte & 0x0F)) && socket.destination() != 0 &&
+           socket.destination() != ::inet_addr(config_.peerGroup.c_str());
 }
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {
@@ -450,7 +466,7 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
     if (config_.peerDelay && message.header.type == MessageType::PdelayReq) {
         // In any domain: a link's delay is the same in all of them, and a
         // transparent clock may ask in another than its masters use
-        answerPeerDelayReq(message, hostReceiveNs);
+        answerPeerDelayReq(message, hostReceiveNs, sourceAddress);
         return;
     }
     if (message.header.domain != config_.domain) {
@@ -833,8 +849,10 @@ void TimeReceiver::ignoreDelayResp(const char* reason) {
     ++ignoredDelayResps_;
     const uint64_t now = nowNanos();
     if (ignoredDelayRespLogNs_ != 0 && now - ignoredDelayRespLogNs_ < kIgnoredLogIntervalNs) return;
-    AES67_LOGF("PTP: ignored %llu Delay_Resp since the last report (latest: %s)",
-               static_cast<unsigned long long>(ignoredDelayResps_), reason);
+    // With peerDelay no Delay_Req goes out, so all of them are of the other kind
+    AES67_LOGF("PTP: ignored %llu %s since the last report (latest: %s)",
+               static_cast<unsigned long long>(ignoredDelayResps_), config_.peerDelay ? "Pdelay_Resp" : "Delay_Resp",
+               reason);
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = now;
 }
@@ -893,10 +911,10 @@ void TimeReceiver::sendPeerDelayRequestIfDue(uint64_t nowNs) {
     logPeerDelay();
 }
 
-void TimeReceiver::answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs) {
-    // A port asks its neighbour by multicast. One sent to our address could
-    // come from anywhere
-    if (message.header.unicast() || !peerAnswerLimit_.allow(nowNanos())) return;
+void TimeReceiver::answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
+    PdelayAnswerLimit& limit =
+        peerDelay_.isNeighbour(message.header.source, sourceAddress) ? neighbourAnswers_ : otherPeerAnswers_;
+    if (!limit.allow(nowNanos())) return;
     // Two-step, with both times from our host clock, and the request's
     // correction field in the Follow_Up (11.4.3). The send time is read just
     // before sendto(), as t3 of a Delay_Req is: too early only makes the link
@@ -919,6 +937,8 @@ void TimeReceiver::onPeerDelayAnswer(const Message& message, uint64_t hostReceiv
         ? peerDelay_.onResponse(message, self_, sourceAddress, hostReceiveNs)
         : peerDelay_.onFollowUp(message, self_, sourceAddress);
     logPeerDelay();
+    if (outcome == PeerDelay::Outcome::TooLong) ignoreDelayResp("over 0.5 ms, too long for one link");
+    if (outcome == PeerDelay::Outcome::Implausible) ignoreDelayResp("implausible path delay or turnaround");
     if (outcome == PeerDelay::Outcome::OtherPort && !otherPeerLogged_) {
         otherPeerLogged_ = true;
         AES67_NOTICEF("PTP: peer delay: more than one port answers Pdelay_Req, the latest %s at %s: a device on the "

@@ -151,6 +151,10 @@ struct TimeReceiverTestAccess {
         r.publish();
         return r.status();
     }
+    static bool hasPeerNeighbour(const TimeReceiver& r) { return r.peerDelay_.neighbour().has_value(); }
+    static void drainAll(TimeReceiver& r) {
+        for (Socket* socket : {&r.event_, &r.general_, &r.peerEvent_, &r.peerGeneral_}) r.drain(*socket);
+    }
     static Socket& peerEvent(TimeReceiver& r) { return r.peerEvent_; }
     static Socket& peerGeneral(TimeReceiver& r) { return r.peerGeneral_; }
     static void setLastRequestUnicast(TimeReceiver& r, bool unicast) { r.lastRequestUnicast_ = unicast; }
@@ -2382,32 +2386,40 @@ void testPeerDelayOnTheWire() {
     receiver.stop();
 }
 
-/// Another port's Pdelay_Req, and what `receiver` sends to the peer delay group until it is answered
+/// Hears the peer delay group on lo0. Bound to the group, so it takes nothing sent to 127.0.0.1
+struct PeerListener {
+    Socket event, general, sender;
+
+    PeerListener() {
+        const unsigned lo0 = if_nametoindex("lo0");
+        CHECK(event.open(Socket::Options{testEventPort(), kPeerGroup, kPeerGroup, lo0, 0}), "hears the event port");
+        CHECK(general.open(Socket::Options{testGeneralPort(), kPeerGroup, kPeerGroup, lo0, 0}), "and the general port");
+        CHECK(sender.open(Socket::Options{0, "", "", lo0, 0}), "opens a socket to send from");
+    }
+};
+
+/// Another port's Pdelay_Req to `destination`, and what `receiver` sends to the group until it is answered
 struct PeerAnswer {
     std::optional<Message> response, followUp;
     uint64_t beforeNs{0};
     uint64_t afterNs{0};
     std::size_t sent{0};  // every message from the receiver
 
-    PeerAnswer(const TimeReceiver& receiver, const PortIdentity& asker, uint8_t domain, bool unicast,
+    PeerAnswer(const TimeReceiver& receiver, const PortIdentity& asker, uint8_t domain, const char* destination,
                std::chrono::milliseconds timeout) {
-        const unsigned lo0 = if_nametoindex("lo0");
-        Socket event, general;
-        event.open(Socket::Options{testEventPort(), "", kPeerGroup, lo0, 0});
-        general.open(Socket::Options{testGeneralPort(), "", kPeerGroup, lo0, 0});
+        PeerListener listener;
         auto request = buildPdelayReq(asker, domain, 0x1234);
         request[13] = 0x05;  // correctionField: 5 x 65536, so 5 ns
-        if (unicast) request[6] |= 0x04;
         beforeNs = hostNanos();
-        event.sendTo(kPeerGroup, testEventPort(), request.data(), request.size());
+        CHECK(listener.sender.sendTo(destination, testEventPort(), request.data(), request.size()), "asks");
         TestWait::waitUntil(
             [&] {
-                for (Socket* socket : {&event, &general}) {
+                for (Socket* socket : {&listener.event, &listener.general}) {
                     for (const Message& m : Listener::take(*socket, receiver.identity().clock)) {
                         ++sent;
                         if (m.requestingPort != asker) continue;
-                        if (socket == &event && m.header.type == MessageType::PdelayResp) response = m;
-                        if (socket == &general && m.header.type == MessageType::PdelayRespFollowUp) followUp = m;
+                        if (socket == &listener.event && m.header.type == MessageType::PdelayResp) response = m;
+                        if (socket == &listener.general && m.header.type == MessageType::PdelayRespFollowUp) followUp = m;
                     }
                 }
                 return response && followUp;
@@ -2424,7 +2436,7 @@ void testAnswersPeerDelayRequests() {
     TimeReceiver receiver(config);
     CHECK(receiver.start(), "the receiver should start");
     // In another domain than ours, as a transparent clock may
-    const PeerAnswer answer(receiver, kNeighbour, 9, false, kStateTimeout);
+    const PeerAnswer answer(receiver, kNeighbour, 9, kPeerGroup, kStateTimeout);
     CHECK(answer.response && answer.followUp, "a Pdelay_Resp and its Follow_Up");
     if (answer.response && answer.followUp) {
         const Message& response = *answer.response;
@@ -2438,9 +2450,120 @@ void testAnswersPeerDelayRequests() {
               "the request's correction is in the Follow_Up only");
         CHECK(answer.beforeNs <= t2 && t2 <= t3 && t3 <= answer.afterNs, "when it came, then when it was answered");
     }
-    const PeerAnswer unicast(receiver, kNeighbour, 0, true, std::chrono::milliseconds(300));
-    CHECK(!unicast.response && !unicast.followUp, "one marked unicast is not answered");
+    const PeerAnswer unicast(receiver, kNeighbour, 0, "127.0.0.1", std::chrono::milliseconds(300));
+    CHECK(!unicast.response && !unicast.followUp, "one sent to our address is not answered");
     receiver.stop();
+}
+
+// #349: a Pdelay_Resp too counts only from the peer delay group
+void testPeerDelayAnswersToOurAddress() {
+    std::cout << "#349: a Pdelay_Resp sent to our own address is not taken" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = receiverConfig();
+    config.peerDelay = true;
+    TimeReceiver receiver(config);
+    CHECK(Access::open(receiver, hostNanos()), "opens its sockets");
+    Socket sender;
+    CHECK(sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0}), "opens a socket to send from");
+    uint16_t sequence = 0;
+    // One request after the other, each answered at once: an answer held up for over 0.5 ms is not used
+    const auto answered = [&](const char* destination, std::chrono::milliseconds timeout) {
+        return TestWait::waitUntil(
+            [&] {
+                Access::drainAll(receiver);
+                if (Access::hasPeerNeighbour(receiver)) return true;
+                const auto answer =
+                    buildPdelayResp(kNeighbour, 0, ++sequence, false, Timestamp{}, receiver.identity());
+                const uint64_t now = hostNanos();
+                Access::sentPeerRequest(receiver, sequence, now, now);
+                sender.sendTo(destination, testEventPort(), answer.data(), answer.size());
+                return false;
+            },
+            timeout);
+    };
+    CHECK(!answered("127.0.0.1", std::chrono::milliseconds(300)), "not to our address");
+    CHECK(answered(kPeerGroup, kStateTimeout), "but to the group");
+}
+
+void testPeerDelayAnswerLimit() {
+    std::cout << "#349: a flood of Pdelay_Req is answered at a limited rate, and the neighbour still is" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = receiverConfig();
+    config.peerDelay = true;
+    TimeReceiver receiver(config);
+    CHECK(Access::open(receiver, hostNanos()), "opens its sockets");
+    PeerListener listener;
+    const uint32_t neighbourAddress = inet_addr("192.168.1.2");
+    const uint64_t t1 = hostNanos();
+    Access::sentPeerRequest(receiver, 1, t1, t1);
+    Access::receive(receiver, buildPdelayResp(kNeighbour, 0, 1, false, Timestamp{}, receiver.identity()),
+                    HostTimebase::current().nanosToTicks(t1 + 40000), neighbourAddress);
+    CHECK(Access::hasPeerNeighbour(receiver), "has a neighbour");
+
+    const ClockIdentity flooder{{0x00, 0x1B, 0x21, 0xFF, 0xFE, 0x00, 0x00, 0x66}};
+    const uint64_t before = hostNanos();
+    for (uint16_t port = 1; port <= 2000; ++port) {
+        Access::receive(receiver, buildPdelayReq(PortIdentity{flooder, port}, 0, 1), 0, inet_addr("192.168.1.66"));
+    }
+    const uint64_t most = PdelayAnswerLimit::kBurst + (hostNanos() - before) / PdelayAnswerLimit::kIntervalNs + 1;
+    Access::receive(receiver, buildPdelayReq(kNeighbour, 0, 1), 0, neighbourAddress);
+    uint64_t others = 0;
+    bool neighbourAnswered = false;
+    TestWait::waitUntil(
+        [&] {
+            for (const Message& m : Listener::take(listener.event, receiver.identity().clock)) {
+                if (m.header.type != MessageType::PdelayResp) continue;
+                if (m.requestingPort == kNeighbour) neighbourAnswered = true;
+                else ++others;
+            }
+            return neighbourAnswered;  // sent last, so the others are here too
+        },
+        kStateTimeout);
+    CHECK(neighbourAnswered, "the neighbour is answered");
+    CHECK(others >= PdelayAnswerLimit::kBurst && others <= most,
+          "of 2000 others " << others << " are, at most " << most);
+}
+
+void testReopenWithPeerDelay() {
+    std::cout << "#349: opening the sockets again keeps the link delay and goes on measuring" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    PeerNeighbour neighbour;
+    TimeReceiver::Config config = receiverConfig();
+    config.peerDelay = true;
+    TimeReceiver receiver(config);
+    CHECK(receiver.start(), "the receiver should start");
+    CHECK(TestWait::waitUntil([&] { return receiver.status().pathDelayNs > 0; }, std::chrono::seconds(20)),
+          "measures the link");
+    CHECK(receiver.reopen(), "opens its sockets again");
+    CHECK(receiver.status().pathDelayNs > 0, "the delay is kept");
+    const uint64_t requests = neighbour.requests;
+    CHECK(TestWait::waitUntil([&] { return neighbour.requests >= requests + 2; }, kStateTimeout), "it asks again");
+    const PeerAnswer answer(receiver, kNeighbour, 0, kPeerGroup, kStateTimeout);
+    CHECK(answer.response && answer.followUp, "and answers on the new sockets");
+    receiver.stop();
+    CHECK(!Access::peerEvent(receiver).isOpen() && !Access::peerGeneral(receiver).isOpen(), "stop() closes them");
+}
+
+void testPeerDelayAsGrandmaster() {
+    std::cout << "#349: as the grandmaster, the link delay does not change our own time" << std::endl;
+    PeerNeighbour neighbour;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.peerDelay = true;
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const auto before = ours.status();
+    const uint64_t requests = neighbour.requests;
+    CHECK(TestWait::waitUntil([&] { return neighbour.requests >= requests + 4; }, kStateTimeout),
+          "still measures the link");
+    const auto after = ours.status();
+    CHECK(after.isGrandmaster && after.state == Servo::State::Locked && after.pathDelayNs == 0.0, "with no path delay");
+    CHECK(before.estimate && after.estimate && before.estimate->hostAnchorNs == after.estimate->hostAnchorNs &&
+              before.estimate->masterAnchorNs == after.estimate->masterAnchorNs,
+          "and the same time");
+    const PeerAnswer answer(ours, kNeighbour, 0, kPeerGroup, kStateTimeout);
+    CHECK(answer.response && answer.followUp, "a Pdelay_Req is answered");
+    ours.stop();
 }
 
 void testNoPeerDelayUnlessAsked() {
@@ -2449,7 +2572,7 @@ void testNoPeerDelayUnlessAsked() {
     TimeReceiver receiver(receiverConfig());
     CHECK(receiver.start(), "the receiver should start");
     CHECK(!Access::peerEvent(receiver).isOpen() && !Access::peerGeneral(receiver).isOpen(), "no sockets for it");
-    const PeerAnswer answer(receiver, kNeighbour, 0, false, std::chrono::milliseconds(1500));
+    const PeerAnswer answer(receiver, kNeighbour, 0, kPeerGroup, std::chrono::milliseconds(1500));
     CHECK(answer.sent == 0, "nothing comes (" << answer.sent << ")");
     receiver.stop();
 }
@@ -2543,6 +2666,10 @@ int main(int argc, char** argv) {
         {"peerDelaySimulated", testPeerDelayBehindTransparentClocks},
         {"peerDelayWire", testPeerDelayOnTheWire},
         {"peerDelayAnswers", testAnswersPeerDelayRequests},
+        {"peerDelayToOurAddress", testPeerDelayAnswersToOurAddress},
+        {"peerDelayLimit", testPeerDelayAnswerLimit},
+        {"peerDelayReopen", testReopenWithPeerDelay},
+        {"peerDelayGrandmaster", testPeerDelayAsGrandmaster},
         {"peerDelayOff", testNoPeerDelayUnlessAsked},
         {"peerDelayRejoin", testPeerGroupIsRejoinedToo},
     };
