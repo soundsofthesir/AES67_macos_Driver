@@ -13,6 +13,7 @@
 #include "RtpSequenceTracker.h"
 #include "TimingStats.h"
 #include "RxContext.h"
+#include "TimestampContinuity.h"
 #include "../../Driver/AudioThreadPriority.h"
 #include <array>
 #include <thread>
@@ -46,10 +47,8 @@ public:
         uint64_t timestampStepDrops{0};  // timestamp jumps dropped as malformed (counted in malformedPackets too)
     };
 
-    /// Correct timestamp steps in a row (from one source) after which any
-    /// jump is followed. A marked jump is followed after one: a stream of
-    /// another packet size never makes one (#59, #301)
-    static constexpr uint32_t kProvenSteps = 8;
+    /// Correct timestamp steps after which any jump is followed.
+    static constexpr uint32_t kProvenSteps = TimestampContinuity::kProvenSteps;
 
     /// @param sdp SDP session describing the stream to receive.
     /// @param mapping Channel mapping from stream channels to device channels.
@@ -173,18 +172,7 @@ private:
     std::unique_ptr<RtpPlacement> placement_;
     uint32_t lastClockGeneration_{0};
 
-    // The last packet seen (receive thread only): the next one in sequence
-    // must step the timestamp by its frame count
-    struct LastPacket {
-        bool valid{false};
-        uint32_t ssrc{0};
-        uint16_t sequence{0};
-        uint32_t timestamp{0};
-        uint32_t frames{0};
-    };
-    LastPacket lastPacket_;
-    // Packets in a row (from one source) that stepped the timestamp correctly
-    uint32_t goodSteps_{0};
+    TimestampContinuity continuity_;  // receive thread only
     int64_t lastNetworkOffset_{NetworkTimeMapping::kUnset};  // shared mapping seen by the last packet
     int64_t linkOffsetFrames_{0};                            // fixed for this run (set by start)
     std::vector<float> decodeBuffer_;

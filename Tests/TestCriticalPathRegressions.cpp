@@ -17,7 +17,9 @@
 //
 
 #include "RxTestSupport.h"
+#include "TestSkip.h"
 #include "TestWait.h"
+#include "UnprivilegedUser.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "SapTestSupport.h"
 #include "TestPorts.h"
@@ -1681,7 +1683,7 @@ void testTxStreamIsAnnounced() {
     useEmptyConfig("sap");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1770,7 +1772,7 @@ void testTxAnnouncesTheLiveSourceAddress() {
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     const std::string interfaceName = NetworkInterfaceDetection::getInterfaceForIPAddress(address);
     if (address.empty() || interfaceName.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     const auto savedStream = [](const std::string& name, const std::string& group, uint16_t port,
@@ -1844,7 +1846,7 @@ void testTxAnnouncesThePtpGrandmaster() {
     useEmptyConfig("sapptp");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1926,7 +1928,7 @@ void testTxWithoutAddressIsWithdrawn() {
     useEmptyConfig("sapnoaddress");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1957,7 +1959,7 @@ void testStoppedTxIsNotAnnouncedOnGrandmasterChange() {
     useEmptyConfig("sapstopped");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1984,7 +1986,7 @@ void testTxNewAddressGetsANewVersion() {
     useEmptyConfig("sapnewaddress");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty() || address == "127.0.0.1") {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -2032,7 +2034,7 @@ void testTxVersionIsHigherAfterARestart() {
     useEmptyConfig("sapversion");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -2075,7 +2077,7 @@ void testTxThatCannotMoveIsWithdrawn() {
     useEmptyConfig("sapmove");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -2720,15 +2722,22 @@ void testConfigWithNoLoadableStreamIsKept() {
     writeStreamsFile(path, {savedEntry(a, makeMapping(2, 0), true)});
     const std::string locked = readText(path);
     chmod(path.c_str(), 0000);
+    // The driver could replace the file, so only its own care keeps it
+    CHECK(UnprivilegedUser::give(path), "the file should change owner");
     size_t lockedCount = 0;
+    std::string whyNot;
     {
+        const UnprivilegedUser user;
+        whyNot = user.whyNotUsable(path);
         auto context = std::make_shared<aspl::Context>();
         auto device = std::make_shared<AES67Device>(context);
         device->Initialize();
         lockedCount = device->GetStreamManager()->getStreamCount();
     }
     chmod(path.c_str(), 0644);
-    if (geteuid() != 0) {
+    if (!whyNot.empty()) {
+        TestSkip::skip(whyNot);
+    } else {
         CHECK(lockedCount == 0, "an unreadable config should run no stream");
         CHECK(readText(path) == locked, "and should not be saved over");
     }
@@ -3856,7 +3865,7 @@ void testUnicastTxUsesItsTtlAndInterface() {
     useEmptyConfig("unicastsap");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  SAP check skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -5063,5 +5072,5 @@ int main() {
 
     std::cout << "\nCritical path regressions: " << checksPassed << " passed, "
               << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }
