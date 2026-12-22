@@ -131,7 +131,7 @@ struct StreamRowView: View {
             HStack(spacing: 4) {
                 Text(localized("%lldch", Int(stream.numChannels)))
                 Text("\u{00B7}")
-                Text("\(formatSampleRate(stream.sampleRate))")
+                Text(localized("%@kHz", kilohertzText(stream.sampleRate)))
                 Text("\u{00B7}")
                 Text(stream.encoding)
 
@@ -157,13 +157,6 @@ struct StreamRowView: View {
         .onAppear {
             startSignalUpdates()
         }
-    }
-
-    private func formatSampleRate(_ rate: UInt32) -> String {
-        if rate >= 1000 {
-            return localized("%@kHz", "\(rate / 1000)")
-        }
-        return localized("%@Hz", "\(rate)")
     }
 
     private func startSignalUpdates() {

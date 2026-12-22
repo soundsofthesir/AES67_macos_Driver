@@ -354,7 +354,6 @@
 "%lldch" = "%lldch";
 "Channels %@" = "Channels %@";
 "%@kHz" = "%@kHz";
-"%@Hz" = "%@Hz";
 
 // DriverManager.swift
 "Driver Not Found" = "Driver Not Found";
