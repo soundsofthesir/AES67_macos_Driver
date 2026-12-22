@@ -206,7 +206,8 @@ int runAccount(AudioObjectID device) {
     const uint64_t end = nowNs() + kSettleNs;
     bool reached = false;
     while (!reached && nowNs() < end) {
-        reached = stateValue(freshState(device), "refused") != stateValue(before, "refused");
+        const std::string refused = stateValue(freshState(device), "refused");
+        reached = !refused.empty() && refused != stateValue(before, "refused");
         if (!reached) sleepMs(50);
     }
     print("refusereached", reached ? "yes" : "no");

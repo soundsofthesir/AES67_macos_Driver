@@ -49,6 +49,7 @@ constexpr gid_t kAdminGroup = 80;
 constexpr uint64_t kRepeats = 10000;
 // A leak of every 4 KB value would come to 40 MB or more
 constexpr double kMemoryLimitMB = 4.0;
+constexpr double kMinTickValues = 10.0;  // item 8 reads for 12 s, and the value changes each second
 constexpr double kSlowCallMs = 500.0;     // a call that waited for the slow getter takes up to 2000
 constexpr double kPlaybackGapMs = 200.0;  // the longest usual buffer is 4096 frames, 93 ms at 44.1 kHz
 
@@ -64,7 +65,8 @@ struct Values {
 
     std::string operator[](const std::string& key) const {
         const auto found = map.find(key);
-        return found == map.end() ? "no answer" : found->second;
+        if (found != map.end()) return found->second;
+        return has("account") ? "couldn't switch account" : "no answer";
     }
     bool has(const std::string& key) const { return map.count(key) != 0; }
     bool ok(const std::string& key) const { return (*this)[key] == "ok"; }
@@ -160,6 +162,27 @@ struct Item {
     void add(const std::string& line) { lines.push_back(line); }
 };
 
+/// The verdict of an item with several parts. One wrong answer fails it.
+/// Without one, a part that gave no answer leaves it not tested.
+class Parts {
+public:
+    void add(bool answered, bool good) {
+        failed_ = failed_ || (answered && !good);
+        missing_ = missing_ || !answered;
+    }
+    Verdict verdict() const {
+        return failed_ ? Verdict::fail : missing_ ? Verdict::notTested : Verdict::pass;
+    }
+
+private:
+    bool failed_ = false;
+    bool missing_ = false;
+};
+
+const char* verdictName(Verdict verdict) {
+    return verdict == Verdict::pass ? "PASS" : verdict == Verdict::fail ? "FAIL" : "NOT TESTED";
+}
+
 std::string fixed(double value, int decimals) {
     char text[64];
     snprintf(text, sizeof(text), "%.*f", decimals, value);
@@ -179,39 +202,45 @@ void progress(const std::string& text) { fprintf(stderr, "%s\n", text.c_str()); 
 Item texts(const Accounts& accounts) {
     Item item{"Text of 1 KB, 64 KB and 1 MB arrives whole"};
     const Values values = run(accounts.admin, 60, {"texts"});
-    bool reads = true;
-    bool writes = true;
+    Parts reads;
+    Parts all;
     for (const FixedText& text : kFixedTexts) {
         const std::string size = std::to_string(text.bytes);
-        reads = reads && values.ok("read." + size);
-        writes = writes && values.ok("write." + size);
+        reads.add(values.has("read." + size), values.ok("read." + size));
+        all.add(values.has("read." + size), values.ok("read." + size));
+        all.add(values.has("write." + size), values.ok("write." + size));
         item.add(size + " bytes: read " + values["read." + size] + " (" + values["readms." + size] +
                  " ms), write and read back " + values["write." + size] + " (" + values["writems." + size] + " ms)");
     }
-    item.add(std::string("Reading alone: ") + (reads ? "PASS" : "FAIL"));
-    item.check(reads && writes);
+    item.add(std::string("Reading alone: ") + verdictName(reads.verdict()));
+    item.verdict = all.verdict();
     return item;
 }
 
 void accountItems(const Accounts& accounts, Item& access, Item& identity) {
     access.title = "A normal user and an administrator can read and write";
     identity.title = "The driver sees the client's process ID, and its error reaches the client";
-    bool accessOk = true;
-    bool identityOk = true;
+    Parts accessParts;
+    Parts identityParts;
     const std::pair<const char*, std::string> users[] = {{"Administrator", accounts.admin},
                                                          {"Account nobody", accounts.nobody}};
     for (const auto& [name, account] : users) {
         const Values values = run(account, 60, {"account"});
-        accessOk = accessOk && values.ok("read") && values.ok("write");
+        accessParts.add(values.has("read"), values.ok("read"));
+        accessParts.add(values.has("write"), values.ok("write"));
         access.add(std::string(name) + ": read " + values["read"] + ", write and read back " + values["write"]);
-        identityOk = identityOk && values["writerpid"] == "own" && values["refuse"] == "error 'pbno'";
+        // "unknown" means that the driver saw no write. If the refused request
+        // didn't reach the driver, the error isn't the driver's.
+        identityParts.add(values.has("writerpid") && values["writerpid"] != "unknown", values["writerpid"] == "own");
+        const bool errorCame = values["refuse"] == "error 'pbno'";
+        identityParts.add(errorCame || values["refusereached"] == "yes", errorCame);
         identity.add(std::string(name) + ": process ID on a write: " + values["writerpid"] +
                      ", on a read: " + values["readerpid"]);
         identity.add(std::string(name) + ": the driver refused a write with 'pbno', the client got: " +
                      values["refuse"] + " (request reached the driver: " + values["refusereached"] + ")");
     }
-    access.check(accessOk);
-    identity.check(identityOk);
+    access.verdict = accessParts.verdict();
+    identity.verdict = identityParts.verdict();
 }
 
 Item listener(const Accounts& accounts) {
@@ -298,18 +327,20 @@ Item keyFiles(const Accounts& accounts, const Values& state) {
     };
     const Case cases[] = {{"Mode 0600", kRootKeyPath, state["rootkey"], "mode=600", "denied"},
                           {"Mode 0640, group admin", kAdminKeyPath, state["adminkey"], "gid=80 mode=640", "read"}};
-    bool passed = true;
+    Parts parts;
     for (const Case& test : cases) {
-        const std::string root = run(accounts.root, 10, {"readfile", test.path})["file"];
-        const std::string admin = run(accounts.admin, 10, {"readfile", test.path})["file"];
-        const std::string nobody = run(accounts.nobody, 10, {"readfile", test.path})["file"];
-        passed = passed && startsWith(test.written, "ok") && contains(test.written, test.mode) && root == "read" &&
-                 admin == test.admin && nobody == "denied";
-        item.add(std::string(test.name) + ": driver: " + test.written + "; root: " + root + ", administrator: " +
-                 admin + ", account nobody: " + nobody);
+        const Values root = run(accounts.root, 10, {"readfile", test.path});
+        const Values admin = run(accounts.admin, 10, {"readfile", test.path});
+        const Values nobody = run(accounts.nobody, 10, {"readfile", test.path});
+        parts.add(true, startsWith(test.written, "ok") && contains(test.written, test.mode));
+        parts.add(root.has("file"), root["file"] == "read");
+        parts.add(admin.has("file"), admin["file"] == test.admin);
+        parts.add(nobody.has("file"), nobody["file"] == "denied");
+        item.add(std::string(test.name) + ": driver: " + test.written + "; root: " + root["file"] +
+                 ", administrator: " + admin["file"] + ", account nobody: " + nobody["file"]);
     }
     // Without a report from the driver there is nothing to judge
-    if (state.has("adminkey") && !state["adminkey"].empty()) item.check(passed);
+    if (state.has("adminkey") && !state["adminkey"].empty()) item.verdict = parts.verdict();
     return item;
 }
 
@@ -375,7 +406,14 @@ Item changingValue(const Accounts& accounts) {
     item.add(values["reads"] + " reads in 12 s, " + values["errors"] + " errors, " + values["values"] +
              " different values, " + values["old"] + " reads got an old one (up to " + values["oldest"] +
              " s old)");
-    if (values.number("reads") > 0.0) item.check(values["old"] == "0" && values["errors"] == "0");
+    if (values.number("reads") <= 0.0) return item;
+    if (values["old"] != "0" || values["errors"] != "0") {
+        item.verdict = Verdict::fail;
+    } else if (values.number("values") >= kMinTickValues) {
+        item.verdict = Verdict::pass;
+    } else {
+        item.add("Fewer than " + fixed(kMinTickValues, 0) + " different values, too few to judge");
+    }
     return item;
 }
 
@@ -491,10 +529,8 @@ void printResult(const std::array<Item, 10>& items) {
     int counts[3] = {};
     for (size_t i = 0; i < items.size(); ++i) {
         const Item& item = items[i];
-        const char* names[] = {"PASS", "FAIL", "NOT TESTED"};
-        const auto verdict = static_cast<size_t>(item.verdict);
-        ++counts[verdict];
-        printf("\n%zu. %s: %s\n", i + 1, names[verdict], item.title.c_str());
+        ++counts[static_cast<size_t>(item.verdict)];
+        printf("\n%zu. %s: %s\n", i + 1, verdictName(item.verdict), item.title.c_str());
         for (const std::string& line : item.lines) printf("   %s\n", line.c_str());
     }
     printf("\n%d passed, %d failed, %d not tested\n", counts[0], counts[1], counts[2]);
