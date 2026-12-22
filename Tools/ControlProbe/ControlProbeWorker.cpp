@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -34,7 +35,16 @@ namespace {
 
 constexpr uint64_t kSettleNs = 5 * NSEC_PER_SEC;       // how long a written value may take to arrive
 constexpr uint64_t kRepeatLimitNs = 120 * NSEC_PER_SEC;
-constexpr const char* kRealDeviceUID = "com.aes67.driver.device";
+constexpr std::string_view kRealDeviceUID = "com.aes67.driver.device";
+
+/// Whether `uid` is the real driver's device. One with a name of its own has
+/// the UID "com.aes67.driver.device.<name>" (#430). isDriverDeviceUID() in
+/// Shared/DeviceIdentity.h is the same rule once #430 is merged.
+constexpr bool isRealDeviceUID(std::string_view uid) {
+    return uid.substr(0, kRealDeviceUID.size()) == kRealDeviceUID &&
+           (uid.size() == kRealDeviceUID.size() || uid[kRealDeviceUID.size()] == '.');
+}
+static_assert(!isRealDeviceUID(kDeviceUID), "the probe must not take its own device for the real one");
 
 uint64_t nowNs() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 double ms(uint64_t ns) { return static_cast<double>(ns) / 1e6; }
@@ -435,7 +445,7 @@ std::string reasonNotToPlay(AudioObjectID device, int depth = 0) {
     if (readText(device, kAudioDevicePropertyDeviceUID, uid) != noErr || uid.empty()) {
         return "a device of the default output has no readable UID";
     }
-    if (uid == kRealDeviceUID) {
+    if (isRealDeviceUID(uid)) {
         return depth == 0 ? "the AES67 device is the default output" : "the default output contains the AES67 device";
     }
 
@@ -458,7 +468,7 @@ std::string reasonNotToPlay(AudioObjectID device, int depth = 0) {
         }
         auto partUID = static_cast<CFStringRef>(part);
         const AudioObjectID partDevice = deviceWithUID(partUID);
-        if (toString(partUID) == kRealDeviceUID) {
+        if (isRealDeviceUID(toString(partUID))) {
             reason = "the default output contains the AES67 device";
         } else if (partDevice != kAudioObjectUnknown) {  // else it isn't connected, so it can't run
             reason = reasonNotToPlay(partDevice, depth + 1);
