@@ -10,6 +10,8 @@
 #include "../NetworkEngine/RTP/RtcpPacket.h"
 #include "../NetworkEngine/RTP/RtcpSchedule.h"
 #include "../NetworkEngine/RTP/RtcpSession.h"
+#include "../NetworkEngine/RTP/RtpReception.h"
+#include "../NetworkEngine/RTP/RtpSequenceTracker.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -19,6 +21,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace AES67;
@@ -355,6 +358,258 @@ void testNetworkInputIsLimited() {
     CHECK(!runUntil(session, due + 60.0).empty(), "and reports still go out");
 }
 
+// A receive stream's packets, 1 ms and 48 frames each unless told otherwise
+struct Reception {
+    RtpSequenceTracker tracker;
+    RtpReceptionStats stats;
+    void packet(uint16_t sequence, uint32_t timestamp, double arrivalMs, uint32_t ssrc = 1,
+                uint32_t address = 9) {
+        RTP::RTPPacket packet;
+        packet.header.ssrc = ssrc;
+        packet.header.sequenceNumber = sequence;
+        packet.header.timestamp = timestamp;
+        packet.source.s_addr = address;
+        stats.onPacket(tracker.onPacket(ssrc, sequence), packet, static_cast<uint64_t>(arrivalMs * 1e6), 48000);
+    }
+};
+
+void testReception() {
+    std::cout << "Received packets are counted as RFC 3550 A.3 and A.8 have it" << std::endl;
+    Reception counts;
+    CHECK(!counts.stats.snapshot(), "nothing before the first packet");
+    counts.packet(65534, 0, 10);
+    counts.packet(65535, 48, 11);
+    counts.packet(1, 144, 13);  // 0 is missing
+    counts.packet(2, 192, 14);
+    auto now = counts.stats.snapshot();
+    CHECK(now && now->ssrc == 1 && now->firstSequence == 65534 && now->highestSequence == 65538 && now->received == 4,
+          "a wrap is counted in the highest sequence number");
+    CHECK(now && now->jitter == 0, "packets on time have no jitter");
+    counts.packet(2, 192, 14);
+    CHECK(counts.stats.snapshot()->received == 5 && counts.stats.snapshot()->highestSequence == 65538,
+          "a duplicate counts as received");
+    counts.packet(0, 96, 14);
+    CHECK(counts.stats.snapshot()->received == 6 && counts.stats.snapshot()->highestSequence == 65538,
+          "and so does a late packet");
+
+    Reception jitter;
+    jitter.packet(1, 0xFFFFFFD0u, 10);
+    jitter.packet(2, 0, 12);  // 1 ms late, over the timestamps' wrap
+    CHECK(jitter.stats.snapshot()->jitter == 3, "48 samples late: a sixteenth of it");
+    jitter.packet(3, 48, 12);  // back on time: 3 + (48 - 3) / 16
+    CHECK(jitter.stats.snapshot()->jitter == 5, "and the way back counts too");
+    jitter.packet(4, 500000000, 13);
+    jitter.packet(5, 500000048, 14);
+    CHECK(jitter.stats.snapshot()->jitter <= 5, "a jump in the timestamps is not jitter");
+
+    const uint32_t before = jitter.stats.snapshot()->restarts;
+    jitter.packet(900, 0, 15, 2);
+    CHECK(jitter.stats.snapshot()->ssrc == 1, "one packet of another sender changes nothing");
+    jitter.packet(901, 48, 16, 2);
+    now = jitter.stats.snapshot();
+    CHECK(now->ssrc == 2 && now->restarts != before && now->firstSequence == 901 && now->received == 1,
+          "a new sender's counts start over");
+
+    CHECK(now->address == 9, "the sender's address is kept");
+    jitter.packet(902, 96, 17, 2, 7);
+    CHECK(jitter.stats.snapshot()->address == 9, "and a packet from another address doesn't change it");
+
+    jitter.stats.reset(1000);
+    CHECK(!jitter.stats.snapshot(), "nothing is left after a reset");
+    jitter.tracker.reset();
+    jitter.packet(903, 144, 18, 2, 7);
+    CHECK(jitter.stats.snapshot()->restarts != now->restarts && jitter.stats.snapshot()->received == 1 &&
+              jitter.stats.snapshot()->address == 7,
+          "the counts after it start over");
+}
+
+RtcpSession makeReceiverSession() {
+    return RtcpSession(0x55667788, "abcd", kStereoRate, 0.0, kMiddle, RtcpSession::Role::Receiver);
+}
+
+// The session's next report, and when it was sent
+std::pair<std::optional<Rtcp::Compound>, double> nextReport(RtcpSession& session,
+                                                            const std::optional<RtpReception>& reception) {
+    RtcpSession::SenderState state;
+    state.reception = reception;
+    for (;;) {
+        const double now = session.due();
+        if (const auto packet = session.onTimer(now, state)) return {parse(*packet), now};
+    }
+}
+
+void testReceiverReports() {
+    std::cout << "A receiving stream reports on its sender (RFC 3550 6.4.1)" << std::endl;
+    RtcpSession session = makeReceiverSession();
+    const auto [empty, first] = nextReport(session, std::nullopt);
+    CHECK(empty && !empty->reports[0].sender && empty->reports[0].blocks.empty() &&
+              empty->reports[0].ssrc == 0x55667788 && empty->names.size() == 1,
+          "an empty report with its name while nothing is received");
+
+    // 100 packets expected, 75 received. Then a sender report
+    RtpReception reception{0x11223344, 1, 65500, 65599, 75, 7};
+    const auto [noSr, second] = nextReport(session, reception);
+    CHECK(noSr && noSr->reports[0].blocks.size() == 1, "a block once something is received");
+    if (noSr && noSr->reports[0].blocks.size() == 1) {
+        const auto& block = noSr->reports[0].blocks[0];
+        CHECK(block.ssrc == 0x11223344 && block.fractionLost == 64 && block.cumulativeLost == 25 &&
+                  block.highestSequence == 65599 && block.jitter == 7,
+              "with the loss, the highest sequence number and the jitter");
+        CHECK(block.lastSenderReport == 0 && block.delaySinceLastSenderReport == 0, "and no sender report yet");
+    }
+    session.onPacket(kSenderReport.data(), kSenderReport.size(), 9, second + 1.0, reception);
+    reception.highestSequence += 100;
+    reception.received += 100;
+    const auto [withSr, third] = nextReport(session, reception);
+    CHECK(withSr && withSr->reports[0].blocks.size() == 1, "a block again");
+    if (withSr && withSr->reports[0].blocks.size() == 1) {
+        const auto& block = withSr->reports[0].blocks[0];
+        CHECK(block.fractionLost == 0 && block.cumulativeLost == 25, "nothing was lost since, and 25 in all");
+        const double delay = block.delaySinceLastSenderReport / 65536.0;
+        CHECK(block.lastSenderReport == 0x03040506 && std::abs(delay - (third - second - 1.0)) < 0.001,
+              "the sender's report and how long ago it came");
+    }
+    const auto status = session.status();
+    CHECK(status.sender && status.sender->ssrc == 0x11223344 && status.sender->address == 9 &&
+              status.sender->packets == 5 && status.members == 2,
+          "its status has the sender");
+
+    CHECK(nextReport(session, reception).first->reports[0].blocks.empty(), "no block if nothing came since");
+    reception.received += 3;  // duplicates only
+    const auto duplicates = nextReport(session, reception).first->reports[0].blocks;
+    CHECK(duplicates.size() == 1 && duplicates[0].fractionLost == 0 && duplicates[0].cumulativeLost == 22,
+          "duplicates lower the loss, and never make the fraction negative");
+    const auto restarted = nextReport(session, RtpReception{0x11223344, 2, 10, 19, 5, 0}).first->reports[0].blocks;
+    CHECK(restarted.size() == 1 && restarted[0].fractionLost == 128 && restarted[0].cumulativeLost == 5,
+          "a restarted sender's loss starts over");
+    const auto goneWrong =
+        nextReport(session, RtpReception{0x11223344, 3, 0, 0xFFFFFFFFFFu, 1, 0}).first->reports[0].blocks;
+    CHECK(goneWrong.size() == 1 && goneWrong[0].fractionLost == 255 && goneWrong[0].cumulativeLost == 0x7FFFFF,
+          "a loss too large for its field stays at the most it holds");
+}
+
+void testAnswerAddress() {
+    std::cout << "A unicast stream's reports go only to the host that sends its RTP" << std::endl;
+    RtcpSession session = makeReceiverSession();
+    const RtpReception reception{0x11223344, 1, 0, 99, 100, 0, 9};
+    const auto hear = [&](const Bytes& packet, uint32_t address, double now) {
+        session.onPacket(packet.data(), packet.size(), address, now, reception, 5005);
+    };
+    const auto goesTo = [&](double now, uint32_t address) {
+        const auto to = session.answerTo(now, reception);
+        return to && to->address == address && to->port == 5005;
+    };
+    CHECK(!session.answerTo(0.0, reception), "to nobody before a report of the sender");
+    hear(kSenderReport, 8, 1.0);
+    CHECK(!session.answerTo(1.0, reception), "a report from another address is not followed");
+    hear(kSenderReport, 9, 2.0);
+    CHECK(goesTo(2.0, 9), "one from the RTP's address is");
+    hear(kSenderReport, 8, 3.0);
+    CHECK(goesTo(3.0, 9), "and another address doesn't replace it");
+    CHECK(!session.answerTo(3.0, std::nullopt), "nobody while nothing is received");
+    auto moved = reception;
+    moved.address = 8;
+    CHECK(!session.answerTo(3.0, moved), "nor once the RTP comes from elsewhere");
+
+    hear(kSenderReport + kName + kBye, 9, 4.0);
+    CHECK(!session.answerTo(4.0, reception), "nobody after the sender's goodbye");
+    hear(kSenderReport, 9, 5.0);
+    CHECK(goesTo(29.0, 9), "24 s after its last report it is still answered");
+    CHECK(!session.answerTo(31.0, reception), "after 26 s it is not");
+}
+
+void testSenderMoves() {
+    std::cout << "A sender that goes on from a new address is followed, made-up packets are not" << std::endl;
+    constexpr uint32_t kSsrc = 0x11223344;
+    constexpr uint32_t kPerSecond = 250;  // 4 ms packets
+    Reception stream;
+    stream.stats.reset(kPerSecond);
+    uint16_t sequence = 0;
+    const auto send = [&](uint32_t address, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i, ++sequence) {
+            stream.packet(sequence, sequence * 192u, sequence * 4.0, kSsrc, address);
+        }
+    };
+    const auto address = [&] { return stream.stats.snapshot()->address; };
+    RtcpSession session = makeReceiverSession();
+    const auto isAnswered = [&](uint32_t from) {
+        session.onPacket(kSenderReport.data(), kSenderReport.size(), from, 1.0, stream.stats.snapshot(), 5005);
+        const auto to = session.answerTo(1.0, stream.stats.snapshot());
+        return to && to->address == from;
+    };
+
+    send(9, 10);
+    CHECK(address() == 9 && isAnswered(9), "the first address is used at once");
+    send(7, 3);
+    send(9, 1);
+    CHECK(address() == 9, "a few packets from another address change nothing");
+    for (uint32_t i = 0; i < 2 * kPerSecond; ++i) {
+        send(7, 1);
+        send(9, 1);
+    }
+    CHECK(address() == 9, "nor do many, mixed with the sender's own");
+    send(7, kPerSecond - 1);
+    send(8, kPerSecond - 1);
+    CHECK(address() == 9, "nor two other addresses, each for less than a second");
+    CHECK(!isAnswered(8), "whose reports are not followed");
+    send(9, 1);
+
+    const uint32_t restarts = stream.stats.snapshot()->restarts;
+    send(7, kPerSecond - 1);
+    CHECK(address() == 9, "just under a second from a new address is not enough");
+    send(7, 1);
+    CHECK(address() == 7 && stream.stats.snapshot()->restarts == restarts, "a second is, and the counts go on");
+    CHECK(isAnswered(7), "and the reports follow");
+
+    Reception forged;
+    forged.stats.reset(kPerSecond);
+    forged.packet(0, 0, 0, kSsrc, 66);
+    forged.packet(1, 192, 4, kSsrc, 66);
+    CHECK(forged.stats.snapshot()->address == 66, "made-up packets came first");
+    for (uint16_t i = 2; i < 2 + kPerSecond; ++i) forged.packet(i, i * 192u, i * 4.0, kSsrc, 9);
+    CHECK(forged.stats.snapshot()->address == 9, "the real sender replaces them after a second");
+}
+
+void testReportsNotSent() {
+    std::cout << "A report that could not be sent doesn't count" << std::endl;
+    RtcpSession session = makeReceiverSession();
+    CHECK(nextReport(session, RtpReception{0x11223344, 1, 0, 99, 50, 0}).first->reports[0].blocks.size() == 1,
+          "a report is made");
+    session.notSent();
+    CHECK(session.status().reportsSent == 0 && !session.leave({}), "it isn't counted, and there is no goodbye");
+    const auto blocks = nextReport(session, RtpReception{0x11223344, 1, 0, 199, 150, 0}).first->reports[0].blocks;
+    CHECK(blocks.size() == 1 && blocks[0].fractionLost == 64, "the next one covers the loss of both");
+    CHECK(session.status().reportsSent == 1 && session.leave({}).has_value(), "and counts");
+}
+
+void testUnheardSender() {
+    std::cout << "A sender that reports packets which never arrive is noticed" << std::endl;
+    RtcpSession session = makeReceiverSession();
+    const auto senderSays = [&](uint32_t packets, double now, const std::optional<RtpReception>& reception,
+                                uint32_t ssrc = 0x11223344) {
+        Rtcp::Report report = senderReport();
+        report.ssrc = ssrc;
+        report.sender->packets = packets;
+        const Bytes packet = Rtcp::build(report, "abcd");
+        session.onPacket(packet.data(), packet.size(), 9, now, reception);
+    };
+    senderSays(100, 1.0, std::nullopt);
+    CHECK(session.status().unheardReports == 0 && !session.status().sender, "one report says nothing yet");
+    senderSays(100, 2.0, std::nullopt);
+    CHECK(session.status().unheardReports == 0, "nor does a sender that is paused");
+    senderSays(5100, 7.0, std::nullopt);
+    CHECK(session.status().unheardReports == 1 && session.status().sender, "it sent, and nothing came");
+    RtpReception reception{0x11223344, 1, 0, 99, 100, 0};
+    senderSays(10100, 12.0, reception);
+    CHECK(session.status().unheardReports == 1, "something came");
+    senderSays(1, 13.0, reception, 0x99);
+    CHECK(session.status().sender->ssrc == 0x11223344, "another sender's report doesn't replace it");
+
+    receive(session, reportFrom(3, 0x55667788, 64), 13.0);
+    CHECK(session.status().receivers.empty() && session.status().lossReports == 0,
+          "a receiver has no receivers of its own, whatever a packet says");
+}
+
 } // namespace
 
 int main() {
@@ -368,6 +623,12 @@ int main() {
     testReportWithoutRtp();
     testReceiversAreHeard();
     testNetworkInputIsLimited();
+    testReception();
+    testReceiverReports();
+    testAnswerAddress();
+    testSenderMoves();
+    testReportsNotSent();
+    testUnheardSender();
 
     std::cout << "\nRTCP: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

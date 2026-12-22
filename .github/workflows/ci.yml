@@ -362,6 +362,9 @@ jobs:
       - name: actionlint
         run: actionlint
 
+      - name: Manager app texts
+        run: python3 .github/scripts/check-localization.py
+
       # Only the lines this change adds: about ten older files still have
       # trailing whitespace. HEAD^1 is the base branch on a PR, and the commit
       # before on main.

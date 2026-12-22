@@ -64,11 +64,14 @@ struct GeneralSettings: View {
                         Spacer()
                         Slider(value: $refreshInterval, in: 0.5...5.0, step: 0.5)
                             .frame(width: 200)
+                            .accessibilityLabel("Refresh interval")
+                            .accessibilityValue(spokenSeconds(refreshInterval))
                             .onChange(of: refreshInterval) { newValue in
                                 driverManager.updateRefreshInterval(newValue)
                             }
-                        Text("\(refreshInterval, specifier: "%.1f")s")
+                        Text(localized("%.1fs", refreshInterval))
                             .frame(width: 40)
+                            .accessibilityHidden(true)  // the slider has this value
                     }
                 }
             }
@@ -122,7 +125,7 @@ struct AudioSettings: View {
                 HStack {
                     Text("Supported encodings")
                     Spacer()
-                    Text("L16, L24")
+                    Text(verbatim: "L16, L24")
                         .foregroundColor(.secondary)
                 }
 
@@ -159,6 +162,8 @@ struct NetworkSettings: View {
                     Text("Default TTL")
                     Spacer()
                     Stepper("\(defaultMulticastTTL)", value: $defaultMulticastTTL, in: 1...255)
+                        .accessibilityLabel("Default TTL")
+                        .accessibilityValue("\(defaultMulticastTTL)")
                         .frame(width: 120)
                 }
 
@@ -168,6 +173,7 @@ struct NetworkSettings: View {
                     TextField("", value: portInRange, format: .number.grouping(.never))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 80)
+                        .accessibilityLabel("Default port")
                 }
             }
         }
@@ -190,11 +196,11 @@ struct DriverSettings: View {
     @EnvironmentObject var driverManager: DriverManager
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? localized("Unknown")
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? localized("Unknown")
     }
 
     var body: some View {
@@ -202,6 +208,7 @@ struct DriverSettings: View {
             Section("Driver Status") {
                 HStack {
                     Text("Status")
+                        .accessibilityHidden(true)  // the badge has this label
                     Spacer()
                     StatusBadge(isConnected: driverManager.isDriverLoaded)
                 }
@@ -216,7 +223,7 @@ struct DriverSettings: View {
                 HStack {
                     Text("Location")
                     Spacer()
-                    Text("/Library/Audio/Plug-Ins/HAL/")
+                    Text(verbatim: "/Library/Audio/Plug-Ins/HAL/")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -226,6 +233,7 @@ struct DriverSettings: View {
                 Button("Restart Core Audio") {
                     driverManager.restartCoreAudio()
                 }
+                .disabled(driverManager.isRestartingCoreAudio)
 
                 Button("Check Driver Installation") {
                     driverManager.checkDriverInstallation()
@@ -241,11 +249,11 @@ struct DriverSettings: View {
 
 struct AboutSettings: View {
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? localized("Unknown")
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? localized("Unknown")
     }
 
     private var copyrightYear: String {
@@ -259,12 +267,13 @@ struct AboutSettings: View {
             Image(systemName: "waveform.circle.fill")
                 .font(.system(size: 64))
                 .foregroundColor(.blue)
+                .accessibilityHidden(true)
 
             Text("AES67 Audio Driver")
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("Version \(appVersion) (Build #\(buildNumber))")
+            Text(localized("Version %1$@ (Build #%2$@)", appVersion, buildNumber))
                 .foregroundColor(.secondary)
 
             Divider()
@@ -289,7 +298,7 @@ struct AboutSettings: View {
 
             Spacer()
 
-            Text("\u{00A9} \(copyrightYear) AES67 Driver Project")
+            Text(localized("\u{00A9} %@ AES67 Driver Project", copyrightYear))
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

@@ -172,6 +172,12 @@ public:
     /// A running stream's mapping (a saved stream's is in getStreamsNotLoaded()).
     std::optional<ChannelMapping> getMapping(const StreamID& id) const;
 
+    /// A name for each of the device's channels in one direction: the running
+    /// stream's name and the channel's number in it ("Stage box 1"), or only
+    /// the name for a 1-channel stream. A channel no running stream uses, or
+    /// whose stream has no name, has its device channel number, from 1.
+    std::vector<std::string> channelNames(Direction direction) const;
+
     /// The running streams' mappings in one direction.
     std::vector<ChannelMapping> getAllMappings(Direction direction) const;
 
@@ -188,8 +194,8 @@ public:
     /// Live statistics of a stream's receiver or transmitter.
     std::optional<StatisticsSnapshot> getStreamStatistics(const StreamID& id) const;
 
-    /// A send stream's RTCP reports. nullopt if it has none: RTCP is off, or
-    /// the stream isn't sending.
+    /// A stream's RTCP reports. nullopt if it has none: RTCP is off, or the
+    /// stream isn't running.
     std::optional<RtcpSession::Status> getRtcpStatus(const StreamID& id) const;
 
     /// Streams restarted because their interface changed (address, link,
@@ -351,6 +357,13 @@ public:
         compatibleRatesChangedCallback_ = std::move(callback);
     }
 
+    /// Register a callback for after streams were added, removed or moved to
+    /// other channels, when channelNames() may have changed. It runs as the
+    /// one above does, and must not throw.
+    void setStreamsEditedCallback(std::function<void()> callback) {
+        streamsEditedCallback_ = std::move(callback);
+    }
+
     /// Set the callback for a stream that started, failed to start or moved to
     /// other channels.
     void setStreamStatusCallback(StreamCallback callback) {
@@ -398,14 +411,16 @@ private:
         // that try (zero while the stream runs)
         std::chrono::steady_clock::time_point retryAt{};
         std::chrono::milliseconds retryDelay{0};
-        // RX: lost, malformed, late, early, foreign, missed playout.
+        // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
+        // reports of packets that never came.
         // TX: send errors, skipped
-        TroubleLog<6> troubleLog;
+        TroubleLog<7> troubleLog;
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
-    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, then
-    // calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, calls
+    // compatibleRatesChangedCallback_ if the edit changed the rates, then
+    // calls streamsEditedCallback_.
     class StreamsEditLock {
     public:
         // updateMapping() uses it too. Last of all, after unlocking, the
@@ -473,11 +488,13 @@ private:
     // running or has no address (caller holds streamsMutex_)
     void announceTx(const StreamID& id, ManagedStream& managed);
 
-    // Send RTCP reports for a TX stream while it runs, if RTCP is on. The
-    // reporter reads the transmitter: call stopRtcp() before deleting it
+    // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
+    // reads the transmitter or receiver: call stopRtcp() before deleting it
     // (both: caller holds streamsMutex_)
     void followRtcp(const StreamID& id, const ManagedStream& managed);
     void stopRtcp(const StreamID& id);
+    // Reports again for a stream that gave its RTCP port up to one on `port`
+    void followRtcpBefore(uint16_t port);  // caller holds streamsMutex_
 
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread). With auto only those on
@@ -519,7 +536,7 @@ private:
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
     TxContext txContext_;                   // RTP transmitters send from here (Core Audio → Network)
     SAPAnnouncer announcer_;                // announces TX streams while they run
-    const std::unique_ptr<RtcpReporter> rtcp_;  // reports on TX streams while they run; null unless streams.json asks
+    const std::unique_ptr<RtcpReporter> rtcp_;  // reports on streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
     StreamChannelMapper inputMapper_;   // RX streams -> device input channels
     StreamChannelMapper outputMapper_;  // TX streams <- device output channels
@@ -578,6 +595,7 @@ private:
     bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
     std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered
     std::function<void()> compatibleRatesChangedCallback_;
+    std::function<void()> streamsEditedCallback_;
 };
 
 } // namespace AES67

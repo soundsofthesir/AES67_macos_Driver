@@ -6,7 +6,6 @@
 
 import SwiftUI
 import Network
-import ServiceManagement
 
 // MARK: - Main Quick Start View
 
@@ -35,6 +34,8 @@ struct QuickStartView: View {
                 // Progress indicator
                 ProgressView(value: Double(currentStep), total: 4)
                     .progressViewStyle(.linear)
+                    .accessibilityLabel("Setup progress")
+                    .accessibilityValue(localized("Step %1$lld of 4, %2$@", currentStep, stepLabel(for: currentStep)))
 
                 // Step labels
                 HStack {
@@ -47,6 +48,7 @@ struct QuickStartView: View {
                         }
                     }
                 }
+                .accessibilityHidden(true)  // the progress bar names the step
             }
             .padding()
             .background(Color(nsColor: .windowBackgroundColor))
@@ -87,10 +89,10 @@ struct QuickStartView: View {
 
     private func stepLabel(for step: Int) -> String {
         switch step {
-        case 1: return "Welcome"
-        case 2: return "Network"
-        case 3: return "Add Stream"
-        case 4: return "Finish"
+        case 1: return localized("Welcome")
+        case 2: return localized("Network")
+        case 3: return localized("Add Stream")
+        case 4: return localized("Finish")
         default: return ""
         }
     }
@@ -125,6 +127,7 @@ struct WelcomeStep: View {
                     .font(.system(size: 60))
                     .foregroundColor(.accentColor)
             }
+            .accessibilityHidden(true)
 
             // Title
             Text("Welcome to AES67 Manager")
@@ -146,9 +149,9 @@ struct WelcomeStep: View {
 
             // Features list
             VStack(alignment: .leading, spacing: 8) {
-                FeatureRow(icon: "antenna.radiowaves.left.and.right", text: "Discover streams automatically via SAP")
-                FeatureRow(icon: "clock.badge.checkmark", text: "PTP synchronization for sample accuracy")
-                FeatureRow(icon: "slider.horizontal.3", text: "Route up to 128 channels to any app")
+                FeatureRow(icon: "antenna.radiowaves.left.and.right", text: localized("Discover streams automatically via SAP"))
+                FeatureRow(icon: "clock.badge.checkmark", text: localized("PTP synchronization for sample accuracy"))
+                FeatureRow(icon: "slider.horizontal.3", text: localized("Route up to 128 channels to any app"))
             }
             .padding(.horizontal, 60)
             .padding(.top, 8)
@@ -178,6 +181,7 @@ struct FeatureRow: View {
             Image(systemName: icon)
                 .frame(width: 20)
                 .foregroundColor(.accentColor)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
         }
@@ -190,15 +194,14 @@ struct NetworkCheckStep: View {
     let onNext: () -> Void
     let onBack: () -> Void
 
-    @State private var interfaceStatus = CheckStatus.checking
-    @State private var multicastStatus = CheckStatus.checking
-    @State private var driverStatus = CheckStatus.checking
-    @State private var firewallStatus = CheckStatus.checking
-    @State private var selectedInterface = "en0"
-    @State private var availableInterfaces: [String] = []
+    @EnvironmentObject var driverManager: DriverManager
+    @State private var interfaceCheck = CheckResult.checking
+    @State private var multicastCheck = CheckResult.checking
+    @State private var driverCheck = CheckResult.checking
+    @State private var firewallCheck = CheckResult.checking
 
     private var isChecking: Bool {
-        [interfaceStatus, multicastStatus, driverStatus, firewallStatus].contains(.checking)
+        [interfaceCheck, multicastCheck, driverCheck, firewallCheck].contains(.checking)
     }
 
     var body: some View {
@@ -208,6 +211,7 @@ struct NetworkCheckStep: View {
                 Image(systemName: "network")
                     .font(.system(size: 40))
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
 
                 Text("Network Check")
                     .font(.title2)
@@ -221,61 +225,44 @@ struct NetworkCheckStep: View {
             // Network status checks
             VStack(spacing: 0) {
                 StatusCheckRow(
-                    title: "Network Interface",
-                    subtitle: interfaceStatus.subtitle(ok: "Found active interface", failed: "No active interface"),
-                    status: interfaceStatus
+                    title: localized("Network Interface"),
+                    check: interfaceCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Multicast Support",
-                    subtitle: multicastStatus.subtitle(ok: "Multicast routing available", failed: "No multicast routing"),
-                    status: multicastStatus
+                    title: localized("Multicast Route"),
+                    check: multicastCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Audio Driver",
-                    subtitle: driverStatus.subtitle(ok: "AES67 driver installed", failed: "Driver not found"),
-                    status: driverStatus
+                    title: localized("Audio Driver"),
+                    check: driverCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Firewall",
-                    subtitle: firewallStatus.subtitle(ok: "Ports accessible", failed: "Check firewall settings"),
-                    status: firewallStatus
+                    title: localized("macOS Firewall"),
+                    check: firewallCheck
                 )
             }
             .background(Color(nsColor: .textBackgroundColor))
             .cornerRadius(8)
             .padding(.horizontal, 40)
 
-            // Interface selector (if multiple available)
-            if !availableInterfaces.isEmpty {
-                HStack {
-                    Text("Network Interface:")
-                        .foregroundColor(.secondary)
-                    Picker("", selection: $selectedInterface) {
-                        ForEach(availableInterfaces, id: \.self) { iface in
-                            Text(iface).tag(iface)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 150)
-                }
-                .padding(.horizontal, 40)
-            }
-
             // Warning or help text
-            if driverStatus == .error {
+            if driverCheck.status == .error {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
-                    Text("Install the AES67 driver package to continue.")
+                        .accessibilityHidden(true)
+                    Text(driverManager.isDriverInstalled
+                         ? localized("Restart Core Audio in Settings to load the driver.")
+                         : localized("Install the AES67 driver package to continue."))
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -295,6 +282,7 @@ struct NetworkCheckStep: View {
                 Button(action: { checkNetwork() }) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.clockwise")
+                            .accessibilityHidden(true)
                         Text("Recheck")
                     }
                 }
@@ -313,92 +301,36 @@ struct NetworkCheckStep: View {
     }
 
     private func checkNetwork() {
-        interfaceStatus = .checking
-        multicastStatus = .checking
-        driverStatus = .checking
-        firewallStatus = .checking
+        interfaceCheck = .checking
+        multicastCheck = .checking
+        driverCheck = .checking
+        firewallCheck = .checking
 
-        // Rows resolve together once every check has run, after short delays
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            // Check for network interfaces
-            availableInterfaces = getNetworkInterfaces()
-            let interface: CheckStatus = availableInterfaces.isEmpty ? .warning : .ok
+        DispatchQueue.global(qos: .userInitiated).async {
+            let checks = runNetworkChecks()
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                // Check multicast support (simplified check)
-                let multicast: CheckStatus = checkMulticastSupport() ? .ok : .warning
-
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    // Check driver installation
-                    let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-                    let driver: CheckStatus = FileManager.default.fileExists(atPath: driverPath) ? .ok : .error
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        // Assume firewall is OK for now (would need more complex check)
-                        interfaceStatus = interface
-                        multicastStatus = multicast
-                        driverStatus = driver
-                        firewallStatus = .ok
-                    }
-                }
+            DispatchQueue.main.async {
+                driverManager.refreshStatus()
+                interfaceCheck = checks.interface
+                multicastCheck = checks.multicastRoute
+                driverCheck = driverManager.isDriverLoaded
+                    ? CheckResult(status: .ok, text: localized("AES67 driver loaded"))
+                    : CheckResult(status: .error, text: localized("Driver not loaded"))
+                firewallCheck = checks.firewall
             }
-        }
-    }
-
-    private func getNetworkInterfaces() -> [String] {
-        var interfaces: [String] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-
-        guard getifaddrs(&ifaddr) == 0 else { return interfaces }
-        defer { freeifaddrs(ifaddr) }
-
-        var ptr = ifaddr
-        while ptr != nil {
-            defer { ptr = ptr?.pointee.ifa_next }
-
-            let interface = ptr!.pointee
-            let family = interface.ifa_addr.pointee.sa_family
-
-            // Only include IPv4 interfaces that are up and not loopback
-            if family == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if !name.hasPrefix("lo") && !interfaces.contains(name) {
-                    interfaces.append(name)
-                }
-            }
-        }
-
-        return interfaces.sorted()
-    }
-
-    private func checkMulticastSupport() -> Bool {
-        // Simplified check - in production, would test actual multicast routing
-        return true
-    }
-}
-
-enum CheckStatus {
-    case checking, ok, warning, error
-
-    func subtitle(ok okText: String, failed failedText: String) -> String {
-        switch self {
-        case .checking: return "Checking..."
-        case .ok: return okText
-        case .warning, .error: return failedText
         }
     }
 }
 
 struct StatusCheckRow: View {
     let title: String
-    let subtitle: String
-    let status: CheckStatus
+    let check: CheckResult
 
     var body: some View {
         HStack(spacing: 12) {
             // Status icon
             Group {
-                switch status {
+                switch check.status {
                 case .checking:
                     ProgressView()
                         .scaleEffect(0.7)
@@ -419,7 +351,7 @@ struct StatusCheckRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .fontWeight(.medium)
-                Text(subtitle)
+                Text(check.text)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -428,6 +360,7 @@ struct StatusCheckRow: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .voiceOver(label: title, value: spokenCheck(check))
     }
 }
 
@@ -449,10 +382,16 @@ struct AddStreamStep: View {
     @State private var discoveredStreams: [DiscoveredStream] = []
     @State private var selectedDiscoveredStream: DiscoveredStream?
 
-    enum AddMethod: String, CaseIterable {
-        case discover = "Discover"
-        case manual = "Manual"
-        case sdp = "Import SDP"
+    enum AddMethod: CaseIterable {
+        case discover, manual, sdp
+
+        var label: String {
+            switch self {
+            case .discover: return localized("Discover")
+            case .manual: return localized("Manual")
+            case .sdp: return localized("Import SDP")
+            }
+        }
     }
 
     var body: some View {
@@ -462,6 +401,7 @@ struct AddStreamStep: View {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 40))
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
 
                 Text("Add Your First Stream")
                     .font(.title2)
@@ -475,11 +415,12 @@ struct AddStreamStep: View {
             // Method selector
             Picker("Add Method", selection: $addMethod) {
                 ForEach(AddMethod.allCases, id: \.self) { method in
-                    Text(method.rawValue).tag(method)
+                    Text(method.label).tag(method)
                 }
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 60)
+            .onChange(of: addMethod) { _ in addError = nil }
 
             // Content based on method
             Group {
@@ -508,7 +449,7 @@ struct AddStreamStep: View {
 
             Spacer()
 
-            if addMethod == .manual, let addError {
+            if addMethod != .sdp, let addError {
                 Text(addError)
                     .font(.caption)
                     .foregroundColor(.red)
@@ -530,11 +471,13 @@ struct AddStreamStep: View {
                     .disabled(!isManualEntryValid)
                 }
 
-                Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
+                Button(addMethod == .discover && selectedDiscoveredStream != nil
+                       ? localized("Add Selected & Continue") : localized("Skip & Continue")) {
                     if addMethod == .discover, let stream = selectedDiscoveredStream {
                         addDiscoveredStream(stream)
+                    } else {
+                        onNext()
                     }
-                    onNext()
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -547,38 +490,49 @@ struct AddStreamStep: View {
     }
 
     private func addManualStream() {
-        guard let portNum = UInt16(port) else { return }
+        guard let portNum = UInt16(port), portNum > 0 else {
+            addError = localized("Invalid port")
+            return
+        }
 
-        let result = driverManager.addStream(
+        let stream = StreamInfo(
+            id: UUID(),
             name: streamName,
             multicastIP: multicastIP,
             port: portNum,
-            numChannels: UInt16(numChannels),
-            sampleRate: 48000,
+            ttl: AppSettings().defaultTTL,
             encoding: "L24",
-            direction: .send,
-            ttl: AppSettings().defaultTTL
+            sampleRate: 48000,
+            numChannels: UInt16(numChannels)
         )
+        continueIfAdded(driverManager.addStream(stream, direction: .send))
+    }
 
-        switch result {
-        case .success, .sampleRateMismatch:
+    private func continueIfAdded(_ problem: AddStreamProblem?) {
+        switch problem {
+        case nil:
             addError = nil
             onNext()
-        case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
-            addError = problem
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        case .refused(let text):
+            addError = text
+        case .notSaved:
+            addError = nil  // DriverManager has shown an alert
         }
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        driverManager.addStream(
+        let newStream = StreamInfo(
+            id: UUID(),
             name: stream.name,
             multicastIP: stream.multicastIP,
             port: stream.port,
-            numChannels: stream.channels,
-            sampleRate: stream.sampleRate,
             encoding: "L24",
-            direction: .receive
+            sampleRate: stream.sampleRate,
+            numChannels: stream.channels
         )
+        continueIfAdded(driverManager.addStream(newStream, direction: .receive))
     }
 }
 
@@ -611,6 +565,7 @@ struct DiscoverContent: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
 
                     Text("No streams discovered")
                         .foregroundColor(.secondary)
@@ -628,7 +583,7 @@ struct DiscoverContent: View {
                                 stream: stream,
                                 isSelected: selectedStream?.id == stream.id
                             )
-                            .onTapGesture {
+                            .selectable(isSelected: selectedStream?.id == stream.id) {
                                 selectedStream = stream
                             }
                         }
@@ -666,7 +621,8 @@ struct DiscoveredStreamRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(stream.name)
                     .fontWeight(.medium)
-                Text("\(stream.multicastIP):\(stream.port) - \(stream.channels)ch @ \(stream.sampleRate/1000)kHz")
+                Text(localized("%1$@:%2$lld - %3$lldch @ %4$lldkHz", stream.multicastIP, Int(stream.port),
+                               Int(stream.channels), Int(stream.sampleRate / 1000)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -676,12 +632,14 @@ struct DiscoveredStreamRow: View {
             if isSelected {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
         .cornerRadius(6)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -697,6 +655,7 @@ struct ManualEntryContent: View {
                 Text("Stream Name")
                     .frame(width: 100, alignment: .trailing)
                 TextField("My Stream", text: $streamName)
+                    .accessibilityLabel("Stream Name")
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -704,6 +663,7 @@ struct ManualEntryContent: View {
                 Text("Multicast IP")
                     .frame(width: 100, alignment: .trailing)
                 TextField("239.69.0.1", text: $multicastIP)
+                    .accessibilityLabel("Multicast IP")
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -711,6 +671,7 @@ struct ManualEntryContent: View {
                 Text("Port")
                     .frame(width: 100, alignment: .trailing)
                 TextField("5004", text: $port)
+                    .accessibilityLabel("Port")
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
                 Spacer()
@@ -720,6 +681,8 @@ struct ManualEntryContent: View {
                 Text("Channels")
                     .frame(width: 100, alignment: .trailing)
                 Stepper("\(numChannels)", value: $numChannels, in: 1...64)
+                    .accessibilityLabel("Channels")
+                    .accessibilityValue("\(numChannels)")
                     .frame(width: 100)
                 Spacer()
             }
@@ -744,6 +707,7 @@ struct SDPImportContent: View {
                     Image(systemName: "doc.badge.arrow.up")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
 
                     Text("Drag & drop SDP file here")
                         .foregroundColor(.secondary)
@@ -759,25 +723,9 @@ struct SDPImportContent: View {
             }
             .frame(height: 150)
             .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
-                handleDrop(providers)
+                driverManager.importDroppedSDP(providers)
             }
         }
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-
-        provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil),
-                  url.pathExtension.lowercased() == "sdp" else { return }
-
-            DispatchQueue.main.async {
-                driverManager.importSDPFromURL(url)
-            }
-        }
-
-        return true
     }
 }
 
@@ -788,42 +736,38 @@ struct FinishStep: View {
     let onBack: () -> Void
 
     @EnvironmentObject var driverManager: DriverManager
-    @State private var showInMenuBar = true
-    @State private var launchAtLogin = false
+    @AppStorage("showInMenuBar") private var showInMenuBar = true
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @State private var launchAtLoginError: String?
+
+    private var hasStreams: Bool { !driverManager.streams.isEmpty }
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer()
 
-            // Success icon
+            // Icon
             ZStack {
                 Circle()
-                    .fill(Color.green.opacity(0.1))
+                    .fill((hasStreams ? Color.green : Color.secondary).opacity(0.1))
                     .frame(width: 80, height: 80)
 
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: hasStreams ? "checkmark.circle.fill" : "waveform.circle")
                     .font(.system(size: 50))
-                    .foregroundColor(.green)
+                    .foregroundColor(hasStreams ? .green : .secondary)
             }
+            .accessibilityHidden(true)
 
             // Title
-            Text("You're All Set!")
+            Text(hasStreams ? localized("You're All Set!") : localized("No Streams Added"))
                 .font(.title)
                 .fontWeight(.semibold)
 
-            // Summary
-            VStack(spacing: 8) {
-                if driverManager.streams.isEmpty {
-                    Text("No streams added yet, but you can add them anytime from the main window.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                } else {
-                    Text("You've added \(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s") with \(driverManager.totalChannelsUsed) total channels.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                }
+            if hasStreams {
+                Text(localized("%1$lld streams, %2$lld channels",
+                               driverManager.streams.count, driverManager.totalChannelsUsed))
+                    .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 40)
 
             // Quick settings
             VStack(spacing: 0) {
@@ -831,6 +775,7 @@ struct FinishStep: View {
                     HStack {
                         Image(systemName: "menubar.rectangle")
                             .frame(width: 24)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show in Menu Bar")
                             Text("Quick access to stream status")
@@ -848,6 +793,7 @@ struct FinishStep: View {
                     HStack {
                         Image(systemName: "power")
                             .frame(width: 24)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Launch at Login")
                             Text("Start automatically when you log in")
@@ -863,6 +809,13 @@ struct FinishStep: View {
             .cornerRadius(8)
             .padding(.horizontal, 40)
 
+            if let launchAtLoginError {
+                Text(launchAtLoginError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 40)
+            }
+
             // Tips
             VStack(alignment: .leading, spacing: 8) {
                 Text("Quick Tips:")
@@ -871,9 +824,9 @@ struct FinishStep: View {
                     .foregroundColor(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    TipRow(text: "Use Command+N to quickly add streams")
-                    TipRow(text: "Import SDP files with Command+O")
-                    TipRow(text: "Click the menu bar icon for quick status")
+                    TipRow(text: localized("Use Command+N to quickly add streams"))
+                    TipRow(text: localized("Import SDP files with Command+O"))
+                    TipRow(text: localized("Click the menu bar icon for quick status"))
                 }
             }
             .padding(.horizontal, 60)
@@ -889,8 +842,7 @@ struct FinishStep: View {
                 Spacer()
 
                 Button("Finish Setup") {
-                    savePreferences()
-                    onComplete()
+                    finish()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -899,14 +851,13 @@ struct FinishStep: View {
         }
     }
 
-    private func savePreferences() {
-        UserDefaults.standard.set(showInMenuBar, forKey: "showInMenuBar")
-        UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin")
-
-        if launchAtLogin {
-            try? SMAppService.mainApp.register()
-        } else {
-            try? SMAppService.mainApp.unregister()
+    private func finish() {
+        do {
+            try LaunchAtLogin.set(launchAtLogin)
+            onComplete()
+        } catch {
+            launchAtLogin = LaunchAtLogin.isEnabled
+            launchAtLoginError = localized("Launch at Login not changed: %@", error.localizedDescription)
         }
     }
 }
@@ -919,6 +870,7 @@ struct TipRow: View {
             Image(systemName: "lightbulb")
                 .font(.caption)
                 .foregroundColor(.yellow)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundColor(.secondary)
