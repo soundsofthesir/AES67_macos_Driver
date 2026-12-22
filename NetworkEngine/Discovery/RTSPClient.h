@@ -10,6 +10,7 @@
 #include "../../Driver/SDPParser.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <string>
 #include <optional>
 #include <map>
@@ -77,7 +78,8 @@ public:
     // Configuration
     //
 
-    // Set timeout for requests (milliseconds)
+    // Set the time a request may take in all, from connecting to the last
+    // byte of its reply (milliseconds)
     void setTimeout(int timeoutMs) { timeoutMs_ = timeoutMs; }
 
     // Set user agent string
@@ -113,7 +115,8 @@ private:
     // Parse URL
     bool parseURL(const std::string& url, std::string& host, uint16_t& port, std::string& path);
 
-    // Connect to server
+    // Connect to server, unless connected. Every request starts here, so this
+    // starts its time.
     bool connect();
 
     // Disconnect from server, and forget the session
@@ -122,6 +125,17 @@ private:
     // Close the connection but keep the session, which outlives it (RFC 2326
     // section 1.1). The next request connects again.
     void closeSocket();
+
+    // Wait until the socket is ready for `events` (poll()). False once the
+    // request's time is up.
+    bool waitFor(short events) const;
+
+    // Send all of `text`
+    bool sendAll(const std::string& text);
+
+    // Add what has arrived to `text`, waiting for some. False if the
+    // connection ended or the time is up.
+    bool receiveMore(std::string& text);
 
     // Read response from socket
     std::optional<std::string> readResponse();
@@ -135,6 +149,7 @@ private:
     // Connection
     int socket_{-1};
     int timeoutMs_{5000};
+    std::chrono::steady_clock::time_point deadline_;  // of the current request
 
     // RTSP state
     int cseq_{1};

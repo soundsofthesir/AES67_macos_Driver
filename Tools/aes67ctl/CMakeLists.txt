@@ -6,13 +6,15 @@ add_executable(aes67ctl
     Browse.cpp
     Checks.cpp
     Dante.cpp
-    DanteMdns.cpp
+    Mdns.cpp
+    Ravenna.cpp
     System.cpp
     PacketProbe.cpp
     PlayCheck.cpp
     KeepAlive.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/RTSPClient.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamConfig.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Json.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/PTP/PtpSettings.cpp

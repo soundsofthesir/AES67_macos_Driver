@@ -1,7 +1,8 @@
-/// @file DanteMdns.cpp
-/// @brief danteOn(): Dante devices found with macOS's mDNS (dns_sd.h).
+/// @file Mdns.cpp
+/// @brief danteOn() and ravennaOn(): services found with macOS's mDNS (dns_sd.h).
 
 #include "Dante.h"
+#include "Ravenna.h"
 
 #include <arpa/inet.h>
 #include <dns_sd.h>
@@ -12,7 +13,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <utility>
 
 namespace AES67 {
 namespace Ctl {
@@ -25,21 +28,27 @@ namespace {
 /// been tried on a real device here. Devices advertise _netaudio-cmc._udp as
 /// well, but so does a computer that only runs Dante Controller.
 constexpr const char* kDanteService = "_netaudio-arc._udp";
-/// So a flood of made-up devices can't grow memory
-constexpr size_t kMaxDevices = 256;
+/// The streaming sessions of RAVENNA devices, one instance each, named as
+/// the session ("RAVENNA Operating Principles" section 3.5.2.1). dns_sd.h
+/// writes _ravenna_session._sub._rtsp._tcp this way.
+constexpr const char* kRavennaService = "_rtsp._tcp,_ravenna_session";
+/// So a flood of made-up services can't grow memory
+constexpr size_t kMaxServices = 256;
+constexpr size_t kMaxAddresses = 8;
 
 /// Browses for the service, then resolves each instance to its host and that
 /// to its IPv4 addresses. Every request shares one connection to
-/// mDNSResponder, and the callbacks run inside devices().
+/// mDNSResponder, and the callbacks run inside services().
 class MdnsBrowser {
 public:
-    explicit MdnsBrowser(const std::string& interfaceName) {
+    /// `what` is for the error message
+    MdnsBrowser(const std::string& interfaceName, const char* service, std::string what) : what_(std::move(what)) {
         const uint32_t index = if_nametoindex(interfaceName.c_str());
         error_ = index == 0 ? static_cast<DNSServiceErrorType>(kDNSServiceErr_BadInterfaceIndex)
                             : DNSServiceCreateConnection(&connection_);
         if (error_ == kDNSServiceErr_NoError) {
             DNSServiceRef browse = connection_;  // freed with the connection
-            error_ = DNSServiceBrowse(&browse, kDNSServiceFlagsShareConnection, index, kDanteService, "local.",
+            error_ = DNSServiceBrowse(&browse, kDNSServiceFlagsShareConnection, index, service, "local.",
                                       onInstance, this);
         }
         stopOnError();
@@ -50,15 +59,15 @@ public:
     MdnsBrowser(const MdnsBrowser&) = delete;
     MdnsBrowser& operator=(const MdnsBrowser&) = delete;
 
-    std::vector<DanteDevice> devices() {
+    std::vector<MdnsService> services() {
         while (connection_ && error_ == kDNSServiceErr_NoError && hasReply()) {
             const DNSServiceErrorType error = DNSServiceProcessResult(connection_);
             if (error != kDNSServiceErr_NoError) error_ = error;
         }
         stopOnError();
-        std::vector<DanteDevice> found;
+        std::vector<MdnsService> found;
         for (const auto& [name, instance] : instances_) {
-            if (!instance.addresses.empty()) found.push_back({name, instance.addresses});
+            if (!instance.addresses.empty()) found.push_back({name, instance.addresses, instance.port});
         }
         return found;
     }
@@ -68,6 +77,7 @@ private:
         DNSServiceRef connection{nullptr};
         DNSServiceRef request{nullptr};  ///< the resolve, then the address query
         std::vector<std::string> addresses;
+        uint16_t port{0};
     };
 
     bool hasReply() const {
@@ -78,7 +88,7 @@ private:
     void stopOnError() {
         if (error_ == kDNSServiceErr_NoError || stopped_) return;
         stopped_ = true;
-        std::cerr << "can't look for Dante devices: mDNS error " << error_ << std::endl;
+        std::cerr << "can't look for " << what_ << ": mDNS error " << error_ << std::endl;
         close();
     }
 
@@ -102,7 +112,7 @@ private:
             self->instances_.erase(known);
             return;
         }
-        if (known != self->instances_.end() || self->instances_.size() >= kMaxDevices) return;
+        if (known != self->instances_.end() || self->instances_.size() >= kMaxServices) return;
         Instance& instance = self->instances_[name];  // a map entry stays where it is
         instance.connection = self->connection_;
         instance.request = self->connection_;
@@ -113,11 +123,12 @@ private:
     }
 
     static void DNSSD_API onHost(DNSServiceRef, DNSServiceFlags, uint32_t index, DNSServiceErrorType error,
-                                 const char*, const char* host, uint16_t, uint16_t, const unsigned char*,
-                                 void* context) {
+                                 const char*, const char* host, uint16_t port, uint16_t,
+                                 const unsigned char*, void* context) {
         if (error != kDNSServiceErr_NoError) return;
         auto* instance = static_cast<Instance*>(context);
         const std::string target = host;
+        instance->port = ntohs(port);
         DNSServiceRefDeallocate(instance->request);
         instance->request = instance->connection;
         if (DNSServiceGetAddrInfo(&instance->request, kDNSServiceFlagsShareConnection, index,
@@ -134,20 +145,27 @@ private:
         if (!inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr, text, sizeof(text))) return;
         auto& addresses = static_cast<Instance*>(context)->addresses;
         addresses.erase(std::remove(addresses.begin(), addresses.end(), text), addresses.end());
-        if (flags & kDNSServiceFlagsAdd) addresses.emplace_back(text);
+        if ((flags & kDNSServiceFlagsAdd) && addresses.size() < kMaxAddresses) addresses.emplace_back(text);
     }
 
+    const std::string what_;
     DNSServiceRef connection_{nullptr};
     DNSServiceErrorType error_{kDNSServiceErr_NoError};
     bool stopped_{false};
     std::map<std::string, Instance> instances_;
 };
 
+MdnsFinder find(const std::string& interfaceName, const char* service, const std::string& what) {
+    auto browser = std::make_shared<MdnsBrowser>(interfaceName, service, what);
+    return [browser] { return browser->services(); };
+}
+
 }  // namespace
 
-DanteFinder danteOn(const std::string& interfaceName) {
-    auto browser = std::make_shared<MdnsBrowser>(interfaceName);
-    return [browser] { return browser->devices(); };
+MdnsFinder danteOn(const std::string& interfaceName) { return find(interfaceName, kDanteService, "Dante devices"); }
+
+MdnsFinder ravennaOn(const std::string& interfaceName) {
+    return find(interfaceName, kRavennaService, "RAVENNA streams");
 }
 
 }  // namespace Ctl

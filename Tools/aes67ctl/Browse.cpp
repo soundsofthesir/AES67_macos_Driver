@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -15,6 +16,8 @@ namespace {
 
 constexpr size_t kMaxNameLength = 128;
 constexpr auto kPollInterval = std::chrono::milliseconds(200);
+/// Streams remembered as listed, so a flood can't grow memory
+constexpr size_t kMaxListed = 1024;
 /// Streams joined at once to count packets, so a long list doesn't fill the link
 constexpr size_t kCheckedAtOnce = 8;
 /// Reading the driver's log takes seconds, so not for every stream
@@ -34,14 +37,16 @@ bool startListening(SAPListener& listener, std::string* error) {
     return false;
 }
 
-/// Sessions heard and not yet printed. The listener's thread adds them and
+/// Sessions to list and not yet printed. The listener's thread adds them and
 /// must not wait for the checks, or it would miss announcements.
 class Waiting {
 public:
-    void add(const DiscoveredSession& session) {
+    void add(const DiscoveredSession& session, ListedStreams::Over over) {
         std::lock_guard<std::mutex> lock(mutex_);
         // As many as the listener keeps, so a flood can't grow memory
-        if (sessions_.size() < SAPSessionTable::kMaxSessions) sessions_.push_back(session);
+        if (sessions_.size() < SAPSessionTable::kMaxSessions && listed_.isNews(session, over)) {
+            sessions_.push_back(session);
+        }
     }
 
     std::vector<DiscoveredSession> take(size_t most) {
@@ -54,6 +59,7 @@ public:
 
 private:
     std::mutex mutex_;
+    ListedStreams listed_;
     std::vector<DiscoveredSession> sessions_;
 };
 
@@ -71,6 +77,36 @@ void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac
 }
 
 }  // namespace
+
+bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
+    const SDPSession& sdp = session.sdp;
+    const std::string identity = sapSessionIdentity(session.sdpText);
+    const auto known = std::find_if(streams_.begin(), streams_.end(), [&](const Stream& stream) {
+        return stream.group == sdp.connectionAddress && stream.port == sdp.port &&
+               (stream.sender == session.sourceAddress || (!identity.empty() && stream.identity == identity));
+    });
+    const bool sap = over == Over::Sap;
+    const size_t sdpHash = std::hash<std::string>{}(session.sdpText);
+    size_t rtspSdp = sap ? 0 : sdpHash;
+    if (known != streams_.end()) {
+        // Versions of different o= lines can't be compared
+        const bool newer = known->identity == identity && sdp.sessionVersion > known->version;
+        const bool heardSo = sap ? known->overSap : known->overRtsp;
+        const bool changed = heardSo && (sap || known->rtspSdp != sdpHash);
+        if (sap) rtspSdp = known->rtspSdp;
+        if (!newer && !changed) {
+            (sap ? known->overSap : known->overRtsp) = true;
+            known->rtspSdp = rtspSdp;
+            return false;
+        }
+        streams_.erase(known);
+    } else if (streams_.size() >= kMaxListed) {
+        streams_.erase(streams_.begin());
+    }
+    streams_.push_back(
+        {identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, sap, !sap, rtspSdp});
+    return true;
+}
 
 std::string playText(const std::vector<std::string>& problems) {
     if (problems.empty()) return "    will play here\n";
@@ -99,13 +135,15 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 }
 
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
-           const DanteFinder& dante) {
+           const MdnsFinder& dante, const MdnsFinder& ravenna) {
     using Clock = std::chrono::steady_clock;
     Waiting waiting;  // outlives the listener, whose thread adds to it
     SAPListener::Config config;
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
-    listener.registerSessionCallback([&waiting](const DiscoveredSession& session) { waiting.add(session); });
+    listener.registerSessionCallback([&waiting](const DiscoveredSession& session) {
+        waiting.add(session, ListedStreams::Over::Sap);
+    });
     std::string error;
     if (!startListening(listener, &error)) {
         std::cerr << error << std::endl;
@@ -116,16 +154,23 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     std::optional<ThisMac> mac;
     Clock::time_point looked;
     size_t printed = 0;
+    RavennaStreams ravennaStreams(ravenna);
     SilentDante silentDante;
     std::string lastDante;
+    const auto addRavenna = [&waiting](const RavennaStreams::Found& found) {
+        for (const auto& session : found.sessions) waiting.add(session, ListedStreams::Over::Rtsp);
+        std::cout << found.failures << std::flush;
+    };
     for (bool listening = true;;) {
         if (listening && duration.count() > 0 && Clock::now() >= deadline) {
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
             lastDante = silentDante.report(dante(), listener.discoveredSessions(), Clock::now(), true);
+            addRavenna(ravennaStreams.finish());
         }
         if (listening) {
             std::cout << silentDante.report(dante(), listener.discoveredSessions(), Clock::now()) << std::flush;
+            addRavenna(ravennaStreams.take(Clock::now()));
         }
         const auto sessions = waiting.take(kCheckedAtOnce);
         if (sessions.empty()) {
