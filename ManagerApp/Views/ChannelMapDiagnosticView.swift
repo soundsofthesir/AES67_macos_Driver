@@ -36,6 +36,7 @@ struct ChannelMapDiagnosticView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text("Used: \(usedChannelCount)/128")
                         .font(.callout)
+                        .accessibilityLabel("Used: \(usedChannelCount) of 128")
                     Text("Free: \(128 - usedChannelCount)")
                         .font(.callout)
                         .foregroundColor(.green)
@@ -87,20 +88,26 @@ struct ChannelMapDiagnosticView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(channelSize), spacing: 2), count: columns), spacing: 2) {
                 ForEach(0..<128, id: \.self) { channel in
                     channelBox(for: channel)
-                        .onTapGesture {
+                        .selectable(isSelected: selectedChannel == channel) {
                             selectedChannel = channel
                         }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Device Channel Map")
 
             // Legend
             HStack(spacing: 20) {
                 legendItem(color: .gray, label: "Unassigned")
-                legendItem(color: .blue, label: "Input Stream")
-                legendItem(color: .green, label: "Output Stream")
+                legendItem(color: streamColor(.receive), label: "Input Stream")
+                legendItem(color: streamColor(.send), label: "Output Stream")
+                if hasUnknownDirection {
+                    legendItem(color: streamColor(nil), label: "Direction Unknown")
+                }
                 legendItem(color: .yellow, label: "Selected")
             }
             .padding(.top, 10)
+            .accessibilityHidden(true)  // each channel says its stream and direction
         }
     }
 
@@ -111,7 +118,7 @@ struct ChannelMapDiagnosticView: View {
             if isSelected {
                 return .yellow
             } else if let info = streamInfo {
-                return info.isInput ? .blue : .green
+                return streamColor(info.direction)
             } else {
                 return .gray
             }
@@ -131,6 +138,7 @@ struct ChannelMapDiagnosticView: View {
         }
         .frame(width: channelSize, height: channelSize)
         .help(streamInfo?.name ?? "Unassigned")
+        .voiceOver(label: "Channel \(channel)", value: spokenDiagnosticChannel(streamInfo))
     }
 
     private func legendItem(color: Color, label: String) -> some View {
@@ -189,6 +197,8 @@ struct ChannelMapDiagnosticView: View {
                     Text(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
+                        .accessibilityLabel(spokenChannelRange(start: mapping.deviceChannelStart,
+                                                               count: mapping.deviceChannelCount))
 
                     Spacer()
 
@@ -199,6 +209,7 @@ struct ChannelMapDiagnosticView: View {
                     Text(channelRangeText(start: 0, count: mapping.streamChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
+                        .accessibilityLabel(spokenChannelRange(start: 0, count: mapping.streamChannelCount))
                 }
             } else {
                 Text("No mapping configured")
@@ -221,7 +232,9 @@ struct ChannelMapDiagnosticView: View {
             if let streamInfo = getStreamForChannel(channel) {
                 VStack(alignment: .leading, spacing: 6) {
                     infoRow(label: "Stream", value: streamInfo.name)
-                    infoRow(label: "Direction", value: streamInfo.isInput ? "Input (Receive)" : "Output (Transmit)")
+                    if let direction = streamInfo.direction {
+                        infoRow(label: "Direction", value: direction == .receive ? "Input (Receive)" : "Output (Transmit)")
+                    }
                     infoRow(label: "Stream Address", value: "\(streamInfo.multicastIP):\(streamInfo.port)")
 
                     if let mapping = streamInfo.mapping {
@@ -231,7 +244,7 @@ struct ChannelMapDiagnosticView: View {
                     }
                 }
                 .padding()
-                .background(Color.blue.opacity(0.1))
+                .background(streamColor(streamInfo.direction).opacity(0.1))
                 .cornerRadius(8)
             } else {
                 Text("This channel is unassigned")
@@ -253,35 +266,30 @@ struct ChannelMapDiagnosticView: View {
                 .font(.caption)
                 .fontWeight(.medium)
         }
+        .voiceOver(label: label, value: value)
     }
 
     // MARK: - Helper Functions
 
-    private struct ChannelStreamInfo {
-        let name: String
-        let isInput: Bool
-        let multicastIP: String
-        let port: UInt16
-        let mapping: ChannelMappingInfo?
+    private func getStreamForChannel(_ channel: Int) -> StreamInfo? {
+        driverManager.streams.first { stream in
+            guard let mapping = stream.mapping else { return false }
+            let start = Int(mapping.deviceChannelStart)
+            return channel >= start && channel < start + Int(mapping.deviceChannelCount)
+        }
     }
 
-    private func getStreamForChannel(_ channel: Int) -> ChannelStreamInfo? {
-        for stream in driverManager.streams {
-            if let mapping = stream.mapping {
-                let start = Int(mapping.deviceChannelStart)
-                let count = Int(mapping.deviceChannelCount)
-                if channel >= start && channel < start + count {
-                    return ChannelStreamInfo(
-                        name: stream.name,
-                        isInput: true,  // TODO: Determine from stream type
-                        multicastIP: stream.multicastIP,
-                        port: stream.port,
-                        mapping: mapping
-                    )
-                }
-            }
+    /// The colour of a stream's channels, in the grid and in the legend
+    private func streamColor(_ direction: StreamDirection?) -> Color {
+        switch direction {
+        case .receive: return .blue
+        case .send: return .green
+        case nil: return .primary
         }
-        return nil
+    }
+
+    private var hasUnknownDirection: Bool {
+        driverManager.streams.contains { $0.mapping != nil && $0.direction == nil }
     }
 
     private var usedChannelCount: Int {

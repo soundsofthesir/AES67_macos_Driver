@@ -11,6 +11,7 @@ import AppKit
 @main
 struct AES67ManagerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var driverManager: DriverManager
     @StateObject private var menuBarManager: MenuBarManager
     @AppStorage("hasCompletedQuickStart") private var hasCompletedQuickStart = false
@@ -23,12 +24,19 @@ struct AES67ManagerApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // One window, which openWindow shows again after it was closed
+        Window("AES67 Manager", id: "main") {
             ContentView()
                 .environmentObject(driverManager)
                 .environmentObject(menuBarManager)
                 .frame(minWidth: 900, minHeight: 600)
+                .background {
+                    if #available(macOS 14, *) {
+                        SettingsOpener(menuBarManager: menuBarManager)
+                    }
+                }
                 .onAppear {
+                    menuBarManager.showMainWindow = { openWindow(id: "main") }
                     // Show quick start wizard on first run
                     if !hasCompletedQuickStart {
                         showQuickStart = true
@@ -37,15 +45,6 @@ struct AES67ManagerApp: App {
                 .sheet(isPresented: $showQuickStart) {
                     QuickStartView(isPresented: $showQuickStart)
                         .environmentObject(driverManager)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowAddStream"))) { _ in
-                    driverManager.showAddStreamSheet = true
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowPreferences"))) { _ in
-                    NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowQuickStart"))) { _ in
-                    showQuickStart = true
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -60,6 +59,7 @@ struct AES67ManagerApp: App {
 
             CommandGroup(after: .newItem) {
                 Button("Add Stream Manually...") {
+                    openWindow(id: "main")
                     driverManager.showAddStreamSheet = true
                 }
                 .keyboardShortcut("n", modifiers: .command)
@@ -74,7 +74,8 @@ struct AES67ManagerApp: App {
 
             CommandGroup(replacing: .help) {
                 Button("Quick Start Guide...") {
-                    NotificationCenter.default.post(name: NSNotification.Name("ShowQuickStart"), object: nil)
+                    openWindow(id: "main")
+                    showQuickStart = true
                 }
 
                 Divider()
@@ -90,6 +91,20 @@ struct AES67ManagerApp: App {
         Settings {
             SettingsView()
                 .environmentObject(driverManager)
+        }
+    }
+}
+
+/// Gives the menu bar the action that opens Settings. From macOS 14 on, only
+/// a view can get it, and the older showSettingsWindow: message does nothing.
+@available(macOS 14, *)
+private struct SettingsOpener: View {
+    let menuBarManager: MenuBarManager
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Color.clear.onAppear {
+            menuBarManager.showSettings = { openSettings() }
         }
     }
 }

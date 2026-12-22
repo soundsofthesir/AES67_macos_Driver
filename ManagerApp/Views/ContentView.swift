@@ -8,19 +8,20 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var driverManager: DriverManager
-    @State private var selectedStream: StreamInfo?
+    @State private var selectedStreamID: UUID?
     @State private var showChannelMapping = false
     @State private var showChannelDiagnostic = false
 
     var body: some View {
         NavigationSplitView {
             // Sidebar - Stream List
-            StreamListView(selectedStream: $selectedStream)
+            StreamListView(selectedStreamID: $selectedStreamID)
                 .frame(minWidth: 250)
         } detail: {
             // Main content area
-            if let stream = selectedStream {
-                StreamDetailView(stream: stream)
+            if let stream = driverManager.streams.first(where: { $0.id == selectedStreamID }) {
+                StreamDetailView(stream: stream, mapping: stream.mapping)
+                    .id(stream.id)  // the level meters are set up again for each stream
             } else {
                 EmptyStateView()
             }
@@ -59,7 +60,7 @@ struct ContentView: View {
                     Circle()
                         .fill(driverManager.isDriverLoaded ? Color.green : Color.red)
                         .frame(width: 8, height: 8)
-                    Text(driverManager.isDriverLoaded ? "Driver Active" : "Driver Not Found")
+                    Text(driverManager.isDriverLoaded ? "Driver Active" : "Driver Not Loaded")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -88,6 +89,7 @@ struct EmptyStateView: View {
             Image(systemName: "waveform.circle")
                 .font(.system(size: 80))
                 .foregroundColor(.secondary)
+                .accessibilityHidden(true)
 
             Text("No Streams Active")
                 .font(.title2)
