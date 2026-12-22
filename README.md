@@ -278,7 +278,7 @@ ManagerApp/      SwiftUI app (not yet connected)
 
 ## Contributing
 
-Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. Bug reports with steps to reproduce are welcome too. Please write tests for new code and keep the audio thread lock-free.
+Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. Please write tests for new code and keep the audio thread lock-free.
 
 ## License
 
