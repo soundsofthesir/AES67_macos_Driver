@@ -601,6 +601,15 @@ target_include_directories(TestPtpServoScenarios PRIVATE
 
 target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 
+# The servo simulations use one thread, so ThreadSanitizer has no race to find
+# in them, but at -O0 it makes them the slowest tests of the suite. The other
+# build types keep their own optimization level.
+if(AES67_SANITIZE_THREAD)
+    foreach(test TestPtpServo TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
+        target_compile_options(${test} PRIVATE -O1)
+    endforeach()
+endif()
+
 add_executable(TestPtpTimeReceiver
     TestPtpTimeReceiver.cpp
     ../NetworkEngine/PTP/PtpTimeReceiver.cpp
