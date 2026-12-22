@@ -35,8 +35,10 @@ namespace Ptp {
 /// than the lowest real one. After kFreeFall exchanges it falls by at most
 /// 2% and 1 us per second, as the servo's path delay does.
 ///
-/// Memory and the work for each packet are bounded: one answer of each kind
-/// is held, and kHistory delays. Not thread-safe.
+/// Until there is a neighbour, the answers of kMaxAnswers ports are held side
+/// by side, so one that never sends its Follow_Up doesn't keep out one that
+/// does. When there are more, the oldest goes. So memory and the work for each
+/// packet are bounded, also by kHistory delays. Not thread-safe.
 class PeerDelay {
 public:
     enum class State { Waiting, Measured, NotAnswering };
@@ -46,6 +48,7 @@ public:
         NotOurs,      // for another port or request, or a repeat
         OtherPort,    // answers our request, but another port has answered too
         Implausible,  // a turnaround or delay that can't be right
+        TooLong,      // a delay over kMaxDelayNs
     };
     struct Neighbour {
         PortIdentity port;
@@ -60,6 +63,10 @@ public:
     static constexpr uint64_t kMinSilenceNs = 4000000000ULL;
     // Two clocks 200 ppm apart disagree by 20 us over this, which is 10 us of delay
     static constexpr double kMaxTurnaroundNs = 100e6;
+    // About 100 km of fibre, or a link of any length in a building plus what a
+    // Mac adds between reading t1 and sending. An answer that came later was held up
+    static constexpr double kMaxDelayNs = 500e3;
+    static constexpr std::size_t kMaxAnswers = 4;
     static constexpr double kMaxFallFraction = 0.02;
     static constexpr double kMaxFallNs = 1000.0;
     static constexpr double kMaxFallGapSeconds = 2.0;
@@ -92,12 +99,12 @@ public:
         const Neighbour from{message.header.source, address};
         const Outcome check = checkSender(message, self, from);
         if (check != Outcome::Used) return check;
-        if (response_) return response_->from == from ? Outcome::NotOurs : Outcome::OtherPort;
-        if (followUp_ && followUp_->from != from) followUp_.reset();
-        response_ = Part{from, message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds()};
-        responseReceiveNs_ = receiveNs;
-        twoStep_ = message.header.twoStep();
-        return complete();
+        Answer& answer = answerFrom(from);
+        if (answer.response) return Outcome::NotOurs;
+        answer.response = halfOf(message);
+        answer.receiveNs = receiveNs;
+        answer.twoStep = message.header.twoStep();
+        return complete(answer);
     }
 
     /// A Pdelay_Resp_Follow_Up. It may come before its Pdelay_Resp: they use different ports.
@@ -105,10 +112,10 @@ public:
         const Neighbour from{message.header.source, address};
         const Outcome check = checkSender(message, self, from);
         if (check != Outcome::Used) return check;
-        if (response_ && response_->from != from) return Outcome::OtherPort;
-        if (followUp_ && followUp_->from == from) return Outcome::NotOurs;
-        followUp_ = Part{from, message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds()};
-        return complete();
+        Answer& answer = answerFrom(from);
+        if (answer.followUp) return Outcome::NotOurs;
+        answer.followUp = halfOf(message);
+        return complete(answer);
     }
 
     /// The link delay in use. Empty until two exchanges have been measured,
@@ -117,6 +124,10 @@ public:
     State state() const { return state_; }
     /// The latest neighbour, also when it has stopped answering
     const std::optional<Neighbour>& neighbour() const { return neighbour_; }
+    /// Whether this is the port whose answers are taken now
+    bool isNeighbour(const PortIdentity& port, uint32_t address) const {
+        return pinned_ && neighbour_ == Neighbour{port, address};
+    }
     /// errno if the latest Pdelay_Req could not be sent, else 0
     int sendError() const { return sendError_; }
 
@@ -130,16 +141,35 @@ public:
     }
 
 private:
-    struct Part {
-        Neighbour from;
+    struct Half {
         uint64_t timestampNs;
         double correctionNs;
     };
+    struct Answer {
+        Neighbour from;
+        std::optional<Half> response;
+        std::optional<Half> followUp;
+        uint64_t receiveNs{0};  // of the response
+        bool twoStep{false};
+    };
+
+    static Half halfOf(const Message& message) {
+        return Half{message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds()};
+    }
+
+    /// What has come from this port for the outstanding request, empty if nothing has
+    Answer& answerFrom(const Neighbour& from) {
+        const auto found =
+            std::find_if(answers_.begin(), answers_.end(), [&](const Answer& a) { return a.from == from; });
+        if (found != answers_.end()) return *found;
+        if (answers_.size() >= kMaxAnswers) answers_.erase(answers_.begin());
+        answers_.push_back(Answer{from, std::nullopt, std::nullopt});
+        return answers_.back();
+    }
 
     void endRequest() {
         request_.clear();
-        response_.reset();
-        followUp_.reset();
+        answers_.clear();
     }
 
     void unanswered(uint64_t sentNs, uint64_t nowNs) {
@@ -163,21 +193,23 @@ private:
         return static_cast<double>(static_cast<int64_t>(later - earlier));
     }
 
-    Outcome complete() {
-        if (!response_ || (twoStep_ && !followUp_)) return Outcome::Incomplete;
-        double turnaroundNs = response_->correctionNs;
-        if (twoStep_) {
-            turnaroundNs += nanosBetween(followUp_->timestampNs, response_->timestampNs) + followUp_->correctionNs;
+    Outcome complete(Answer& answer) {
+        if (!answer.response || (answer.twoStep && !answer.followUp)) return Outcome::Incomplete;
+        double turnaroundNs = answer.response->correctionNs;
+        if (answer.twoStep) {
+            turnaroundNs += nanosBetween(answer.followUp->timestampNs, answer.response->timestampNs) +
+                            answer.followUp->correctionNs;
         }
-        const Neighbour from = response_->from;
+        const Neighbour from = answer.from;
         const uint64_t t1 = *request_.t3();
-        const double twice = nanosBetween(responseReceiveNs_, t1) - turnaroundNs;
-        response_.reset();
-        followUp_.reset();
-        // The request stays outstanding: the right answer may still come
-        if (turnaroundNs < 0.0 || turnaroundNs > kMaxTurnaroundNs || twice <= 0.0) return Outcome::Implausible;
-        request_.clear();
-        measured(from, twice / 2.0, t1);
+        const double delay = (nanosBetween(answer.receiveNs, t1) - turnaroundNs) / 2.0;
+        // If it can't be used, the request stays outstanding: the right answer may still come
+        answer.response.reset();
+        answer.followUp.reset();
+        if (turnaroundNs < 0.0 || turnaroundNs > kMaxTurnaroundNs || delay <= 0.0) return Outcome::Implausible;
+        if (delay > kMaxDelayNs) return Outcome::TooLong;
+        endRequest();
+        measured(from, delay, t1);
         return Outcome::Used;
     }
 
@@ -204,10 +236,7 @@ private:
 
     DelayReqTimes request_;  // its t3 is our t1
     std::optional<uint16_t> latestSequenceId_;  // kept once answered, to see others answer it too
-    std::optional<Part> response_;
-    std::optional<Part> followUp_;
-    uint64_t responseReceiveNs_{0};
-    bool twoStep_{false};
+    std::vector<Answer> answers_;  // to it, from at most kMaxAnswers ports, oldest first
 
     std::optional<Neighbour> neighbour_;
     bool pinned_{false};  // only neighbour_ may answer
@@ -222,24 +251,23 @@ private:
 };
 
 /// Limits how many Pdelay_Req we answer, as each makes us send two packets to
-/// the whole link. A link has one neighbour, which asks about once a second.
+/// the whole link: kBurst at once, for those that waited while our thread was
+/// held up, and then one every kIntervalNs.
 class PdelayAnswerLimit {
 public:
-    static constexpr std::size_t kMaxPerSecond = 160;  // over the fastest rate PTP profiles use, 128
+    static constexpr uint64_t kPerSecond = 160;  // over the fastest rate PTP profiles use, 128
+    static constexpr uint64_t kBurst = 16;
+    static constexpr uint64_t kIntervalNs = 1000000000ULL / kPerSecond;
 
     bool allow(uint64_t nowNs) {
-        if (nowNs - secondStartNs_ >= 1000000000ULL) {
-            secondStartNs_ = nowNs;
-            answered_ = 0;
-        }
-        if (answered_ >= kMaxPerSecond) return false;
-        ++answered_;
+        const uint64_t usedUntilNs = std::max(usedUpNs_, nowNs) + kIntervalNs;
+        if (usedUntilNs - nowNs > kBurst * kIntervalNs) return false;
+        usedUpNs_ = usedUntilNs;
         return true;
     }
 
 private:
-    uint64_t secondStartNs_{0};
-    std::size_t answered_{0};
+    uint64_t usedUpNs_{0};  // each answer moves this on by kIntervalNs; once it is past, kBurst are free again
 };
 
 } // namespace Ptp

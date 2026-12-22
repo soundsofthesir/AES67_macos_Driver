@@ -170,6 +170,7 @@ void testImplausibleAnswers() {
     CHECK(turnaround(2000, 2000) == Outcome::Implausible, "a delay of zero");
     CHECK(turnaround(3000, 2000) == Outcome::Implausible, "a delay below zero");
     CHECK(turnaround(200e6, 300000000) == Outcome::Implausible, "a turnaround of 200 ms");
+    CHECK(turnaround(0, 1000002) == Outcome::TooLong, "a delay over 0.5 ms");
     CHECK(turnaround(0, static_cast<uint64_t>(-5)) == Outcome::Implausible, "an answer from before the request");
     // The furthest apart two times can be
     const uint64_t latest = (1ULL << 34) * kSecond;
@@ -178,6 +179,25 @@ void testImplausibleAnswers() {
           "times 500 years apart");
     CHECK(link.delay() == 1000.0, "none changes the delay");
     CHECK(link.answer(1000) == Outcome::Used, "and the right answer still counts");
+}
+
+void testAPortWithoutFollowUps() {
+    std::cout << "A port that answers first but sends no Follow_Up does not keep the neighbour out" << std::endl;
+    PeerDelay peer;
+    peer.sent(1, kSecond, kSecond);
+    const auto two = [&](const PortIdentity& from) {
+        return peer.onResponse(response(1, true, kT2, 0, from), kSelf, kAddress, kSecond + 7000);
+    };
+    // More of them than are held at once
+    for (uint16_t port = 1; port <= 10; ++port) {
+        CHECK(two(PortIdentity{kOther.clock, port}) == Outcome::Incomplete, "waits for a Follow_Up");
+    }
+    CHECK(two(kSwitch) == Outcome::Incomplete, "so does the real one");
+    for (uint16_t port = 11; port <= 13; ++port) two(PortIdentity{kOther.clock, port});
+    CHECK(two(kSwitch) == Outcome::NotOurs, "whose answer is still held");
+    CHECK(peer.onFollowUp(followUp(1, kT2 + 5000, 0), kSelf, kAddress) == Outcome::Used, "and its Follow_Up counts");
+    CHECK(peer.isNeighbour(kSwitch, kAddress) && !peer.isNeighbour(kSwitch, kOtherAddress), "it is the neighbour");
+    CHECK(two(kOther) == Outcome::OtherPort, "and the only one from then on");
 }
 
 void testForgedAnswersMoveTheDelayLittle() {
@@ -241,12 +261,20 @@ void testRequestsThatCannotBeSent() {
 }
 
 void testAnswerLimit() {
-    std::cout << "A flood of Pdelay_Req gets a limited number of answers" << std::endl;
+    std::cout << "A flood of Pdelay_Req gets a limited number of answers, spread out" << std::endl;
     PdelayAnswerLimit limit;
-    std::size_t answered = 0;
-    for (uint64_t i = 0; i < 100000; ++i) answered += limit.allow(1000 * kSecond + i) ? 1 : 0;
-    CHECK(answered == PdelayAnswerLimit::kMaxPerSecond, "in one second, got " << answered);
-    CHECK(limit.allow(1001 * kSecond), "the next second has its own");
+    const auto flood = [&](uint64_t fromNs, uint64_t lengthNs) {
+        uint64_t answered = 0;
+        for (uint64_t at = 0; at < lengthNs; at += 10000) answered += limit.allow(fromNs + at) ? 1 : 0;
+        return answered;
+    };
+    const uint64_t start = 1000 * kSecond;
+    const uint64_t first = flood(start, PdelayAnswerLimit::kIntervalNs);
+    CHECK(first == PdelayAnswerLimit::kBurst, "a burst at first, got " << first);
+    const uint64_t second = flood(start + PdelayAnswerLimit::kIntervalNs, kSecond);
+    CHECK(second == PdelayAnswerLimit::kPerSecond, "then a steady rate, got " << second);
+    const uint64_t later = flood(start + 10 * kSecond, PdelayAnswerLimit::kIntervalNs);
+    CHECK(later == PdelayAnswerLimit::kBurst, "no more than one burst after a pause, got " << later);
 }
 
 } // namespace
@@ -256,6 +284,7 @@ int main() {
     testKernelSendTime();
     testAnswersThatDoNotCount();
     testImplausibleAnswers();
+    testAPortWithoutFollowUps();
     testForgedAnswersMoveTheDelayLittle();
     testFollowsALongerLink();
     testNeighbourStopsAnswering();
