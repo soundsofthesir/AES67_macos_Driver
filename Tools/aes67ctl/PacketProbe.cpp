@@ -42,8 +42,17 @@ uint32_t peakL24(const uint8_t* payload, size_t size) {
     return peak;
 }
 
+bool countPacket(ProbeResult& result, const std::string& sender, const std::string& source) {
+    if (!source.empty() && sender != source) {
+        result.otherSender = sender;
+        return false;
+    }
+    ++result.packets;
+    return true;
+}
+
 ProbeResult probe(const std::string& group, uint16_t port, const std::string& interfaceAddress,
-                  std::chrono::milliseconds duration) {
+                  std::chrono::milliseconds duration, const std::string& source) {
     ProbeResult result;
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return result;
@@ -70,12 +79,16 @@ ProbeResult probe(const std::string& group, uint16_t port, const std::string& in
     std::vector<uint8_t> buffer(2048);
     const auto deadline = std::chrono::steady_clock::now() + duration;
     while (std::chrono::steady_clock::now() < deadline) {
-        const ssize_t n = recv(fd, buffer.data(), buffer.size(), 0);
+        sockaddr_in from{};
+        socklen_t fromSize = sizeof(from);
+        const ssize_t n = recvfrom(fd, buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &fromSize);
         if (n <= 0) continue;
         const std::vector<uint8_t> packet(buffer.begin(), buffer.begin() + n);
         const auto [start, end] = rtpPayload(packet);
         if (end == 0) continue;
-        ++result.packets;
+        char sender[INET_ADDRSTRLEN] = "";
+        inet_ntop(AF_INET, &from.sin_addr, sender, sizeof(sender));
+        if (!countPacket(result, sender, source)) continue;
         const uint32_t packetPeak = peakL24(packet.data() + start, end - start);
         if (packetPeak > peak) peak = packetPeak;
     }

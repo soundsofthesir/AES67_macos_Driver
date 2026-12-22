@@ -243,6 +243,7 @@ void testPtpFileKeepsTheOptionalSettings() {
     std::string error;
     const std::string before = R"({"enabled": false, "interface": "en0", "domain": 1, "hybrid": true,
         "dscp": 10, "kernelSendTime": true, "grandmaster": true,
+        "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
         "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
     const auto text = ptpFileText(before, "en9", 3, false, &error);
     CHECK(text.has_value(), "rewritten (" << error << ")");
@@ -255,6 +256,7 @@ void testPtpFileKeepsTheOptionalSettings() {
           "and the old servo settings");
     CHECK(settings.dscp == 10 && settings.kernelSendTime, "and the old DSCP and send time settings");
     CHECK(settings.grandmaster, "and whether the Mac may be the grandmaster (#380)");
+    CHECK(settings.expectedGrandmasters.size() == 1, "and the only grandmaster to follow (#150)");
     CHECK(text->find("40.50") != std::string::npos && text->find("1.5e5") != std::string::npos &&
               text->find("later") != std::string::npos,
           "as they were written, with those the driver doesn't know: " << *text);

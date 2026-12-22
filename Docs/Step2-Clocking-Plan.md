@@ -94,6 +94,7 @@ Override `GetZeroTimeStampImpl`:
 - Reads are non-destructive, so any number of clients read identical input.
 - Counters: late (arrived after playout), early (beyond the buffer horizon, signals clock mismatch), missing.
 - Keep the step 1 SSRC gate so a second sender on the group cannot interleave.
+- Without PTP, a stream anchors the shared mapping to arrival only once 4 packets from one sender have advanced plausibly, so one stray packet does not decide where every stream is placed. Its audio plays from the first packet, by an anchor of its own (#107).
 - `linkOffset` is reported to the HAL as input latency. It is 8 ms unless `latencyMs` in `streams.json` sets it, 2 to 20 ms.
 
 ### TX: timestamps from the media clock

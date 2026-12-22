@@ -7,6 +7,7 @@
 //
 
 #include "../NetworkEngine/PTP/PtpBestMaster.h"
+#include "../NetworkEngine/PTP/PtpGrandmasterWatch.h"
 #include <cmath>
 #include <iostream>
 #include <random>
@@ -264,6 +265,84 @@ void testFastAnnouncerQualifiesAsBefore() {
     CHECK(bmc.tick(last + 6.1) && !bmc.selected(), "dropped after it");
 }
 
+// #150: only the grandmasters the operator names are followed
+void testFollowsOnlyExpectedGrandmasters() {
+    std::cout << "With expectedGrandmasters set, no other is followed" << std::endl;
+    Master expected = master(5), backup = master(6), other = master(1);
+    other.body.grandmasterPriority1 = 0;
+    BestMaster::Config c = config();
+    c.expectedGrandmasters = {expected.body.grandmasterIdentity, backup.body.grandmasterIdentity};
+    BestMaster bmc(c);
+    double now = 0;
+    qualify(bmc, other, now);
+    CHECK(!bmc.selected() && bmc.masterCount() == 0, "another one alone is not followed, or tracked");
+    qualify(bmc, expected, now);
+    qualify(bmc, other, now);
+    CHECK(bmc.selected() && bmc.selected()->sender == expected.sender, "nor in place of an expected one");
+    qualify(bmc, backup, now);
+    now += 5.0;  // the first has been silent for over 6 s, the backup has not
+    bmc.onAnnounce(announceFrom(backup), now);
+    bmc.tick(now);
+    CHECK(bmc.selected() && bmc.selected()->sender == backup.sender, "failover to another expected one works");
+
+    // A boundary clock that now forwards one that is not expected
+    backup.body.grandmasterIdentity = other.body.grandmasterIdentity;
+    CHECK(bmc.onAnnounce(announceFrom(backup), now + 1.0) && !bmc.selected(), "its sender is dropped at once");
+
+    BestMaster any(config());
+    now = 0;
+    qualify(any, other, now);
+    CHECK(any.selected().has_value(), "without the setting any is followed");
+}
+
+// #150: the operator can see a takeover, and forged Announces can't flood the log
+void testGrandmasterWatch() {
+    std::cout << "A change of grandmaster is logged, at most every 10 s" << std::endl;
+    constexpr uint64_t kSecond = 1000000000ULL;
+    const auto candidate = [](uint8_t id) {
+        Master m = master(id);
+        return Candidate{m.sender, m.body, m.logInterval};
+    };
+    GrandmasterWatch watch;
+    uint64_t now = kSecond;
+    CHECK(!watch.following(candidate(1), false) && !watch.changeToLog(now), "the first is no change");
+    CHECK(!watch.following(candidate(1), true) && !watch.changeToLog(now), "nor is the same again");
+    Candidate forged = candidate(2);
+    forged.announce.grandmasterPriority1 = 0;
+    forged.announce.grandmasterClockClass = 6;
+    CHECK(watch.following(forged, true), "another one is");
+    auto line = watch.changeToLog(now);
+    CHECK(line == "grandmaster changed from 00-1D-C1-FF-FE-00-00-01, which is still announced, to "
+                  "00-1D-C1-FF-FE-00-00-02 via 00-1D-C1-FF-FE-00-00-02 (priority1 0, clockClass 6)",
+          "logged at once: " << line.value_or("nothing"));
+    CHECK(!watch.changeToLog(now + 60 * kSecond), "and once");
+    watch.following(candidate(1), true);
+    watch.following(forged, true);
+    watch.following(candidate(1), false);
+    CHECK(!watch.changeToLog(now + 9 * kSecond), "more within 10 s are held back");
+    line = watch.changeToLog(now + 10 * kSecond);
+    CHECK(line && line->find("from 00-1D-C1-FF-FE-00-00-02, which is no longer announced, to 00-1D-C1-FF-FE-00-00-01") !=
+                      std::string::npos &&
+              line->find("the latest of 3 changes") != std::string::npos,
+          "then logged as one line: " << line.value_or("nothing"));
+    watch.forget();
+    CHECK(!watch.following(forged, false), "after a new start the first is no change again");
+
+    std::cout << "An ignored grandmaster is logged once, and others at most once a minute" << std::endl;
+    line = watch.ignored(forged.announce, "192.168.1.66", now);
+    CHECK(line == "ignoring grandmaster 00-1D-C1-FF-FE-00-00-02 announced from 192.168.1.66 (priority1 0, clockClass 6): "
+                  "not in expectedGrandmasters",
+          "logged: " << line.value_or("nothing"));
+    for (int i = 0; i < 200; ++i, now += kSecond) {
+        CHECK(!watch.ignored(forged.announce, "192.168.1.66", now), "not again while it keeps announcing");
+    }
+    CHECK(watch.ignored(candidate(3).announce, "192.168.1.67", now).has_value(), "another one is logged");
+    CHECK(!watch.ignored(candidate(4).announce, "192.168.1.67", now + 59 * kSecond), "but not within a minute");
+    CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 60 * kSecond).has_value(), "only after it");
+    CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 120 * kSecond).has_value(),
+          "and one that comes back after a minute of silence is logged again");
+}
+
 } // namespace
 
 int main() {
@@ -275,6 +354,8 @@ int main() {
     testAnnounceIntervalLimits();
     testAnnounceFloodIsBounded();
     testFastAnnouncerQualifiesAsBefore();
+    testFollowsOnlyExpectedGrandmasters();
+    testGrandmasterWatch();
 
     std::cout << "\nPTP best master: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

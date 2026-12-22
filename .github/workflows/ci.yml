@@ -326,6 +326,9 @@ jobs:
       - name: Package build test
         run: bash Tests/Installer/test-build-installer.sh
 
+      - name: Hardware report script test
+        run: bash Tests/test-hardware-report.sh
+
       - name: Whitespace
         run: |
           status=0

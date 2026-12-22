@@ -68,6 +68,14 @@ void testRejectsBadFiles() {
         R"({"enabled": true, "dscp": "46"})",
         R"({"enabled": true, "kernelSendTime": 1})",
         R"({"enabled": true, "grandmaster": "yes"})",
+        R"({"enabled": true, "expectedGrandmasters": "00-1D-C1-FF-FE-12-34-56"})",  // not a list
+        R"({"enabled": true, "expectedGrandmasters": []})",
+        R"({"enabled": true, "expectedGrandmasters": [7]})",
+        R"({"enabled": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56",]})",
+        R"({"enabled": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56")",
+        R"({"enabled": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34"]})",
+        R"({"enabled": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-5G"]})",
+        R"({"enabled": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56", ""]})",
         R"({"enabled": true, "domain": 0)",          // unterminated
     };
     for (const char* json : bad) {
@@ -86,6 +94,21 @@ void testRejectsBadFiles() {
     CHECK(Settings::parse(R"({"enabled": true, "kernelSendTime": true})").kernelSendTime,
           "kernelSendTime true turns the kernel t3 on");
     CHECK(Settings::parse(R"({"enabled": true, "grandmaster": true})").grandmaster, "grandmaster true allows it");
+}
+
+// #150: the only grandmasters to follow
+void testExpectedGrandmasters() {
+    std::cout << "expectedGrandmasters is a list of clock identities, empty by default" << std::endl;
+    CHECK(Settings::parse(R"({"enabled": true})").expectedGrandmasters.empty(), "any grandmaster by default");
+    std::string error;
+    const Settings s = Settings::parse(
+        R"({"enabled": true, "expectedGrandmasters": [ "00-1D-C1-FF-FE-12-34-56" , "aa:bb:cc:ff:fe:00:00:01"], "domain": 2})",
+        &error);
+    const std::vector<ClockIdentity> expected{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56}},
+                                              ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0x00, 0x00, 0x01}}};
+    CHECK(s.enabled && s.expectedGrandmasters == expected && s.domain == 2, "both are read (" << error << ")");
+    Settings::parse(R"({"enabled": true, "expectedGrandmasters": ["here"]})", &error);
+    CHECK(error.find("\"here\" is not a clock identity") != std::string::npos, "a bad one is named (" << error << ")");
 }
 
 // The four settings ptp.json can change, in the order it lists them
@@ -318,6 +341,7 @@ int main() {
     testParsesAllFields();
     testDefaults();
     testRejectsBadFiles();
+    testExpectedGrandmasters();
     testServoSettingsAreRead();
     testHoldoverLimitStaysBelowTheWindow();
     testBadServoSettingsLeavePtpOff();

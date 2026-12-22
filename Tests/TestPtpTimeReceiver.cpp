@@ -678,7 +678,7 @@ struct SyncFeed {
     static constexpr uint64_t kIntervalNs = 125000000;
     static constexpr uint64_t kEpochNs = 1790000000ULL * 1000000000ULL;
 
-    SyncFeed() : receiver(TimeReceiver::Config{}) {
+    explicit SyncFeed(const TimeReceiver::Config& config = {}) : receiver(config) {
         TimeReceiverTestAccess::begin(receiver, self, inet_addr("192.168.1.20"));
     }
     static PortIdentity sender(uint8_t byte) { return PortIdentity{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0, 0, byte}}, 1}; }
@@ -1788,6 +1788,71 @@ void testOnlyOneOfTwoStaysGrandmaster() {
     a.stop();
 }
 
+// #150: a takeover is counted, and expectedGrandmasters prevents it
+void testExpectedGrandmasters() {
+    std::cout << "#150: only an expected grandmaster takes the clock" << std::endl;
+    const PortIdentity real = SyncFeed::sender(0x02);
+    const PortIdentity forger = SyncFeed::sender(0x01);  // the lower identity: the better master
+    const auto takeover = [&](SyncFeed& feed) {
+        for (int i = 0; i < 2; ++i) feed.announce(real, SyncFeed::grandmaster(2), 0);
+        feed.syncs(real, 12, 0, SyncFeed::Path{50000});
+        CHECK(feed.follows(real) && feed.servo().state() == Servo::State::Locked, "locked to the real one");
+        for (int i = 0; i < 2; ++i) feed.announce(forger, SyncFeed::grandmaster(1), 0);
+    };
+    SyncFeed any;
+    takeover(any);
+    CHECK(any.follows(forger), "without the setting two Announces take the clock");
+    CHECK(TimeReceiverTestAccess::counters(any.receiver).grandmasterChanges == 1, "and that counts as a change");
+
+    TimeReceiver::Config config;
+    config.bestMaster.expectedGrandmasters = {SyncFeed::grandmaster(2)};
+    SyncFeed feed(config);
+    takeover(feed);
+    const uint32_t generation = feed.servo().generation();
+    CHECK(feed.follows(real) && feed.servo().state() == Servo::State::Locked, "with it the real one is still followed");
+    feed.announce(real, SyncFeed::grandmaster(1), 1);
+    CHECK(!TimeReceiverTestAccess::master(feed.receiver) && feed.servo().state() == Servo::State::Holdover,
+          "its sender names another grandmaster: holdover at once");
+    feed.syncs(real, 1, 5000000, SyncFeed::Path{50000});
+    for (int i = 0; i < 2; ++i) feed.announce(real, SyncFeed::grandmaster(2), 0);
+    CHECK(feed.follows(real) && feed.servo().generation() == generation, "back on the same timeline when it is back");
+    CHECK(TimeReceiverTestAccess::counters(feed.receiver).grandmasterChanges == 0, "and no change was made");
+}
+
+// #150: with "grandmaster" on as well
+void testExpectedGrandmastersWhileGrandmaster() {
+    std::cout << "#150: only an expected grandmaster makes ours stop, but any keeps it from starting" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = grandmasterConfig(0x20);
+    const PortIdentity self{*config.identity, 1};
+    const PortIdentity expected = SyncFeed::sender(0x02);
+    const PortIdentity other = SyncFeed::sender(0x01);
+    config.bestMaster.expectedGrandmasters = {expected.clock};
+    const auto announce = [](TimeReceiver& r, const PortIdentity& from) {
+        AnnounceBody body;
+        body.grandmasterIdentity = from.clock;
+        for (uint16_t sequence = 0; sequence < 2; ++sequence) {
+            Access::receive(r, buildAnnounce(from, 0, sequence, 0, body), 0, SyncFeed::addressOf(from));
+        }
+        Access::decideGrandmaster(r, hostNanos());
+    };
+    TimeReceiver ours(config);
+    Access::begin(ours, self, htonl(0x0A000002));
+    Access::decideGrandmaster(ours, hostNanos());
+    CHECK(Access::isGrandmaster(ours), "the grandmaster at first");
+    announce(ours, other);
+    CHECK(Access::isGrandmaster(ours), "one that isn't expected does not make it stop");
+    announce(ours, expected);
+    CHECK(!Access::isGrandmaster(ours) && Access::master(ours) == expected, "an expected one does");
+
+    TimeReceiver waiting(config);
+    Access::begin(waiting, self, htonl(0x0A000002));
+    announce(waiting, other);
+    CHECK(!Access::isGrandmaster(waiting) && !Access::master(waiting), "while another announces it does not start");
+    Access::decideGrandmaster(waiting, hostNanos() + 1000000000ULL);
+    CHECK(Access::isGrandmaster(waiting), "it does once the domain has been quiet for long enough");
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -1839,6 +1904,8 @@ int main(int argc, char** argv) {
         {"grandmasterYields", testARealGrandmasterWins},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
+        {"expectedGrandmasters", testExpectedGrandmasters},
+        {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();
