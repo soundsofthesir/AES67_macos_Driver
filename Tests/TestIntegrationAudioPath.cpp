@@ -936,6 +936,51 @@ bool testTransmitterCountsFailedSends() {
 }
 
 // ============================================================================
+// Test 12: Each receive stream reports its packets' margins (#320)
+// ============================================================================
+
+bool testReceiverReportsMargins() {
+    std::cout << "Test: Receiver reports the margins its packets arrived with... ";
+
+    SDPSession sdp = createTestSDP("Margin RX", "239.69.69.30", testPort(15060), 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Margin RX", 2, 0);
+    TestSupport::RxHarness harness;
+    // The media clock stands still and network time is fixed to it, so a
+    // packet's margin depends only on its timestamp, not on when it arrives
+    constexpr int64_t kNow = 100000;
+    harness.clock.reset(hostTimeNow(), kNow, 0.0);
+    harness.networkTime.fix(0, harness.clock.snapshot().generation);
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.30", testPort(15060));
+    uint16_t sequence = 0;
+    const auto send = [&](int64_t marginMs, uint32_t ssrc) {
+        const int64_t end = kNow - TestSupport::kTestLinkOffset + marginMs * 48;
+        // Every second sequence number: packets in a row must have timestamps in a row
+        sender.sendL24(sequence, static_cast<uint32_t>(end - 48), 2, 0.25f, ssrc);
+        sequence = static_cast<uint16_t>(sequence + 2);
+    };
+    const bool reported = TestWait::waitUntil([&] {
+        send(2, 0x12345678);
+        send(-1, 0x12345678);  // too late to play
+        send(5, 0x12345678);
+        send(12, 0x0BAD0001);  // another sender's
+        const auto second = receiver.getMarginsLastSecond();
+        return second && second->range.smallest == -1.0f && second->range.largest == 5.0f;
+    });
+    receiver.stop();
+    const TimingRange all = receiver.takeMargins();
+    TEST_ASSERT(reported, "A second's margins should be -1 to 5 ms (over the run " << all.smallest << " to "
+                                                                                   << all.largest << ")");
+    TEST_ASSERT(all.smallest == -1.0f && all.largest == 5.0f,
+                "So should the whole run's (got " << all.smallest << " to " << all.largest << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Main Test Runner
 // ============================================================================
 
@@ -997,6 +1042,11 @@ int main() {
     std::cout << "---------------------" << std::endl;
     testTransmitterContinuousFlow();
     testTransmitterCountsFailedSends();
+    std::cout << std::endl;
+
+    std::cout << "Packet Margin Tests:" << std::endl;
+    std::cout << "-------------------" << std::endl;
+    testReceiverReportsMargins();
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;
