@@ -12,7 +12,7 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 |---|---|---|
 | Receive | Working | Fixed latency, 8 ms by default. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
 | Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. |
-| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. The accuracy work since then has been tested only in simulation and CI. The Mac can also be the grandmaster when the network has none, tested only on one machine in CI. |
+| PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. The accuracy work since then has been tested only in simulation and CI. |
 | Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service. |
 
@@ -54,9 +54,9 @@ First, adding a stream without typing its address, and working with Dante, which
 2. [#378](https://github.com/soundsofthesir/AES67_macos_Driver/issues/378): A `--dante` option that only writes streams Dante will play, based on what #377 finds.
 3. [#379](https://github.com/soundsofthesir/AES67_macos_Driver/issues/379): Find RAVENNA streams over mDNS and RTSP.
 4. [#384](https://github.com/soundsofthesir/AES67_macos_Driver/issues/384): Find streams NMOS devices offer (IS-04, read only).
-5. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
-6. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
-7. [#347](https://github.com/soundsofthesir/AES67_macos_Driver/issues/347): If only root can read an existing `ptp.json`, `aes67ctl setup` leaves it that way. PTP stays off, and setup reports at most that there is no lock, not that the driver can't read the file. Found by reading the code, not tried.
+5. [#380](https://github.com/soundsofthesir/AES67_macos_Driver/issues/380): PTP: the Mac is the grandmaster when the network has none. Then two computers can share a clock with no other hardware, for example Mac to Mac, or Mac to Linux (PipeWire supports AES67) and Windows.
+6. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
+7. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
 8. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
 9. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
 10. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
@@ -165,7 +165,7 @@ Discovery only lists and checks streams. The driver won't re-announce other devi
 - **Console owners:** desks with a Dante or AES67 card, recording multitrack to a Mac without a paid virtual soundcard.
 - **Live streamers:** getting console channels into OBS and sending a stream mix, a call and playback back to the desk as separate channels.
 - **Venues and churches:** small teams with networked audio gear and a Mac, but no budget for licensed software.
-- **Computer-to-computer setups:** moving many channels between machines with no extra hardware, for example game and voice audio sent as separate streams to a streaming machine. With `"grandmaster": true` in `ptp.json` the Mac can be the grandmaster, but no other device has locked to it yet.
+- **Computer-to-computer setups:** moving many channels between machines with no extra hardware, for example game and voice audio sent as separate streams to a streaming machine. This needs the Mac to be the grandmaster (#380).
 
 ## How to help
 
