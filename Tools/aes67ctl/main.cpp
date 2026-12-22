@@ -50,6 +50,7 @@ constexpr int kUsage = 2;
 constexpr auto kDeviceTimeout = std::chrono::seconds(15);
 constexpr auto kLockTimeout = std::chrono::seconds(30);
 constexpr auto kProbeTime = std::chrono::milliseconds(2000);
+constexpr size_t kMaxErrorText = 256;  // of an error that quotes a file
 
 const char* kUsageText = R"(usage:
   aes67ctl doctor  [--interface IF] [--group G]...
@@ -355,7 +356,7 @@ std::optional<Ptp::Settings> loadPtpSettings() {
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
-    std::cerr << ptpPath() << ": " << error << "; the driver leaves PTP off. Fix or remove it" << std::endl;
+    std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it" << std::endl;
     return std::nullopt;
 }
 
@@ -503,7 +504,7 @@ int setup(const Args& args) {
         if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
         const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
         if (!text) {
-            std::cerr << ptpPath() << ": " << error << "; fix or remove it" << std::endl;
+            std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
         }
         if (!writeFile(ptpPath(), *text, &error)) {
