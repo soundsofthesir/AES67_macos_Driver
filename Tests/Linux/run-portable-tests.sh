@@ -72,6 +72,12 @@ run TestGeneratedStreamID Tests/TestGeneratedStreamID.cpp Shared/Types.cpp
 run TestStreamConfig    Tests/TestStreamConfig.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
+run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
+                        NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
+                        NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
+                        Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_DEFS=()
 run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
