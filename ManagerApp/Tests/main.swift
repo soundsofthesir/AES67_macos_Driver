@@ -88,6 +88,39 @@ do {
     failures += 1
 }
 
+// #165: a new stream takes the first free block, not the sum of all channel counts
+func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
+    let block = firstFreeChannelBlock(count: count, mappings: mappings)
+    expectTrue(block == expected, "\(name): got \(String(describing: block))")
+}
+let low = mapping(stream: 8, start: 0, count: 8)
+let second = mapping(stream: 8, start: 8, count: 8)
+let high = mapping(stream: 8, start: 120, count: 8)
+expectBlock(8, [], 0, "empty device")
+expectBlock(8, [low, second], 16, "after the last mapping")
+expectBlock(8, [second], 0, "block of a removed stream used again")
+expectBlock(9, [second], 16, "gap one channel too small")
+expectBlock(8, [mapping(stream: 8, start: 16, count: 8), low], 8, "gap between unsorted mappings")
+expectBlock(8, [mapping(stream: 32, start: 0, count: 32), second], 32, "mapping inside another")
+expectBlock(112, [low, high], 8, "gap filled exactly")
+expectBlock(113, [low, high], nil, "no gap large enough")
+expectBlock(1, [mapping(stream: 128, start: 0, count: 128)], nil, "full device")
+expectBlock(8, [mapping(stream: 0, start: 4, count: 0)], 0, "mapping of 0 channels ignored")
+expectBlock(0, [], nil, "0 channels")
+expectTrue(noFreeBlockProblem(count: 112, mappings: [low, high]) == nil, "no problem when a block is free")
+expectEqual(noFreeBlockProblem(count: 113, mappings: [low, high]) ?? "",
+            "No 113 free device channels in a row are left", "no free block text")
+expectEqual(noFreeBlockProblem(count: 1, mappings: [mapping(stream: 128, start: 0, count: 128)]) ?? "",
+            "No free device channel is left", "no free channel text")
+
+expectTrue(usedChannelCount([]) == 0, "no channels used")
+expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
+expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
+
+expectTrue(mappingOverlapProblems([low, second, high]).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlapProblems([low, mapping(stream: 8, start: 4, count: 8), high])
+    == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
+
 // #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
 let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),
                                       (176400, 2), (192000, 2), (352800, 1), (384000, 1)]

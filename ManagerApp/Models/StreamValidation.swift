@@ -124,6 +124,53 @@ func mappingProblem(_ mapping: ChannelMappingInfo) -> String? {
     return nil
 }
 
+/// The first device channel of the lowest block of `count` channels that no
+/// mapping uses, or nil when there is no such block (#165).
+func firstFreeChannelBlock(count: UInt16, mappings: [ChannelMappingInfo]) -> UInt16? {
+    guard count > 0 else { return nil }
+    var start = 0
+    let used = mappings.filter { $0.deviceChannelCount > 0 }
+        .sorted { $0.deviceChannelStart < $1.deviceChannelStart }
+    for mapping in used {
+        if start + Int(count) <= Int(mapping.deviceChannelStart) { break }
+        start = max(start, channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
+    }
+    return start + Int(count) <= deviceChannelLimit ? UInt16(start) : nil
+}
+
+/// Why `count` channels cannot be mapped, or nil when a free block is left.
+func noFreeBlockProblem(count: UInt16, mappings: [ChannelMappingInfo]) -> String? {
+    guard firstFreeChannelBlock(count: count, mappings: mappings) == nil else { return nil }
+    return count == 1 ? "No free device channel is left" : "No \(count) free device channels in a row are left"
+}
+
+/// Device channels in use. A channel that two mappings share counts once.
+func usedChannelCount(_ mappings: [ChannelMappingInfo]) -> Int {
+    var used = Set<Int>()
+    for mapping in mappings {
+        let end = channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
+        used.formUnion(Int(mapping.deviceChannelStart)..<end)
+    }
+    return used.count
+}
+
+/// One line for each pair of mappings that share device channels. Versions
+/// before #165 was fixed could save such mappings.
+func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
+    var problems: [String] = []
+    for (index, first) in mappings.enumerated() {
+        for second in mappings.dropFirst(index + 1) {
+            let start = max(first.deviceChannelStart, second.deviceChannelStart)
+            let end = min(channelRangeEnd(start: first.deviceChannelStart, count: first.deviceChannelCount),
+                          channelRangeEnd(start: second.deviceChannelStart, count: second.deviceChannelCount))
+            guard Int(start) < end else { continue }
+            let range = channelRangeText(start: start, count: UInt16(end - Int(start)))
+            problems.append("\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)")
+        }
+    }
+    return problems
+}
+
 /// Encoding, sample rate and channel count from an SDP rtpmap line. A field
 /// the line does not carry is nil.
 struct RtpmapFormat {
