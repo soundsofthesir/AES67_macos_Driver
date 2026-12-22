@@ -65,6 +65,30 @@ func streamPortProblem(_ port: UInt16?, direction: StreamDirection) -> String? {
     }
 }
 
+/// Why the driver would refuse a stream next to `streams`, or nil when it
+/// wouldn't: the rule of validateUniqueGroup in NetworkEngine/StreamManager.cpp
+/// (#176). Saved streams with an unknown direction are not compared.
+func duplicateStreamProblem(address: String, port: UInt16, direction: StreamDirection,
+                            streams: [StreamInfo]) -> String? {
+    for other in streams where other.direction == direction && other.port == port {
+        // Older versions could save an address with a space after it
+        let otherAddress = other.multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if otherAddress == address {
+            return localized("\"%1$@\" already uses %2$@", other.name, "\(address):\(port)")
+        }
+        // Only one receiver on a port gets its unicast packets (#106)
+        if direction == .receive && (isUnicast(address) || isUnicast(otherAddress)) {
+            return localized("\"%1$@\" already uses port %2$@", other.name, "\(port)")
+        }
+    }
+    return nil
+}
+
+private func isUnicast(_ address: String) -> Bool {
+    guard let number = ipv4Address(address) else { return false }
+    return !isMulticast(number)
+}
+
 /// Why a stream was not added.
 enum AddStreamProblem: Equatable {
     case refused(String)
@@ -72,18 +96,21 @@ enum AddStreamProblem: Equatable {
     case notSaved  // DriverManager has shown an alert
 }
 
-/// Why `stream` cannot be added next to `mappings`, or nil when it can. The
+/// Why `stream` cannot be added next to `streams`, or nil when it can. The
 /// rate comes last: a mismatch means that a new device rate is all it takes,
 /// so the app doesn't change the rate for a stream that fails anyway (#451).
 func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
-                      mappings: [ChannelMappingInfo], deviceRate: Double) -> AddStreamProblem? {
-    // The driver refuses a stream whose packets don't fit in one network packet (#100)
-    if let problem = streamAddressProblem(stream.multicastIP, direction: direction)
+                      streams: [StreamInfo], deviceRate: Double) -> AddStreamProblem? {
+    let networkProblem = streamAddressProblem(stream.multicastIP, direction: direction)
         ?? streamPortProblem(stream.port, direction: direction)
+        ?? duplicateStreamProblem(address: stream.multicastIP, port: stream.port, direction: direction,
+                                  streams: streams)
+    // The driver refuses a stream whose packets don't fit in one network packet (#100)
+    if let problem = networkProblem
         ?? streamChannelCountProblem(stream.numChannels)
         ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
                              packetTimeMs: stream.packetTimeMs, direction: direction)
-        ?? noFreeBlockProblem(count: stream.numChannels, mappings: mappings) {
+        ?? noFreeBlockProblem(count: stream.numChannels, mappings: streams.compactMap(\.mapping)) {
         return .refused(problem)
     }
     guard stream.sampleRate == UInt32(deviceRate) else {

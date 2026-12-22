@@ -122,7 +122,7 @@ class DriverManager: ObservableObject {
     /// Maps `stream` to the first free block of device channels (#165), and
     /// adds and saves it. Returns why it was not added, or nil when it was.
     func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
-        if let problem = addStreamProblem(stream, direction: direction, mappings: mappings,
+        if let problem = addStreamProblem(stream, direction: direction, streams: streams,
                                           deviceRate: currentDeviceSampleRate) {
             return problem
         }

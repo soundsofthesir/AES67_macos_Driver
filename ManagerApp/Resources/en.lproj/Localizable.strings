@@ -428,6 +428,8 @@
 "The stream is %1$@ kHz and the device is %2$@ kHz" = "The stream is %1$@ kHz and the device is %2$@ kHz";
 "The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 "Stream has 0 channels" = "Stream has 0 channels";
+"\"%1$@\" already uses %2$@" = "\"%1$@\" already uses %2$@";
+"\"%1$@\" already uses port %2$@" = "\"%1$@\" already uses port %2$@";
 "Stream has %1$@ channels, more than the device's %2$lld" = "Stream has %1$@ channels, more than the device's %2$lld";
 "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@." = "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.";
 "Not even 1 channel fits at this packet time." = "Not even 1 channel fits at this packet time.";

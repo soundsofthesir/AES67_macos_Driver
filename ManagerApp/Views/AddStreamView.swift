@@ -332,12 +332,19 @@ struct AddStreamView: View {
         isPortEmpty ? nil : streamPortProblem(portNumber(port), direction: .send)
     }
 
+    private var duplicateError: String? {
+        portNumber(port).flatMap {
+            duplicateStreamProblem(address: address, port: $0, direction: .send, streams: driverManager.streams)
+        }
+    }
+
     private var isValid: Bool {
         !streamName.isEmpty &&
         !address.isEmpty &&
         !isPortEmpty &&
         multicastIPError == nil &&
         portError == nil &&
+        duplicateError == nil &&
         packetError == nil &&
         freeChannelProblem == nil
     }
@@ -357,6 +364,7 @@ struct AddStreamView: View {
         if isPortEmpty { return localized("Port is required") }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
+        if let err = duplicateError { return err }
         if let err = packetError { return err }
         return freeChannelProblem
     }
