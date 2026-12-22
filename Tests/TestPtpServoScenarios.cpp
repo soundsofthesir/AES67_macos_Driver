@@ -324,6 +324,18 @@ Scenario smallUpJump(double stepMs, double syncHz, double lockedSeconds) {
     return s;
 }
 
+// #367: a small step down is followed once three Delay_Reqs have moved with the
+// Syncs. About one in five here is unqueued, so that takes several seconds.
+// lockedSeconds limits how long the servo stays Locked on the old time. Before
+// this, it was up to 94 s
+Scenario verySmallDownJump(double stepMs, double syncHz, double lockedSeconds) {
+    Scenario s = jump(stepMs, syncHz);
+    s.limits.minRestarts = 0;
+    s.limits.maxRestarts = 0;
+    s.limits.maxWrongWhileLockedSeconds = lockedSeconds;
+    return s;
+}
+
 std::vector<Scenario> scenarios() {
     std::vector<Scenario> all;
 
@@ -442,6 +454,8 @@ std::vector<Scenario> scenarios() {
         s.network.cleanFraction = 0.05;
         all.push_back(s);
     }
+    all.push_back(verySmallDownJump(-0.3, 8.0, 8.0));
+    all.push_back(verySmallDownJump(-0.3, 1.0, 30.0));
     // #229: at 1 Sync/s the new timeline has few Syncs when it could first
     // lock, so its line is still moving
     for (double ms : {+20.0, -20.0, +1.0}) all.push_back(jump(ms, 1.0));
