@@ -66,7 +66,9 @@ public:
     /// time): TX streams announce it (ts-refclk:ptp) instead of this Mac's own
     /// clock. A change re-announces them with a new session version.
     /// A change also checks every RX stream's ts-refclk against it.
-    void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
+    /// nullopt: PTP let go of the clock. TX streams announce this Mac's own
+    /// again, and RX streams are no longer checked.
+    void setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
 
     /// An RX stream's clock references against the grandmaster followed: see

@@ -552,16 +552,16 @@ void AES67Device::OnPtpChanged() {
     NotifyPropertyChanged(kAudioDevicePropertyClockIsStable);
     NotifyPropertyChanged(kAudioDevicePropertyClockDomain);
 
-    // TX timestamps are now the followed grandmaster's time: announce it. On
-    // losing lock the last one stays announced until another is followed.
-    if (!ptpClock_->locked()) {
+    // TX timestamps are the followed grandmaster's time: announce it, until
+    // PTP lets go of the clock
+    if (!streamManager_) {
         return;
     }
-    const auto status = ptpClock_->status();
-    if (status.receiver.master && streamManager_) {
-        streamManager_->setPtpGrandmaster(StreamManager::PtpGrandmaster{
-            status.receiver.master->announce.grandmasterIdentity.toString(), ptpClock_->domain()});
+    std::optional<StreamManager::PtpGrandmaster> grandmaster;
+    if (const auto announced = ptpClock_->status().announcedGrandmaster) {
+        grandmaster = StreamManager::PtpGrandmaster{announced->toString(), ptpClock_->domain()};
     }
+    streamManager_->setPtpGrandmaster(grandmaster);
 }
 
 // HAL threads: ptpClock_ under clockWriteMutex_, as the destructor frees it

@@ -1348,14 +1348,18 @@ void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
 }
 #endif
 
-void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
+void StreamManager::setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     if (ptpGrandmaster_ == grandmaster) {
         return;
     }
     ptpGrandmaster_ = grandmaster;
-    AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams", grandmaster.identity.c_str(),
-               static_cast<unsigned>(grandmaster.domain));
+    if (grandmaster) {
+        AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams",
+                   grandmaster->identity.c_str(), static_cast<unsigned>(grandmaster->domain));
+    } else {
+        AES67_LOG("StreamManager: PTP let go of the clock: re-announcing TX streams without a grandmaster");
+    }
     for (auto& [id, managed] : streams_) {
         // One that failed to restart stays withdrawn
         if (managed.transmitter && managed.transmitter->isRunning()) {

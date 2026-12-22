@@ -8,6 +8,7 @@
 // equal the media position. Deterministic (fixed seeds).
 //
 
+#include "../NetworkEngine/Clock/AnnouncedGrandmaster.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include <algorithm>
@@ -332,6 +333,63 @@ void testLetsGoWhenLockStaysLost() {
     CHECK(sim.tick().offsetChanged && sim.control.active(), "lock regained: PTP takes the clock with a new offset");
 }
 
+// #518: send streams went on naming the grandmaster after PTP let go of the clock
+void testTheAnnouncedGrandmasterGoesWithTheClock() {
+    std::cout << "#518: the announced grandmaster stays through a short loss of lock and goes when PTP lets go"
+              << std::endl;
+    const Ptp::ClockIdentity a{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0A}};
+    const Ptp::ClockIdentity b{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0B}};
+    Simulation::Settings settings;
+    settings.unfollowedLimitSeconds = 2.0;
+    Simulation sim(settings);
+    std::optional<Ptp::ClockIdentity> selected = a;
+    std::optional<Ptp::ClockIdentity> announced;
+    int changes = 0;  // each announces the streams again
+    const auto run = [&](double seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 8); ++i) {
+            sim.tick();
+            const auto next = nextAnnouncedGrandmaster(sim.control.active(), sim.following, selected, announced);
+            changes += next != announced ? 1 : 0;
+            announced = next;
+        }
+    };
+    sim.following = false;
+    run(1);
+    CHECK(!announced && changes == 0, "a master that is not followed yet is not announced");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 1, "announced on lock");
+
+    sim.following = false;  // the same servo timeline, within the limit
+    run(1.5);
+    CHECK(announced == a, "kept through a short loss of lock");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 1, "and relocking announces nothing again");
+    selected.reset();  // its Announces timed out, and the servo holds over
+    run(1);
+    CHECK(announced == a && changes == 1, "kept through holdover without a master");
+
+    sim.following = false;
+    sim.servoGeneration = 2;  // holdover expires
+    run(0.125);
+    CHECK(!sim.control.active() && !announced && changes == 2, "gone as soon as PTP lets go");
+    selected = a;
+    run(1);
+    CHECK(!announced && changes == 2, "and not back while the master is only being acquired");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 3, "back on the next lock");
+
+    sim.following = false;  // the same timeline, for longer than the limit
+    run(3);
+    CHECK(!sim.control.active() && !announced && changes == 4, "gone when lock stays lost");
+    sim.following = true;
+    selected = b;
+    run(1);
+    CHECK(announced == b && changes == 5, "another grandmaster is announced once it is followed");
+}
+
 void testADeviceTimelineRestart() {
     std::cout << "A device timeline restart (IO start, new sample rate): a new offset on the next update" << std::endl;
     Simulation sim(Simulation::Settings{});
@@ -397,6 +455,7 @@ int main() {
     testLetsGoWhenNoLongerFollowed();
     testKeepsTheClockThroughABriefLossOfLock();
     testLetsGoWhenLockStaysLost();
+    testTheAnnouncedGrandmasterGoesWithTheClock();
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);
