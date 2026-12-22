@@ -70,6 +70,7 @@
 #include <optional>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -3354,8 +3355,12 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
     RxHarness harness;
     TxRouting txRouting;
     StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    std::mutex reportedMutex;  // the retry reports on the monitor's thread
     std::vector<bool> reported;
-    manager.setStreamStatusCallback([&](const StreamInfo& info) { reported.push_back(info.isActive); });
+    manager.setStreamStatusCallback([&](const StreamInfo& info) {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        reported.push_back(info.isActive);
+    });
     const StreamID id = manager.addStream(makeRxSDP("239.69.110.204", testPort(26908), 2), makeMapping(2, 0));
     CHECK(!id.isNull(), "the stream is added while IO is stopped");
 
@@ -3372,9 +3377,212 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
           "once a route is free a retry starts it");
     CHECK(manager.getStartRetryCount() >= 1 && manager.getNetworkRestartCount() == 0,
           "by a retry, not an interface change or IO start");
-    CHECK(reported.size() == 2 && !reported[0] && reported[1],
-          "the status callback reports it stopped, then running (" << reported.size() << " calls)");
+    // Reported just after the stream is seen running, once the lock is free
+    TestWait::waitUntil([&] {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        return reported.size() >= 2;
+    });
+    {
+        std::lock_guard<std::mutex> lock(reportedMutex);
+        CHECK(reported.size() == 2 && !reported[0] && reported[1],
+              "the status callback reports it stopped, then running (" << reported.size() << " calls)");
+    }
     manager.setIOActive(false);
+}
+
+// Runs `body` on its own thread, and ends the test program with a failure if
+// it isn't done in time: a deadlocked thread can't be joined.
+template<typename Body>
+void mustFinish(const char* what, Body body) {
+    std::promise<void> done;
+    auto finished = done.get_future();
+    std::thread thread([&] {
+        body();
+        done.set_value();
+    });
+    if (finished.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+        std::cerr << "  FAIL: " << what << " did not finish: a deadlock" << std::endl;
+        std::_Exit(1);
+    }
+    thread.join();
+}
+
+// #159: the added, removed and status callbacks ran with the streams lock
+// held, so one that asked the manager anything waited for itself forever
+void testStreamCallbacksMayUseTheManager() {
+    std::cout << "#159: stream callbacks may query and change the streams" << std::endl;
+    useEmptyConfig("callbacks");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+
+    std::mutex eventsMutex;
+    std::vector<std::string> events;  // each with the number of streams the callback saw
+    const auto record = [&](const std::string& what) {
+        const std::string event = what + " " + std::to_string(manager.getActiveStreams().size()) + "/" +
+                                  std::to_string(manager.getStreamCount());
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        events.push_back(event);
+    };
+    const auto expect = [&](const std::vector<std::string>& expected, const char* what) {
+        TestWait::waitUntil([&] {
+            std::lock_guard<std::mutex> lock(eventsMutex);
+            return events.size() >= expected.size();
+        });
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        std::string got;
+        for (const auto& event : events) got += "[" + event + "]";
+        CHECK(events == expected, what << " (got " << got << ")");
+        events.clear();
+    };
+    const auto rx = [](const char* name, const char* group, int port) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionName = name;
+        return sdp;
+    };
+
+    mustFinish("a stream callback that uses the manager", [&] {
+        // Adding One adds Two from the callback: that is reported after the
+        // callback returns, not inside it
+        manager.setStreamAddedCallback([&](const StreamInfo& info) {
+            record("added " + info.name);
+            if (info.name == "One") {
+                CHECK(!manager.addStream(rx("Two", "239.69.110.207", 26914), makeMapping(2, 2)).isNull(),
+                      "a callback can add a stream");
+                record("still in One");
+            }
+        });
+        manager.setStreamRemovedCallback([&](const StreamInfo& info) { record("removed " + info.name); });
+        manager.setStreamStatusCallback([&](const StreamInfo& info) {
+            record(info.name + (info.isActive ? " active" : " inactive"));
+        });
+
+        const StreamID one = manager.addStream(rx("One", "239.69.110.206", 26912), makeMapping(2, 0));
+        CHECK(!one.isNull(), "the stream is added");
+        expect({"added One 1/1", "still in One 2/2", "added Two 2/2"}, "adds are reported in order");
+
+        CHECK(manager.updateMapping(one, makeMapping(2, 8)), "the stream moves");
+        expect({"One active 2/2"}, "a move is reported");
+        CHECK(manager.removeStream(one), "the stream is removed");
+        expect({"removed One 1/1"}, "a removal is reported");
+
+        // From setIOActive(), then from the retry on the monitor's thread
+        std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+        for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+            blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+            CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+        }
+        manager.setIOActive(true);
+        expect({"Two inactive 0/1"}, "a failed start is reported");
+        for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+        expect({"Two active 1/1"}, "a retry that works is reported");
+        manager.setIOActive(false);
+
+        // An exception ends neither the call nor the reports after it
+        manager.setStreamAddedCallback([&](const StreamInfo& info) {
+            record("added " + info.name);
+            throw std::runtime_error("from a test callback");
+        });
+        CHECK(!manager.createTxStream("Three", "239.69.110.208", testPort(26916), 2, makeMapping(2, 0), kHostOnly)
+                   .isNull(), "a stream is added although its callback throws");
+        expect({"added Three 2/2"}, "and is reported");
+
+        manager.removeAllStreams();
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        std::sort(events.begin(), events.end());  // removed in the order of their random IDs
+        CHECK(events == (std::vector<std::string>{"removed Three 0/0", "removed Two 0/0"}),
+              "each stream is reported removed, once all are gone");
+    });
+}
+
+// #159: a callback replaced while it runs keeps what it holds until it
+// returns, and a change made meanwhile is reported after it, not beside it
+void testStreamCallbackReplacedWhileItRuns() {
+    std::cout << "#159: a stream callback can be replaced while it runs, and events stay in order" << std::endl;
+    useEmptyConfig("callbackreplaced");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+
+    std::mutex eventsMutex;
+    std::vector<std::string> events;
+    const auto record = [&](const std::string& what) {
+        std::lock_guard<std::mutex> lock(eventsMutex);
+        events.push_back(what);
+    };
+    std::atomic<bool> isRunning{false};
+    std::atomic<bool> mayReturn{false};
+    auto held = std::make_shared<std::string>("held by the callback");
+    const std::weak_ptr<std::string> alive = held;
+    manager.setStreamAddedCallback([&, held](const StreamInfo&) {
+        isRunning = true;
+        TestWait::waitUntil([&] { return mayReturn.load(); }, std::chrono::seconds(20));
+        record("added, " + *held);
+    });
+    held.reset();
+    manager.setStreamRemovedCallback([&](const StreamInfo&) { record("removed"); });
+
+    mustFinish("replacing a running callback", [&] {
+        std::thread adder([&] {
+            CHECK(!manager.addStream(makeRxSDP("239.69.110.209", testPort(26918), 2), makeMapping(2, 0)).isNull(),
+                  "the stream is added");
+        });
+        const bool started = TestWait::waitUntil([&] { return isRunning.load(); });
+        manager.setStreamAddedCallback([&](const StreamInfo&) { record("added, new callback"); });
+        const bool isHeld = !alive.expired();
+        const auto streams = manager.getActiveStreams();
+        const bool removed = streams.size() == 1 && manager.removeStream(streams[0].id);
+        size_t early = 0;
+        {
+            std::lock_guard<std::mutex> lock(eventsMutex);
+            early = events.size();
+        }
+        mayReturn = true;
+        adder.join();
+        CHECK(started, "the callback runs");
+        CHECK(isHeld, "a replaced callback keeps what it holds while it runs");
+        CHECK(removed, "another thread can remove the stream meanwhile");
+        CHECK(early == 0, "the removal is not reported before the add is");
+        CHECK(events == (std::vector<std::string>{"added, held by the callback", "removed"}),
+              "both are reported in order (" << events.size() << " events)");
+        CHECK(alive.expired(), "and the old callback is gone once it has returned");
+
+        events.clear();
+        manager.setStreamAddedCallback(nullptr);
+        CHECK(!manager.addStream(makeRxSDP("239.69.110.209", testPort(26918), 2), makeMapping(2, 0)).isNull(),
+              "the stream is added again");
+        CHECK(events.empty(), "a cleared callback is not called");
+    });
+}
+
+// #159: removeAllStreams() was the one change that wasn't saved, so the
+// streams were back at the next start
+void testRemoveAllStreamsIsSaved() {
+    std::cout << "#159: streams removed by removeAllStreams() stay gone after a reload" << std::endl;
+    const std::string path = useEmptyConfig("removeall");
+    const ChannelMapping parked = makeMapping(2, 8);
+    writeStreamsFile(path, {savedEntry(makeRxSDP("239.69.110.210", testPort(26920), 2), makeMapping(2, 0), true),
+                            savedEntry(makeRxSDP("239.69.110.211", testPort(26922), 2), makeMapping(2, 2), true),
+                            savedEntry(makeRxSDP("239.69.110.212", testPort(26924), 2), parked, false)});
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "two streams run");
+    }
+    CHECK(savedEntries(path).size() == 3, "the manager going away removes nothing from the file");
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "both run again");
+        manager.removeAllStreams();
+    }
+    StreamManager reloaded(harness.context(), txContext, testSap());
+    CHECK(!reloaded.loadSavedStreams() && reloaded.getStreamCount() == 0, "removed streams should not come back");
+    const auto kept = reloaded.getStreamsNotLoaded();
+    CHECK(kept.size() == 1 && kept[0].id == parked.streamID, "the disabled stream stays in the file");
 }
 
 // #158: a stream's connection state and statistics come from its receiver
@@ -5152,6 +5360,9 @@ int main() {
     testSavedTxThatCannotStartStartsWhenItsInterfaceChanges();
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
+    testStreamCallbacksMayUseTheManager();
+    testStreamCallbackReplacedWhileItRuns();
+    testRemoveAllStreamsIsSaved();
     testStreamInfoReportsLiveConnectionAndStatistics();
     testSenderSdpDirectionDoesNotMakeATransmitter();
     testTxStreamIsAnnounced();
