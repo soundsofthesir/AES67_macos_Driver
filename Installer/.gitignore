@@ -12,8 +12,8 @@ Makefile
 !CMakeLists.txt
 
 # Installer build artifacts
-Installer/output/
-Installer/payload/
+output/
+payload/
 
 # macOS
 .DS_Store
@@ -56,4 +56,3 @@ Tests/*.dSYM/
 *.app
 *.pkg
 *.dmg
-payload/
