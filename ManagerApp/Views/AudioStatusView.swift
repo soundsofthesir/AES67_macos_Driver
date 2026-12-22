@@ -6,6 +6,19 @@
 
 import SwiftUI
 
+// MARK: - Meter Accessibility
+
+private extension View {
+    /// Makes a meter one VoiceOver element. `updatesFrequently` marks its value
+    /// as one to read on request, not to announce at every change.
+    func meterAccessibility(label: String, level: Float, levelDB: Float, peak: Float) -> some View {
+        accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(spokenMeterValue(level: level, levelDB: levelDB, peak: peak))
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 // MARK: - Level Meter Component
 
 /// A single horizontal level meter with gradient coloring and peak indicator
@@ -36,7 +49,7 @@ struct LevelMeter: View {
                 }
 
                 // Clip indicator (red bar at the end when clipping)
-                if level >= 0.98 {
+                if level >= clippingLevel {
                     Rectangle()
                         .fill(Color.red)
                         .frame(width: 3)
@@ -46,6 +59,8 @@ struct LevelMeter: View {
         }
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 2))
+        .meterAccessibility(label: "Level", level: level,
+                            levelDB: ChannelLevelInfo.linearToDB(level), peak: peak)
     }
 
     private var levelGradient: LinearGradient {
@@ -108,6 +123,8 @@ struct VerticalLevelMeter: View {
                     .foregroundColor(.secondary)
             }
         }
+        .meterAccessibility(label: "Channel \(channelNumber)", level: level,
+                            levelDB: ChannelLevelInfo.linearToDB(level), peak: peak)
     }
 
     private var verticalGradient: LinearGradient {
@@ -148,6 +165,8 @@ struct ChannelMetersView: View {
                         .foregroundColor(levelInfo.hasSignal ? .primary : .secondary)
                         .frame(width: 45, alignment: .trailing)
                 }
+                .meterAccessibility(label: "Channel \(levelInfo.id + 1)", level: levelInfo.level,
+                                    levelDB: levelInfo.levelDB, peak: levelInfo.peak)
             }
 
             // Show truncation notice if needed
@@ -201,7 +220,6 @@ struct CompactChannelMeters: View {
 struct SignalPresentIndicator: View {
     let hasSignal: Bool
     var size: CGFloat = 10
-    var showLabel: Bool = true
 
     @State private var isPulsing = false
 
@@ -223,12 +241,13 @@ struct SignalPresentIndicator: View {
                     isPulsing = newValue
                 }
 
-            if showLabel {
-                Text(hasSignal ? "Signal" : "No Signal")
-                    .font(.caption)
-                    .foregroundColor(hasSignal ? .green : .secondary)
-            }
+            Text(hasSignal ? "Signal" : "No Signal")
+                .font(.caption)
+                .foregroundColor(hasSignal ? .green : .secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Signal")
+        .accessibilityValue(hasSignal ? "Present" : "None")
     }
 }
 
@@ -252,6 +271,8 @@ struct StreamAudioStatusPanel: View {
                         Text("\(levels.activeChannelCount)/\(levels.channelLevels.count) active")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .accessibilityLabel(spokenActiveChannels(active: levels.activeChannelCount,
+                                                                     total: levels.channelLevels.count))
                     }
                 }
 
@@ -531,7 +552,6 @@ extension StreamInfo {
     VStack(spacing: 20) {
         SignalPresentIndicator(hasSignal: true)
         SignalPresentIndicator(hasSignal: false)
-        SignalPresentIndicator(hasSignal: true, showLabel: false)
     }
     .padding()
 }

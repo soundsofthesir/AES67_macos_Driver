@@ -90,6 +90,11 @@ public:
     static constexpr double kMinLatencyMs = 2.0;
     static constexpr double kMaxLatencyMs = 20.0;
 
+    /// Largest streams.json that is read or written (#160). An entry with a
+    /// full SDP is about 3 KB, and the device's 128 channels each way are at
+    /// most 256 streams, which is under 1 MB.
+    static constexpr size_t kMaxFileBytes = 4u << 20;
+
     StreamConfigManager();
     ~StreamConfigManager();
 
@@ -130,11 +135,14 @@ public:
     /// settings, such as "latencyMs", stay as they are in it now. The file is
     /// replaced atomically: on any error the old file is left as it was. It
     /// is an error too if the old file can't be read or whyNotReplace() names
-    /// a reason to keep it.
+    /// a reason to keep it, if the new one would be over kMaxFileBytes, or if
+    /// another user could redirect the write: the file is a symlink, or its
+    /// directory belongs to or can be written by others (#160). Each is logged.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {});
 
-    /// Read the config file. A corrupt file is copied to <path>.bak.
+    /// Read the config file, through a symlink too. A corrupt file is copied
+    /// to <path>.bak, unless saveConfig() couldn't write there either.
     LoadedStreamConfig loadConfig();
 
     /// Whether there is nothing in the file that a save could lose.
@@ -200,8 +208,10 @@ public:
 
     /// Replace `path` with `contents` atomically: a reader sees the old file
     /// or the whole new one, and on failure the old file is untouched. The new
-    /// file keeps the old one's permissions, plus read for everyone.
-    static bool writeFileAtomically(const std::string& path, const std::string& contents);
+    /// file keeps the old one's permissions, plus read for everyone. A symlink
+    /// at `path` is refused. On failure `error` says why.
+    static bool writeFileAtomically(const std::string& path, const std::string& contents,
+                                    std::string* error = nullptr);
 
     // Get current Unix timestamp (seconds since epoch)
     static uint64_t getCurrentTimestamp();

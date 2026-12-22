@@ -35,6 +35,7 @@ let package = Package(
                 "Models/StreamValidation.swift",
                 "Models/ConfigurationStore.swift",
                 "Models/DriverManager.swift",
+                "Models/SpokenText.swift",
                 "Models/MenuBarManager.swift"
             ]
         )

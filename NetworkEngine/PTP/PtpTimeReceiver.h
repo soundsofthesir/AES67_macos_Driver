@@ -249,11 +249,13 @@ public:
     /// Open the sockets and start the thread.
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
+    /// Close the sockets and end the thread. If this Mac was the grandmaster, it no longer is.
     void stop();
 
     /// Open the sockets again on the interface as it is now (a new index or
     /// address), keeping the servo, which holds over meanwhile, and the
-    /// master. Starts afresh if not running.
+    /// master. If this Mac is the grandmaster, it stays it, with the same
+    /// time. Starts afresh if not running.
     /// @return false, stopped, if the sockets cannot be opened.
     bool reopen();
 
@@ -315,8 +317,13 @@ public:
 
 private:
     bool openSockets();
+    void closeSockets();  // and end the thread
     bool startThread();
     void run();
+    // Handles the packets that wait, at most kMaxPacketsPerDrain. The rest wait
+    // for the next pass of the thread, which follows at once: a flood can't
+    // hold up the timers (#346)
+    static constexpr size_t kMaxPacketsPerDrain = 256;
     void drain(Socket& socket);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);

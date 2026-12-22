@@ -193,8 +193,8 @@ jobs:
         if: matrix.name == 'release'
         run: .github/scripts/check-install.sh build
 
-      # The .pkg is only built by the release workflow today. Build it here
-      # unsigned, so a packaging regression fails on the PR that causes it.
+      # The release workflow builds the signed .pkg. Build it here unsigned, so
+      # a packaging regression fails on the PR that causes it.
       - name: Package (unsigned)
         if: matrix.name == 'release'
         run: cmake --build build --target installer

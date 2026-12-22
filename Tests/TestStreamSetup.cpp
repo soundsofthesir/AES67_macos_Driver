@@ -76,6 +76,19 @@ void testSendStreamDefaults() {
     CHECK(c.sdp.sessionName == "239.69.1.2", "it is named after its group by default");
 }
 
+void testNameMustFitTheAnnouncement() {
+    std::cout << "#160: a send stream's name must leave its announcement in one packet" << std::endl;
+    StreamRequest request = sendRequest();
+    request.name = std::string(512, 'n');
+    std::string error;
+    CHECK(buildStream(request, kAddress, &error), "512 bytes fit: " << error);
+    request.name = std::string(1448, 'n');
+    CHECK(!buildStream(request, kAddress, &error) && error.find("name is too long") != std::string::npos,
+          "1448 don't: " << error);
+    request.direction = Direction::Receive;
+    CHECK(buildStream(request, kAddress, &error), "a receive stream isn't announced");
+}
+
 void testEachStreamGetsItsOwnIDs() {
     std::cout << "Each built stream has its own stream and session ID" << std::endl;
     const auto a = build(sendRequest());
@@ -741,6 +754,7 @@ void testAnnouncedReceiveRefusals() {
 
 int main() {
     testSendStreamDefaults();
+    testNameMustFitTheAnnouncement();
     testEachStreamGetsItsOwnIDs();
     testReceiveStream();
     testInvalidRequests();

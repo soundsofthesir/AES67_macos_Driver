@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RxContext.h"
 #include "RTP/TxContext.h"
@@ -193,6 +194,13 @@ public:
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
 
+    /// Times receive streams left a silent multicast group and joined it
+    /// again (GroupRejoin), over all groups.
+    uint64_t getGroupRejoinCount() const {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        return groupRejoin_.rejoins();
+    }
+
     // Check if stream exists
     bool hasStream(const StreamID& id) const;
 
@@ -334,6 +342,10 @@ public:
     bool stopTransmitterForTesting(const StreamID& id);
     bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
     void failNewTransmitterStartsForTesting(bool fail);
+    void setRejoinTimesForTesting(const GroupRejoin::Times& times) {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        groupRejoin_ = GroupRejoin(times);
+    }
     void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface, {}); }
 #endif
 
@@ -428,6 +440,10 @@ private:
     // Start again the streams whose retry is due (on the network monitor's thread)
     void retryFailedStarts();
 
+    // Leave the groups that have gone silent and join them again (on the
+    // network monitor's thread)
+    void rejoinSilentGroups();
+
     // Log the counters of each stream in trouble (on the network monitor's
     // thread; see TroubleLog for how often)
     void logTroubledStreams();
@@ -492,6 +508,7 @@ private:
     std::atomic<bool> ioActive_{false};
     std::atomic<uint64_t> networkRestarts_{0};
     std::atomic<uint64_t> startRetries_{0};
+    GroupRejoin groupRejoin_;  // guarded by streamsMutex_
     std::atomic<uint64_t> refClockWarnings_{0};
     std::atomic<uint64_t> refClockUncheckable_{0};
     // By "group:port", hashes of the references logged as uncheckable. Kept

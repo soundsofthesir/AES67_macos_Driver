@@ -85,7 +85,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | Field | Meaning |
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
-| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does. An IP address also works, but stops working when the address changes. |
+| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
@@ -128,9 +128,31 @@ When the driver saves the file, it keeps disabled streams, entries it can't read
 
 If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
 
+The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
+
+The driver saves only where no other user can redirect the write. It logs a warning that starts `streams are not saved` and names the reason if:
+
+- `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
+- the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
+- the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
+
+To put this right for the usual directory, run `sudo aes67ctl setup` or install the driver again. If `streams.json` itself is a symlink, first replace it with a regular file.
+
+A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
+
 `version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
+
+### When a receive stream goes quiet
+
+A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast group to the Mac. When none of a group's streams has had a packet for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. While the silence lasts it does this again 30 seconds after each join. [PTP](#when-ptp-goes-quiet) follows the same rule.
+
+- Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group.
+- If a stream has a `sourceAddress`, the driver joins again for that sender.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
+- With `networkInterface` empty and no route to the group, the driver doesn't join again.
 
 ## ptp.json
 
@@ -140,7 +162,7 @@ PTP is off unless `ptp.json` turns it on:
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false }
 ```
 
-- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups.
+- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups. A VPN that takes over the default route can pull PTP onto the VPN interface too, so name the interface if you use one.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
@@ -312,11 +334,12 @@ Receive streams don't do this. They join their group again only when IO starts o
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
+- is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has a `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

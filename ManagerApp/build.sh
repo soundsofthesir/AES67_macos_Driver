@@ -29,6 +29,7 @@ SOURCES=(
   Models/StreamValidation.swift
   Models/ConfigurationStore.swift
   Models/DriverManager.swift
+  Models/SpokenText.swift
   Models/MenuBarManager.swift
   Views/ContentView.swift
   Views/StreamListView.swift

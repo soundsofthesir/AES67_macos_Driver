@@ -461,10 +461,22 @@ void Servo::raiseDelays(uint64_t sinceHostNs) {
     }
 }
 
+size_t Servo::maxSyncs() const {
+    const auto most = static_cast<size_t>(config_.maxSyncsPerSecond * config_.windowSeconds);
+    return std::max<size_t>({most, config_.minSamples, 3});
+}
+
+bool Servo::cutShort() const {
+    return samples_.size() >= maxSyncs() &&
+           nanosBetween(samples_.back().host, samples_.front().host) < config_.minSpanSeconds * 1e9;
+}
+
 std::optional<uint64_t> Servo::dropOldSyncs() {
+    const bool tooMany = samples_.size() > maxSyncs();
+    while (samples_.size() > maxSyncs()) samples_.pop_front();
     const auto window = static_cast<uint64_t>(config_.windowSeconds * 1e9);
     const auto span = [this] { return samples_.back().host - samples_.front().host; };
-    if (span() <= window) return std::nullopt;
+    if (span() <= window && !tooMany) return std::nullopt;
     const bool keeps = gap_ && gap_->old != SyncGap::Old::Wrong;
     const double limitNs = keeps ? gapLimitNs() : 0.0;
     // The time from one Sync to the next, not counting gaps
@@ -801,7 +813,28 @@ void Servo::remeasureDelays(uint64_t sinceHostNs) {
     for (DelayPair& d : delays_) {
         if (d.twiceDelay && static_cast<int64_t>(d.measuredAtNs - sinceHostNs) >= 0) {
             d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+            d.lastMeasuredAtNs = samples_.back().host;
         }
+    }
+    dropBrokenConfirmations();
+}
+
+bool Servo::delayFarBelow(double below, double above) const {
+    return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
+}
+
+void Servo::dropBrokenConfirmations() {
+    for (DelayPair& d : delays_) {
+        if (!d.confirmedTwiceDelay || !d.twiceDelay) continue;
+        const auto other = std::find_if(delays_.begin(), delays_.end(),
+                                        [&d](const DelayPair& o) { return o.hostSend == d.confirmedByHostSend; });
+        if (other == delays_.end() || !other->twiceDelay) continue;
+        const auto [low, high] = std::minmax(*d.twiceDelay, *other->twiceDelay);
+        if (!delayFarBelow(low, high)) continue;
+        d.confirmedTwiceDelay.reset();
+        // The path delay may have come down toward the lower one while that
+        // counted as confirmed. Judge it as if the path delay had not
+        lonePullNs_ = std::max(lonePullNs_, high / 2.0 - pathDelayNs_);
     }
 }
 
@@ -1165,7 +1198,12 @@ void Servo::followUpStep() {
     // from before it. An exchange from before the step that is not moved
     // reads low by the height, and the path delay follows it down. One from
     // after it that is moved reads high, as a queued one does. So move all
-    for (DelayPair& d : delays_) d.masterReceive += static_cast<uint64_t>(std::llround(height));
+    for (DelayPair& d : delays_) {
+        d.masterReceive += static_cast<uint64_t>(std::llround(height));
+        // One from before the step may have been measured again since, on a
+        // line the step had lifted: it is measured again below too (#362)
+        d.measuredAtNs = d.lastMeasuredAtNs;
+    }
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = step.line.slope;
     samples_.assign(since.begin(), since.end());
@@ -1219,7 +1257,7 @@ bool Servo::updatePathDelay(bool newExchange) {
         newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
         if (fix && !d.twiceDelay) {
             d.twiceDelay = newest;
-            d.measuredAtNs = samples_.back().host;
+            d.measuredAtNs = d.lastMeasuredAtNs = samples_.back().host;
         }
         if (newest > 0.0) twice.push_back(TwiceDelay{newest, i});
     }
@@ -1229,7 +1267,7 @@ bool Servo::updatePathDelay(bool newExchange) {
                   return a.value < b.value || (a.value == b.value && a.index < b.index);
               });
     const auto far = [this](double below, double above) {
-        return above - below > config_.delayIsolationFraction * above + config_.delayIsolationNs;
+        return delayFarBelow(below, above);
     };
     // Skip each lowest exchange that is alone: far below the next and below
     // the current path delay, and not confirmed. The path delay is taken as
@@ -1258,8 +1296,12 @@ bool Servo::updatePathDelay(bool newExchange) {
         // each is re-measured against the newest line, so a pair then may
         // not be one against the line the servo locks on
         for (size_t j = used + 1; fix && j < twice.size() && !far(twice[used].value, twice[j].value); ++j) {
-            delays_[twice[used].index].confirmedTwiceDelay = twice[used].value;
-            delays_[twice[j].index].confirmedTwiceDelay = twice[j].value;
+            DelayPair& low = delays_[twice[used].index];
+            DelayPair& near = delays_[twice[j].index];
+            low.confirmedTwiceDelay = twice[used].value;
+            low.confirmedByHostSend = near.hostSend;
+            near.confirmedTwiceDelay = twice[j].value;
+            near.confirmedByHostSend = low.hostSend;
         }
     }
     // A skipped exchange may still lower the path delay by delayLonePullNs
@@ -1308,7 +1350,8 @@ void Servo::judgeLock() {
     const size_t rejected = static_cast<size_t>(std::count(rejected_.begin(), rejected_.end(), true));
     const bool consistent = !rejected_.empty() &&
         static_cast<double>(rejected) <= config_.maxRejectedFraction * static_cast<double>(rejected_.size());
-    const bool enough = settled() && predictionErrors_.size() >= config_.lockHistory;
+    // After a small step up settled() does not ask for a span, so cutShort() does
+    const bool enough = settled() && !cutShort() && predictionErrors_.size() >= config_.lockHistory;
 
     bool predicts = false;
     if (enough) {

@@ -5,6 +5,7 @@
 //
 
 #include "StreamManager.h"
+#include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
@@ -189,6 +190,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            rejoinSilentGroups();
             logTroubledStreams();
         });
 }
@@ -1128,7 +1130,12 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     }
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
-    announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
+    const std::string description = SDPParser::generate(sdp);
+    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+        AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
+                      "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
+                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
+    }
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -1431,6 +1438,19 @@ StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
         info.stats = managed.transmitter->getStatistics();
     }
     return info;
+}
+
+void StreamManager::rejoinSilentGroups() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::vector<GroupRejoin::Member> members;
+    for (auto& [id, managed] : streams_) {
+        if (!managed.receiver || !managed.receiver->isRunning()) continue;
+        const StatisticsSnapshot stats = managed.receiver->getStatistics();
+        // Packets the stream cannot use still show that the network sends the group
+        const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
+        members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
+    }
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
 }
 
 void StreamManager::retryFailedStarts() {
