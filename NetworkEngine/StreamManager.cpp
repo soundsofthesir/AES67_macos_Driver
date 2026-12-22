@@ -11,12 +11,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstring>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <thread>
 #include <utility>
 #include <ctime>
+#include <cstring>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -167,6 +168,12 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
 StreamManager::~StreamManager() {
     networkMonitor_.reset();  // no interface change may be handled from here on
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
+    {
+        // Wait for a save that is still being written, and save an edit that
+        // isn't yet: after removeAllStreams() there is nothing left to save
+        std::lock_guard<std::mutex> file(fileMutex_);
+        savePendingEdits();
+    }
     removeAllStreams();
 }
 
@@ -522,7 +529,7 @@ StreamID StreamManager::createTxStream(
 //
 
 bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newMapping) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     auto it = streams_.find(id);
     if (it == streams_.end()) {
@@ -1326,11 +1333,19 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
 //
 
 StreamManager::StreamsEditLock::StreamsEditLock(StreamManager& manager)
-    : manager_(manager), lock_(manager.streamsMutex_), rateBefore_(manager.streamsSampleRate()) {}
+    : StreamsEditLock(manager, std::unique_lock<std::mutex>(manager.streamsMutex_)) {}
+
+StreamManager::StreamsEditLock::StreamsEditLock(StreamManager& manager, std::unique_lock<std::mutex> held)
+    : manager_(manager), lock_(std::move(held)), rateBefore_(manager.streamsSampleRate()) {}
 
 StreamManager::StreamsEditLock::~StreamsEditLock() {
     const bool changed = manager_.streamsSampleRate() != rateBefore_;
+    const bool save = manager_.savePending_;
     lock_.unlock();
+    if (save) {
+        std::lock_guard<std::mutex> file(manager_.fileMutex_);
+        manager_.savePendingEdits();
+    }
     if (changed && manager_.compatibleRatesChangedCallback_) {
         manager_.compatibleRatesChangedCallback_();
     }
@@ -1470,23 +1485,38 @@ void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
 //
 
 bool StreamManager::loadSavedStreams() {
-    StreamsEditLock lock(*this);
+    // Read the file without the streams lock. Edits are saved first, and the
+    // file is read again if one was made meanwhile: a stream just removed must
+    // not come back from the file
+    std::unique_lock<std::mutex> file(fileMutex_);
+    std::unique_lock<std::mutex> streams(streamsMutex_, std::defer_lock);
+    LoadedStreamConfig saved;
+    do {
+        if (streams.owns_lock()) streams.unlock();
+        savePendingEdits();
+        saved = configManager_->loadConfig();
+        streams.lock();
+    } while (savePending_);
+    const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
+    const bool notLoaded = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
+    savedFileNotLoaded_ = notLoaded;
 
-    // Load configurations from disk
-    LoadedStreamConfig saved = configManager_->loadConfig();
+    // Unlocked only now that we hold the streams lock: a save that waited for
+    // the file then copies the streams after this load
+    StreamsEditLock lock(*this, std::move(streams));
+    file.unlock();
+
     loadingSavedStreams_ = true;
     UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
     for (auto& kept : keptEntries_) {
         releaseKeptChannels(kept);
     }
     keptEntries_.clear();
-    const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
-    savedFileNotLoaded_ = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
     if (noFile) {
         AES67_LOG("StreamManager: No saved stream configurations found");
         return false;
     }
-    if (savedFileNotLoaded_) {
+    if (notLoaded) {
         return false;  // loadConfig() logged why
     }
 
@@ -1739,12 +1769,28 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 }
 
 bool StreamManager::saveAllStreams() {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::lock_guard<std::mutex> file(fileMutex_);
     return saveAllStreamsInternal();
 }
 
+void StreamManager::savePendingEdits() {
+    // NOTE: Caller must hold fileMutex_ and not streamsMutex_
+
+    // Called from destructors, which no exception may leave
+    try {
+        {
+            // Not set: a save that began after the edit has written it
+            std::lock_guard<std::mutex> lock(streamsMutex_);
+            if (!std::exchange(savePending_, false)) return;
+        }
+        saveAllStreamsInternal();
+    } catch (const std::exception& e) {
+        AES67_NOTICEF("WARNING: streams are not saved: %s", e.what());
+    }
+}
+
 bool StreamManager::saveAllStreamsInternal() {
-    // NOTE: Caller must hold streamsMutex_ lock
+    // NOTE: Caller must hold fileMutex_ and not streamsMutex_
 
     if (savedFileNotLoaded_ && !configManager_->isFileMissingOrEmpty()) {
         AES67_NOTICEF("WARNING: streams are not saved, because %s could not be loaded and may hold others. Fix or "
@@ -1752,10 +1798,14 @@ bool StreamManager::saveAllStreamsInternal() {
         return false;
     }
 
+    // Copy what to save, then write it without the streams lock
     std::vector<PersistedStreamConfig> configs;
-    configs.reserve(streams_.size());
+    std::vector<JsonValue> kept;
+    std::unique_lock<std::mutex> lock(streamsMutex_);
+    savePending_ = false;
 
     // Convert all streams to persisted configs
+    configs.reserve(streams_.size());
     for (const auto& pair : streams_) {
         const auto& managed = pair.second;
 
@@ -1768,13 +1818,13 @@ bool StreamManager::saveAllStreamsInternal() {
         configs.push_back(config);
     }
 
-    // Save to disk
-    std::vector<JsonValue> kept;
     kept.reserve(keptEntries_.size());
     for (const auto& entry : keptEntries_) {
         kept.push_back(entry.entry.raw);
     }
+    lock.unlock();
 
+    // Save to disk
     bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
@@ -1788,10 +1838,10 @@ bool StreamManager::saveAllStreamsInternal() {
 }
 
 void StreamManager::autoSaveIfEnabled() {
-    // NOTE: We're already holding streamsMutex_ when this is called
-    // from addStream/removeStream/updateMapping, so use the internal version
+    // NOTE: Caller must hold streamsMutex_ through a StreamsEditLock, which
+    // writes the file after unlocking
     if (autoSaveEnabled_) {
-        saveAllStreamsInternal();
+        savePending_ = true;
     }
 }
 

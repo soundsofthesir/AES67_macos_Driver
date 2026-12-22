@@ -125,7 +125,10 @@ public:
 
     // Receiver setup
     /// @param interfaceIndex Interface to join on (if_nametoindex); 0 lets the kernel choose.
-    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0);
+    /// @param sender The only host to accept packets from; 0.0.0.0 accepts any.
+    /// A multicast receiver reads only packets sent to its group, not others
+    /// sent to its port.
+    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {});
 
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
@@ -156,7 +159,8 @@ public:
     static constexpr ssize_t kUnreadable = -2;
 
     // Receive RTP packet
-    /// @return the datagram's size, 0 if none was waiting, kUnreadable, or -1
+    /// @return the datagram's size, 0 if none was waiting or it was not for
+    ///         this stream (see openReceiver()), kUnreadable, or -1
     ///         on a socket error.
     /// @param kernelHostTime If non-null, receives the kernel's arrival time in
     ///        host ticks (SO_TIMESTAMP_MONOTONIC), or 0 if unavailable.
@@ -176,6 +180,7 @@ private:
     int sockfd_;
     struct sockaddr_in multicastAddr_;
     bool isReceiver_;
+    in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
 };
 

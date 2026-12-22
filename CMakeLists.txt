@@ -172,6 +172,7 @@ set(NETWORK_SOURCES
     NetworkEngine/StreamConfig.cpp
     NetworkEngine/Json.cpp
     NetworkEngine/RTP/SimpleRTP.cpp
+    NetworkEngine/RTP/RtpPacket.cpp
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
     NetworkEngine/RTP/RtpPlacement.cpp

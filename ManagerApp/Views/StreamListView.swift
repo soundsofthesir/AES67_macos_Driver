@@ -193,6 +193,7 @@ struct StreamListView: View {
                 encoding: pending.encoding,
                 direction: .receive,
                 packetTimeMs: pending.packetTimeMs,
+                ttl: pending.ttl,
                 bypassSampleRateCheck: true
             )
 
@@ -277,6 +278,7 @@ struct StreamListView: View {
                     encoding: parsed.encoding,
                     direction: .receive,
                     packetTimeMs: parsed.packetTimeMs,
+                    ttl: parsed.ttl,
                     bypassSampleRateCheck: true
                 )
 

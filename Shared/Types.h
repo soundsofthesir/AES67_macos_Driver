@@ -70,7 +70,7 @@ enum class SampleRate : uint32_t {
 
 /// Non-atomic snapshot of stream statistics, safe to read from any thread.
 struct StatisticsSnapshot {
-    uint64_t packetsReceived{0};
+    uint64_t packetsReceived{0};    // from the stream's own sender
     uint64_t packetsLost{0};
     uint64_t malformedPackets{0};   // received, but not usable by the stream
     uint64_t outOfOrderPackets{0};
