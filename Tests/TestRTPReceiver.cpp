@@ -439,10 +439,10 @@ struct LossCount {
     int outOfOrder{0};
 };
 
-LossCount feed(RtpSequenceTracker& tracker, std::initializer_list<uint16_t> sequences) {
+LossCount feed(RtpSequenceTracker& tracker, std::initializer_list<uint16_t> sequences, uint32_t ssrc = 1) {
     LossCount count;
     for (const uint16_t sequence : sequences) {
-        const auto update = tracker.onPacket(sequence);
+        const auto update = tracker.onPacket(ssrc, sequence);
         count.lost += update.lostDelta;
         count.outOfOrder += update.outOfOrder ? 1 : 0;
     }
@@ -544,6 +544,26 @@ bool testSequenceTrackerSenderRestart() {
     return true;
 }
 
+bool testSequenceTrackerSourceChange() {
+    std::cout << "Test: Sequence tracker counts one source at a time... ";
+    // A new source whose sequence starts close enough ahead to look like loss
+    RtpSequenceTracker replaced;
+    feed(replaced, {0, 1, 2}, 1);
+    auto count = feed(replaced, {500, 501, 502, 504}, 2);
+    TEST_ASSERT(count.lost == 1, "Only the new source's own 503 is lost (got " << count.lost << ")");
+
+    // A second sender on the group: its packets neither add loss nor hide it
+    RtpSequenceTracker shared;
+    count = {};
+    for (uint16_t s = 0; s < 10; ++s) {
+        if (s != 5) count.lost += feed(shared, {s}, 1).lost;
+        if (s != 5) count.lost += feed(shared, {static_cast<uint16_t>(700 + 2 * s)}, 2).lost;
+    }
+    TEST_ASSERT(count.lost == 1, "Only the stream's own packet 5 is lost (got " << count.lost << ")");
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "AES67 RTP Receiver Unit Tests" << std::endl;
@@ -597,6 +617,7 @@ int main() {
     testSequenceTrackerLate();
     testSequenceTrackerWrap();
     testSequenceTrackerSenderRestart();
+    testSequenceTrackerSourceChange();
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;

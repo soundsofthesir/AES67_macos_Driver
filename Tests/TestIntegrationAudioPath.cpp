@@ -796,6 +796,80 @@ bool testReceiverLossAfterSenderRestart() {
 }
 
 // ============================================================================
+// Test 9d: Packets sent while the receiver was stopped are not lost (#115)
+// ============================================================================
+
+bool testReceiverLossAcrossRestart() {
+    std::cout << "Test: Receiver counters start over when it starts again... ";
+
+    SDPSession sdp = createTestSDP("Rejoin RX", "239.69.69.13", testPort(15028), 2, "L16");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Rejoin RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    std::vector<uint8_t> payload(48 * 2 * 2, 0);
+
+    // The second run is 1000 packets on, a gap small enough to look like loss
+    for (const uint16_t first : {uint16_t{0}, uint16_t{1000}}) {
+        TEST_ASSERT(receiver.start(), "The receiver should start");
+        TestSupport::SendPacer pacer;
+        for (uint16_t i = 0; i < 10; ++i) {
+            const auto seq = static_cast<uint16_t>(first + i);
+            sendRawRTPPacket("239.69.69.13", testPort(15028), seq, seq * 48u, 0x77777777, PT_AES67_L16, payload.data(),
+                             payload.size());
+            pacer.wait();
+        }
+        TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "The receiver should read all 10 packets");
+        receiver.stop();
+        const StatisticsSnapshot stats = receiver.getStatistics();
+        TEST_ASSERT(stats.packetsReceived == 10, "The run received 10 packets (got " << stats.packetsReceived << ")");
+        TEST_ASSERT(stats.packetsLost == 0, "The run lost nothing (got " << stats.packetsLost << ")");
+        TEST_ASSERT(stats.lastPacketTimeNs > 0, "The last packet's time should be reported");
+    }
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
+// Test 9e: Datagrams that are not whole RTP packets count as malformed (#115)
+// ============================================================================
+
+bool testReceiverCountsUnreadableDatagrams() {
+    std::cout << "Test: Datagrams that are not whole RTP packets count as malformed... ";
+
+    SDPSession sdp = createTestSDP("Unreadable RX", "239.69.69.14", testPort(15030), 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Unreadable RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+    TestSupport::LoopbackSender sender("239.69.69.14", testPort(15030));
+
+    const std::vector<uint8_t> tooShort(4, 0x80);
+    sender.sendRaw(tooShort.data(), tooShort.size());
+
+    // 3000 bytes with a header extension that leaves exactly one packet's
+    // payload (288 bytes) in the 2048 the receiver reads: cut off, it looks valid
+    constexpr size_t kReadSize = 2048;
+    constexpr size_t kPayload = 48 * 2 * 3;
+    constexpr size_t kExtensionWords = (kReadSize - kPayload - 16) / 4;
+    std::vector<uint8_t> tooLong(3000, 0);
+    tooLong[0] = 0x90;  // version 2, extension
+    tooLong[1] = PT_AES67_L24;
+    tooLong[14] = kExtensionWords >> 8;
+    tooLong[15] = kExtensionWords & 0xFF;
+    sender.sendRaw(tooLong.data(), tooLong.size());
+
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 2), "The receiver should count both datagrams");
+    receiver.stop();
+    const StatisticsSnapshot stats = receiver.getStatistics();
+    TEST_ASSERT(stats.malformedPackets == 2, "Both are malformed (got " << stats.malformedPackets << ")");
+    TEST_ASSERT(stats.packetsReceived == 0, "Neither is received (got " << stats.packetsReceived << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Test 10: Transmitter Continuous Packet Flow
 // ============================================================================
 
@@ -911,6 +985,8 @@ int main() {
     testReceiverStatistics();
     testReceiverLossWithReordering();
     testReceiverLossAfterSenderRestart();
+    testReceiverLossAcrossRestart();
+    testReceiverCountsUnreadableDatagrams();
     std::cout << std::endl;
 
     std::cout << "Continuous Flow Tests:" << std::endl;

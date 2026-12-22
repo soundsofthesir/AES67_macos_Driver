@@ -135,9 +135,9 @@ bool RTPReceiver::startStreaming() {
     lastClockGeneration_ = 0;
     lastPacket_ = LastPacket{};
     goodSteps_ = 0;
-    timestampResyncs_.store(0, std::memory_order_relaxed);
-    timestampStepDrops_.store(0, std::memory_order_relaxed);
-    missedPlayout_.store(0, std::memory_order_relaxed);
+    // The sequence numbers start over with them: packets sent while this
+    // receiver was stopped are not lost
+    resetStatistics();
     reanchorsKeptCount_ = 0;
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
@@ -229,6 +229,10 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
 
 void RTPReceiver::resetStatistics() {
     stats_.reset();
+    for (auto* counter : {&lateDrops_, &earlyDrops_, &foreignDrops_, &missedPlayout_, &reanchors_, &timestampResyncs_,
+                          &timestampStepDrops_}) {
+        counter->store(0, std::memory_order_relaxed);
+    }
 }
 
 bool RTPReceiver::isConnected() const {
@@ -308,6 +312,8 @@ void RTPReceiver::receiveLoop() {
                 // The kernel timestamp is when the packet reached the host,
                 // regardless of how late this thread was scheduled
                 processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : hostTimeNow());
+            } else if (bytesReceived == RTP::RTPSocket::kUnreadable) {
+                stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }
@@ -367,6 +373,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         timestampResyncs_.fetch_add(1, std::memory_order_relaxed);
     } else if (!stepMatches) {
         timestampStepDrops_.fetch_add(1, std::memory_order_relaxed);
+        trackLoss(packet);  // refused, but not lost
         rejectMalformed(packet, "timestamp step");
         return;
     }
@@ -376,7 +383,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     stats_.lastPacketTimeNs.store(
         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
         std::memory_order_release);
-    updateStats(packet.header.sequenceNumber, packet.payloadSize);
+    updateStats(packet);
 
     MediaClock::Snapshot clock = context_.clock.snapshot();
     if (clock.valid() && !context_.networkTime.belongsTo(clock.generation)) {
@@ -549,13 +556,13 @@ void RTPReceiver::publishPlacementStatistics() {
     reanchors_.store(placement_->reanchors(), std::memory_order_relaxed);
 }
 
-void RTPReceiver::updateStats(uint16_t sequenceNumber, size_t payloadSize) {
+void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
     // A reset (from another thread) zeroes packetsReceived; start the
     // sequence tracking again from the next packet
     if (stats_.packetsReceived.load(std::memory_order_relaxed) == 0) {
         sequence_.reset();
     }
-    const RtpSequenceTracker::Update update = sequence_.onPacket(sequenceNumber);
+    const RtpSequenceTracker::Update update = sequence_.onPacket(packet.header.ssrc, packet.header.sequenceNumber);
     if (update.lostDelta > 0) {
         stats_.packetsLost.fetch_add(static_cast<uint64_t>(update.lostDelta), std::memory_order_relaxed);
     } else if (update.lostDelta < 0 && stats_.packetsLost.load(std::memory_order_relaxed) > 0) {
@@ -564,9 +571,12 @@ void RTPReceiver::updateStats(uint16_t sequenceNumber, size_t payloadSize) {
     if (update.outOfOrder) {
         stats_.outOfOrderPackets.fetch_add(1, std::memory_order_relaxed);
     }
+}
 
+void RTPReceiver::updateStats(const RTP::RTPPacket& packet) {
+    trackLoss(packet);
     stats_.packetsReceived.fetch_add(1, std::memory_order_relaxed);
-    stats_.bytesReceived.fetch_add(payloadSize, std::memory_order_relaxed);
+    stats_.bytesReceived.fetch_add(packet.payloadSize, std::memory_order_relaxed);
 }
 
 } // namespace AES67

@@ -3886,6 +3886,8 @@ void testTimestampStepResyncsAfterOnePacket() {
         CHECK(stats.malformedPackets == c.malformed && placement.timestampStepDrops == c.malformed,
               c.what << ": " << c.malformed << " packet(s) dropped for the step (got " << stats.malformedPackets
                      << ", " << placement.timestampStepDrops << " for the step)");
+        CHECK(stats.packetsLost == 0, c.what << ": a packet dropped for the step is not lost (got " << stats.packetsLost
+                                             << ")");
         CHECK(placement.timestampResyncs == c.resyncs,
               c.what << ": " << c.resyncs << " step(s) followed (got " << placement.timestampResyncs << ")");
     }
