@@ -896,14 +896,15 @@ bool testReceiverIgnoresPacketsSentToTheHost() {
     TestSupport::LoopbackSender toHost("127.0.0.1", port);
     TestSupport::LoopbackSender toGroup("239.69.69.15", port);
     sendRun(toHost, 10, 0x0BAD0001);
-    sendRun(toGroup, 10, 0x12345678);
-    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "The receiver should read the group's packets");
+    sendRun(toGroup, 20, 0x12345678);
+    // More than the host's 10, which came first: a receiver that takes those
+    // has also judged some of the group's as another sender's by then
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 20), "The receiver should read the group's packets");
     receiver.stop();
-    // The host's packets came first, so they were read before the group's
     const StatisticsSnapshot stats = receiver.getStatistics();
     const auto placement = receiver.getPlacementStatistics();
-    TEST_ASSERT(stats.packetsReceived == 10 && placement.foreignDrops == 0 && stats.malformedPackets == 0,
-                "Only the group's 10 packets count (received " << stats.packetsReceived << ", foreign "
+    TEST_ASSERT(stats.packetsReceived == 20 && placement.foreignDrops == 0 && stats.malformedPackets == 0,
+                "Only the group's 20 packets count (received " << stats.packetsReceived << ", foreign "
                                                                << placement.foreignDrops << ")");
 
     std::cout << "PASS" << std::endl;
@@ -983,6 +984,35 @@ bool testForeignPacketsAreNotReceived() {
     TEST_ASSERT(stats.packetsReceived == 20 && placement.foreignDrops == 20,
                 "20 are the stream's and 20 are not (received " << stats.packetsReceived << ", foreign "
                                                                 << placement.foreignDrops << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testForeignPacketsAreNotReceivedWithoutAClock() {
+    std::cout << "Test: Nor do they during a timeline restart... ";
+
+    const uint16_t port = testPort(15040);
+    SDPSession sdp = createTestSDP("Restart RX", "239.69.69.18", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Restart RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+
+    TestSupport::LoopbackSender sender("239.69.69.18", port);
+    sendRun(sender, 10, 0x12345678);
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "The receiver should hear its sender");
+    // The mapping of a timeline the clock hasn't reached: nothing can be placed
+    harness.networkTime.reset(harness.clock.snapshot().generation + 1);
+    sendRun(sender, 10, 0x0BAD0001);
+    const uint8_t last[4] = {};  // malformed, to tell when the others have been read
+    sender.sendRaw(last, sizeof(last));
+    TEST_ASSERT(TestWait::waitUntil([&] { return receiver.getStatistics().malformedPackets == 1; },
+                                    TestWait::kDefaultTimeout),
+                "The receiver should read every packet");
+    receiver.stop();
+    TEST_ASSERT(receiver.getStatistics().packetsReceived == 10,
+                "Only its sender's packets count (received " << receiver.getStatistics().packetsReceived << ")");
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -1113,6 +1143,7 @@ int main() {
     testReceiverIgnoresPacketsSentToTheHost();
     testReceiverAppliesTheSourceFilter();
     testForeignPacketsAreNotReceived();
+    testForeignPacketsAreNotReceivedWithoutAClock();
     std::cout << std::endl;
 
     std::cout << "Continuous Flow Tests:" << std::endl;
