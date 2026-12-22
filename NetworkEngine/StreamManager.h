@@ -64,19 +64,9 @@ public:
     void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
 
-    /// An RX stream's clock reference (ts-refclk) against the grandmaster followed.
-    enum class RefClockCheck {
-        None,         ///< the SDP gives no reference
-        Same,         ///< one of the grandmasters it names is ours
-        Differs,      ///< it names grandmasters, and none is ours
-        Uncheckable,  ///< its form can't be compared (SDPParser::parsePtpReference())
-    };
-
-    /// Compare an SDP's clock references with `ours`, by grandmaster and
-    /// domain. A 6-byte MAC matches the EUI-64 made from it, and case is
-    /// ignored. References listed together are equivalent (RFC 7273 4.8), so
-    /// one match is enough. Where the parser may have dropped some, no match
-    /// is Uncheckable rather than Differs.
+    /// An RX stream's clock references against the grandmaster followed: see
+    /// AES67::compareRefClock() in SDPParser.h, which aes67ctl uses too.
+    using RefClockCheck = AES67::RefClockCheck;
     static RefClockCheck compareRefClock(const SDPSession& sdp, const PtpGrandmaster& ours);
     /// The grandmaster a mismatch warning names: the first one the SDP
     /// gives, or nullopt if it names none that can be compared.

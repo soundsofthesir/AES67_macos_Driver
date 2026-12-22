@@ -148,6 +148,12 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     return log;
 }
 
+std::string lockedGrandmaster(const std::string& lock) {
+    static const std::string kLocked = "locked to grandmaster ";
+    if (lock.rfind(kLocked, 0) != 0) return "";
+    return lock.substr(kLocked.size(), lock.find(' ', kLocked.size()) - kLocked.size());
+}
+
 bool hasFailure(const std::vector<Finding>& findings) {
     for (const auto& finding : findings) {
         if (finding.level == Finding::Level::Fail) return true;

@@ -10,7 +10,6 @@
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -58,21 +57,6 @@ void warnIfOutsideDanteRange(const SDPSession& sdp) {
                    "AES67 prefix will list '%s' but not subscribe to it",
                    sdp.connectionAddress.c_str(), sdp.sessionName.c_str());
     }
-}
-
-/// A PTP clock identity as 16 uppercase hex digits: a 6-byte MAC becomes
-/// its EUI-64 (FF-FE in the middle). Other lengths are kept as they are.
-std::string normalisedClockIdentity(const std::string& text) {
-    std::string hex;
-    for (const char c : text) {
-        if (c != '-' && c != ':') {
-            hex += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        }
-    }
-    if (hex.size() == 12) {
-        hex.insert(6, "FFFE");
-    }
-    return hex;
 }
 
 constexpr size_t kMaxLoggedName = 64;
@@ -1155,32 +1139,11 @@ void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
 }
 
 std::optional<SdpPtpClock> StreamManager::namedGrandmaster(const SDPSession& sdp) {
-    if (!sdp.ptpMasterMAC.empty() && sdp.ptpDomain >= 0) {
-        return SdpPtpClock{sdp.ptpVersion, sdp.ptpMasterMAC, sdp.ptpDomain};
-    }
-    // The parser puts the first one in ptpMasterMAC, but a session can be
-    // made without it
-    for (const auto& value : sdp.otherRefClocks) {
-        if (auto reference = SDPParser::parsePtpReference(value)) return reference;
-    }
-    return std::nullopt;
+    return AES67::namedGrandmaster(sdp);
 }
 
 StreamManager::RefClockCheck StreamManager::compareRefClock(const SDPSession& sdp, const PtpGrandmaster& ours) {
-    const std::string ourIdentity = normalisedClockIdentity(ours.identity);
-    const auto isOurs = [&](const std::string& identity, int domain) {
-        return normalisedClockIdentity(identity) == ourIdentity && domain == static_cast<int>(ours.domain);
-    };
-
-    const auto named = namedGrandmaster(sdp);
-    if (named && isOurs(named->identity, named->domain)) return RefClockCheck::Same;
-    for (const auto& value : sdp.otherRefClocks) {
-        const auto reference = SDPParser::parsePtpReference(value);
-        if (reference && isOurs(reference->identity, reference->domain)) return RefClockCheck::Same;
-    }
-    const bool mayBeIncomplete = sdp.otherRefClocks.size() >= kMaxOtherRefClocks;
-    if (named && !mayBeIncomplete) return RefClockCheck::Differs;
-    return sdp.otherRefClocks.empty() ? RefClockCheck::None : RefClockCheck::Uncheckable;
+    return AES67::compareRefClock(sdp, ours.identity, ours.domain);
 }
 
 // An RX stream timed to another grandmaster or domain is placed wrongly, so

@@ -245,4 +245,23 @@ private:
     static bool startsWith(const std::string& str, const std::string& prefix);
 };
 
+/// A stream's clock references (ts-refclk) against the grandmaster followed.
+enum class RefClockCheck {
+    None,         ///< the SDP gives no reference
+    Same,         ///< one of the grandmasters it names is ours
+    Differs,      ///< it names grandmasters, and none is ours
+    Uncheckable,  ///< its form can't be compared (SDPParser::parsePtpReference())
+};
+
+/// Compare an SDP's clock references with our grandmaster and domain. A
+/// 6-byte MAC matches the EUI-64 made from it, and case is ignored.
+/// References listed together are equivalent (RFC 7273 4.8), so one match is
+/// enough. Where the parser may have dropped some, no match is Uncheckable
+/// rather than Differs.
+RefClockCheck compareRefClock(const SDPSession& sdp, const std::string& ourGrandmaster, int ourDomain);
+
+/// The first grandmaster the SDP names, or nullopt if it names none that can
+/// be compared.
+std::optional<SdpPtpClock> namedGrandmaster(const SDPSession& sdp);
+
 } // namespace AES67

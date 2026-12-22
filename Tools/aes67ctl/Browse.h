@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include "PlayCheck.h"
 #include "../../NetworkEngine/Discovery/SAPListener.h"
 #include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,9 +28,15 @@ std::string sessionLine(const DiscoveredSession& session);
 std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession>& sessions, const std::string& name,
                                              const std::string& group = "");
 
-/// Print each session as it is first heard or changes, for `duration`, or
-/// until interrupted when `duration` is zero. Returns an exit code.
-int browse(const std::string& interfaceAddress, std::chrono::seconds duration);
+/// `problems` (see playProblems()) as indented lines to print under a
+/// session's, or "will play here" if there are none.
+std::string playText(const std::vector<std::string>& problems);
+
+/// Print each session as it is first heard or changes, with what would stop
+/// it from playing here, for `duration`, or until interrupted when
+/// `duration` is zero. `look` reads this Mac's side, again when that is a
+/// minute old. Returns an exit code.
+int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look);
 
 /// The session named `name` on `interfaceAddress`. With `group`, the first
 /// one heard on it, within `timeout`. Without, the one heard in the whole

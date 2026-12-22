@@ -7,6 +7,7 @@ add_executable(aes67ctl
     Checks.cpp
     System.cpp
     PacketProbe.cpp
+    PlayCheck.cpp
     KeepAlive.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
