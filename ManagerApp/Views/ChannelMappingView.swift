@@ -69,6 +69,7 @@ struct ChannelMappingView: View {
                 Text("\(usedChannelCount)/128 channels assigned")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
+                    .accessibilityLabel("\(usedChannelCount) of 128 channels assigned")
             }
 
             Spacer()
@@ -92,6 +93,7 @@ struct ChannelMappingView: View {
                     LegendItem(color: .blue, label: "Assigned")
                     LegendItem(color: .green, label: "Selected")
                 }
+                .accessibilityHidden(true)  // each channel says what its colour means
             }
         }
         .padding()
@@ -162,6 +164,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
+            .voiceOver(label: "Channels Used", value: "\(usedChannelCount) of 128")
 
             Divider()
                 .frame(height: 50)
@@ -180,6 +183,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
+            .voiceOver(label: "Streams Mapped", value: "\(mappedStreamCount) of \(driverManager.streams.count)")
 
             Divider()
                 .frame(height: 50)
@@ -198,6 +202,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
+            .voiceOver(label: "Available", value: spokenChannelCount(availableChannelCount))
 
             Spacer()
 
@@ -206,12 +211,16 @@ struct ChannelMappingView: View {
                 Text("Utilization")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .accessibilityHidden(true)  // the bar has this label
                 ProgressView(value: Double(usedChannelCount), total: 128)
                     .progressViewStyle(.linear)
                     .frame(width: 120)
-                Text("\(Int(Double(usedChannelCount) / 128.0 * 100))%")
+                    .accessibilityLabel("Utilization")
+                    .accessibilityValue(utilizationText)
+                Text(utilizationText)
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .accessibilityHidden(true)  // the bar has this value
             }
         }
         .padding()
@@ -244,6 +253,7 @@ struct ChannelMappingView: View {
             Image(systemName: "waveform.path")
                 .font(.system(size: 48))
                 .foregroundColor(.secondary.opacity(0.5))
+                .accessibilityHidden(true)
 
             Text("No Streams Added")
                 .font(.headline)
@@ -269,6 +279,7 @@ struct ChannelMappingView: View {
                 Button(action: autoMapAllStreams) {
                     HStack {
                         Image(systemName: "wand.and.stars")
+                            .accessibilityHidden(true)
                         Text("Auto-Map All Streams")
                     }
                     .frame(maxWidth: .infinity)
@@ -279,6 +290,7 @@ struct ChannelMappingView: View {
                 Button(action: clearAllMappings) {
                     HStack {
                         Image(systemName: "trash")
+                            .accessibilityHidden(true)
                         Text("Clear All Mappings")
                     }
                     .frame(maxWidth: .infinity)
@@ -290,6 +302,7 @@ struct ChannelMappingView: View {
                 Button(action: { viewMode = .advanced }) {
                     HStack {
                         Image(systemName: "square.grid.3x3")
+                            .accessibilityHidden(true)
                         Text("Advanced View")
                     }
                     .frame(maxWidth: .infinity)
@@ -302,6 +315,7 @@ struct ChannelMappingView: View {
                 HStack {
                     Image(systemName: "info.circle")
                         .foregroundColor(.blue)
+                        .accessibilityHidden(true)
                     Text("\(unmappedStreamCount) stream\(unmappedStreamCount == 1 ? "" : "s") not yet mapped. Click 'Auto-Map All' to assign channels automatically.")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -360,6 +374,7 @@ struct ChannelMappingView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary)
                         .frame(width: 30, alignment: .trailing)
+                        .accessibilityHidden(true)
 
                     // Channel cells
                     ForEach(0..<channelsPerRow, id: \.self) { col in
@@ -371,7 +386,7 @@ struct ChannelMappingView: View {
                             isHovered: hoveredChannel == channelNum,
                             isInSelectedStream: isChannelInSelectedStream(channelNum)
                         )
-                        .onTapGesture {
+                        .selectable(isSelected: selectedChannel == channelNum) {
                             handleChannelTap(channelNum)
                         }
                         .onHover { hovering in
@@ -393,7 +408,10 @@ struct ChannelMappingView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Device Channels")
         .padding(8)
         .background(Color(nsColor: .textBackgroundColor))
         .cornerRadius(8)
@@ -411,14 +429,17 @@ struct ChannelMappingView: View {
                 if let mapping = mappingForChannel(channel) {
                     Text("*")
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
                     Text(mapping.streamName)
                         .foregroundColor(.blue)
                     Text("(Stream Ch \(channel - Int(mapping.deviceChannelStart)))")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .accessibilityLabel("Stream channel \(channel - Int(mapping.deviceChannelStart))")
                 } else {
                     Text("*")
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
                     Text("Available")
                         .foregroundColor(.secondary)
                 }
@@ -446,7 +467,7 @@ struct ChannelMappingView: View {
                         isSelected: selectedStreamID == stream.id,
                         color: colorForStream(stream)
                     )
-                    .onTapGesture {
+                    .selectable(isSelected: selectedStreamID == stream.id) {
                         selectedStreamID = stream.id
                     }
                 }
@@ -480,6 +501,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                     Text("Device Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                         .font(.system(.body, design: .monospaced))
+                        .accessibilityLabel(spokenMapping(mapping))
                 }
                 .padding(8)
                 .background(Color.blue.opacity(0.1))
@@ -510,6 +532,10 @@ struct ChannelMappingView: View {
 
     private var usedChannelCount: Int {
         driverManager.totalChannelsUsed
+    }
+
+    private var utilizationText: String {
+        "\(Int(Double(usedChannelCount) / 128.0 * 100))%"
     }
 
     private var availableChannelCount: Int {
@@ -631,6 +657,7 @@ struct SimpleStreamRow: View {
                     }
                 }
             }
+            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: stream.mapping))
 
             Spacer()
 
@@ -642,6 +669,7 @@ struct SimpleStreamRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear mapping")
+                .accessibilityLabel("Clear mapping")
             } else {
                 Button("Auto-Map", action: onAutoMap)
                     .buttonStyle(.bordered)
@@ -684,6 +712,8 @@ struct ChannelCell: View {
         }
         .frame(height: 28)
         .help("Channel \(channelNumber)\(mapping != nil ? " - \(mapping!.streamName)" : "")")
+        .voiceOver(label: "Channel \(channelNumber)",
+                   value: spokenDeviceChannel(streamName: mapping?.streamName, isInSelectedStream: isInSelectedStream))
     }
 
     private var backgroundColor: Color {
@@ -759,6 +789,7 @@ struct StreamMappingRow: View {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isSelected ? Color.blue : Color.clear, lineWidth: 1)
         )
+        .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping))
     }
 }
 

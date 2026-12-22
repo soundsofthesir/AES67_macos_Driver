@@ -395,6 +395,7 @@ struct StatusRow: View {
                 .foregroundColor(statusColor)
                 .fontWeight(.semibold)
         }
+        .voiceOver(label: title, value: status)
     }
 
     private var statusColor: Color {
@@ -417,6 +418,7 @@ struct GuidanceRow: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .frame(width: 16)
+                .accessibilityHidden(true)
 
             Text(text)
                 .font(.caption)

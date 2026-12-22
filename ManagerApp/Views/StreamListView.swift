@@ -47,6 +47,7 @@ struct StreamListView: View {
                     Text("\(driverManager.totalChannelsUsed)/\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
+                .voiceOver(label: "Total Channels", value: "\(driverManager.totalChannelsUsed) of \(deviceChannelLimit)")
 
                 HStack {
                     Text("Available")
@@ -148,6 +149,7 @@ struct StreamRowView: View {
             }
         }
         .padding(.vertical, 4)
+        .voiceOver(label: stream.name, value: spokenStreamStatus(stream, hasSignal: hasSignal))
         .onAppear {
             startSignalUpdates()
         }

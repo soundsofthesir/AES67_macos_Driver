@@ -88,6 +88,7 @@ struct EmptyStateView: View {
             Image(systemName: "waveform.circle")
                 .font(.system(size: 80))
                 .foregroundColor(.secondary)
+                .accessibilityHidden(true)
 
             Text("No Streams Active")
                 .font(.title2)

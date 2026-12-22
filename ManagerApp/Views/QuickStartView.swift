@@ -34,6 +34,8 @@ struct QuickStartView: View {
                 // Progress indicator
                 ProgressView(value: Double(currentStep), total: 4)
                     .progressViewStyle(.linear)
+                    .accessibilityLabel("Setup progress")
+                    .accessibilityValue("Step \(currentStep) of 4, \(stepLabel(for: currentStep))")
 
                 // Step labels
                 HStack {
@@ -46,6 +48,7 @@ struct QuickStartView: View {
                         }
                     }
                 }
+                .accessibilityHidden(true)  // the progress bar names the step
             }
             .padding()
             .background(Color(nsColor: .windowBackgroundColor))
@@ -124,6 +127,7 @@ struct WelcomeStep: View {
                     .font(.system(size: 60))
                     .foregroundColor(.accentColor)
             }
+            .accessibilityHidden(true)
 
             // Title
             Text("Welcome to AES67 Manager")
@@ -177,6 +181,7 @@ struct FeatureRow: View {
             Image(systemName: icon)
                 .frame(width: 20)
                 .foregroundColor(.accentColor)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
         }
@@ -206,6 +211,7 @@ struct NetworkCheckStep: View {
                 Image(systemName: "network")
                     .font(.system(size: 40))
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
 
                 Text("Network Check")
                     .font(.title2)
@@ -253,6 +259,7 @@ struct NetworkCheckStep: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
+                        .accessibilityHidden(true)
                     Text(driverManager.isDriverInstalled
                          ? "Restart Core Audio in Settings to load the driver."
                          : "Install the AES67 driver package to continue.")
@@ -275,6 +282,7 @@ struct NetworkCheckStep: View {
                 Button(action: { checkNetwork() }) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.clockwise")
+                            .accessibilityHidden(true)
                         Text("Recheck")
                     }
                 }
@@ -352,6 +360,7 @@ struct StatusCheckRow: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .voiceOver(label: title, value: spokenCheck(check))
     }
 }
 
@@ -386,6 +395,7 @@ struct AddStreamStep: View {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 40))
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
 
                 Text("Add Your First Stream")
                     .font(.title2)
@@ -548,6 +558,7 @@ struct DiscoverContent: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
 
                     Text("No streams discovered")
                         .foregroundColor(.secondary)
@@ -565,7 +576,7 @@ struct DiscoverContent: View {
                                 stream: stream,
                                 isSelected: selectedStream?.id == stream.id
                             )
-                            .onTapGesture {
+                            .selectable(isSelected: selectedStream?.id == stream.id) {
                                 selectedStream = stream
                             }
                         }
@@ -613,12 +624,14 @@ struct DiscoveredStreamRow: View {
             if isSelected {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.accentColor)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
         .cornerRadius(6)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -634,6 +647,7 @@ struct ManualEntryContent: View {
                 Text("Stream Name")
                     .frame(width: 100, alignment: .trailing)
                 TextField("My Stream", text: $streamName)
+                    .accessibilityLabel("Stream Name")
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -641,6 +655,7 @@ struct ManualEntryContent: View {
                 Text("Multicast IP")
                     .frame(width: 100, alignment: .trailing)
                 TextField("239.69.0.1", text: $multicastIP)
+                    .accessibilityLabel("Multicast IP")
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -648,6 +663,7 @@ struct ManualEntryContent: View {
                 Text("Port")
                     .frame(width: 100, alignment: .trailing)
                 TextField("5004", text: $port)
+                    .accessibilityLabel("Port")
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
                 Spacer()
@@ -657,6 +673,8 @@ struct ManualEntryContent: View {
                 Text("Channels")
                     .frame(width: 100, alignment: .trailing)
                 Stepper("\(numChannels)", value: $numChannels, in: 1...64)
+                    .accessibilityLabel("Channels")
+                    .accessibilityValue("\(numChannels)")
                     .frame(width: 100)
                 Spacer()
             }
@@ -681,6 +699,7 @@ struct SDPImportContent: View {
                     Image(systemName: "doc.badge.arrow.up")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
 
                     Text("Drag & drop SDP file here")
                         .foregroundColor(.secondary)
@@ -729,6 +748,7 @@ struct FinishStep: View {
                     .font(.system(size: 50))
                     .foregroundColor(hasStreams ? .green : .secondary)
             }
+            .accessibilityHidden(true)
 
             // Title
             Text(hasStreams ? "You're All Set!" : "No Streams Added")
@@ -746,6 +766,7 @@ struct FinishStep: View {
                     HStack {
                         Image(systemName: "menubar.rectangle")
                             .frame(width: 24)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show in Menu Bar")
                             Text("Quick access to stream status")
@@ -763,6 +784,7 @@ struct FinishStep: View {
                     HStack {
                         Image(systemName: "power")
                             .frame(width: 24)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Launch at Login")
                             Text("Start automatically when you log in")
@@ -839,6 +861,7 @@ struct TipRow: View {
             Image(systemName: "lightbulb")
                 .font(.caption)
                 .foregroundColor(.yellow)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.caption)
                 .foregroundColor(.secondary)

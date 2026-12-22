@@ -36,6 +36,7 @@ struct ChannelMapDiagnosticView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text("Used: \(usedChannelCount)/128")
                         .font(.callout)
+                        .accessibilityLabel("Used: \(usedChannelCount) of 128")
                     Text("Free: \(128 - usedChannelCount)")
                         .font(.callout)
                         .foregroundColor(.green)
@@ -87,11 +88,13 @@ struct ChannelMapDiagnosticView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(channelSize), spacing: 2), count: columns), spacing: 2) {
                 ForEach(0..<128, id: \.self) { channel in
                     channelBox(for: channel)
-                        .onTapGesture {
+                        .selectable(isSelected: selectedChannel == channel) {
                             selectedChannel = channel
                         }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Device Channel Map")
 
             // Legend
             HStack(spacing: 20) {
@@ -101,6 +104,7 @@ struct ChannelMapDiagnosticView: View {
                 legendItem(color: .yellow, label: "Selected")
             }
             .padding(.top, 10)
+            .accessibilityHidden(true)  // each channel says what its colour means
         }
     }
 
@@ -131,6 +135,7 @@ struct ChannelMapDiagnosticView: View {
         }
         .frame(width: channelSize, height: channelSize)
         .help(streamInfo?.name ?? "Unassigned")
+        .voiceOver(label: "Channel \(channel)", value: streamInfo.map { spokenStreamDirection($0.name, isInput: $0.isInput) } ?? "Unassigned")
     }
 
     private func legendItem(color: Color, label: String) -> some View {
@@ -189,6 +194,8 @@ struct ChannelMapDiagnosticView: View {
                     Text(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
+                        .accessibilityLabel(spokenChannelRange(start: mapping.deviceChannelStart,
+                                                               count: mapping.deviceChannelCount))
 
                     Spacer()
 
@@ -199,6 +206,7 @@ struct ChannelMapDiagnosticView: View {
                     Text(channelRangeText(start: 0, count: mapping.streamChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
+                        .accessibilityLabel(spokenChannelRange(start: 0, count: mapping.streamChannelCount))
                 }
             } else {
                 Text("No mapping configured")
@@ -253,6 +261,7 @@ struct ChannelMapDiagnosticView: View {
                 .font(.caption)
                 .fontWeight(.medium)
         }
+        .voiceOver(label: label, value: value)
     }
 
     // MARK: - Helper Functions

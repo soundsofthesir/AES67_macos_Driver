@@ -20,6 +20,7 @@ struct SampleRateMismatchAlert: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
                 .foregroundColor(.orange)
+                .accessibilityHidden(true)
 
             // Title
             Text("Sample Rate Mismatch")
@@ -45,6 +46,7 @@ struct SampleRateMismatchAlert: View {
                 Button(action: onChangeDevice) {
                     HStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
+                            .accessibilityHidden(true)
                         Text("Change Device to \(formatRate(Double(streamRate)))")
                     }
                     .frame(maxWidth: .infinity)
@@ -152,6 +154,8 @@ struct AddStreamView: View {
                             Text("TTL")
                             Spacer()
                             Stepper("\(ttl)", value: $ttl, in: 1...255)
+                                .accessibilityLabel("TTL")
+                                .accessibilityValue("\(ttl)")
                                 .frame(width: 120)
                         }
                     }
@@ -161,6 +165,8 @@ struct AddStreamView: View {
                             Text("Channels")
                             Spacer()
                             Stepper("\(numChannels)", value: $numChannels, in: 1...deviceChannelLimit)
+                                .accessibilityLabel("Channels")
+                                .accessibilityValue("\(numChannels)")
                                 .frame(width: 120)
                         }
 
@@ -174,12 +180,14 @@ struct AddStreamView: View {
                                         if rate != Int(driverManager.currentDeviceSampleRate) {
                                             Image(systemName: "exclamationmark.circle")
                                                 .foregroundColor(.orange)
+                                                .accessibilityLabel("Differs from device")
                                         }
                                     }
                                     .tag(rate)
                                 }
                             }
                             .pickerStyle(.menu)
+                            .accessibilityLabel("Sample Rate")
                             .frame(width: 150)
                         }
 
@@ -188,6 +196,7 @@ struct AddStreamView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(.orange)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Sample rate differs from device")
                                         .font(.caption)
@@ -209,6 +218,7 @@ struct AddStreamView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+                            .accessibilityLabel("Encoding")
                             .frame(width: 150)
                         }
                     }
@@ -218,6 +228,8 @@ struct AddStreamView: View {
                             Text("PTP Domain")
                             Spacer()
                             Stepper("\(ptpDomain)", value: $ptpDomain, in: 0...127)
+                                .accessibilityLabel("PTP Domain")
+                                .accessibilityValue("\(ptpDomain)")
                                 .frame(width: 120)
                         }
                     }
