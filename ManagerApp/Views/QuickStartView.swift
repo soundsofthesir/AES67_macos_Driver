@@ -575,7 +575,7 @@ struct AddStreamStep: View {
         case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
             addError = problem
         case .notSaved:
-            addError = "Stream not saved"
+            addError = nil  // DriverManager has shown an alert
         }
     }
 
