@@ -205,7 +205,11 @@ int runAccount(AudioObjectID device) {
     print("write", writeAndReadBack(device, makeText(200, static_cast<uint32_t>(nowNs()))));
 
     const std::string before = freshState(device);
-    print("writerpid", pidText(stateValue(before, "writerpid")));
+    // If this process's request didn't arrive, the driver still has the ID of
+    // an earlier writer
+    const std::string ownNonce = std::to_string(getpid()) + "-";
+    const bool arrived = stateValue(before, "nonce").compare(0, ownNonce.size(), ownNonce) == 0;
+    print("writerpid", arrived ? pidText(stateValue(before, "writerpid")) : "unknown");
     print("readerpid", pidText(stateValue(before, "readerpid")));
     print("refuse", statusText(writeText(device, kRequest, kRefuseRequest)));
     const uint64_t end = nowNs() + kSettleNs;

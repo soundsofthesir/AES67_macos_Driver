@@ -229,8 +229,9 @@ void accountItems(const Accounts& accounts, Item& access, Item& identity) {
         accessParts.add(values.has("read"), values.ok("read"));
         accessParts.add(values.has("write"), values.ok("write"));
         access.add(std::string(name) + ": read " + values["read"] + ", write and read back " + values["write"]);
-        // "unknown" means that the driver saw no write. If the refused request
-        // didn't reach the driver, the error isn't the driver's.
+        // "unknown" means that the driver saw no write from this account. If
+        // the refused request didn't reach the driver, the error isn't the
+        // driver's.
         identityParts.add(values.has("writerpid") && values["writerpid"] != "unknown", values["writerpid"] == "own");
         const bool errorCame = values["refuse"] == "error 'pbno'";
         identityParts.add(errorCame || values["refusereached"] == "yes", errorCame);
