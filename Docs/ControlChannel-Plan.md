@@ -62,7 +62,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, but whether the error reaches the client is **[not confirmed]**. The result of a change has to be read separately in any case.
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit, and that the largest texts pass is **[not confirmed]**. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 860 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
+- Apple gives no size limit, and that the largest texts pass is **[not confirmed]**. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - A slow getter or setter would hold up a Core Audio thread, and perhaps other apps' calls. Both must return at once.
 - A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. **[not confirmed]** that they don't leak.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver uses the default tracer, so an app that reads status once a second would fill the log. Step 2 gives the driver a tracer that skips our properties.
@@ -117,7 +117,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 
 `NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
 
-Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes, and a reason 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
+Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
 Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess`. The app reads that once a second while its window is open.
 
@@ -182,7 +182,7 @@ What this does and doesn't give:
 - The driver remembers what the file held when it last read or wrote it. If someone has edited it since, a change is refused until a `reload`, so no hand edit is lost.
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
-- `latencyMs`, `rtcp` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
+- `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
 - The app's `config.json` is no longer used once the app can change streams. See [question 3](#questions-for-the-owner).
 
 ### Different versions of app and driver
@@ -224,7 +224,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
-- **Status (steps 1 to 4): none.** The queries exist, except for why a stream isn't running. `SavedStreamInfo::reason` holds only what validation refused, and `RTPReceiver::start()` and `RTPTransmitter::start()` return only true or false. Step 1 makes them give the reason and stores it with the stream. Part 3 later moves that along with the rest.
+- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `StreamManager` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded. Part 3 later moves that along with the rest.
 - **Reload (step 6): part 1 and part 3.** Part 1 gives one place that knows what the file held and whether a save worked. Today a save's result is lost in `StreamsEditLock`. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
 - **Changes (steps 8a and 8b): also part 2.** It lets a request be checked against free channels before anything is touched, and undone as a whole.
 - **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).

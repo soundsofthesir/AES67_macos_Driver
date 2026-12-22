@@ -6,6 +6,7 @@
 
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
+#include "StartFailure.h"
 #include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
 #include "../../Driver/DebugLog.h"
@@ -61,7 +62,9 @@ uint32_t RTPReceiver::parseMediaClockOffset(const std::string& mediaClockType) {
 }
 
 bool RTPReceiver::start() {
+    startFailure_.clear();
     if (running_ || rtpSocket_.isOpen()) {
+        startFailure_ = "The stream is already running";
         AES67_LOGF("RTPReceiver::start: already running or socket open (stream=%s)",
                    sdp_.sessionName.c_str());
         return false;
@@ -69,14 +72,16 @@ bool RTPReceiver::start() {
 
     // Validate SDP configuration
     if (sdp_.connectionAddress.empty() || sdp_.port == 0) {
-        AES67_LOGF("RTPReceiver::start: invalid SDP - address='%s' port=%u (stream=%s)",
-                   sdp_.connectionAddress.c_str(), sdp_.port, sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::noAddress();
+        AES67_LOGF("RTPReceiver::start: invalid SDP - address='%s' port=%u: %s (stream=%s)",
+                   sdp_.connectionAddress.c_str(), sdp_.port, startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
 
     if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
-        AES67_LOGF("RTPReceiver::start: invalid channel count %u (stream=%s)",
-                   sdp_.numChannels, sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::badChannelCount(sdp_.numChannels);
+        AES67_LOGF("RTPReceiver::start: invalid channel count %u: %s (stream=%s)",
+                   sdp_.numChannels, startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
 
@@ -84,8 +89,9 @@ bool RTPReceiver::start() {
     unsigned interfaceIndex = 0;
     if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
                                                          interfaceDescription_)) {
-        AES67_LOGF("RTPReceiver::start: interface %s (stream=%s)", interfaceDescription_.c_str(),
-                   sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::noInterface(networkInterface_);
+        AES67_LOGF("RTPReceiver::start: interface %s: %s (stream=%s)", interfaceDescription_.c_str(),
+                   startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
     // The SDP's source filter names the one host this stream comes from
@@ -96,9 +102,11 @@ bool RTPReceiver::start() {
     }
     if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender,
                                  receiveBufferBytes(sdp_))) {
-        AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s (stream=%s)",
+        startFailure_ = "Can't receive " + sdp_.connectionAddress + ":" + std::to_string(sdp_.port) + " (" +
+                        interfaceDescription_ + "): " + rtpSocket_.openFailure();
+        AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s: %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription_.c_str(),
-                   sdp_.sessionName.c_str());
+                   startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
 
@@ -110,7 +118,8 @@ bool RTPReceiver::start() {
         }
     } catch (const std::exception& e) {
         try {
-            AES67_LOGF("RTPReceiver::start: %s failed: %s", sdp_.sessionName.c_str(), e.what());
+            startFailure_ = std::string("The driver couldn't set up receiving: ") + e.what();
+            AES67_LOGF("RTPReceiver::start: %s failed: %s", sdp_.sessionName.c_str(), startFailure_.c_str());
         } catch (...) {
         }
     } catch (...) {
@@ -156,8 +165,10 @@ bool RTPReceiver::prepareStreaming() {
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
-        AES67_LOGF("RTPReceiver::start: cannot route %u channels at device channel %zu (stream=%s)",
-                   sdp_.numChannels, mapping_.deviceChannelStart, sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::noRoute("input", mapping_.deviceChannelStart, sdp_.numChannels);
+        AES67_LOGF("RTPReceiver::start: cannot route %u channels at device channel %zu: %s (stream=%s)",
+                   sdp_.numChannels, mapping_.deviceChannelStart, startFailure_.c_str(),
+                   sdp_.sessionName.c_str());
         return false;
     }
 

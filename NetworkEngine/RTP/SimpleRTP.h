@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <string>
 
 namespace AES67 {
 namespace RTP {
@@ -139,6 +140,10 @@ public:
     /// @param ttl Multicast TTL. 0 keeps packets on this host (loopback only).
     bool openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, uint8_t ttl = 32);
 
+    /// Why the last open that failed did, for the user, with the system's
+    /// error: "the port can't be opened (Permission denied)".
+    const std::string& openFailure() const { return openFailure_; }
+
     /// The socket's multicast TTL as the kernel reports it (0 if not open).
     uint8_t multicastTTL() const;
 
@@ -200,12 +205,16 @@ public:
 private:
     bool isMulticast() const;
 
+    /// Closes the socket and keeps why for openFailure(). @return false
+    bool failOpen(const char* what, int error);
+
     int sockfd_;
     struct sockaddr_in multicastAddr_;
     bool isReceiver_;
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
     bool inGroup_{false};
+    std::string openFailure_;
 };
 
 //

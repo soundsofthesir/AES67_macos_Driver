@@ -13,7 +13,8 @@
 "grandmaster": "00-1D-C1-FF-FE-D1-7B-F3",
 "isGrandmaster": false,
 "offsetSamples": -0.125,
-"pathDelayNs": 1250.5
+"pathDelayNs": 1250.5,
+"pathDelayReport": "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req"
 },
 "streams": [
 {
@@ -41,9 +42,10 @@
 "state": "startFailed",
 "connected": false,
 "counters": {
-"packetsSent": 0,
-"sendErrors": 0,
-"bytesSent": 0
+"packetsSent": 48000,
+"sendErrors": 2,
+"bytesSent": 6912000,
+"packetsSkipped": 9
 }
 },
 {

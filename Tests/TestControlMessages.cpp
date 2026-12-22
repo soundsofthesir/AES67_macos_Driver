@@ -80,6 +80,7 @@ DriverStatus sampleStatus() {
     ptp.grandmaster = kGrandmaster;
     ptp.offsetSamples = -0.125;
     ptp.pathDelayNs = 1250.5;
+    ptp.pathDelayReport = std::string("being measured, ") + kGrandmaster + " answers Delay_Req";
     status.ptp = ptp;
 
     ReceiveCounters received;
@@ -95,7 +96,7 @@ DriverStatus sampleStatus() {
     received.reanchors = 8;
     received.lastPacketAgeMs = 1;
     status.streams.push_back({kFirst, StreamState::Running, true, received});
-    status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{}});
+    status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{48000, 2, 6912000, 9}});
     status.streams.push_back({kThird, StreamState::WaitingForIO, false, ReceiveCounters{}});
     return status;
 }
@@ -108,6 +109,19 @@ void testSampleFiles() {
     checkSample("aesi", toText(info));
 
     checkSample("aess", toText(sampleStatus()));
+
+    // What a status says only without a lock or without a master
+    DriverStatus noMaster;
+    noMaster.madeAtMs = 1766400000123;
+    noMaster.clock.sampleRate = 48000.0;
+    noMaster.ptp = PtpStatus{};
+    noMaster.ptp->receiving = true;
+    noMaster.ptp->ignoredGrandmaster = std::string("grandmaster ") + kGrandmaster +
+                                       " announced from 192.168.1.66 (priority1 128, clockClass 6): "
+                                       "not in expectedGrandmasters";
+    noMaster.ptp->otherDomain =
+        std::string("no master on domain 0; Announces on domain 1 from grandmaster ") + kGrandmaster;
+    checkSample("aess-no-master", toText(noMaster));
 
     auto running = makeConfig(kFirst, "B\xC3\xBChne \"Links\" \\ 1\t\x07", "239.69.1.1", 2, 0);
     running.description = "Stage box";
@@ -300,6 +314,7 @@ PersistedStreamConfig largestConfig(char character, size_t index) {
     SDPSession& sdp = config.sdp;
     sdp.sessionInfo = sdp.originUsername = sdp.originAddress = sdp.originNetworkType = sdp.originAddressType = text;
     sdp.connectionType = sdp.connectionNetwork = sdp.transport = sdp.sourceAddress = sdp.mediaClockType = text;
+    sdp.mediaType = sdp.ptpMasterMAC = sdp.direction = text;
     sdp.sessionID = sdp.sessionVersion = sdp.timeStart = sdp.timeStop = kMost;
     sdp.port = 65535;
     sdp.payloadType = 127;
@@ -307,7 +322,6 @@ PersistedStreamConfig largestConfig(char character, size_t index) {
     sdp.ptime = 0.33333333333333331;
     sdp.framecount = kMaxFramesPerPacket;
     sdp.ptpDomain = 127;
-    sdp.ptpMasterMAC = kGrandmaster;
     sdp.ptpVersion = "IEEE1588-2019";
     sdp.otherRefClocks.assign(kMaxOtherRefClocks, text);
     for (int i = 0; i < 3; ++i) sdp.customAttributes["attribute" + std::to_string(i)] = text;
@@ -345,7 +359,9 @@ void testLargestMessages() {
     DriverStatus status;
     status.madeAtMs = kMost;
     status.clock = {ClockSource::Internal, kLongNumber, false, std::numeric_limits<uint32_t>::max()};
-    status.ptp = PtpStatus{PtpState::Acquiring, 255, false, kGrandmaster, false, kLongNumber, kLongNumber};
+    const std::string sentence(1000, 'x');
+    status.ptp = PtpStatus{PtpState::Acquiring, 255, false, kGrandmaster, false, kLongNumber, kLongNumber,
+                           sentence, sentence, sentence};
     const ReceiveCounters counters{kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost};
     for (size_t i = 0; i < kMostStreams; ++i) {
         status.streams.push_back({StreamID::generate(), StreamState::WaitingForIO, false, counters});

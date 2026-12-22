@@ -409,6 +409,51 @@ bool testSocketsOpenWithoutOptionalOptions() {
     return true;
 }
 
+bool testFailedOpensSayWhy() {
+    std::cout << "Test: RTP sockets and transmitters say why they did not start... ";
+
+    // A socket that doesn't share its port, as another app's
+    const int other = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    socklen_t length = sizeof(address);
+    const bool taken = bind(other, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+                       getsockname(other, reinterpret_cast<sockaddr*>(&address), &length) == 0;
+    RTPSocket receiver;
+    const bool opened = receiver.openReceiver("127.0.0.1", ntohs(address.sin_port));
+    close(other);
+    TEST_ASSERT(taken && !opened && !receiver.isOpen(), "A port that is not shared can't be opened");
+    TEST_ASSERT(receiver.openFailure() == std::string("another app uses the port and doesn't share it. Quit that app, "
+                                                      "or give the stream another port (") +
+                                              std::strerror(EADDRINUSE) + ")",
+                "With the reason (" << receiver.openFailure() << ")");
+
+    SDPSession sdp;
+    sdp.sessionName = "Refused";
+    sdp.connectionAddress = "127.0.0.1";
+    sdp.port = 9;
+    sdp.numChannels = 2;
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamChannelCount = mapping.deviceChannelCount = 2;
+    MediaClock clock;
+    TxRouting routing;
+    RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing});
+    {
+        TestSupport::RefuseOption refuse(IPPROTO_IP, IP_TTL);
+        TEST_ASSERT(!transmitter.start(), "A transmitter needs its TTL");
+    }
+    TEST_ASSERT(transmitter.startFailure() == std::string("Can't send to 127.0.0.1:9 (default route): the TTL can't be "
+                                                          "set (") + std::strerror(ENOPROTOOPT) + ")",
+                "And says why (" << transmitter.startFailure() << ")");
+    const bool started = transmitter.start();
+    transmitter.stop();
+    TEST_ASSERT(started && transmitter.startFailure().empty(), "A start that works has no reason");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
 //
 // Main Test Runner
 //
@@ -443,6 +488,7 @@ int main() {
     testSendNeverBlocksAndRetriesALittle();
     testDroppedPacketsAreCounted();
     testSocketsOpenWithoutOptionalOptions();
+    testFailedOpensSayWhy();
     std::cout << std::endl;
 
     std::cout << "Critical Wait Tests:" << std::endl;

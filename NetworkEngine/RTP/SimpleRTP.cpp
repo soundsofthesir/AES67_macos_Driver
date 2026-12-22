@@ -48,32 +48,40 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
+bool RTPSocket::failOpen(const char* what, int error) {
+    if (sockfd_ >= 0) {
+        ::close(sockfd_);
+        sockfd_ = -1;
+    }
+    openFailure_ = std::string(what) + " (" + strerror(error) + ")";
+    return false;
+}
+
 bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender,
                              int receiveBufferBytes) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Allow multiple sockets to bind to same port (for multiple streams)
     // macOS/BSD requires both SO_REUSEADDR and SO_REUSEPORT for UDP port sharing
     int reuse = 1;
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEADDR failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEPORT failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
 
     // Bind to the port on every address. Bound to the group, this socket would
@@ -86,11 +94,13 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     bindAddr.sin_port = htons(port);
 
     if (bind(sockfd_, (struct sockaddr*)&bindAddr, sizeof(bindAddr)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: bind() failed on port %u (errno=%d: %s)\n",
                 port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen(error == EADDRINUSE ? "another app uses the port and doesn't share it. Quit that app, or "
+                                              "give the stream another port"
+                                            : "the port can't be opened",
+                        error);
     }
 
     // A unicast stream needs no join: the socket bound to INADDR_ANY above
@@ -102,11 +112,10 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     joinedInterfaceIndex_ = interfaceIndex;
     inGroup_ = false;
     if (isMulticast() && !joinGroup()) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: joining %s:%u on interface %u failed (errno=%d: %s)\n",
                 multicastIP, port, interfaceIndex, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the multicast group can't be joined", error);
     }
 
     // Set non-blocking mode
@@ -223,9 +232,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Multicast and unicast sends take their TTL and interface from
@@ -237,11 +247,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     const int ttlResult = isMulticast ? setsockopt(sockfd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl))
                                       : setsockopt(sockfd_, IPPROTO_IP, IP_TTL, &unicastTTL, sizeof(unicastTTL));
     if (ttlResult < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: setting TTL %u failed for %s:%u (errno=%d: %s)\n",
                 ttl, multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the TTL can't be set", error);
     }
 
     // Send on the interface by index (0 lets the routing table choose), so a
@@ -249,11 +258,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     if (interfaceIndex != 0) {
         const int option = isMulticast ? IP_MULTICAST_IFINDEX : IP_BOUND_IF;
         if (setsockopt(sockfd_, IPPROTO_IP, option, &interfaceIndex, sizeof(interfaceIndex)) < 0) {
+            const int error = errno;
             fprintf(stderr, "AES67 RTP openTransmitter: binding to interface %u failed for %s:%u (errno=%d: %s)\n",
                     interfaceIndex, multicastIP, port, errno, strerror(errno));
-            ::close(sockfd_);
-            sockfd_ = -1;
-            return false;
+            return failOpen("the network interface can't be used", error);
         }
     }
 
@@ -265,10 +273,9 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
 
     // A full send buffer must not hold up the transmit thread
     if (!setNonBlocking(sockfd_)) {
+        const int error = errno;
         logOptionFailure("cannot make the send socket non-blocking", multicastIP, port);
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the network socket can't be set up", error);
     }
 
     isReceiver_ = false;
