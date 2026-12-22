@@ -526,6 +526,18 @@ target_include_directories(TestPtpPathDelayMonitor PRIVATE
 
 target_compile_features(TestPtpPathDelayMonitor PRIVATE cxx_std_17)
 
+# Test: peer-to-peer delay (#349)
+add_executable(TestPtpPeerDelay
+    TestPtpPeerDelay.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
+)
+
+target_include_directories(TestPtpPeerDelay PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpPeerDelay PRIVATE cxx_std_17)
+
 # Test: when the PTP group is joined again after a silence (#197)
 add_executable(TestPtpSilence
     TestPtpSilence.cpp
@@ -711,6 +723,7 @@ add_test(NAME PtpBestMaster COMMAND TestPtpBestMaster)
 add_test(NAME PtpSyncPairer COMMAND TestPtpSyncPairer)
 add_test(NAME PtpDelayReqTimes COMMAND TestPtpDelayReqTimes)
 add_test(NAME PtpPathDelayMonitor COMMAND TestPtpPathDelayMonitor)
+add_test(NAME PtpPeerDelay COMMAND TestPtpPeerDelay)
 add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
 add_test(NAME PtpServo COMMAND TestPtpServo)
