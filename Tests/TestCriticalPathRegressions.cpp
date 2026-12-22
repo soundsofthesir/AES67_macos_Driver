@@ -280,15 +280,6 @@ void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t 
                << silentPackets * kFramesPerPacket << "; " << why << ")");
 }
 
-// Judged by the sender: a send made late may arrive past its playout point and
-// be dropped, and a packet the receive thread wrote after playout had passed it
-// is counted as missedPlayout (#185).
-void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets,
-                   const RTPReceiver::PlacementStatistics& stats, const SendPacer& pacer, const char* what) {
-    checkHeardRun(region, tonePackets, silentPackets, pacer.lateSends() + static_cast<size_t>(stats.missedPlayout),
-                  dropSummary(stats, pacer), what);
-}
-
 // Records when each packet sent to a group reached this host, by the kernel
 // timestamp the receiver judges lateness by (SO_TIMESTAMP_MONOTONIC). The
 // kernel stamps a packet as it queues it, so the log is read after the run.
@@ -4280,13 +4271,20 @@ void testOutageKeepsTimeline() {
     constexpr uint16_t kOutagePackets = 40;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.9", testPort(25024));
     const auto region = heardRegion(receiveAndListen("239.69.99.9", testPort(25024), [&pacer](LoopbackSender& sender) {
         // Packets 30..69 are lost in a 40 ms outage
         sendRun(sender, pacer, 7000, 0, 100, 0.25f, 0x12345678,
                 [](uint16_t i) { return i >= 30 && i < 30 + kOutagePackets; });
     }, &stats));
 
-    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, stats, pacer, "the outage");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 7000, 100);
+
+    // Judged by arrival, as the lost packet above (#395)
+    CHECK(arrivals.seen == 100 - kOutagePackets,
+          "every packet outside the outage should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the outage");
 }
 
 // ---------------------------------------------------------------------------
