@@ -47,7 +47,26 @@ check "doctor without a ptp.json says nothing about it" 'grep -q "driver install
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 doctorRun
 check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+printf '{"x\033[2J": [1]}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+"$CTL" setup --interface lo0 --send 239.69.250.9 --no-restart >/dev/null 2>"$DIR/err"
+check "and so does setup" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+
+# The interfaces in the files reach the bridge check (#448). A script stands
+# in for ifconfig, with lo0 in a bridge, then as a bridge
+echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
+export AES67_IFCONFIG_PATH="$DIR/ifconfig"
+printf '#!/bin/sh\nprintf "bridge100: flags=0\\n\\tmember: lo0 flags=3\\n"\n' >"$AES67_IFCONFIG_PATH"
+chmod +x "$AES67_IFCONFIG_PATH"
+doctorRun
+check "doctor fails for an interface in the files that is in a bridge" '[ $? -eq 1 ] && grep -qF "FAIL  lo0 (ptp.json, streams.json) is a member of bridge100" "$DIR/out"'
+printf '#!/bin/sh\nprintf "lo0: flags=0\\n\\tmember: en9 flags=3\\n"\n' >"$AES67_IFCONFIG_PATH"
+doctorRun
+check "doctor fails for an interface in the files that is a bridge" '[ $? -eq 1 ] && grep -qF "FAIL  lo0 (ptp.json, streams.json) is a bridge:" "$DIR/out"'
+unset AES67_IFCONFIG_PATH
 cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
 echo "not json" >"$AES67_CONFIG_PATH"
 doctorRun
 check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
