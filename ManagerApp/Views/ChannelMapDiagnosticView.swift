@@ -104,7 +104,7 @@ struct ChannelMapDiagnosticView: View {
                 legendItem(color: .yellow, label: "Selected")
             }
             .padding(.top, 10)
-            .accessibilityHidden(true)  // each channel says what its colour means
+            .accessibilityHidden(true)  // each channel says its stream; the app does not know the direction
         }
     }
 
@@ -135,7 +135,7 @@ struct ChannelMapDiagnosticView: View {
         }
         .frame(width: channelSize, height: channelSize)
         .help(streamInfo?.name ?? "Unassigned")
-        .voiceOver(label: "Channel \(channel)", value: streamInfo.map { spokenStreamDirection($0.name, isInput: $0.isInput) } ?? "Unassigned")
+        .voiceOver(label: "Channel \(channel)", value: streamInfo?.name ?? "Unassigned")
     }
 
     private func legendItem(color: Color, label: String) -> some View {

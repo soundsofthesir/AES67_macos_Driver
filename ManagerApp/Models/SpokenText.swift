@@ -50,13 +50,10 @@ func spokenMappingRow(channels: UInt16, mapping: ChannelMappingInfo?) -> String 
     "\(spokenChannelCount(Int(channels))), \(mapping.map(spokenMapping) ?? "Not mapped")"
 }
 
-/// The value of a stream's row in the sidebar, where symbols show the
-/// connection and the signal.
-func spokenStreamStatus(_ stream: StreamInfo, hasSignal: Bool) -> String {
+/// The value of a stream's row in the sidebar, where a symbol shows the
+/// connection. It leaves out the signal, which the app does not measure yet.
+func spokenStreamStatus(_ stream: StreamInfo) -> String {
     var parts = [stream.isConnected ? "Connected" : "Waiting"]
-    if stream.isConnected {
-        parts.append(hasSignal ? "Signal present" : "No signal")
-    }
     parts.append(spokenChannelCount(Int(stream.numChannels)))
     parts.append("\(kilohertzText(stream.sampleRate)) kilohertz")
     parts.append(stream.encoding)
@@ -67,14 +64,21 @@ func spokenStreamStatus(_ stream: StreamInfo, hasSignal: Bool) -> String {
 }
 
 /// The value of a cell in the channel grid, which shows this by its colour.
-func spokenDeviceChannel(streamName: String?, isInSelectedStream: Bool) -> String {
-    guard let streamName else { return "Available" }
-    return isInSelectedStream ? "\(streamName), selected stream" : streamName
+/// `selectedStreamName` is nil when the selected stream does not use the channel.
+/// It comes first, because `streamName` can be another stream that overlaps it.
+func spokenDeviceChannel(streamName: String?, selectedStreamName: String?) -> String {
+    if let selectedStreamName { return "\(selectedStreamName), selected stream" }
+    return streamName ?? "Available"
 }
 
-/// The value of a channel on the Diagnostic screen, which shows the direction by its colour.
-func spokenStreamDirection(_ name: String, isInput: Bool) -> String {
-    "\(name), \(isInput ? "input stream" : "output stream")"
+/// The label of a row whose title ends with a colon.
+func spokenTitle(_ title: String) -> String {
+    title.hasSuffix(":") ? String(title.dropLast()) : title
+}
+
+/// A value with a leading minus sign as a word, because VoiceOver can skip the sign.
+func spokenSign(_ value: String) -> String {
+    value.hasPrefix("-") ? "minus \(value.dropFirst())" : value
 }
 
 /// The value of a Quick Start check, with its symbol as a word.

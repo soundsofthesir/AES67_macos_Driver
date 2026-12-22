@@ -39,28 +39,25 @@ expectEqual(spokenChannelRange(start: 8, count: 0), "None", "spoken empty range"
 func testSpokenRows() {
     var stream = StreamInfo(id: UUID(), name: "Stage", multicastIP: "239.0.0.1", port: 5004,
                             encoding: "L24", sampleRate: 44100, numChannels: 8)
-    expectEqual(spokenStreamStatus(stream, hasSignal: true), "Waiting, 8 channels, 44.1 kilohertz, L24",
-                "a waiting stream shows no signal state")
+    expectEqual(spokenStreamStatus(stream), "Waiting, 8 channels, 44.1 kilohertz, L24", "waiting stream")
     stream.isConnected = true
-    expectEqual(spokenStreamStatus(stream, hasSignal: false),
-                "Connected, No signal, 8 channels, 44.1 kilohertz, L24", "connected without a signal")
 
     let mapping = ChannelMappingInfo(streamID: stream.id, streamName: stream.name, streamChannelCount: 8,
                                      deviceChannelStart: 8, deviceChannelCount: 8)
     stream.mapping = mapping
-    expectEqual(spokenStreamStatus(stream, hasSignal: true),
-                "Connected, Signal present, 8 channels, 44.1 kilohertz, L24, Device channels 8 to 15",
-                "connected, with a signal and a mapping")
+    expectEqual(spokenStreamStatus(stream),
+                "Connected, 8 channels, 44.1 kilohertz, L24, Device channels 8 to 15",
+                "connected, with a mapping")
 
     expectEqual(spokenMappingRow(channels: 8, mapping: mapping), "8 channels, Device channels 8 to 15", "mapped row")
     expectEqual(spokenMappingRow(channels: 1, mapping: nil), "1 channel, Not mapped", "row without a mapping")
 
-    expectEqual(spokenDeviceChannel(streamName: nil, isInSelectedStream: false), "Available", "free channel")
-    expectEqual(spokenDeviceChannel(streamName: "Stage", isInSelectedStream: false), "Stage", "assigned channel")
-    expectEqual(spokenDeviceChannel(streamName: "Stage", isInSelectedStream: true), "Stage, selected stream",
+    expectEqual(spokenDeviceChannel(streamName: nil, selectedStreamName: nil), "Available", "free channel")
+    expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: nil), "Stage", "assigned channel")
+    expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: "Stage"), "Stage, selected stream",
                 "channel of the selected stream")
-    expectEqual(spokenStreamDirection("Stage", isInput: true), "Stage, input stream", "input stream")
-    expectEqual(spokenStreamDirection("Stage", isInput: false), "Stage, output stream", "output stream")
+    expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: "Choir"), "Choir, selected stream",
+                "channel where the selected stream overlaps another")
 }
 testSpokenRows()
 
@@ -69,6 +66,11 @@ expectEqual(spokenCheck(CheckResult(status: .ok, text: "Off")), "OK, Off", "chec
 expectEqual(spokenCheck(CheckResult(status: .warning, text: "On")), "Warning, On", "check with a warning")
 expectEqual(spokenCheck(CheckResult(status: .error, text: "Driver not loaded")), "Error, Driver not loaded",
             "check that failed")
+expectEqual(spokenTitle("PTP event (UDP 319):"), "PTP event (UDP 319)", "title with a colon")
+expectEqual(spokenTitle("Locked"), "Locked", "title without a colon")
+expectEqual(spokenSign("-250"), "minus 250", "negative offset")
+expectEqual(spokenSign("250"), "250", "positive offset")
+expectEqual(spokenSign("Unknown"), "Unknown", "value that is not a number")
 expectEqual(spokenSeconds(0.5), "0.5 seconds", "half a second")
 expectEqual(spokenSeconds(1), "1 second", "one second")
 

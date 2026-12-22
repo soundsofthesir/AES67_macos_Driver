@@ -395,7 +395,7 @@ struct StatusRow: View {
                 .foregroundColor(statusColor)
                 .fontWeight(.semibold)
         }
-        .voiceOver(label: title, value: status)
+        .voiceOver(label: spokenTitle(title), value: spokenSign(status))
     }
 
     private var statusColor: Color {

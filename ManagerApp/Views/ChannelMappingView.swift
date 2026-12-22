@@ -384,7 +384,7 @@ struct ChannelMappingView: View {
                             mapping: mappingForChannel(channelNum),
                             isSelected: selectedChannel == channelNum,
                             isHovered: hoveredChannel == channelNum,
-                            isInSelectedStream: isChannelInSelectedStream(channelNum)
+                            selectedStreamName: isChannelInSelectedStream(channelNum) ? selectedStream?.name : nil
                         )
                         .selectable(isSelected: selectedChannel == channelNum) {
                             handleChannelTap(channelNum)
@@ -446,6 +446,7 @@ struct ChannelMappingView: View {
             } else {
                 Text("Hover over a channel for details")
                     .foregroundColor(.secondary)
+                    .accessibilityLabel("Select a channel for details")
             }
 
             Spacer()
@@ -693,7 +694,8 @@ struct ChannelCell: View {
     let mapping: ChannelMappingInfo?
     let isSelected: Bool
     let isHovered: Bool
-    let isInSelectedStream: Bool
+    /// Nil when the selected stream does not use this channel
+    let selectedStreamName: String?
 
     var body: some View {
         ZStack {
@@ -713,13 +715,13 @@ struct ChannelCell: View {
         .frame(height: 28)
         .help("Channel \(channelNumber)\(mapping != nil ? " - \(mapping!.streamName)" : "")")
         .voiceOver(label: "Channel \(channelNumber)",
-                   value: spokenDeviceChannel(streamName: mapping?.streamName, isInSelectedStream: isInSelectedStream))
+                   value: spokenDeviceChannel(streamName: mapping?.streamName, selectedStreamName: selectedStreamName))
     }
 
     private var backgroundColor: Color {
         if isSelected {
             return .green.opacity(0.8)
-        } else if isInSelectedStream {
+        } else if selectedStreamName != nil {
             return .green.opacity(0.4)
         } else if mapping != nil {
             return .blue.opacity(0.6)

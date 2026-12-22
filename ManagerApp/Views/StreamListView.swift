@@ -149,7 +149,7 @@ struct StreamRowView: View {
             }
         }
         .padding(.vertical, 4)
-        .voiceOver(label: stream.name, value: spokenStreamStatus(stream, hasSignal: hasSignal))
+        .voiceOver(label: stream.name, value: spokenStreamStatus(stream))
         .onAppear {
             startSignalUpdates()
         }
