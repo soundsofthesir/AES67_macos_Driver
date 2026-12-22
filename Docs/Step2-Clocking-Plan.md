@@ -148,7 +148,7 @@ The card also has an NMOS tab, so streams there may be managed through NMOS (IS-
   - No lock held across calls.
 - Servo: (host ticks, PTP ns) pairs into a windowed least-squares fit or a PI loop with a frequency integrator, with minimum-delay outlier rejection (software timestamps are positively skewed). It outputs the MediaClock model directly.
 - t3 (Delay_Req send time) is taken in userspace just before `sendto`. An early t3 only makes a delay look longer, which the servo's minimum filter discards; a late one would make it look shorter, which the filter would keep. Any remaining bias can be absorbed by a calibration offset. The `kernelSendTime` setting in `ptp.json` (#122, off by default) takes t3 instead from the kernel stamp on our own multicast Delay_Req as it loops back, when that stamp falls within the `sendto` call. macOS takes that stamp on its input thread, so it may be late; the setting stays off until it is measured on hardware (#143).
-- Holdover on master loss keeps the last rate; re-acquisition slews if the error is small, otherwise steps (new seed).
+- Holdover on master loss keeps the last rate; re-acquisition slews if the error is small, otherwise picks a new offset between PTP time and the media clock. The clock itself never steps, so the seed stays.
 - Diagnostics snapshot (state, master, offset, rate, path delay, counters) for the Manager app once the control path exists.
 
 #### Lessons from marcnnn's fork (reviewed October 2026)
@@ -280,7 +280,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - Taking over picks the whole-sample offset nearest the clock as it is, so there is no jump and no new seed.
     - A new PTP timeline (another master, a step) or a phase error over 1 ms picks a new offset instead.
     - Before lock, and while a new master is acquired, the rate is held.
-    - While PTP has the clock, the recovered source does not steer it.
+    - While PTP has the clock, the recovered source does not steer it. Its rate is refused, and its servo starts again from the rate in force each time, so it adds up no error. When PTP lets go, a received stream carries on from the rate the clock has (#514).
     - Clock stability is reported from lock, and the clock domain from the grandmaster identity and domain.
   - **Off by default.** `ptp.json` (next to `streams.json`) turns it on: `{"enabled": true, "interface": "en0", "domain": 0, "hybrid": false}`. Anything malformed leaves it off. The receiver retries every 2 s until its interface exists.
   - **RX and TX on PTP time** (5b):
