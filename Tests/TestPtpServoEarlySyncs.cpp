@@ -425,6 +425,61 @@ void testForgedReplyWithEarlySyncStaysBounded() {
               << std::endl;
 }
 
+// #362: one low Delay_Resp soon after a small step up that is followed. The
+// Syncs above the old line can lift it first, and exchanges measured against
+// the lifted line read low, near what the reply claims. That must not keep the
+// reply in use once the line is right. Compares with the same packets without
+// the reply, so what an early Sync alone does to the path delay is not counted
+struct LowReply {
+    double syncHz;
+    uint32_t seed;
+    double stepUs;
+    double lowUs;         // t4 is this much too early
+    double afterSeconds;  // the step
+};
+
+void testLowReplyAfterASmallStepUpStaysBounded() {
+    std::cout << "A low Delay_Resp just after a small step up moves the path delay by at most 50 us" << std::endl;
+    const double bound = Servo::Config{}.delayLonePullNs + 5000;
+    const auto check = [bound](const LowReply& c, bool early) {
+        Simulation sim(Master{}, early ? withEarlySyncs() : Network{}, c.syncHz, c.seed);
+        sim.runUntil(119.875);
+        const uint32_t timeline = sim.measure().generation;
+        sim.master().stepNs = static_cast<int64_t>(c.stepUs * 1000);
+        Simulation without = sim;
+        sim.noisyDelayResps = {120.0 + c.afterSeconds, 1e9, 1, -c.lowUs * 1000, -c.lowUs * 1000};
+        double moved = 0.0;
+        double wrongSeconds = 0.0;  // without the reply
+        for (double t = 120.0; t <= 200.0; t += 0.125) {  // past the 64 exchanges in the history
+            sim.runUntil(t);
+            without.runUntil(t);
+            const Run w = without.measure();
+            if (w.state == Servo::State::Locked && std::fabs(w.phaseErrorNs) > kOffLimitNs) wrongSeconds += 0.125;
+            if (sim.servo.state() != Servo::State::Locked) continue;
+            moved = std::max(moved, std::min(without.servo.pathDelayNs(), sim.network().delayNs) - sim.servo.pathDelayNs());
+        }
+        std::cout << "  " << c.syncHz << " Sync/s, " << (early ? "1 Sync in 40 early, " : "") << "seed " << c.seed << ", "
+                  << c.stepUs << " us up, " << c.lowUs << " us low after " << c.afterSeconds << " s: moved by at most "
+                  << moved / 1000 << " us" << std::endl;
+        CHECK(sim.servo.generation() == timeline, "seed " << c.seed << ": the step starts no new timeline");
+        CHECK(moved <= bound, "seed " << c.seed << ": the reply moves the path delay by at most " << bound << " ns ("
+                                      << moved << ")");
+        // The line that the step tilts makes earlier exchanges read low too
+        CHECK(c.syncHz < 8.0 || wrongSeconds <= 3.0, "seed " << c.seed << ": without the reply, Locked over 100 us off for at most 3 s ("
+                                                             << wrongSeconds << " s)");
+    };
+    for (const double syncHz : {1.0, 8.0}) {
+        for (const double lowUs : {400.0, 600.0}) check({syncHz, 1, 300, lowUs, 0.25}, false);
+    }
+    // Seeds on which the reply moved it further before #362
+    for (const LowReply& c : {LowReply{8.0, 230047, 450, 400, 2.25}, LowReply{8.0, 230038, 450, 800, 0.25},
+                              LowReply{8.0, 230040, 450, 800, 0.25}, LowReply{8.0, 230061, 450, 600, 0.25},
+                              LowReply{1.0, 230064, 300, 800, 0.25}, LowReply{1.0, 230010, 200, 400, 2.25},
+                              LowReply{1.0, 230050, 300, 600, 0.25}}) {
+        check(c, true);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -438,6 +493,7 @@ int main() {
     testSecondEarlySyncDoesNotStay();
     testSyncHardlyOverTheThreshold();
     testForgedReplyWithEarlySyncStaysBounded();
+    testLowReplyAfterASmallStepUpStaysBounded();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
