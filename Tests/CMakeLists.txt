@@ -156,7 +156,14 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
+    ../Tools/aes67ctl/PlayCheck.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
+    ../NetworkEngine/StreamSetup.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpSettings.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
