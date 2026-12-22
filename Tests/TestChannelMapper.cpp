@@ -158,6 +158,12 @@ void testMappingValidation() {
     assert(!valid);
     assert(!error.empty());
 
+    ChannelMapping noChannels = invalid;
+    noChannels.deviceChannelStart = 0;
+    assert(noChannels.isValid());
+    noChannels.streamChannelCount = 0;
+    assert(!noChannels.isValid());
+
     std::cout << "✓ PASSED\n";
 }
 

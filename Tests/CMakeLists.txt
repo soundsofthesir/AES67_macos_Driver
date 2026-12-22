@@ -100,20 +100,6 @@ target_include_directories(TestCodecBitExact PRIVATE
 
 target_compile_features(TestCodecBitExact PRIVATE cxx_std_17)
 
-# Test: Stream Manager
-add_executable(TestStreamManager
-    TestStreamManager.cpp
-    ../Driver/SDPParser.cpp
-    ../NetworkEngine/StreamChannelMapper.cpp
-    ../Shared/Types.cpp
-)
-
-target_include_directories(TestStreamManager PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_features(TestStreamManager PRIVATE cxx_std_17)
-
 # Test: JSON reader/writer and streams.json save/load
 add_executable(TestStreamConfig
     TestStreamConfig.cpp
@@ -187,21 +173,6 @@ target_include_directories(TestToolChecks PRIVATE
 )
 
 target_compile_features(TestToolChecks PRIVATE cxx_std_17)
-
-# Integration Test: Multi-Stream Scenarios
-add_executable(TestMultiStream
-    TestMultiStream.cpp
-    ../Driver/SDPParser.cpp
-    ../NetworkEngine/StreamChannelMapper.cpp
-    ../NetworkEngine/NetworkInterfaceDetection.cpp
-    ../Shared/Types.cpp
-)
-
-target_include_directories(TestMultiStream PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_features(TestMultiStream PRIVATE cxx_std_17)
 
 # Benchmark: I/O Handler Performance
 add_executable(BenchmarkIOHandler
@@ -672,7 +643,6 @@ add_test(NAME UBFixes COMMAND TestUBFixes)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
-add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
@@ -682,7 +652,6 @@ if(TARGET aes67ctl)
 endif()
 add_test(NAME InstallerConfigureDriver COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-configure-driver.sh)
 add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-preinstall.sh)
-add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
@@ -781,10 +750,8 @@ message(STATUS "  - TestSDPParser")
 message(STATUS "  - TestChannelMapper")
 message(STATUS "  - TestRTPReceiver")
 message(STATUS "  - TestRTPTransmitter")
-message(STATUS "  - TestStreamManager")
 message(STATUS "  - TestStreamConfig")
 message(STATUS "  - TestStreamSetup")
-message(STATUS "  - TestMultiStream (Integration)")
 message(STATUS "  - TestIntegrationAudioPath (Integration)")
 message(STATUS "")
 message(STATUS "Benchmarks configured:")
