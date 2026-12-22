@@ -118,7 +118,7 @@ bool RTPTransmitter::start() {
 
     // The IO thread writes this stream's output channels into the buffer
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
-        AES67_LOGF("RTPTransmitter::start: no route for device channels %zu-%zu (stream=%s)",
+        AES67_LOGF("RTPTransmitter::start: no route for device channels %d-%d (stream=%s)",
                    mapping_.deviceChannelStart, mapping_.deviceChannelStart + sdp_.numChannels - 1,
                    sdp_.sessionName.c_str());
         rtpSocket_.close();
