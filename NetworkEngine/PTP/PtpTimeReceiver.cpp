@@ -269,8 +269,9 @@ void TimeReceiver::drain(Socket& socket) {
     uint8_t buffer[1500];  // an Ethernet frame: Announces may carry TLVs
     uint64_t ticks = 0;
     uint32_t source = 0;
-    long received;
-    while ((received = socket.receive(buffer, sizeof(buffer), ticks, source)) > 0) {
+    for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
+        const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
+        if (received <= 0) return;
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
 }

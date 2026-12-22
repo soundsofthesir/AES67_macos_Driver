@@ -80,6 +80,8 @@ struct TimeReceiverTestAccess {
         r.bestMaster_.emplace(bestMaster);
         r.servo_.emplace(r.config_.servo);
     }
+    static constexpr size_t kMaxPacketsPerDrain = TimeReceiver::kMaxPacketsPerDrain;
+    static void drainEvent(TimeReceiver& r) { r.drain(r.event_); }
     /// What one pass of the thread does about being the grandmaster (#380)
     static void decideGrandmaster(TimeReceiver& r, uint64_t nowNs) { r.decideGrandmaster(nowNs); }
     static bool isGrandmaster(const TimeReceiver& r) { return r.ownMaster_.active(); }
@@ -1915,6 +1917,49 @@ void testOnlyOneOfTwoStaysGrandmaster() {
     a.stop();
 }
 
+// #346: the timers run between passes, so one pass must end during a flood
+void testAPassHandlesALimitedNumberOfPackets() {
+    std::cout << "#346: one pass handles a limited number of the packets that wait" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    constexpr size_t kLimit = Access::kMaxPacketsPerDrain;
+    constexpr size_t kSent = kLimit + 40;
+    TimeReceiver receiver(receiverConfig());
+    // The witness gets a copy of each packet, so it tells when all have arrived
+    const unsigned lo0 = if_nametoindex("lo0");
+    Socket sender, witness;
+    if (!Access::open(receiver, 100 * kOneSecond) || !sender.open(Socket::Options{0, "", "", lo0, 0}) ||
+        !witness.open(Socket::Options{testEventPort(), "", kGroup, lo0, 0})) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    Access::follow(receiver, self, loopback, master, loopback);
+    size_t arrived = 0;
+    const auto countArrived = [&] {
+        uint8_t buffer[256];
+        uint64_t ticks = 0;
+        uint32_t source = 0;
+        while (witness.receive(buffer, sizeof(buffer), ticks, source) > 0) ++arrived;
+        return arrived >= kSent;
+    };
+    for (size_t i = 0; i < kSent; ++i) {
+        const auto sync = buildSync(master, 0, static_cast<uint16_t>(i), -3, false, SyncFeed::timestampOf(hostNanos()));
+        CHECK(sender.sendTo(kGroup, testEventPort(), sync.data(), sync.size()), "sends Sync " << i);
+    }
+    CHECK(TestWait::waitUntil(countArrived, std::chrono::seconds(10)), "all arrive (" << arrived << ")");
+
+    const auto& counters = Access::counters(receiver);
+    Access::drainEvent(receiver);
+    CHECK(counters.syncs == kLimit, "the first pass handles " << kLimit << " (" << counters.syncs << ")");
+    const auto rest = [&] {
+        Access::drainEvent(receiver);
+        return counters.syncs >= kSent;
+    };
+    CHECK(TestWait::waitUntil(rest, std::chrono::seconds(10)), "the rest are not lost (" << counters.syncs << ")");
+}
+
 // #150: a takeover is counted, and expectedGrandmasters prevents it
 void testExpectedGrandmasters() {
     std::cout << "#150: only an expected grandmaster takes the clock" << std::endl;
@@ -2059,6 +2104,7 @@ int main(int argc, char** argv) {
         {"grandmasterYields", testARealGrandmasterWins},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
+        {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
         {"expectedGrandmasters", testExpectedGrandmasters},
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},

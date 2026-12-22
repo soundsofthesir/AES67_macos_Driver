@@ -461,10 +461,22 @@ void Servo::raiseDelays(uint64_t sinceHostNs) {
     }
 }
 
+size_t Servo::maxSyncs() const {
+    const auto most = static_cast<size_t>(config_.maxSyncsPerSecond * config_.windowSeconds);
+    return std::max<size_t>({most, config_.minSamples, 3});
+}
+
+bool Servo::cutShort() const {
+    return samples_.size() >= maxSyncs() &&
+           nanosBetween(samples_.back().host, samples_.front().host) < config_.minSpanSeconds * 1e9;
+}
+
 std::optional<uint64_t> Servo::dropOldSyncs() {
+    const bool tooMany = samples_.size() > maxSyncs();
+    while (samples_.size() > maxSyncs()) samples_.pop_front();
     const auto window = static_cast<uint64_t>(config_.windowSeconds * 1e9);
     const auto span = [this] { return samples_.back().host - samples_.front().host; };
-    if (span() <= window) return std::nullopt;
+    if (span() <= window && !tooMany) return std::nullopt;
     const bool keeps = gap_ && gap_->old != SyncGap::Old::Wrong;
     const double limitNs = keeps ? gapLimitNs() : 0.0;
     // The time from one Sync to the next, not counting gaps
@@ -1338,7 +1350,8 @@ void Servo::judgeLock() {
     const size_t rejected = static_cast<size_t>(std::count(rejected_.begin(), rejected_.end(), true));
     const bool consistent = !rejected_.empty() &&
         static_cast<double>(rejected) <= config_.maxRejectedFraction * static_cast<double>(rejected_.size());
-    const bool enough = settled() && predictionErrors_.size() >= config_.lockHistory;
+    // After a small step up settled() does not ask for a span, so cutShort() does
+    const bool enough = settled() && !cutShort() && predictionErrors_.size() >= config_.lockHistory;
 
     bool predicts = false;
     if (enough) {
