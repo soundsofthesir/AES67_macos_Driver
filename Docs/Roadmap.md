@@ -52,11 +52,11 @@ First, adding a stream without typing its address, and working with Dante, which
 
 1. [#377](https://github.com/soundsofthesir/AES67_macos_Driver/issues/377): Test with a Dante device. Needs hardware.
 2. [#378](https://github.com/soundsofthesir/AES67_macos_Driver/issues/378): A `--dante` option that only writes streams Dante will play, based on what #377 finds.
-3. [#384](https://github.com/soundsofthesir/AES67_macos_Driver/issues/384): Find streams NMOS devices offer (IS-04, read only).
-4. [#380](https://github.com/soundsofthesir/AES67_macos_Driver/issues/380): PTP: the Mac is the grandmaster when the network has none. Then two computers can share a clock with no other hardware, for example Mac to Mac, or Mac to Linux (PipeWire supports AES67) and Windows.
-5. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
-6. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
-7. [#347](https://github.com/soundsofthesir/AES67_macos_Driver/issues/347): If only root can read an existing `ptp.json`, `aes67ctl setup` leaves it that way. PTP stays off, and setup reports at most that there is no lock, not that the driver can't read the file. Found by reading the code, not tried.
+3. [#379](https://github.com/soundsofthesir/AES67_macos_Driver/issues/379): Find RAVENNA streams over mDNS and RTSP.
+4. [#384](https://github.com/soundsofthesir/AES67_macos_Driver/issues/384): Find streams NMOS devices offer (IS-04, read only).
+5. [#380](https://github.com/soundsofthesir/AES67_macos_Driver/issues/380): PTP: the Mac is the grandmaster when the network has none. Then two computers can share a clock with no other hardware, for example Mac to Mac, or Mac to Linux (PipeWire supports AES67) and Windows.
+6. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
+7. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
 8. [#127](https://github.com/soundsofthesir/AES67_macos_Driver/issues/127): Installer scripts write a fixed log path as root.
 9. [#128](https://github.com/soundsofthesir/AES67_macos_Driver/issues/128): Installer: wrong licence text, mixed versions and an incomplete uninstall.
 10. [#119](https://github.com/soundsofthesir/AES67_macos_Driver/issues/119): "auto" picks different network interfaces in different places.
