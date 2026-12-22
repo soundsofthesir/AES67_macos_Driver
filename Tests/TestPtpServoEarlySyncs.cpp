@@ -321,7 +321,7 @@ void testRepeatsCountOnce() {
     std::cout << "#469: each Sync arrives 4 times" << std::endl;
     Network early = withEarlySyncs();
     early.copies = 4;
-    checkRepeated({"1 in 40 early", 1.0, seedsFrom(1, 20), 3.0, int8_t{0}}, early);
+    checkRepeated({"1 in 40 early", 1.0, seedsFrom(1, 20), 0.5, int8_t{0}}, early);
     checkRepeated({"1 in 40 early", 8.0, seedsFrom(1, 3), 0.5, int8_t{-3}}, early);
     // A small step down needs three unqueued Delay_Reqs. With the repeats in
     // it, the list of Syncs since the step was full before they came
