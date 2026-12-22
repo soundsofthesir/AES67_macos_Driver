@@ -4,6 +4,8 @@
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
+#include "../Tools/aes67ctl/PlayCheck.h"
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -236,6 +238,165 @@ void testBrowseLines() {
     CHECK(sessionsNamed(sessions, "desk").empty(), "names match exactly");
 }
 
+// #383: what browse says would stop a stream from playing here
+
+constexpr const char* kOurMaster = "00-1D-C1-FF-FE-12-34-56";
+
+SavedStreamEntry savedReceive(const std::string& group, uint16_t channels, uint16_t firstInput, uint32_t rate = 48000) {
+    Setup::StreamRequest request;
+    request.direction = Setup::Direction::Receive;
+    request.group = group;
+    request.channels = channels;
+    request.firstDeviceChannel = firstInput;
+    request.networkInterface = "en9";
+    std::string error;
+    auto config = Setup::buildStream(request, "192.0.2.10", &error);
+    CHECK(config.has_value(), "the saved stream is built: " << error);
+    if (!config) return {};
+    config->sdp.sampleRate = rate;
+    return {config, StreamConfigManager::configToJSON(*config)};
+}
+
+/// Every input used except the last `free`
+std::vector<SavedStreamEntry> inputsLeft(uint16_t free) {
+    std::vector<SavedStreamEntry> entries;
+    const auto used = static_cast<uint16_t>(StreamChannelMapper::kMaxDeviceChannels - free);
+    for (uint16_t first = 0; first < used; first += 8) {
+        const uint16_t channels = std::min<uint16_t>(8, used - first);
+        entries.push_back(savedReceive("239.69.2." + std::to_string(first / 8 + 1), channels, first));
+    }
+    return entries;
+}
+
+ThisMac lockedMac() {
+    ThisMac mac;
+    mac.networkInterface = "en9";
+    mac.ptp = PtpHere{true, 0, kOurMaster};
+    mac.streams.emplace();
+    return mac;
+}
+
+SDPSession onOurClock() {
+    SDPSession sdp = discovered("Stage", "239.69.12.1", 48000, 1).sdp;
+    sdp.ptpMasterMAC = kOurMaster;
+    sdp.ptpDomain = 0;
+    return sdp;
+}
+
+ProbeResult arriving(const SDPSession&) { return {true, 1000, std::nullopt}; }
+
+/// The only problem, or all of them joined: a test for one thing fails if another shows up
+std::string problemsOf(const SDPSession& sdp, const ThisMac& mac, const PacketCounter& count = arriving) {
+    std::string all;
+    for (const auto& problem : playProblems(sdp, mac, count)) all += (all.empty() ? "" : " | ") + problem;
+    return all;
+}
+
+void testPlayCheckPtp() {
+    std::cout << "#383: a stream's PTP clock against the one followed here" << std::endl;
+    const auto check = [](const SDPSession& sdp, const ThisMac& mac, const std::string& expected) {
+        const std::string got = problemsOf(sdp, mac);
+        CHECK(got == expected, "expected <" << expected << ">, got <" << got << ">");
+    };
+    const std::string follows = std::string("PTP: it follows ") + kOurMaster + " domain ";
+    check(onOurClock(), lockedMac(), "");
+
+    SDPSession other = onOurClock();
+    other.ptpDomain = 1;
+    check(other, lockedMac(), follows + "1, and this Mac follows " + kOurMaster + " domain 0");
+    other = onOurClock();
+    other.ptpMasterMAC = "00-1D-C1-FF-FE-AA-AA-AA";
+    check(other, lockedMac(),
+          std::string("PTP: it follows 00-1D-C1-FF-FE-AA-AA-AA domain 0, and this Mac follows ") + kOurMaster + " domain 0");
+    other.otherRefClocks = {std::string("ptp=IEEE1588-2008:") + kOurMaster + ":0"};
+    check(other, lockedMac(), "");  // equivalent clocks, and one is ours
+
+    ThisMac mac = lockedMac();
+    mac.ptp->grandmaster.clear();
+    check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
+    mac.ptp->enabled = false;
+    check(onOurClock(), mac, follows + "0, and PTP is off here");
+    mac.ptp.reset();
+    check(onOurClock(), mac, "PTP: not checked, ptp.json can't be read");
+
+    mac = lockedMac();
+    mac.ptp->enabled = false;
+    check(discovered("Stage", "239.69.12.1", 48000, 1).sdp, mac, "");  // it names no clock
+    SDPSession own = discovered("Stage", "239.69.12.1", 48000, 1).sdp;
+    own.ptpDomain = -1;
+    own.otherRefClocks = {"localmac=00-1D-C1-12-34-56"};
+    check(own, lockedMac(), "PTP: its clock (localmac=00-1D-C1-12-34-56) can't be checked");
+
+    CHECK(lockedGrandmaster(std::string("locked to grandmaster ") + kOurMaster + " via M, path delay 62.0 us") == kOurMaster,
+          "the grandmaster is read from the lock line");
+    CHECK(lockedGrandmaster("not locked (no master); PTP lets go of the clock").empty() && lockedGrandmaster("").empty(),
+          "and is empty without a lock");
+}
+
+void testPlayCheckFormat() {
+    std::cout << "#383: a format, rate or packet time the driver can't take" << std::endl;
+    size_t counted = 0;
+    const auto refused = [&counted](const SDPSession& sdp, const ThisMac& mac, const std::string& expected) {
+        const std::string got = problemsOf(sdp, mac, [&counted](const SDPSession& announced) {
+            ++counted;
+            return arriving(announced);
+        });
+        CHECK(got.find(expected) != std::string::npos, "expected <" << expected << ">, got <" << got << ">");
+    };
+    SDPSession sdp = onOurClock();
+    sdp.encoding = "AM824";
+    refused(sdp, lockedMac(), "Unsupported encoding: AM824");
+    sdp = onOurClock();
+    sdp.ptime = 20;
+    refused(sdp, lockedMac(), "Packet time (ptime)");
+    sdp = onOurClock();
+    sdp.numChannels = 64;
+    refused(sdp, lockedMac(), "64 channels don't fit in one packet");
+    sdp = onOurClock();
+    sdp.connectionAddress = "10.46.70.20";
+    refused(sdp, lockedMac(), "not IPv4 multicast");
+    sdp = onOurClock();
+    sdp.sampleRate = 32000;
+    refused(sdp, lockedMac(), "the device can't run at 32 kHz");
+
+    sdp = onOurClock();
+    sdp.sampleRate = 96000;
+    sdp.numChannels = 2;
+    CHECK(problemsOf(sdp, lockedMac()).empty(), "96 kHz plays when nothing else sets the rate");
+    ThisMac mac = lockedMac();
+    mac.streams = std::vector<SavedStreamEntry>{savedReceive("239.69.2.1", 2, 0)};
+    refused(sdp, mac, "it is 96 kHz, and the streams already set up here run the device at 48 kHz");
+    mac.streams->front().config->enabled = false;
+    CHECK(problemsOf(sdp, mac).empty(), "a disabled stream doesn't set the rate");
+    mac.streams = std::vector<SavedStreamEntry>{savedReceive(sdp.connectionAddress, 2, 0)};
+    CHECK(problemsOf(sdp, mac).empty(), "nor does the entry it would replace");
+    CHECK(counted == 0, "a stream the driver can't take is not joined");
+}
+
+void testPlayCheckInputsAndPackets() {
+    std::cout << "#383: free inputs and arriving packets" << std::endl;
+    ThisMac mac = lockedMac();
+    mac.streams = inputsLeft(8);
+    CHECK(problemsOf(onOurClock(), mac).empty(), "8 channels fit in the last 8 inputs");
+    mac.streams = inputsLeft(7);
+    CHECK(problemsOf(onOurClock(), mac) == "no 8 free device inputs in a row", "7 are not enough, got: " << problemsOf(onOurClock(), mac));
+    mac.streams.reset();
+    CHECK(problemsOf(onOurClock(), mac) == "free inputs: not checked, streams.json can't be read", "an unreadable file is said");
+
+    std::string joined;
+    const auto silent = [&joined](const SDPSession& sdp) {
+        joined = sdp.connectionAddress + ":" + std::to_string(sdp.port);
+        return ProbeResult{true, 0, std::nullopt};
+    };
+    CHECK(problemsOf(onOurClock(), lockedMac(), silent).rfind("no packets in 1 s", 0) == 0, "no packets");
+    CHECK(joined == "239.69.12.1:5004", "counted on the stream's own group and port: " << joined);
+    CHECK(problemsOf(onOurClock(), lockedMac(), [](const SDPSession&) { return ProbeResult{}; })
+                  .rfind("can't listen on its group", 0) == 0, "a failed join is not called silence");
+
+    CHECK(playText({}) == "    will play here\n", "nothing in the way");
+    CHECK(playText({"a", "b"}) == "    a\n    b\n", "one line for each problem");
+}
+
 int main() {
     testParsers();
     testHealthyMac();
@@ -243,6 +404,9 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testBrowseLines();
+    testPlayCheckPtp();
+    testPlayCheckFormat();
+    testPlayCheckInputsAndPackets();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

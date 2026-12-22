@@ -49,6 +49,9 @@ struct PtpLog {
 /// and a "no master on domain" message from before the log shows there is one.
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
+/// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
+std::string lockedGrandmaster(const std::string& lock);
+
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output.
 std::string bridgeOf(const std::string& ifconfigOutput, const std::string& interfaceName);
 

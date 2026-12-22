@@ -154,9 +154,15 @@ sudo aes67ctl add receive --session "Stage Box 1-8" --interface en0
 $ aes67ctl browse --interface en0
 listening on en0
 239.69.12.1:5004  8 ch  L24  48 kHz  1 ms  10.46.70.20  Stage Box 1-8
+    will play here
+239.69.12.9:5004  2 ch  L24  48 kHz  1 ms  10.46.70.31  Desk
+    PTP: it follows 00-1D-C1-FF-FE-12-34-56 domain 1, and PTP is off here
+    no packets in 1 s: usually the switch has no IGMP querier, or multicast is routed out another interface
 ```
 
-`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
+Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
+
+`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
 
 ### Sending and receiving at once
 
@@ -212,7 +218,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 |---|---|
 | `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
 | `aes67ctl list` | The configured streams and their device channels. |
-| `aes67ctl browse --interface en0` | The streams other devices announce over SAP, as they are heard, until Ctrl-C or `--seconds`. It only listens. |
+| `aes67ctl browse --interface en0` | The streams other devices announce over SAP, as they are heard, and what would stop each from playing here, until Ctrl-C or `--seconds`. It only listens. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
