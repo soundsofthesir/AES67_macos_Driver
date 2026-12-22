@@ -145,7 +145,15 @@ void AES67Device::Initialize() {
 }
 
 AES67Device::~AES67Device() {
-    // First: its thread writes the media clock and notifies the HAL. Stopped
+    // The base class keeps the IO handler until after this class's members are
+    // gone, and the handler refers to rtInterface_: put libASPL's handler that
+    // does nothing in its place (#123). Guarded, as that allocates.
+    RunHalCallback("IO handler removal", [this]() -> OSStatus {
+        SetIOHandler(nullptr);
+        return kAudioHardwareNoError;
+    });
+
+    // Before the rest: its thread writes the media clock and notifies the HAL. Stopped
     // before ptpClock_ is cleared, as its listener (OnPtpChanged) reads
     // ptpClock_ (#58); cleared under clockWriteMutex_, as receive threads
     // read it in ApplyRecoveredRate.
@@ -581,19 +589,25 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
 
 OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
     // startCount == 0 means last client stopped IO (device transitions to not running)
-    if (startCount == 0) {
-        // Stop RTP network threads, no client needs audio anymore. The base
-        // stop below runs even if this fails, or the HAL keeps the device
-        // running with its streams stopped (#123).
-        RunHalCallback("StopIO network stop", [this]() -> OSStatus {
-            if (streamManager_) {
-                streamManager_->setIOActive(false);
-            }
-            return kAudioHardwareNoError;
-        });
+    //
+    // The base stop first: if it fails, libASPL keeps counting the device as
+    // running and no later StartIO starts the receivers, so they must keep
+    // running too (#123)
+    const OSStatus status = RunHalCallback("StopIO", [&] { return aspl::Device::StopIOImpl(clientID, startCount); });
+    if (status != kAudioHardwareNoError || startCount != 0) {
+        return status;
     }
 
-    return RunHalCallback("StopIO", [&] { return aspl::Device::StopIOImpl(clientID, startCount); });
+    // Stop RTP network threads, no client needs audio anymore. An error here
+    // is only logged: returned, it would keep the device counted as running
+    // with its receivers stopped.
+    RunHalCallback("StopIO network stop", [this]() -> OSStatus {
+        if (streamManager_) {
+            streamManager_->setIOActive(false);
+        }
+        return kAudioHardwareNoError;
+    });
+    return kAudioHardwareNoError;
 }
 
 } // namespace AES67
