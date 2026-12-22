@@ -230,9 +230,29 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
 }
 
+// #166: a stream whose save is refused is not added, so nothing reports it as added
+func testAddRefused(in folder: URL) throws {
+    let url = folder.appendingPathComponent("refused.json")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "damaged".write(to: url, atomically: true, encoding: .utf8)
+    var store = ConfigurationStore(url: url)
+    var streams: [StreamInfo] = []
+    let stream = StreamInfo(savedStream("Added"), mappings: [])
+
+    expectTrue(isUnreadable(problem { try store.add(stream, to: &streams) }), "refused save reported")
+    expectTrue(streams.isEmpty, "stream not added when the save is refused")
+    expectTrue(try String(contentsOf: url, encoding: .utf8) == "damaged", "file unchanged by a refused add")
+
+    try store.setAside()
+    try store.add(stream, to: &streams)
+    expectTrue(streams.map(\.name) == ["Added"], "stream added after starting over")
+    expectTrue(try store.load()?.streams.map(\.name) == ["Added"], "added stream saved")
+}
+
 let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
 do {
     try testConfigurationStore(in: testFolder)
+    try testAddRefused(in: testFolder)
 } catch {
     print("FAIL configuration store: \(error)")
     failures += 1

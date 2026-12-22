@@ -184,7 +184,7 @@ struct StreamListView: View {
         // Change device sample rate
         if driverManager.setDeviceSampleRate(Double(pending.sampleRate)) {
             // Add the stream with bypassed check
-            _ = driverManager.addStream(
+            let result = driverManager.addStream(
                 name: pending.name,
                 multicastIP: pending.multicastIP,
                 port: pending.port,
@@ -197,8 +197,19 @@ struct StreamListView: View {
                 bypassSampleRateCheck: true
             )
 
-            successMessage = "Added stream '\(pending.name)' (\(pending.numChannels) channels, \(formatSampleRate(pending.sampleRate))). Device sample rate changed to \(formatSampleRate(pending.sampleRate))."
-            showingSuccessAlert = true
+            switch result {
+            case .success:
+                successMessage = "Added stream '\(pending.name)' (\(pending.numChannels) channels, \(formatSampleRate(pending.sampleRate))). Device sample rate changed to \(formatSampleRate(pending.sampleRate))."
+                showingSuccessAlert = true
+            case .channelLimitExceeded:
+                errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
+                showingErrorAlert = true
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+                errorMessage = "Cannot add stream: \(problem)"
+                showingErrorAlert = true
+            case .sampleRateMismatch, .notSaved:
+                break  // the first can't happen with the bypass; the second has shown its own alert
+            }
         }
 
         showingSampleRateMismatchAlert = false
@@ -297,6 +308,8 @@ struct StreamListView: View {
                 case .invalidChannelCount(let problem), .packetTooLarge(let problem):
                     errorMessage = "Cannot add stream: \(problem)"
                     showingErrorAlert = true
+                case .notSaved:
+                    break  // DriverManager has shown an alert
                 }
             }
 

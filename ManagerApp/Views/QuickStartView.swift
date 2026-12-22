@@ -568,13 +568,14 @@ struct AddStreamStep: View {
     private func continueIfAdded(_ result: DriverManager.AddStreamResult) {
         switch result {
         case .sampleRateMismatch(let streamRate, let deviceRate):
-            driverManager.cancelPendingStream()
             addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
         case .success:
             addError = nil
             onNext()
         case .invalidChannelCount(let problem), .packetTooLarge(let problem):
             addError = problem
+        case .notSaved:
+            addError = "Stream not saved"
         case .channelLimitExceeded:
             addError = "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit"
         }

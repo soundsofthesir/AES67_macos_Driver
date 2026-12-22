@@ -394,7 +394,7 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .channelLimitExceeded, .invalidChannelCount, .packetTooLarge:
+        case .channelLimitExceeded, .invalidChannelCount, .packetTooLarge, .notSaved:
             break
         }
     }
