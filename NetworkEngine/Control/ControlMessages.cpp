@@ -44,28 +44,54 @@ size_t characterLength(std::string_view text) {
     return length;
 }
 
-/// `text` with each byte that isn't part of a valid character as U+FFFD. The
-/// JSON writer passes bytes through, and Core Audio's text type and the apps'
-/// JSON readers refuse a whole message for one bad byte.
-std::string validUtf8(std::string_view text) {
+/// Bytes that JsonValue writes for a character of `length` bytes starting
+/// with `first`.
+size_t writtenLength(char first, size_t length) {
+    switch (first) {
+        case '"':
+        case '\\':
+        case '\b':
+        case '\f':
+        case '\n':
+        case '\r':
+        case '\t': return 2;
+        default: return static_cast<unsigned char>(first) < 0x20 ? 6 : length;
+    }
+}
+
+/// `text` as a message may hold it: each byte that isn't part of a valid
+/// character as U+FFFD, and cut to `limit` bytes as written (see
+/// kMaxTextBytes). The JSON writer passes bytes through, and Core Audio's text
+/// type and the apps' JSON readers refuse a whole message for one bad byte.
+std::string safeText(std::string_view text, size_t limit = kMaxTextBytes) {
+    constexpr std::string_view kReplacement = "\xEF\xBF\xBD";
+    constexpr std::string_view kCutMark = "\xE2\x80\xA6";
     std::string out;
-    out.reserve(text.size());
+    size_t written = 0;
+    size_t cutAt = 0;  // how much of `out` leaves room for the mark
     while (!text.empty()) {
         const size_t length = characterLength(text);
-        if (length == 0) {
-            out += "\xEF\xBF\xBD";
-            text.remove_prefix(1);
-        } else {
-            out += text.substr(0, length);
-            text.remove_prefix(length);
+        const std::string_view character = length == 0 ? kReplacement : text.substr(0, length);
+        written += writtenLength(character[0], character.size());
+        if (written > limit) {
+            out.resize(cutAt);
+            out += kCutMark;
+            break;
         }
+        out += character;
+        if (written + kCutMark.size() <= limit) cutAt = out.size();
+        text.remove_prefix(length == 0 ? 1 : length);
     }
     return out;
 }
 
-JsonValue textValue(std::string_view text) { return JsonValue::string(validUtf8(text)); }
+JsonValue textValue(std::string_view text) { return JsonValue::string(safeText(text)); }
 
-/// A streams.json entry fit for a message: valid UTF-8, and null for a number
+/// Lists in an entry's "sdp" with no limit of their own that no app needs
+/// (see ListedStream::entry).
+bool isLeftOut(std::string_view key) { return key == "customAttributes" || key == "otherRefClocks"; }
+
+/// A streams.json entry fit for a message: safe texts, and null for a number
 /// too large for a double, which JSON readers may refuse.
 JsonValue safeEntry(const JsonValue& value) {
     if (const std::string* text = value.asString()) return textValue(*text);
@@ -76,7 +102,9 @@ JsonValue safeEntry(const JsonValue& value) {
     }
     if (const JsonValue::Object* members = value.asObject()) {
         JsonValue result = JsonValue::object();
-        for (const auto& member : *members) result.add(validUtf8(member.key), safeEntry(member.value));
+        for (const auto& member : *members) {
+            if (!isLeftOut(member.key)) result.add(safeText(member.key), safeEntry(member.value));
+        }
         return result;
     }
     if (value.type() == JsonValue::Type::Number && !value.asDouble()) return JsonValue();
@@ -178,7 +206,9 @@ JsonValue toJSON(const StreamStatus& stream) {
 JsonValue toJSON(const ListedStream& stream) {
     JsonValue json = JsonValue::object();
     json.add("entry", safeEntry(stream.entry)).add("readable", JsonValue::boolean(stream.readable));
-    if (stream.notRunningReason) json.add("notRunningReason", textValue(*stream.notRunningReason));
+    if (stream.notRunningReason) {
+        json.add("notRunningReason", JsonValue::string(safeText(*stream.notRunningReason, kMaxReasonBytes)));
+    }
     return json;
 }
 

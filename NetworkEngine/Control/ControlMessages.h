@@ -8,6 +8,7 @@
 
 #include "../Json.h"
 #include "../../Shared/Types.h"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,11 +24,22 @@ namespace AES67::Control {
 // UTF-8 character becomes U+FFFD. A number that isn't finite is left out, as
 // is any field without a value.
 //
+// No text is longer than kMaxTextBytes, or kMaxReasonBytes for a reason: the
+// apps read the messages again and again, and must not have to read what a
+// sender put in a name of thousands of bytes. A longer one is cut between two
+// characters and ends in an ellipsis (U+2026), which counts too. So two
+// streams can show the same name: apps tell streams apart by ID only.
+//
 // Adding a field raises kProtocolMinor. Removing one or changing what it
 // means raises kProtocolMajor. The files in Tests/ControlMessages show each
 // message in full.
 inline constexpr int kProtocolMajor = 1;
 inline constexpr int kProtocolMinor = 0;
+
+/// Longest text in a message, in bytes as they are in the message: after
+/// invalid bytes are replaced, and with the backslashes JSON needs.
+inline constexpr size_t kMaxTextBytes = 128;
+inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunningReason
 
 /// "aesi": what this driver can do.
 struct DriverInfo {
@@ -110,7 +122,10 @@ struct DriverStatus {
 
 struct ListedStream {
     /// The stream's entry as it is in streams.json, from
-    /// StreamConfigManager::configToJSON() or as the file had it.
+    /// StreamConfigManager::configToJSON() or as the file had it. The message
+    /// leaves out "customAttributes" and "otherRefClocks", which can hold any
+    /// number of texts from the sender's SDP, and cuts long texts. So an entry
+    /// from the message must never be saved: streams.json has the whole one.
     JsonValue entry;
     /// False if the driver can't use the entry: fields may be missing or have
     /// the wrong type, so an app must not expect a whole stream.

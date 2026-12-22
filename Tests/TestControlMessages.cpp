@@ -11,6 +11,7 @@
 #include <clocale>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -198,6 +199,60 @@ void testTextFromTheNetwork() {
     CHECK(toText(info).find("\"l" + bad + "\"") != std::string::npos, toText(info));
 }
 
+std::string repeated(size_t count, const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < count; ++i) out += text;
+    return out;
+}
+
+void testLongTexts() {
+    std::cout << "Long texts are cut between two characters, and marked" << std::endl;
+    static_assert(kMaxTextBytes == 128, "the counts below are for 128 bytes");
+    const std::string& bad = kReplacement;
+    const std::string mark = "\xE2\x80\xA6";
+    const std::string n124(124, 'n');
+    const std::string two = "\xC3\xA9";
+    const std::string four = "\xF0\x90\x80\x80";
+    const std::pair<std::string, std::string> cases[] = {
+        {n124 + "nnnn", n124 + "nnnn"},              // exactly the limit
+        {n124 + "nnnnn", n124 + "n" + mark},         // one over
+        {std::string(4000, 'n'), n124 + "n" + mark},
+        // The mark leaves 125 bytes, which would split the last character
+        {n124 + two + "nnn", n124 + mark},
+        {n124 + four + "n", n124 + mark},
+        // A character that ends at the limit, and one that would pass it
+        {n124 + four, n124 + four},
+        {n124 + "n" + four, n124 + "n" + mark},
+        // Invalid bytes count as the 3 bytes that replace each
+        {std::string(42, '\xFF'), repeated(42, bad)},
+        {std::string(43, '\xFF'), repeated(41, bad) + mark},
+        {std::string(4000, '\xFF'), repeated(41, bad) + mark},
+        // Escaped characters count as they are written
+        {std::string(64, '"'), repeated(64, "\\\"")},
+        {std::string(65, '"'), repeated(62, "\\\"") + mark},
+        {std::string(22, '\x01'), repeated(20, "\\u0001") + mark},
+    };
+    for (const auto& [name, expected] : cases) {
+        const std::string text = nameInText(name);
+        CHECK(text == expected, "'" << text << "' instead of '" << expected << "'");
+    }
+
+    // A reason may be longer
+    const auto reasonFor = [](size_t length) {
+        const auto json = JsonValue::parse(toText(StreamList{1, {{JsonValue(), false, std::string(length, 'x')}}}));
+        return *json->find("streams")->asArray()->front().find("notRunningReason")->asString();
+    };
+    CHECK(reasonFor(kMaxReasonBytes) == std::string(kMaxReasonBytes, 'x'), "a reason at its limit is whole");
+    CHECK(reasonFor(kMaxReasonBytes + 1) == std::string(kMaxReasonBytes - 3, 'x') + mark, "a longer one is cut");
+
+    // The lists a sender can fill stay out
+    auto config = makeConfig(kFirst, "Stage", "239.69.1.1", 2, 0);
+    config.sdp.customAttributes["tool"] = "x";
+    config.sdp.otherRefClocks = {"local"};
+    const std::string text = toText(StreamList{1, {{StreamConfigManager::configToJSON(config), true, std::nullopt}}});
+    CHECK(text.find("customAttributes") == std::string::npos && text.find("otherRefClocks") == std::string::npos, text);
+}
+
 void testNumbers() {
     std::cout << "Numbers: NaN and infinity stay out, whatever the locale" << std::endl;
     for (const double value : {std::nan(""), std::numeric_limits<double>::infinity(),
@@ -230,59 +285,60 @@ void testNumbers() {
     }
 }
 
-/// The longest session name an SDP has room for in the largest SAP packet
-/// SAPListener reads: 4096 bytes, 8 of them the SAP header.
-SDPSession sessionWithLongestName(char character) {
-    constexpr size_t kMaxSapSdpBytes = 4096 - 8;
-    const std::string before = "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=";
-    const std::string after = "\r\nc=IN IP4 239.69.1.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/1\r\n";
-    const size_t length = kMaxSapSdpBytes - before.size() - after.size();
-    const auto session = SDPParser::parseString(before + std::string(length, character) + after);
-    CHECK(session && session->sessionName.size() == length, "the SDP with the longest name is read");
-    return session.value_or(SDPSession{});
-}
-
 /// As many streams as the device has channels, each way.
 constexpr size_t kMostStreams = 2 * DeviceConfig::kMaxChannels;
 
-size_t checkLargestList(char nameCharacter) {
-    const SDPSession session = sessionWithLongestName(nameCharacter);
-    std::vector<PersistedStreamConfig> configs;
+/// A stream whose every text that a sender or a user can choose is long.
+PersistedStreamConfig largestConfig(char character, size_t index) {
+    constexpr uint64_t kMost = std::numeric_limits<uint64_t>::max();
+    const std::string text(1000, character);
+    auto config = makeConfig(StreamID::generate(), text, "239.255.255.255", 1,
+                             static_cast<uint16_t>(index % DeviceConfig::kMaxChannels));
+    config.enabled = false;
+    config.description = config.networkInterface = text;
+    config.dscp = 63;
+    SDPSession& sdp = config.sdp;
+    sdp.sessionInfo = sdp.originUsername = sdp.originAddress = sdp.originNetworkType = sdp.originAddressType = text;
+    sdp.connectionType = sdp.connectionNetwork = sdp.transport = sdp.sourceAddress = sdp.mediaClockType = text;
+    sdp.sessionID = sdp.sessionVersion = sdp.timeStart = sdp.timeStop = kMost;
+    sdp.port = 65535;
+    sdp.payloadType = 127;
+    sdp.sampleRate = 192000;
+    sdp.ptime = 0.33333333333333331;
+    sdp.framecount = kMaxFramesPerPacket;
+    sdp.ptpDomain = 127;
+    sdp.ptpMasterMAC = kGrandmaster;
+    sdp.ptpVersion = "IEEE1588-2019";
+    sdp.otherRefClocks.assign(kMaxOtherRefClocks, text);
+    for (int i = 0; i < 3; ++i) sdp.customAttributes["attribute" + std::to_string(i)] = text;
+    return config;
+}
+
+size_t checkLargestList(char character) {
     StreamList list;
     list.revision = std::numeric_limits<uint64_t>::max();
     for (size_t i = 0; i < kMostStreams; ++i) {
-        auto config = makeConfig(StreamID::generate(), session.sessionName, "", 1,
-                                 static_cast<uint16_t>(i % DeviceConfig::kMaxChannels));
-        config.sdp = session;
-        config.sdp.direction = i < DeviceConfig::kMaxChannels ? "recvonly" : "sendonly";
-        list.streams.push_back({StreamConfigManager::configToJSON(config), true, std::string(200, 'x')});
-        configs.push_back(std::move(config));
+        list.streams.push_back(
+            {StreamConfigManager::configToJSON(largestConfig(character, i)), true, std::string(1000, character)});
     }
-    CHECK(StreamConfigManager::toJSON(configs).size() <= StreamConfigManager::kMaxFileBytes,
-          "streams.json can hold these streams");
-
     const std::string text = toText(list);
     const auto json = JsonValue::parse(text);
-    CHECK(json.has_value(), "the largest list is valid JSON");
     const JsonValue* streams = json ? json->find("streams") : nullptr;
-    CHECK(streams && streams->asArray() && streams->asArray()->size() == kMostStreams, "every stream is in it");
-    if (streams && streams->asArray() && !streams->asArray()->empty()) {
-        const JsonValue* sdp = streams->asArray()->back().find("entry")->find("sdp");
-        const std::string* name = sdp ? sdp->find("sessionName")->asString() : nullptr;
-        const size_t bytesEach = static_cast<unsigned char>(nameCharacter) < 0x80 ? 1 : kReplacement.size();
-        CHECK(name && name->size() == bytesEach * session.sessionName.size(), "the last name is whole");
-    }
+    CHECK(streams && streams->asArray() && streams->asArray()->size() == kMostStreams,
+          "the largest list is valid JSON with every stream");
     return text.size();
 }
 
 void testLargestMessages() {
-    std::cout << "The largest messages: " << kMostStreams << " streams, the longest names" << std::endl;
-    const size_t list = checkLargestList('n');
-    std::cout << "  aesl: " << list << " bytes" << std::endl;
-    CHECK(list < 2'500'000, "aesl grew to " << list << " bytes");
-    const size_t badNames = checkLargestList('\xFF');
-    std::cout << "  aesl, no valid UTF-8 in the names: " << badNames << " bytes" << std::endl;
-    CHECK(badNames < 7'000'000, "aesl grew to " << badNames << " bytes");
+    std::cout << "The largest messages: " << kMostStreams << " streams, every text long" << std::endl;
+    // The probe's largest text, in Docs/ControlChannel-Plan.md
+    constexpr size_t kMostListBytes = 1'000'000;
+    for (const char character : {'n', '\xFF', '\x01', '"'}) {
+        const size_t size = checkLargestList(character);
+        std::cout << "  aesl, texts of byte " << int{static_cast<unsigned char>(character)} << ": " << size
+                  << " bytes" << std::endl;
+        CHECK(size < kMostListBytes, "aesl grew to " << size << " bytes");
+    }
 
     constexpr uint64_t kMost = std::numeric_limits<uint64_t>::max();
     constexpr double kLongNumber = -1.2345678901234567e-300;
@@ -306,6 +362,7 @@ int main() {
     testSampleFiles();
     testEmptyMessages();
     testTextFromTheNetwork();
+    testLongTexts();
     testNumbers();
     testLargestMessages();
 
