@@ -106,9 +106,16 @@ done
 real_id=$(sed -nE 's/.*MACOSX_BUNDLE_GUI_IDENTIFIER "(.*)"/\1/p' "$ROOT/CMakeLists.txt")
 [ -n "$real_id" ] || fail "no bundle ID found in CMakeLists.txt"
 if grep -q "<string>$real_id</string>" "$SRC/Info.plist.in"; then fail "the probe has the real driver's bundle ID"; fi
-real_uid=$(sed -nE 's/.*DeviceUID = "(.*)".*/\1/p' "$ROOT/Driver/AES67Device.cpp")
-[ -n "$real_uid" ] || fail "no device UID found in AES67Device.cpp"
-if grep -q "kDeviceUID = \"$real_uid\"" "$SRC/ControlProbe.h"; then fail "the probe has the real driver's device UID"; fi
+# #430 moves the UID to DeviceIdentity.h, and adds ".<name>" to it for a device with a name
+uid_file="$ROOT/Shared/DeviceIdentity.h"
+uid_name=kDefaultDeviceUID
+if [ ! -f "$uid_file" ]; then
+    uid_file="$ROOT/Driver/AES67Device.cpp"
+    uid_name='\.DeviceUID'
+fi
+real_uid=$(sed -nE "s/.*$uid_name = \"([^\"]+)\".*/\1/p" "$uid_file")
+[ -n "$real_uid" ] || fail "no device UID found in $uid_file"
+if grep -qE "kDeviceUID = \"${real_uid}[.\"]" "$SRC/ControlProbe.h"; then fail "the probe has the real driver's device UID"; fi
 
 echo "Case: answering no"
 setup
