@@ -298,6 +298,7 @@ PtpLog lastPtpLog(const std::string& start) {
          "subsystem == \"com.aes67driver\" AND "
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
+         "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return parsePtpLog(output);

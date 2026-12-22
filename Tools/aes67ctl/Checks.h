@@ -41,6 +41,7 @@ struct PtpLog {
     std::string lock;       ///< the last lock change ("locked to grandmaster ...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
+    std::string ignored;  ///< while not locked: the last "ignoring grandmaster" message, without "ignoring ", and when
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.

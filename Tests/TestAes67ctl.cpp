@@ -213,6 +213,18 @@ void testPtpLog() {
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
+
+    // #419: no lock because the grandmaster isn't in expectedGrandmasters
+    const std::string ignoring = "2026-12-15 09:00:00.123" + prefix +
+                                 "ignoring grandmaster B announced from 192.168.1.66 (priority1 128, clockClass 6): "
+                                 "not in expectedGrandmasters\n";
+    log = parsePtpLog(ignoring);
+    CHECK(log.lock.empty() && log.ignored == "grandmaster B announced from 192.168.1.66 (priority1 128, clockClass 6): "
+                                             "not in expectedGrandmasters, logged 2026-12-15 09:00:00",
+          "the ignored grandmaster and the time (" << log.ignored << ")");
+    CHECK(parsePtpLog(ignoring + locked).ignored.empty() && parsePtpLog(locked + ignoring).ignored.empty(),
+          "left out while locked");
+    CHECK(!parsePtpLog(ignoring + locked + lost).ignored.empty(), "back when the lock is lost, as it is logged only once");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
