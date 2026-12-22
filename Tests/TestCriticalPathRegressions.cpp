@@ -3172,6 +3172,78 @@ void testSavedStreamsAtAnotherRateLoad() {
                                             << manager.getStreamsNotLoaded().size() << " not loaded)");
 }
 
+// Stands in for the HAL: reads the device's rates each time it is told they
+// changed, from inside the notification. That deadlocks if the stream
+// manager still holds its lock.
+struct RatesHost {
+    static inline const AES67Device* device = nullptr;
+    static inline std::vector<size_t> ratesOffered;  // per notification
+
+    static OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID object, UInt32 count,
+                                      const AudioObjectPropertyAddress* addresses) {
+        for (UInt32 i = 0; i < count; ++i) {
+            if (object == device->GetID() &&
+                addresses[i].mSelector == kAudioDevicePropertyAvailableNominalSampleRates) {
+                ratesOffered.push_back(device->GetAvailableSampleRates().size());
+            }
+        }
+        return kAudioHardwareNoError;
+    }
+};
+
+// #105: the rates offered depend on the streams, so Core Audio is told when
+// adding or removing one changes them, and only then.
+void testAvailableRatesChangeIsNotified() {
+    std::cout << "#105: Core Audio is told when the available sample rates change" << std::endl;
+    const std::string path = useEmptyConfig("ratesnotified");
+    const ChannelMapping at48 = makeMapping(2, 0);
+    SDPSession sdp96 = makeRxSDP("239.69.99.243", testPort(25431), 2);
+    sdp96.sampleRate = 96000;
+    sdp96.framecount = framesPerPacket(sdp96);
+    writeStreamsFile(path, {savedEntry(makeRxSDP("239.69.99.242", testPort(25430), 2), at48, true),
+                            savedEntry(sdp96, makeMapping(2, 2), true)});
+
+    AudioServerPlugInHostInterface host{};
+    host.PropertiesChanged = &RatesHost::propertiesChanged;
+    auto context = std::make_shared<aspl::Context>();
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    RatesHost::device = device.get();
+    RatesHost::ratesOffered.clear();
+    context->Host = &host;
+
+    StreamManager& manager = *device->GetStreamManager();
+    const size_t all = AES67Device::kSupportedSampleRates.size();
+    using Offered = std::vector<size_t>;
+    const auto expect = [](const Offered& expected, const char* what) {
+        CHECK(RatesHost::ratesOffered == expected, what << " (" << RatesHost::ratesOffered.size() << " notifications)");
+        RatesHost::ratesOffered.clear();
+    };
+
+    const StreamID second = manager.addStream(makeRxSDP("239.69.99.244", testPort(25432), 2), makeMapping(2, 4));
+    CHECK(!second.isNull(), "a second 48 kHz stream is added");
+    CHECK(manager.removeStream(second), "and removed");
+    expect({}, "no notification while another stream keeps the rate at 48 kHz");
+
+    CHECK(manager.removeStream(at48.streamID), "the last running stream is removed");
+    expect({all}, "removing the last stream is notified once, with every rate offered");
+
+    device->SetNominalSampleRateAsync(96000.0);
+    CHECK(manager.getStreamCount() == 1, "the saved 96 kHz stream loads at 96 kHz");
+    expect({1}, "a saved stream loaded by a rate change is notified once, with one rate offered");
+
+    manager.removeAllStreams();
+    expect({all}, "removing all streams is notified once, with every rate offered");
+
+    CHECK(!manager.createTxStream("Rates TX", "239.69.99.245", testPort(25433), 2, makeMapping(2, 0), kHostOnly).isNull(),
+          "a send stream is added");
+    expect({1}, "adding the first stream is notified once, with one rate offered");
+
+    device.reset();
+    expect({}, "no notification while the device is destroyed");
+    context->Host = nullptr;
+}
+
 // #169: latencyMs in streams.json sets the receive latency, at any rate, and
 // Core Audio is told it. The output reports the longest send packet.
 void testDeviceLatencySetting() {
@@ -4540,6 +4612,7 @@ int main() {
     testReceiveStreamsMustFitThePayloadLimit();
     testSavedWideSendStreamIsNotLoaded();
     testSavedStreamsAtAnotherRateLoad();
+    testAvailableRatesChangeIsNotified();
     testUnicastRxNeedsItsOwnPort();
     testUnicastTxUsesItsTtlAndInterface();
     testMappingCoversTheWholeStream();

@@ -43,7 +43,9 @@ void testDefaults() {
           "an empty object is all defaults, PTP off");
     CHECK(none.dscp == 46, "PTP packets are marked EF (46) by default, got " << int(none.dscp));
     CHECK(!none.kernelSendTime, "t3 is the user-space time by default (#122)");
+    CHECK(!none.grandmaster, "the Mac is never the grandmaster unless asked (#380)");
     const Settings on = Settings::parse(R"({"enabled":true})");
+    CHECK(!on.grandmaster, "nor when only PTP is on");
     CHECK(on.enabled && on.networkInterface.empty() && on.domain == 0 && !on.unicastDelayRequests,
           "enabled alone: the primary interface, domain 0, multicast Delay_Req");
     const Settings off = Settings::parse(R"({"enabled": false, "interface": "en0"})");
@@ -65,6 +67,7 @@ void testRejectsBadFiles() {
         R"({"enabled": true, "dscp": -1})",
         R"({"enabled": true, "dscp": "46"})",
         R"({"enabled": true, "kernelSendTime": 1})",
+        R"({"enabled": true, "grandmaster": "yes"})",
         R"({"enabled": true, "domain": 0)",          // unterminated
     };
     for (const char* json : bad) {
@@ -82,6 +85,7 @@ void testRejectsBadFiles() {
     CHECK(Settings::parse(R"({"enabled": true, "dscp": 0})").dscp == 0, "DSCP 0 is fine");
     CHECK(Settings::parse(R"({"enabled": true, "kernelSendTime": true})").kernelSendTime,
           "kernelSendTime true turns the kernel t3 on");
+    CHECK(Settings::parse(R"({"enabled": true, "grandmaster": true})").grandmaster, "grandmaster true allows it");
 }
 
 // The four settings ptp.json can change, in the order it lists them

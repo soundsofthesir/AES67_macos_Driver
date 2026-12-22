@@ -274,6 +274,9 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         } else if (key == "kernelSendTime") {
             if (!std::holds_alternative<bool>(value)) return fail("\"kernelSendTime\" must be true or false");
             s.kernelSendTime = std::get<bool>(value);
+        } else if (key == "grandmaster") {
+            if (!std::holds_alternative<bool>(value)) return fail("\"grandmaster\" must be true or false");
+            s.grandmaster = std::get<bool>(value);
         } else if (key == "servo") {
             if (!std::holds_alternative<ObjectText>(value)) return fail("\"servo\" must be an object");
             const std::string why = readServo(std::get<ObjectText>(value).text, s.servo);

@@ -158,7 +158,9 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Dante.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp
+    ../Tools/aes67ctl/Ravenna.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
+    ../NetworkEngine/Discovery/RTSPClient.cpp
     ../NetworkEngine/StreamSetup.cpp
     ../NetworkEngine/Json.cpp
     ../NetworkEngine/StreamConfig.cpp
@@ -677,6 +679,7 @@ if(TARGET aes67ctl)
     add_test(NAME Aes67ctlCli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/aes67ctl-cli-test.sh $<TARGET_FILE:aes67ctl>)
 endif()
 add_test(NAME InstallerConfigureDriver COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-configure-driver.sh)
+add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-preinstall.sh)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)

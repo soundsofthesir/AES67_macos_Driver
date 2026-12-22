@@ -7,18 +7,12 @@
 //
 
 #include "../NetworkEngine/Discovery/RTSPClient.h"
+#include "RtspTestServer.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <fcntl.h>
 
-#include <atomic>
 #include <chrono>
 #include <csignal>
-#include <cstdlib>
-#include <functional>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -26,6 +20,7 @@
 #include <vector>
 
 using namespace AES67;
+using namespace AES67::RtspTest;
 
 namespace {
 
@@ -119,8 +114,8 @@ void testContentLength() {
     // A number, but not one we are willing to allocate for.
     CHECK(!RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 999999999\r\n\r\n").has_value(),
           "an absurd Content-Length should be rejected");
-    CHECK(!RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 1048577\r\n\r\n").has_value(),
-          "a body above 1 MiB should be rejected");
+    CHECK(!RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 65537\r\n\r\n").has_value(),
+          "a body above 64 KiB should be rejected");
 
     // Fewer bytes than promised: the body must not be padded out to the header.
     const auto truncated = RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 100\r\n\r\nshort");
@@ -167,111 +162,11 @@ void testNoBody() {
     }
 }
 
-// What the test server sends back for one request
-struct Reply {
-    std::chrono::milliseconds delay{0};  // before the first part
-    std::vector<std::string> parts;      // sent 100 ms apart
-};
-
-// An RTSP server on 127.0.0.1. Each request, on any connection, gets the
-// reply `script` gives for the request's CSeq.
-class TestServer {
-public:
-    using Script = std::function<Reply(int cseq)>;
-
-    explicit TestServer(Script script) : script_(std::move(script)) {
-        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        socklen_t length = sizeof(address);
-        if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-            ::listen(listener_, 4) != 0 ||
-            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-            return;
-        }
-        port_ = ntohs(address.sin_port);
-        acceptor_ = std::thread([this] { acceptConnections(); });
-    }
-    ~TestServer() {
-        running_ = false;
-        if (acceptor_.joinable()) acceptor_.join();
-        for (auto& connection : connections_) connection.join();
-        if (listener_ >= 0) ::close(listener_);
-    }
-    uint16_t port() const { return port_; }
-    std::string url() const { return "rtsp://127.0.0.1:" + std::to_string(port_) + "/stream"; }
-
-private:
-    void acceptConnections() {
-        while (running_) {
-            pollfd waiting{listener_, POLLIN, 0};
-            if (::poll(&waiting, 1, 50) <= 0) continue;
-            const int connection = ::accept(listener_, nullptr, nullptr);
-            if (connection >= 0) connections_.emplace_back([this, connection] { serve(connection); });
-        }
-    }
-
-    void serve(int connection) {
-        std::string pending;
-        char buffer[4096];
-        while (running_) {
-            pollfd waiting{connection, POLLIN, 0};
-            const int ready = ::poll(&waiting, 1, 50);
-            if (ready < 0) break;
-            if (ready == 0) continue;
-            const ssize_t n = ::recv(connection, buffer, sizeof(buffer), 0);
-            if (n <= 0) break;
-            pending.append(buffer, static_cast<size_t>(n));
-            for (size_t end; (end = pending.find("\r\n\r\n")) != std::string::npos;) {
-                const Reply reply = script_(cseqOf(pending.substr(0, end)));
-                pending.erase(0, end + 4);
-                std::this_thread::sleep_for(reply.delay);
-                for (size_t i = 0; i < reply.parts.size(); ++i) {
-                    if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    ::send(connection, reply.parts[i].data(), reply.parts[i].size(), 0);
-                }
-            }
-        }
-        ::close(connection);
-    }
-
-    static int cseqOf(const std::string& request) {
-        const size_t at = request.find("CSeq: ");
-        return at == std::string::npos ? 0 : std::atoi(request.c_str() + at + 6);
-    }
-
-    Script script_;
-    int listener_{-1};
-    uint16_t port_{0};
-    std::atomic<bool> running_{true};
-    std::thread acceptor_;
-    std::vector<std::thread> connections_;  // only the acceptor adds to it
-};
-
-// An SDP that SDPParser accepts, named `name`
-std::string sdpNamed(const std::string& name) {
-    return "v=0\r\n"
-           "o=- 1 1 IN IP4 127.0.0.1\r\n"
-           "s=" + name + "\r\n"
-           "c=IN IP4 239.69.1.1/32\r\n"
-           "t=0 0\r\n"
-           "m=audio 5004 RTP/AVP 96\r\n"
-           "a=rtpmap:96 L24/48000/2\r\n";
-}
-
-// A DESCRIBE reply carrying sdpNamed(name), with a CSeq header if `cseq` is set
-std::string describeReply(std::optional<int> cseq, const std::string& name) {
-    const std::string sdp = sdpNamed(name);
-    return "RTSP/1.0 200 OK\r\n" + (cseq ? "CSeq: " + std::to_string(*cseq) + "\r\n" : std::string()) +
-           "Content-Type: application/sdp\r\nContent-Length: " + std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
-}
-
 // The Content-Length read off the socket went to std::stoul, so a
 // non-numeric or huge one threw out of describe() (#113)
 void testContentLengthFromTheServer() {
     std::cout << "#113: a bad Content-Length from the server fails the request, without throwing" << std::endl;
-    for (const char* length : {"abc", "99999999999999999999999", "1048577", "-1"}) {
+    for (const char* length : {"abc", "99999999999999999999999", "65537", "-1"}) {
         const std::string reply = std::string("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: ") + length + "\r\n\r\n";
         TestServer server([&](int) { return Reply{{}, {reply}}; });
         CHECK(server.port() != 0, "the test server listens");
@@ -392,6 +287,53 @@ void testReplyWithoutItsCSeq() {
     }
 }
 
+// Each recv() had the whole timeout to itself, so a server that sent a
+// little at a time was read for as long as it liked (#379)
+void testTimeoutIsForTheWholeRequest() {
+    std::cout << "#379: a reply that trickles in is given up on when the timeout is over" << std::endl;
+    TestServer server([](int cseq) {
+        Reply reply;
+        const std::string text = describeReply(cseq, "Slow");
+        const size_t step = text.size() / 20;  // 100 ms apart, so about 2 s in all
+        for (size_t at = 0; at < text.size(); at += step) reply.parts.push_back(text.substr(at, step));
+        return reply;
+    });
+    CHECK(server.port() != 0, "the test server listens");
+    RTSPClient client(server.url());
+    client.setTimeout(500);
+    CHECK(!client.describe().has_value(), "a reply slower than the timeout should fail the request");
+    client.setTimeout(20000);
+    CHECK(client.describe().has_value(), "the same reply should be read when there is time for it");
+}
+
+// Connecting blocked for as long as the system tries, over a minute on macOS (#379)
+void testTimeoutCoversConnecting() {
+    std::cout << "#379: a host that never answers the connection is given up on in time" << std::endl;
+    // A full queue of connections nobody accepts: further ones get no answer
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    CHECK(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+              ::listen(listener, 1) == 0 &&
+              ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0,
+          "the silent host listens");
+    std::vector<int> queued;
+    for (int i = 0; i < 16; ++i) {
+        queued.push_back(::socket(AF_INET, SOCK_STREAM, 0));
+        ::fcntl(queued.back(), F_SETFL, O_NONBLOCK);
+        (void)::connect(queued.back(), reinterpret_cast<sockaddr*>(&address), sizeof(address));
+    }
+    RTSPClient client("rtsp://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/stream");
+    client.setTimeout(300);
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(!client.describe().has_value(), "no connection, no description");
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), "given up on, not waited out");
+    for (const int fd : queued) ::close(fd);
+    ::close(listener);
+}
+
 // The session outlives the connection, so a failed request keeps it
 void testSessionKeptAfterAFailedRequest() {
     std::cout << "a failed request drops the connection but keeps the session" << std::endl;
@@ -431,6 +373,8 @@ int main() {
     testHeadSizeLimit();
     testLateReplyIsNotTakenForTheNext();
     testReplyWithoutItsCSeq();
+    testTimeoutIsForTheWholeRequest();
+    testTimeoutCoversConnecting();
     testSessionKeptAfterAFailedRequest();
 
     std::cout << std::endl << "Checks passed: " << checksPassed

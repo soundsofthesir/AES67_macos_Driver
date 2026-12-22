@@ -4,9 +4,9 @@
 
 #pragma once
 
+#include "Mdns.h"
 #include "../../NetworkEngine/Discovery/SAPListener.h"
 #include <chrono>
-#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -17,17 +17,12 @@ namespace Ctl {
 /// How long a device gets to announce a stream. They announce about every 30 s.
 constexpr std::chrono::seconds kDanteWait{40};
 
-struct DanteDevice {
-    std::string name;                    ///< as Dante Controller shows it
-    std::vector<std::string> addresses;  ///< IPv4, at least one
-};
-
-/// The Dante devices on the network now. Tests pass their own.
-using DanteFinder = std::function<std::vector<DanteDevice>()>;
+/// Named as Dante Controller shows it
+using DanteDevice = MdnsService;
 
 /// Looks for Dante devices with macOS's mDNS on `interfaceName`. If that
 /// fails it says so on stderr, and finds none.
-DanteFinder danteOn(const std::string& interfaceName);
+MdnsFinder danteOn(const std::string& interfaceName);
 
 /// Works out which Dante devices to print, without network access.
 class SilentDante {

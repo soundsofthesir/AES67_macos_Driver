@@ -304,6 +304,15 @@ public:
         streamRemovedCallback_ = callback;
     }
 
+    /// Register a callback for when the rates isSampleRateCompatible() allows
+    /// have changed: the first stream was added or the last one removed. It
+    /// runs on the thread that made the change, without the streams lock, so
+    /// it may call back into StreamManager. Not called from the destructor.
+    /// Set it before other threads use the manager.
+    void setCompatibleRatesChangedCallback(std::function<void()> callback) {
+        compatibleRatesChangedCallback_ = std::move(callback);
+    }
+
     // Register callback for stream status changed. It runs with the streams
     // lock held, on the thread that changed the status (Core Audio StartIO,
     // or the network monitor): it must not call back into StreamManager
@@ -348,6 +357,24 @@ private:
         std::chrono::steady_clock::time_point retryAt{};
         std::chrono::milliseconds retryDelay{0};
     };
+
+    // Holds streamsMutex_ while streams are added or removed. After unlocking
+    // it calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    class StreamsEditLock {
+    public:
+        explicit StreamsEditLock(StreamManager& manager);
+        ~StreamsEditLock();
+        StreamsEditLock(const StreamsEditLock&) = delete;
+        StreamsEditLock& operator=(const StreamsEditLock&) = delete;
+
+    private:
+        StreamManager& manager_;
+        std::unique_lock<std::mutex> lock_;
+        const std::optional<uint32_t> rateBefore_;
+    };
+
+    // The rate every stream runs at, nullopt with no streams (caller holds streamsMutex_)
+    std::optional<uint32_t> streamsSampleRate() const;
 
     // Validation helpers
     bool validateSampleRate(const SDPSession& sdp, std::string* errorOut) const;
@@ -456,6 +483,7 @@ private:
     StreamCallback streamAddedCallback_;
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
+    std::function<void()> compatibleRatesChangedCallback_;
 };
 
 } // namespace AES67

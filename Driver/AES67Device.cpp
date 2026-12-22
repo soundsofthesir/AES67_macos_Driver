@@ -137,6 +137,14 @@ void AES67Device::Initialize() {
     StartAtSavedStreamsRate();
     UpdateOutputLatency();
 
+    // GetAvailableSampleRates() depends on the streams (#105)
+    streamManager_->setCompatibleRatesChangedCallback([this] {
+        RunHalCallback("available sample rates changed", [this]() -> OSStatus {
+            NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+            return kAudioHardwareNoError;
+        });
+    });
+
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
     // Last, so its thread finds the stream manager in place.
     StartPtp();
@@ -400,6 +408,7 @@ void AES67Device::StartPtp() {
     config.receiver.unicastDelayRequests = settings.unicastDelayRequests;
     config.receiver.dscp = settings.dscp;
     config.receiver.kernelSendTimes = settings.kernelSendTime;
+    config.receiver.grandmaster = settings.grandmaster;
     config.receiver.servo = settings.servo;
     if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
         // Tests only: a master on lo0 that stays off the real PTP ports (#132)
@@ -422,10 +431,11 @@ void AES67Device::StartPtp() {
     }
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
-    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u, t3 from %s", path.c_str(),
+    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u, t3 from %s%s", path.c_str(),
                settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),
                static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast",
-               static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space");
+               static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space",
+               settings.grandmaster ? ", the grandmaster if there is none" : "");
     AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
                   settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
                   settings.servo.maxRateErrorPpm);

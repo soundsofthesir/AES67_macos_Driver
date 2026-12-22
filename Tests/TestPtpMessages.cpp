@@ -222,7 +222,12 @@ void testRoundTrip() {
     CHECK(followUp && followUp->timestamp == t && followUp->header.correction == 98304, "Follow_Up");
     const auto resp = buildDelayResp(master, 0, 9, 0, t, slave, -65536);
     const auto delayResp = parse(resp.data(), resp.size());
-    CHECK(delayResp && delayResp->requestingPort == slave && delayResp->header.correction == -65536, "Delay_Resp");
+    CHECK(delayResp && delayResp->requestingPort == slave && delayResp->header.correction == -65536 &&
+              !delayResp->header.unicast(),
+          "Delay_Resp");
+    const auto toOne = buildDelayResp(master, 0, 9, 0, t, slave, 0, true);
+    const auto unicastResp = parse(toOne.data(), toOne.size());
+    CHECK(unicastResp && unicastResp->header.unicast(), "a unicast Delay_Resp says so");
     AnnounceBody body;
     body.grandmasterIdentity = master.clock;
     body.grandmasterPriority1 = 100;

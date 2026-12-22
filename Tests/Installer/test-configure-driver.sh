@@ -12,6 +12,8 @@
 #     its target is left alone (#161)
 #   - the install fails when the directory doesn't end up owned by
 #     _coreaudiod:wheel with mode 755 (#161)
+#   - the install fails when the owner of the driver, the keepalive service or
+#     its log can't be set, or the service can't be written (#127)
 #   - a normal install succeeds and writes the keepalive service
 #
 # Runs on macOS (ctest) and Linux (Tests/Linux/run-portable-tests.sh).
@@ -33,8 +35,14 @@ setup() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/bin" "$WORK/driver.driver" "$WORK/LaunchDaemons" "$WORK/log"
     printf '#!/bin/sh\necho 0\n' > "$WORK/bin/id"
-    # chown records its operands, so a case can see which paths it was given
-    printf '#!/bin/sh\necho "$*" >> "%s/chown.log"\nexit 0\n' "$WORK" > "$WORK/bin/chown"
+    # chown records its operands, so a case can see which paths it was given.
+    # It fails for the path in $CHOWN_FAILS.
+    cat > "$WORK/bin/chown" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/chown.log"
+for path; do :; done
+[ "\$path" != "\${CHOWN_FAILS:-}" ]
+EOF
     printf '#!/bin/sh\necho "${STAT_RESULT:-_coreaudiod:wheel 755}"\n' > "$WORK/bin/stat"
     printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\nexit 0\n' "$WORK" > "$WORK/bin/launchctl"
     printf '#!/bin/sh\necho "$*" >> "%s/killall.log"\nexit 0\n' "$WORK" > "$WORK/bin/killall"
@@ -88,6 +96,21 @@ STAT_RESULT="root:wheel 755" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory owned by root" "$OUT"
 STAT_RESULT="_coreaudiod:wheel 700" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory mode 700" "$OUT"
+rm -rf "$WORK"
+
+echo "The install fails when an owner can't be set or the keepalive service can't be written"
+for path in driver.driver LaunchDaemons/com.aes67driver.keepalive.plist log/keepalive.log; do
+    setup
+    CHOWN_FAILS="$WORK/$path" run_script
+    [ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for $path" "$OUT"
+    echo "$OUT" | grep -q "^ERROR: .*$path" || fail "no error names $path" "$OUT"
+    [ ! -e "$WORK/killall.log" ] || fail "Core Audio restarted after chown failed for $path" "$OUT"
+    rm -rf "$WORK"
+done
+setup
+rmdir "$WORK/LaunchDaemons"
+run_script
+[ "$STATUS" -ne 0 ] || fail "exited 0 without writing the keepalive service" "$OUT"
 rm -rf "$WORK"
 
 echo "A normal install succeeds, owns the config directory and starts the keepalive"
