@@ -74,6 +74,8 @@ Add a `release` environment in the repository settings with required reviewers i
 sudo installer -pkg Installer/output/AES67Driver-<version>-universal.pkg -target /
 ```
 
+The package replaces the installed driver, `aes67ctl` and uninstaller, also when they are newer. To go back to an earlier release, install its package.
+
 Core Audio restarts at the end. The install log is `/var/log/aes67driver_install.log`. A log that can't be written doesn't stop the install. A failed check, or a file whose owner or permissions can't be set, does.
 
 ## Uninstall

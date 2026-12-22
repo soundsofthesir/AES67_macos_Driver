@@ -11,6 +11,7 @@
 #   - an Intel Mac gets no warning: the driver is universal (#128)
 #   - when the log can't be written, the checks still run and decide (#127)
 #   - the install stops when a check fails or can't be read, or without root
+#   - the package replaces the driver whatever its version, as preinstall says (#516)
 #
 # Runs on macOS (ctest) and Linux (Tests/Linux/run-portable-tests.sh).
 set -u
@@ -96,6 +97,20 @@ FAKE_FREE_KB=unknown run_script
 FAKE_UID=501 run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 without root" "$OUT"
 rm -rf "$WORK"
+
+echo "The package replaces an installed driver, also a newer one"
+setup
+mkdir -p "$WORK/HAL/AES67Driver.driver"
+run_script
+echo "$OUT" | grep -q "Previous version will be replaced" || fail "did not say so" "$OUT"
+rm -rf "$WORK"
+# With BundleIsVersionChecked true, Installer keeps a newer driver.
+# "upgrade" replaces the whole bundle, so no file of the newer one stays.
+PLIST=$(tr -d '[:space:]' < "$ROOT/Installer/component.plist")
+grep -qF "<key>BundleIsVersionChecked</key><false/>" <<<"$PLIST" ||
+    fail "component.plist lets a newer driver stay"
+grep -qF "<key>BundleOverwriteAction</key><string>upgrade</string>" <<<"$PLIST" ||
+    fail "component.plist does not replace the whole driver"
 
 if [ "$failures" -ne 0 ]; then
     echo "preinstall: $failures failed"
