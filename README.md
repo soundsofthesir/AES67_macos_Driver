@@ -28,7 +28,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Rejoining streams after a network change (new IP address, Wi-Fi roam, cable replug).
 - Returning an error instead of terminating coreaudiod when a Core Audio callback hits a C++ exception, such as a failed allocation. A start that fails partway is rolled back.
 - A main volume and mute for input and for output.
-- RTCP reports for send streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
+- RTCP reports for send and receive streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
 
 PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](#setting-up-a-stream)), the device clock runs on PTP time, received audio is placed by it, and sent streams are stamped with it and name the grandmaster in their SAP announcements.
 

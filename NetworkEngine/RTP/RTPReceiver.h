@@ -10,6 +10,7 @@
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "RtpPlacement.h"
+#include "RtpReception.h"
 #include "RtpSequenceTracker.h"
 #include "TimingStats.h"
 #include "RxContext.h"
@@ -84,6 +85,9 @@ public:
 
     StatisticsSnapshot getStatistics() const;
     PlacementStatistics getPlacementStatistics() const;
+    /// What an RTCP receiver report says about the sender. Empty before its
+    /// first packet.
+    std::optional<RtpReception> getReception() const { return reception_.snapshot(); }
     /// The margins of the packets that arrived in the last whole second: how
     /// long before its playout time each packet's end arrived, in ms. At most
     /// 0 is too late. Late and early packets are in it, another sender's are not.
@@ -193,6 +197,8 @@ private:
     // Statistics
     Statistics stats_;
     RtpSequenceTracker sequence_;  // receive thread only
+    uint64_t arrivalHostTime_{0};  // of the packet in processPacket(); receive thread only
+    RtpReceptionStats reception_;
     TimingStats margins_;
     std::atomic<uint64_t> lateDrops_{0};
     std::atomic<uint64_t> earlyDrops_{0};
