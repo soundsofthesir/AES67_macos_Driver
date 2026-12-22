@@ -841,10 +841,12 @@ bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
     if (!ownMaster_.active()) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
-    // The answer carries the request's correction field (IEEE 1588-2008 11.3)
+    // The answer carries the request's correction field (IEEE 1588-2008 11.3).
+    // Only one to the group gives an interval (13.3.2.11, table 24)
     const bool unicast = message.header.unicast();
+    const int8_t logInterval = unicast ? kUnspecifiedLogInterval : OwnMaster::kLogDelayReqInterval;
     const auto answer = buildDelayResp(self_, config_.domain, message.header.sequenceId,
-                                       OwnMaster::kLogDelayReqInterval, ownMaster_.timeAt(hostReceiveNs),
+                                       logInterval, ownMaster_.timeAt(hostReceiveNs),
                                        message.header.source, message.header.correction, unicast);
     if (unicast) {
         // Unanswered if it can't be sent: the slave asks again

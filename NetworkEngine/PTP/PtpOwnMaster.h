@@ -23,7 +23,7 @@ namespace Ptp {
 class OwnMaster {
 public:
     static constexpr int8_t kLogSyncInterval = -3;     // 8 a second, the AES67 media profile's default
-    static constexpr int8_t kLogDelayReqInterval = 0;  // asks each slave for one Delay_Req a second
+    static constexpr int8_t kLogDelayReqInterval = 0;  // asks for one Delay_Req a second, in multicast answers
 
     explicit OwnMaster(int8_t logAnnounceInterval) : logAnnounceInterval_(logAnnounceInterval) {}
 
