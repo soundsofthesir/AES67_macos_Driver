@@ -100,6 +100,18 @@ target_include_directories(TestCodecBitExact PRIVATE
 
 target_compile_features(TestCodecBitExact PRIVATE cxx_std_17)
 
+# Test: DSD over PCM packing
+add_executable(TestDoPDecoder
+    TestDoPDecoder.cpp
+    ../NetworkEngine/DoPDecoder.cpp
+)
+
+target_include_directories(TestDoPDecoder PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestDoPDecoder PRIVATE cxx_std_17)
+
 # Test: JSON reader/writer and streams.json save/load
 add_executable(TestStreamConfig
     TestStreamConfig.cpp
@@ -643,6 +655,7 @@ add_test(NAME UBFixes COMMAND TestUBFixes)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
+add_test(NAME DoPDecoder COMMAND TestDoPDecoder)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
