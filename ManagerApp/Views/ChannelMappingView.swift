@@ -23,7 +23,7 @@ enum ChannelViewMode: String, CaseIterable {
 struct ChannelMappingView: View {
     @ObservedObject var driverManager: DriverManager
     @State private var selectedChannel: Int? = nil
-    @State private var selectedStream: StreamInfo? = nil
+    @State private var selectedStreamID: UUID? = nil
     @State private var hoveredChannel: Int? = nil
     @State private var viewMode: ChannelViewMode = .simple
 
@@ -103,16 +103,28 @@ struct ChannelMappingView: View {
                 .foregroundColor(.orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(driverManager.overlaps, id: \.key) { overlap in
-                    Text(overlap.text)
+                // About five lines, so that the mapping stays on screen
+                if driverManager.overlaps.count > 5 {
+                    ScrollView { overlapList }
+                        .frame(height: 100)
+                } else {
+                    overlapList
                 }
                 Text(mappingOverlapFix)
                     .foregroundColor(.secondary)
             }
-            Spacer()
         }
         .font(.callout)
         .padding()
+    }
+
+    private var overlapList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(driverManager.overlaps, id: \.key) { overlap in
+                Text(overlap.text)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Simple View
@@ -430,11 +442,12 @@ struct ChannelMappingView: View {
                 ForEach(driverManager.streams) { stream in
                     StreamMappingRow(
                         stream: stream,
-                        isSelected: selectedStream?.id == stream.id,
+                        mapping: stream.mapping,
+                        isSelected: selectedStreamID == stream.id,
                         color: colorForStream(stream)
                     )
                     .onTapGesture {
-                        selectedStream = stream
+                        selectedStreamID = stream.id
                     }
                 }
             }
@@ -489,6 +502,11 @@ struct ChannelMappingView: View {
     }
 
     // MARK: - Computed Properties
+
+    /// The selected stream as it is now, so that a new or cleared mapping shows
+    private var selectedStream: StreamInfo? {
+        driverManager.streams.first { $0.id == selectedStreamID }
+    }
 
     private var usedChannelCount: Int {
         driverManager.totalChannelsUsed
@@ -699,6 +717,9 @@ struct ChannelCell: View {
 
 struct StreamMappingRow: View {
     let stream: StreamInfo
+    /// Passed on its own: two StreamInfo values with the same id are equal, so
+    /// SwiftUI may not redraw the row when only the mapping in it changes
+    let mapping: ChannelMappingInfo?
     let isSelected: Bool
     let color: Color
 
@@ -714,7 +735,7 @@ struct StreamMappingRow: View {
                     .fontWeight(isSelected ? .semibold : .regular)
                     .lineLimit(1)
 
-                if let mapping = stream.mapping {
+                if let mapping {
                     Text("Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
                         .font(.caption)
                         .foregroundColor(.secondary)
