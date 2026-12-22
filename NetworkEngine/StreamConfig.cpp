@@ -194,8 +194,9 @@ namespace {
 
 /// Write `contents` to a temporary file next to `path`, flush it to disk and
 /// rename it over `path`. rename() is atomic, so a reader sees either the old
-/// file or the whole new one; on any failure the old file is untouched.
-bool replaceFileAtomically(const std::string& path, const std::string& contents) {
+/// file or the whole new one; on any failure the old file is untouched. The
+/// new file keeps the old one's mode, plus the bits in `addedMode`.
+bool replaceFileAtomically(const std::string& path, const std::string& contents, mode_t addedMode = 0) {
     std::string tempPath = path + ".XXXXXX";
     const int fd = mkostemp(tempPath.data(), O_CLOEXEC);
     if (fd < 0) {
@@ -220,7 +221,7 @@ bool replaceFileAtomically(const std::string& path, const std::string& contents)
     // mkstemp makes the file 0600: keep the old file's mode, or 0644 for a
     // new one (the manager app reads it as another user)
     struct stat old;
-    const mode_t mode = stat(path.c_str(), &old) == 0 ? (old.st_mode & 07777) : 0644;
+    const mode_t mode = stat(path.c_str(), &old) == 0 ? ((old.st_mode & 07777) | addedMode) : 0644;
     if (fchmod(fd, mode) != 0) return abandon("set permissions on");
     // fsync alone leaves the data in the drive's cache on macOS
     if (fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0) return abandon("flush");
@@ -634,7 +635,10 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
 // ============================================================================
 
 bool StreamConfigManager::writeFileAtomically(const std::string& path, const std::string& contents) {
-    return replaceFileAtomically(path, contents);
+    // aes67ctl writes as root what the driver and the keepalive service read as
+    // other users (#347). Read only: this must not let anyone else write.
+    constexpr mode_t kEveryoneReads = 0444;
+    return replaceFileAtomically(path, contents, kEveryoneReads);
 }
 
 PersistedStreamConfig StreamConfigManager::createConfig(
