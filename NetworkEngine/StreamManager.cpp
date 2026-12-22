@@ -167,13 +167,16 @@ StreamManager::Direction keptDirection(const SavedStreamEntry& entry) {
     return StreamManager::directionOf(sdp);
 }
 
+/// The same group, port and direction.
+bool isSameStream(const SDPSession& a, const SDPSession& b) {
+    return a.connectionAddress == b.connectionAddress && a.port == b.port &&
+           StreamManager::directionOf(a) == StreamManager::directionOf(b);
+}
+
 /// A saved entry, enabled but not loaded, that a new stream on the same
 /// group, port and direction replaces.
 bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
-    if (!entry.config || !entry.config->enabled) return false;
-    const SDPSession& saved = entry.config->sdp;
-    return saved.connectionAddress == sdp.connectionAddress && saved.port == sdp.port &&
-           StreamManager::directionOf(saved) == StreamManager::directionOf(sdp);
+    return entry.config && entry.config->enabled && isSameStream(entry.config->sdp, sdp);
 }
 
 /// Why `mapper` refused `mapping`.
@@ -1836,9 +1839,17 @@ bool StreamManager::loadSavedStreams() {
             continue;
         }
 
-        if (streams_.find(config.mapping.streamID) != streams_.end()) {
-            AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
+        const auto running = streams_.find(config.mapping.streamID);
+        if (running != streams_.end()) {
             failedCount++;
+            if (isSameStream(config.sdp, running->second.sdp)) {
+                AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
+                continue;
+            }
+            // Another stream, copied without a new ID (#517)
+            AES67_LOGF("StreamManager: Not loading '%s': it has the same streamID as '%s'",
+                       config.sdp.sessionName.c_str(), running->second.sdp.sessionName.c_str());
+            keptEntries_.push_back({std::move(entry), false, "Another stream had the same ID when it was loaded"});
             continue;
         }
 
@@ -1863,7 +1874,7 @@ bool StreamManager::loadSavedStreams() {
     reserveKeptChannels();
     for (const auto& kept : keptEntries_) {
         if (!kept.channelsReserved) {
-            AES67_LOGF("StreamManager: Saved stream '%s' holds no channels: they are in use or unreadable",
+            AES67_LOGF("StreamManager: Saved stream '%s' holds no channels: they or its ID are in use or unreadable",
                        rawText(kept.entry.raw, "sdp", "sessionName").c_str());
         }
     }

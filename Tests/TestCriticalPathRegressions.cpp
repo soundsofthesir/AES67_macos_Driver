@@ -5206,6 +5206,43 @@ void testDuplicateEntryIsSavedOnce() {
     CHECK(savedEntries(path).size() == 1, "the file should hold it once (holds " << savedEntries(path).size() << ")");
 }
 
+// #517: an entry copied without a new streamID is another stream, and stays in
+// the file
+void testOtherStreamWithTheSameIDIsKept() {
+    std::cout << "#517: another stream with a running stream's ID is kept and says why" << std::endl;
+    const SDPSession first = makeRxSDP("239.69.110.229", testPort(26988), 2);
+    SDPSession otherGroup = first;
+    otherGroup.connectionAddress = "239.69.110.230";
+    SDPSession otherPort = first;
+    otherPort.port = testPort(26990);
+    SDPSession otherDirection = first;
+    otherDirection.direction = "sendonly";
+    const ChannelMapping mapping = makeMapping(2, 0);
+    ChannelMapping copied = mapping;
+    copied.deviceChannelStart = 2;
+
+    for (SDPSession sdp : {otherGroup, otherPort, otherDirection}) {
+        sdp.sessionName = "Copy";
+        const std::string path = useEmptyConfig("sameid");
+        writeStreamsFile(path, {savedEntry(first, mapping, true), savedEntry(sdp, copied, true)});
+        RxHarness harness;
+        TxRouting txRouting;
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        const auto reason = [&manager]() -> std::string {
+            const auto kept = manager.getStreamsNotLoaded();
+            return kept.size() == 1 && kept[0].name == "Copy" ? kept[0].reason : "(not listed)";
+        };
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "only the first stream should run");
+        CHECK(reason() == "A running stream has the same ID in streams.json", "the copy says why: " << reason());
+        CHECK(manager.saveAllStreams(), "and save");
+        const auto saved = savedEntries(path);
+        CHECK(saved.size() == 2 && saved[1].config && saved[1].config->sdp.sessionName == "Copy",
+              "the file should still hold the copy (holds " << saved.size() << ")");
+        CHECK(manager.removeStream(mapping.streamID), "the running stream is removed");
+        CHECK(reason() == "Another stream had the same ID when it was loaded", "the copy stays: " << reason());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Receive path (step 2 phase 2): audio is placed by RTP timestamp. Tests
 // judge the stream as heard, from its first to its last non-silent sample.
@@ -6207,6 +6244,7 @@ int main() {
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();
+    testOtherStreamWithTheSameIDIsKept();
     testStreamsNotLoadedCanBeListedAndRemoved();
     testSavedStreamsHoldTheirChannels();
     testDuplicateGroupIsRejected();
