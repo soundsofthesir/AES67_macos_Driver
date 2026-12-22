@@ -1,5 +1,5 @@
 /// @file PtpBestMaster.h
-/// @brief Which PTP master to follow (IEEE 1588-2008 clause 9.3, slave-only).
+/// @brief Which PTP master to follow (IEEE 1588-2008 clause 9.3).
 
 #pragma once
 
@@ -20,12 +20,14 @@ struct Candidate {
     int8_t logAnnounceInterval{1};
 };
 
-/// The best master algorithm for a slave-only ordinary clock: tracks the
-/// masters announcing on our domain, qualifies each once it has announced
-/// often enough (so one stray Announce cannot take over), compares their
-/// datasets in the standard's order, and drops a master that falls silent
-/// for announceReceiptTimeout of its own announce intervals. Announces with
-/// an interval outside 1/8 s to 16 s are ignored.
+/// The best master algorithm for an ordinary clock, among the other clocks:
+/// whether this Mac should be the grandmaster instead is for the TimeReceiver
+/// to decide (OwnMaster). Tracks the masters announcing on our domain,
+/// qualifies each once it has announced often enough (so one stray Announce
+/// cannot take over), compares their datasets in the standard's order, and
+/// drops a master that falls silent for announceReceiptTimeout of its own
+/// announce intervals. Announces with an interval outside 1/8 s to 16 s are
+/// ignored.
 ///
 /// With Config::expectedGrandmasters set, a master that names any other
 /// grandmaster is not tracked. One that was, such as a boundary clock that now

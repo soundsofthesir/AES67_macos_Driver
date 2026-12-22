@@ -222,8 +222,9 @@ bool prepareConfigDirectory(std::string* error) {
 }
 
 bool writeFile(const std::string& path, const std::string& contents, std::string* error) {
-    if (StreamConfigManager::writeFileAtomically(path, contents)) return true;
-    if (error) *error = "can't write " + path;
+    std::string reason;
+    if (StreamConfigManager::writeFileAtomically(path, contents, &reason)) return true;
+    if (error) *error = "can't write " + path + ": " + reason;
     return false;
 }
 
@@ -304,6 +305,7 @@ PtpLog lastPtpLog(const std::string& start) {
          "subsystem == \"com.aes67driver\" AND "
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
+         "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return parsePtpLog(output);

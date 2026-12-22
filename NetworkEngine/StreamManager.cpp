@@ -5,6 +5,7 @@
 //
 
 #include "StreamManager.h"
+#include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
@@ -16,6 +17,7 @@
 #include <optional>
 #include <thread>
 #include <utility>
+#include <cstdio>
 #include <ctime>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -61,6 +63,33 @@ void warnIfOutsideDanteRange(const SDPSession& sdp) {
 
 constexpr size_t kMaxLoggedName = 64;
 constexpr size_t kMaxLoggedRefClock = 96;
+
+/// Receive margins for the log. `last` is the last whole second.
+std::string marginText(const TimingRange& sinceLogged, const std::optional<TimingStats::Second>& last) {
+    if (sinceLogged.empty()) return "no margins measured";
+    char text[128];
+    const int used = std::snprintf(text, sizeof(text), "margin %.2f to %.2f ms since last logged",
+                                   static_cast<double>(sinceLogged.smallest), static_cast<double>(sinceLogged.largest));
+    if (last) {
+        std::snprintf(text + used, sizeof(text) - static_cast<size_t>(used), ", %.2f to %.2f ms in the last second",
+                      static_cast<double>(last->range.smallest), static_cast<double>(last->range.largest));
+    }
+    return text;
+}
+
+/// Send lateness for the log.
+std::string latenessText(const TimingRange& sinceLogged, const std::optional<TimingStats::Second>& last) {
+    if (sinceLogged.empty()) return "no lateness measured";
+    char text[128];
+    const int used = std::snprintf(text, sizeof(text), "at worst %.2f ms late since last logged",
+                                   static_cast<double>(sinceLogged.largest));
+    if (last) {
+        std::snprintf(text + used, sizeof(text) - static_cast<size_t>(used),
+                      ", mean %.2f and worst %.2f ms in the last second", static_cast<double>(last->mean),
+                      static_cast<double>(last->range.largest));
+    }
+    return text;
+}
 
 /// A string member of a member of an entry's raw JSON ("" if absent or not a string).
 std::string rawText(const JsonValue& raw, const char* object, const char* key) {
@@ -151,6 +180,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     : rxContext_(rxContext)
     , txContext_(txContext)
     , announcer_(std::move(sapConfig))
+    , rtcp_(StreamConfigManager::loadRtcpEnabled() ? std::make_unique<RtcpReporter>() : nullptr)
     , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
@@ -160,11 +190,22 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            rejoinSilentGroups();
             logTroubledStreams();
         });
 }
 
 StreamManager::~StreamManager() {
+    // A callback still running on the monitor's thread may use the manager
+    // until it returns, so wait for it while everything is in place
+    const auto clearStreamCallbacks = [this] {
+        setStreamAddedCallback(nullptr);
+        setStreamRemovedCallback(nullptr);
+        setStreamStatusCallback(nullptr);
+    };
+    clearStreamCallbacks();
+    networkMonitor_->stop();
+    clearStreamCallbacks();  // that callback may have set one again
     networkMonitor_.reset();  // no interface change may be handled from here on
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     {
@@ -354,6 +395,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     if (it->second.transmitter) {
         it->second.transmitter->stop();
         announcer_.withdraw(id);
+        stopRtcp(id);
     }
 
     // Remove from mapper; a saved stream may now take the freed channels
@@ -375,6 +417,7 @@ bool StreamManager::removeStream(const StreamID& id) {
 
 void StreamManager::removeAllStreams() {
     StreamsEditLock lock(*this);
+    if (streams_.empty()) return;
 
     // Stop all streams
     for (auto& pair : streams_) {
@@ -384,6 +427,7 @@ void StreamManager::removeAllStreams() {
         if (pair.second.transmitter) {
             pair.second.transmitter->stop();
             announcer_.withdraw(pair.first);
+            stopRtcp(pair.first);
         }
         mapperFor(pair.second).removeMapping(pair.first);
         if (networkMonitor_) {  // already gone in the destructor
@@ -396,6 +440,12 @@ void StreamManager::removeAllStreams() {
     // Saved streams not running keep their channels
     streams_.clear();
     reserveKeptChannels();
+
+    // Auto-save configuration, but not from the destructor (which has no
+    // monitor left): the streams must be in the file at the next start
+    if (networkMonitor_) {
+        autoSaveIfEnabled();
+    }
 }
 
 //
@@ -722,6 +772,7 @@ std::string StreamManager::getAddStreamError(const SDPSession& sdp) const {
 //
 
 void StreamManager::setIOActive(bool active) {
+    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
     bool wasActive = ioActive_.exchange(active);
@@ -882,9 +933,10 @@ bool StreamManager::validateSampleRate(const SDPSession& sdp, std::string* error
 }
 
 bool StreamManager::validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const {
-    if (numChannels == 0 || numChannels > 128) {
+    if (numChannels == 0 || numChannels > DeviceConfig::kMaxChannels) {
         if (errorOut) {
-            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-128)";
+            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-" +
+                       std::to_string(DeviceConfig::kMaxChannels) + ")";
         }
         return false;
     }
@@ -1019,7 +1071,45 @@ uint64_t ntpSeconds() {
 }
 } // namespace
 
+void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed) {
+    if (!rtcp_) {
+        return;
+    }
+    const RTPTransmitter* transmitter = managed.transmitter.get();
+    if (!transmitter || !transmitter->isRunning()) {
+        stopRtcp(id);
+        return;
+    }
+    const SDPSession& sdp = managed.sdp;
+    constexpr double kHeaderBytes = 40.0;  // IP, UDP and RTP
+    const double frames = transmitter->framesPerPacket();
+    const double packetBytes = kHeaderBytes + frames * sdp.numChannels * (sdp.encoding == "L16" ? 2 : 3);
+
+    RtcpReporter::Stream stream;
+    stream.name = sdp.sessionName;
+    stream.address = sdp.connectionAddress;
+    stream.port = sdp.port;
+    stream.networkInterface = managed.networkInterface;
+    stream.ttl = sdp.ttl;
+    stream.ssrc = transmitter->ssrc();
+    stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
+    stream.counters = [transmitter](uint64_t hostTime) {
+        const StatisticsSnapshot stats = transmitter->getStatistics();
+        return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime)};
+    };
+    rtcp_->start(id, stream);
+}
+
+void StreamManager::stopRtcp(const StreamID& id) {
+    if (rtcp_) rtcp_->stop(id);
+}
+
+std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& id) const {
+    return rtcp_ ? rtcp_->status(id) : std::nullopt;
+}
+
 void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
+    followRtcp(id, managed);  // on unicast streams too
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
         return;
@@ -1099,7 +1189,12 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     }
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
-    announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
+    const std::string description = SDPParser::generate(sdp);
+    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+        AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
+                      "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
+                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
+    }
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -1261,6 +1356,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
     // stream's group is reported on its own, one call after another
     for (const StreamID& id : affected) {
         std::this_thread::sleep_for(kInterfaceRestartPause);
+        UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
         if (it == streams_.end() || !isAffected(it->second)) {
@@ -1287,6 +1383,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
+                stopRtcp(id);
                 AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
@@ -1348,18 +1445,59 @@ StreamManager::StreamsEditLock::~StreamsEditLock() {
     if (changed && manager_.compatibleRatesChangedCallback_) {
         manager_.compatibleRatesChangedCallback_();
     }
+    manager_.deliverStreamEvents();
+}
+
+void StreamManager::queueStreamEvent(StreamCallback StreamManager::*callback, const StreamInfo& info) {
+    if (this->*callback) {
+        streamEvents_.push_back({callback, info});
+        hasStreamEvents_ = true;
+    }
+}
+
+void StreamManager::deliverStreamEvents() {
+    // Usually none: then StartIO and the rest needn't wait for the lock again
+    if (!hasStreamEvents_) return;
+    {
+        // One thread at a time, so that the events stay in order. It also
+        // delivers what is queued meanwhile, by a callback or another thread
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        if (deliveringStreamEvents_) return;
+        deliveringStreamEvents_ = true;
+    }
+    while (true) {
+        // Called from destructors, which no exception may leave
+        try {
+            // A copy, as the callback may be replaced or cleared while it runs
+            StreamCallback callback;
+            StreamInfo info;
+            {
+                std::lock_guard<std::mutex> lock(streamsMutex_);
+                if (streamEvents_.empty()) {
+                    deliveringStreamEvents_ = false;
+                    hasStreamEvents_ = false;
+                    return;
+                }
+                const StreamEvent event = std::move(streamEvents_.front());
+                streamEvents_.pop_front();
+                info = event.info;
+                callback = this->*event.callback;
+            }
+            if (callback) callback(info);
+        } catch (const std::exception& e) {
+            AES67_LOGF("StreamManager: a stream callback failed: %s", e.what());
+        } catch (...) {
+            AES67_LOG("StreamManager: a stream callback failed");
+        }
+    }
 }
 
 void StreamManager::notifyStreamAdded(const StreamInfo& info) {
-    if (streamAddedCallback_) {
-        streamAddedCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamAddedCallback_, info);
 }
 
 void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
-    if (streamRemovedCallback_) {
-        streamRemovedCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamRemovedCallback_, info);
 }
 
 void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
@@ -1404,7 +1542,21 @@ StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
     return info;
 }
 
+void StreamManager::rejoinSilentGroups() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::vector<GroupRejoin::Member> members;
+    for (auto& [id, managed] : streams_) {
+        if (!managed.receiver || !managed.receiver->isRunning()) continue;
+        const StatisticsSnapshot stats = managed.receiver->getStatistics();
+        // Packets the stream cannot use still show that the network sends the group
+        const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
+        members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
+    }
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
+}
+
 void StreamManager::retryFailedStarts() {
+    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, managed] : streams_) {
@@ -1446,19 +1598,23 @@ void StreamManager::logTroubledStreams() {
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout}, now)) {
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
                               "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
-                              "%llu out of order",
+                              "%llu out of order, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
                               count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
-                              count(stats.outOfOrderPackets));
+                              count(stats.outOfOrderPackets),
+                              marginText(managed.receiver->takeMargins(),
+                                         managed.receiver->getMarginsLastSecond()).c_str());
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
             const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped));
+                              count(stats.sendErrors), count(skipped),
+                              latenessText(managed.transmitter->takeLateness(),
+                                           managed.transmitter->getLatenessLastSecond()).c_str());
             }
         }
     }
@@ -1471,9 +1627,7 @@ void StreamManager::logTroubledStreams() {
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
-    if (streamStatusCallback_) {
-        streamStatusCallback_(info);
-    }
+    queueStreamEvent(&StreamManager::streamStatusCallback_, info);
 }
 
 //

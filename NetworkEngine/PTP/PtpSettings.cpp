@@ -2,16 +2,17 @@
 
 #include "PtpSettings.h"
 #include "../Json.h"
+#include "../ReadFile.h"
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <pwd.h>
-#include <sstream>
 #include <unistd.h>
 #include <utility>
 #include <variant>
@@ -220,12 +221,17 @@ constexpr double kHoldoverBelowWindowSeconds = 4.0;
 /// from before it the servo can still use, and the more easily it is Locked on
 /// a poor line afterwards (#342). So the holdover limit must be below the
 /// window: one the file sets is refused otherwise, and the default is lowered
-/// to fit.
+/// to fit. Adds the keys it doesn't know to `unknownKeys`.
 /// @return why it can't be used, or "".
-std::string readServo(const std::string& text, Servo::Config& servo) {
+std::string readServo(const std::string& text, Servo::Config& servo, std::vector<std::string>& unknownKeys) {
     std::string reason;
     const auto object = JsonValue::parse(text, &reason);
     if (!object) return "\"servo\" is not valid JSON " + reason;
+    for (const auto& member : *object->asObject()) {
+        const bool known = std::any_of(std::begin(kServoSettings), std::end(kServoSettings),
+                                       [&](const ServoSetting& setting) { return member.key == setting.key; });
+        if (!known) unknownKeys.push_back("servo." + member.key);
+    }
     for (const ServoSetting& setting : kServoSettings) {
         const JsonValue* const value = object->find(setting.key);
         if (!value) continue;
@@ -329,10 +335,11 @@ Settings Settings::parse(const std::string& json, std::string* error) {
             }
         } else if (key == "servo") {
             if (!std::holds_alternative<ObjectText>(value)) return fail("\"servo\" must be an object");
-            const std::string why = readServo(std::get<ObjectText>(value).text, s.servo);
+            const std::string why = readServo(std::get<ObjectText>(value).text, s.servo, s.unknownKeys);
             if (!why.empty()) return fail(why);
+        } else {
+            s.unknownKeys.push_back(key);  // no error, so a newer file still works here
         }
-        // Other keys are ignored, so a newer file still works here
     }
     if (error) error->clear();
     return s;
@@ -369,20 +376,23 @@ Settings Settings::load(std::string* foundAt, std::string* error) {
     std::string unreadablePath;
     std::string unreadableError;
     for (const auto& path : searchPaths()) {
-        std::ifstream file(path);
-        if (!file) {
-            const int openError = errno;
-            if (openError == ENOENT || openError == ENOTDIR) continue;
+        std::string contents;
+        const int readError = readFileUpTo(path, kMaxFileBytes, contents);
+        if (readError == EFBIG) {  // found but no use, like a malformed one
+            if (foundAt) *foundAt = path;
+            if (error) *error = "cannot read: " + readErrorText(readError, kMaxFileBytes);
+            return Settings{};
+        }
+        if (readError != 0) {
+            if (readError == ENOENT || readError == ENOTDIR) continue;
             if (unreadablePath.empty()) {
                 unreadablePath = path;
-                unreadableError = std::string("cannot read: ") + std::strerror(openError);
+                unreadableError = "cannot read: " + readErrorText(readError, kMaxFileBytes);
             }
             continue;
         }
-        std::stringstream contents;
-        contents << file.rdbuf();
         if (foundAt) *foundAt = path;
-        return parse(contents.str(), error);
+        return parse(contents, error);
     }
     if (!unreadablePath.empty()) {
         if (foundAt) *foundAt = unreadablePath;

@@ -18,6 +18,23 @@ expectEqual(channelRangeText(start: 0, count: 1), "0 - 0", "single channel")
 expectEqual(channelRangeText(start: 8, count: 8), "8 - 15", "eight channels")
 expectEqual(channelRangeText(start: UInt16.max, count: 2), "65535 - 65536", "no overflow")
 
+// #178: what VoiceOver reads for meters, counts and ranges
+func expectMeter(_ level: Float, _ levelDB: Float, _ peak: Float, _ expected: String, _ name: String) {
+    expectEqual(spokenMeterValue(level: level, levelDB: levelDB, peak: peak), expected, name)
+}
+expectMeter(0, -60, 0, "No signal", "silent meter")
+expectMeter(0.25, -12.04, 0.5, "minus 12 decibels, peak minus 6 decibels", "level and peak in whole decibels")
+expectMeter(0.25, -12.04, 0, "minus 12 decibels", "no peak")
+expectMeter(0, -60, 0.5, "No signal, peak minus 6 decibels", "peak held after the signal stops")
+expectMeter(0.9, -0.92, 0.9, "minus 1 decibel, peak minus 1 decibel", "one decibel")
+expectMeter(0.97, -0.26, 0.97, "0 decibels, peak 0 decibels", "no minus zero, and no clipping yet")
+expectMeter(1, 0, 1, "0 decibels, peak 0 decibels, clipping", "clipping")
+expectMeter(.nan, .nan, .infinity, "No signal", "levels that aren't numbers")
+expectEqual(spokenActiveChannels(active: 3, total: 8), "3 of 8 channels active", "active channels")
+expectEqual(spokenActiveChannels(active: 1, total: 1), "1 of 1 channel active", "one active channel")
+expectEqual(spokenChannelRange(start: 8, count: 8), "8 to 15", "spoken range")
+expectEqual(spokenChannelRange(start: 8, count: 0), "None", "spoken empty range")
+
 func expectTrue(_ condition: Bool, _ name: String) {
     if !condition {
         print("FAIL \(name)")
@@ -28,6 +45,37 @@ func expectTrue(_ condition: Bool, _ name: String) {
 // start + count above 65535 must not trap (#277)
 expectTrue(channelRangeEnd(start: UInt16.max, count: UInt16.max) == 131_070, "range end past UInt16")
 expectEqual(channelRangeText(start: UInt16.max, count: UInt16.max), "65535 - 131069", "range text past UInt16")
+
+// #126: what the Settings window stores reaches the rest of the app
+func testAppSettings() {
+    let suite = "AES67ManagerTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        expectTrue(false, "test settings created")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: defaults)
+
+    expectTrue(settings.isAutoRefreshOn, "auto-refresh is on when never set")
+    expectTrue(settings.defaultPort == 5004, "port when never set")
+    expectTrue(settings.defaultTTL == 32, "TTL when never set")
+
+    defaults.set(false, forKey: "autoRefresh")
+    defaults.set(6000, forKey: "defaultPort")
+    defaults.set(5, forKey: "defaultMulticastTTL")
+    expectTrue(!settings.isAutoRefreshOn, "auto-refresh turned off")
+    expectTrue(settings.defaultPort == 6000, "port from Settings")
+    expectTrue(settings.defaultTTL == 5, "TTL from Settings")
+
+    // Older versions stored any number typed in the port field
+    for port in [-1, 80, 70000] {
+        defaults.set(port, forKey: "defaultPort")
+        expectTrue(settings.defaultPort == 5004, "unusable port \(port)")
+    }
+    defaults.set(256, forKey: "defaultMulticastTTL")
+    expectTrue(settings.defaultTTL == 32, "unusable TTL")
+}
+testAppSettings()
 
 // SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
 let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")
@@ -87,6 +135,39 @@ do {
     print("FAIL saved config decode: \(error)")
     failures += 1
 }
+
+// #165: a new stream takes the first free block, not the sum of all channel counts
+func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
+    let block = firstFreeChannelBlock(count: count, mappings: mappings)
+    expectTrue(block == expected, "\(name): got \(String(describing: block))")
+}
+let low = mapping(stream: 8, start: 0, count: 8)
+let second = mapping(stream: 8, start: 8, count: 8)
+let high = mapping(stream: 8, start: 120, count: 8)
+expectBlock(8, [], 0, "empty device")
+expectBlock(8, [low, second], 16, "after the last mapping")
+expectBlock(8, [second], 0, "block of a removed stream used again")
+expectBlock(9, [second], 16, "gap one channel too small")
+expectBlock(8, [mapping(stream: 8, start: 16, count: 8), low], 8, "gap between unsorted mappings")
+expectBlock(8, [mapping(stream: 32, start: 0, count: 32), second], 32, "mapping inside another")
+expectBlock(112, [low, high], 8, "gap filled exactly")
+expectBlock(113, [low, high], nil, "no gap large enough")
+expectBlock(1, [mapping(stream: 128, start: 0, count: 128)], nil, "full device")
+expectBlock(8, [mapping(stream: 0, start: 4, count: 0)], 0, "mapping of 0 channels ignored")
+expectBlock(0, [], nil, "0 channels")
+expectTrue(noFreeBlockProblem(count: 112, mappings: [low, high]) == nil, "no problem when a block is free")
+expectEqual(noFreeBlockProblem(count: 113, mappings: [low, high]) ?? "",
+            "No 113 free device channels in a row are left", "no free block text")
+expectEqual(noFreeBlockProblem(count: 1, mappings: [mapping(stream: 128, start: 0, count: 128)]) ?? "",
+            "No free device channel is left", "no free channel text")
+
+expectTrue(usedChannelCount([]) == 0, "no channels used")
+expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
+expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
+
+expectTrue(mappingOverlapProblems([low, second, high]).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlapProblems([low, mapping(stream: 8, start: 4, count: 8), high])
+    == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
 
 // #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
 let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),

@@ -85,7 +85,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | Field | Meaning |
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
-| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does. An IP address also works, but stops working when the address changes. |
+| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
@@ -120,17 +120,55 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
 
+### RTCP reports
+
+`rtcp`, next to `streams`, makes the send streams send RTCP reports (RFC 3550):
+
+```json
+{ "version": "1.0", "rtcp": true, "streams": [] }
+```
+
+It is optional and `false` without it. It hasn't been tried with other devices yet. The driver's saves and `aes67ctl` keep the setting.
+
+- Each send stream's reports go to its address on the port after its own (5005 for 5004), about every 5 seconds, and less often with many receivers. They have the packets and bytes sent, the wall clock time with the RTP timestamp that belongs to it, and a random name, new at each start, that says nothing about this Mac or its user. Don't use that port for another stream on the same address.
+- When receivers of a multicast stream report back, the log says how many do, and which one loses the most packets, on lines that start with `RTCP:`, at most once a minute for each stream. A receiver of a unicast stream is heard only if it answers to the address and port the reports come from.
+- Receive streams don't send reports yet.
+
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
 
 `aes67ctl remove` on any part's address removes every part of the split. Parts are told apart from streams that are only named like them by their session IDs: setup gives each part after the first the first part's session ID plus its number, and the driver keeps session IDs when it saves the file. So "Bus 1-8" and "Bus 9-16" written by hand on neighbouring addresses stay separate. If the first part is missing, `remove` still finds the other parts from the ones left. An entry `aes67ctl` can't read counts as a part only if its name, address, port, direction and session ID can still be read; otherwise it is removed only by its own address.
 
 When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. It drops three fields that older versions wrote and nothing uses: `jitterBufferDepth`, `mapping.streamChannelOffset` and `mapping.channelMap`.
 
-If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`, unless it can't save there either (see below). It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+
+The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
+
+The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
+
+- `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
+- the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
+- the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
+
+To put this right for the usual directory, install the driver again. `sudo aes67ctl setup` is enough if only the directory's owner or permissions are wrong, but only the installer replaces a directory that is a symlink. If `streams.json` itself is a symlink, first replace it with a regular file.
+
+A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
 `version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
+
+### When a receive stream goes quiet
+
+A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast group to the Mac. When none of a group's streams has had a packet for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. While the silence lasts it does this again 30 seconds after each join. [PTP](#when-ptp-goes-quiet) follows the same rule.
+
+- Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group.
+- If a stream has a `sourceAddress`, the driver joins again for that sender.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
+- With `networkInterface` empty and no route to the group, the driver doesn't join again.
+- The driver misses packets that are sent in the second it is out of the group.
+- If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.
 
 ## ptp.json
 
@@ -140,7 +178,7 @@ PTP is off unless `ptp.json` turns it on:
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false }
 ```
 
-- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups.
+- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups. A VPN that takes over the default route can pull PTP onto the VPN interface too, so name the interface if you use one.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
@@ -149,7 +187,7 @@ PTP is off unless `ptp.json` turns it on:
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
 
 ### When there is no grandmaster
 
@@ -181,7 +219,7 @@ To follow only the grandmasters you know, list the clock identity of each, also 
 }
 ```
 
-`aes67ctl status` shows the identity of the one the driver is locked to. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
+`aes67ctl status` shows the identity of the one the driver is locked to. While there is no lock, its `ignored` row shows the last grandmaster the driver ignored because it isn't in the list, and when that was logged. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
 
 - Among the grandmasters in the list, the best one wins and failover works as without the list. A replacement that isn't in the list is ignored until you add it and restart Core Audio.
 - If a boundary clock the driver follows starts to forward another grandmaster, the driver stops following it at once. It then holds its time, as when a master goes away.
@@ -196,7 +234,7 @@ The driver logs these lines, with or without the list for the first:
 | `PTP: grandmaster changed from A, which is no longer announced, to B via M` | A went away and B took its place, as in a failover. |
 | `PTP: ignoring grandmaster B announced from ADDRESS` | B isn't in the list. Add it if it should be. Otherwise find the device at that address. |
 
-M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. A grandmaster that is ignored is logged once while it keeps announcing, and another one at least a minute later. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
+M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. Each grandmaster that is ignored is logged once while it keeps announcing, with at least a minute between two lines. At most 16 are logged at a time. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
 
 The network can stop what the driver can't:
 
@@ -228,7 +266,7 @@ The defaults are what the driver is tested with. Change these only when the log 
 
 `lockThresholdNs` isn't the only test for lock. The driver's last 16 estimates must also agree within 50 µs, and no setting changes that, so a higher threshold may not be enough on a very noisy network. The driver also uses the threshold when the same grandmaster starts arriving through another device: it starts a new timeline unless the new path agrees with the old one to within the threshold and the path delay is no more than the threshold. At 50000, any path delay over 50 µs starts a new one.
 
-When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. If it refuses the file, it logs `PTP: off` with the reason. A setting whose name is misspelled is ignored, so check after a change:
+When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. If it refuses the file, it logs `PTP: off` with the reason. It ignores a setting whose name is misspelled and logs its name, so check after a change:
 
 ```bash
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
@@ -247,7 +285,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | `answers refused` ... `late, or the wrong sequence number` | The answers don't match the latest Delay_Req. | An overloaded master or network that answers after the next Delay_Req has gone. Another PTP program on this Mac that uses the same clock identity also causes these. |
 | `answers refused` ... `from another clock, or another port of the master's clock` | The answers to the driver's Delay_Req don't come from the port that sends the Announces. | Two active masters in one domain, or a master that answers with a different port number from its Announces. |
 | `answers refused` ... `the delay is zero or less, or far below the others` | The times in the answers can't be right against the Syncs. | A master whose Sync and Delay_Resp times disagree, a step in its time, or forged answers. |
-| `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either. |
+| `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either, or while the master answers only some of them. |
 
 Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. PTP can lock without a path delay, so the driver can be locked in any of these states. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
 
@@ -308,15 +346,14 @@ With `interface` empty, the driver looks up which interface the Mac's routing ta
 
 Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
 
-Receive streams don't do this. They join their group again only when IO starts or the interface changes ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
-
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
+- is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has a `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

@@ -15,6 +15,7 @@
 #include <vector>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 using namespace AES67;
@@ -70,83 +71,17 @@ bool testRTPHeaderNetworkByteOrder() {
     // Convert to network order
     packet.header.toNetworkOrder();
 
-    // On little-endian systems, bytes should be swapped
-    // We can't test exact values without knowing endianness,
-    // but we can test round-trip
+    // Most significant byte first in memory, whatever this machine's order
+    uint8_t wire[sizeof(RTPHeader)];
+    std::memcpy(wire, &packet.header, sizeof(wire));
+    const uint8_t expected[10] = {0x12, 0x34, 0x12, 0x34, 0x56, 0x78, 0xAB, 0xCD, 0xEF, 0x01};
+    TEST_ASSERT(std::memcmp(wire + 2, expected, sizeof(expected)) == 0, "Fields should be big-endian on the wire");
+
     packet.header.toHostOrder();
 
     TEST_ASSERT(packet.header.sequenceNumber == origSeq, "Sequence number round-trip");
     TEST_ASSERT(packet.header.timestamp == origTs, "Timestamp round-trip");
     TEST_ASSERT(packet.header.ssrc == origSsrc, "SSRC round-trip");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
-// Sequence Number Tests
-//
-
-bool testSequenceNumberIncrement() {
-    std::cout << "Test: Sequence number increment and wrap... ";
-
-    uint16_t seq = 0;
-
-    // Normal increment
-    for (int i = 0; i < 100; ++i) {
-        TEST_ASSERT(seq == i, "Sequence should increment normally");
-        seq++;
-    }
-
-    // Test wrap-around
-    seq = 65534;
-    seq++;
-    TEST_ASSERT(seq == 65535, "Sequence at boundary");
-    seq++;
-    TEST_ASSERT(seq == 0, "Sequence should wrap to 0");
-    seq++;
-    TEST_ASSERT(seq == 1, "Sequence should continue after wrap");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
-// Timestamp Tests
-//
-
-bool testTimestampIncrement() {
-    std::cout << "Test: Timestamp increment... ";
-
-    // At 48kHz, 1ms packet = 48 samples
-    uint32_t samplesPerPacket = 48;
-    uint32_t timestamp = 0;
-
-    // First packet
-    TEST_ASSERT(timestamp == 0, "Initial timestamp should be 0");
-
-    // Advance by packet interval
-    timestamp += samplesPerPacket;
-    TEST_ASSERT(timestamp == 48, "Should advance by samples per packet");
-
-    // Simulate 1 second of packets (1000 packets @ 1ms each)
-    for (int i = 0; i < 999; ++i) {
-        timestamp += samplesPerPacket;
-    }
-    TEST_ASSERT(timestamp == 48000, "1000 packets should equal sample rate");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-bool testTimestampWrap() {
-    std::cout << "Test: Timestamp wrap-around... ";
-
-    // Test timestamp wrap (32-bit)
-    uint32_t timestamp = 0xFFFFFFF0;
-    timestamp += 0x20;  // Will wrap
-
-    TEST_ASSERT(timestamp == 0x10, "Timestamp should wrap around");
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -238,99 +173,6 @@ bool testNonFiniteSamples() {
 }
 
 //
-// Payload Size Tests
-//
-
-bool testPayloadSizes() {
-    std::cout << "Test: RTP payload size calculations... ";
-
-    // Common AES67 configurations
-    struct Config {
-        uint16_t channels;
-        uint32_t samples;
-        uint8_t bytesPerSample;
-        size_t expectedSize;
-    };
-
-    std::vector<Config> configs = {
-        // L16 configurations
-        {2, 48, 2, 192},      // Stereo @ 48kHz, 1ms
-        {8, 48, 2, 768},      // 8ch @ 48kHz, 1ms
-        {2, 96, 2, 384},      // Stereo @ 96kHz, 1ms
-
-        // L24 configurations
-        {2, 48, 3, 288},      // Stereo @ 48kHz, 1ms
-        {8, 48, 3, 1152},     // 8ch @ 48kHz, 1ms
-        {2, 96, 3, 576},      // Stereo @ 96kHz, 1ms
-    };
-
-    for (const auto& cfg : configs) {
-        size_t calculatedSize = cfg.channels * cfg.samples * cfg.bytesPerSample;
-        TEST_ASSERT(calculatedSize == cfg.expectedSize, "Payload size calculation");
-
-        // Verify payload fits in MTU
-        constexpr size_t MAX_PAYLOAD = 1460;  // 1500 - 20 IP - 8 UDP - 12 RTP
-        TEST_ASSERT(calculatedSize <= MAX_PAYLOAD, "Payload should fit in MTU");
-    }
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
-// Packet Timing Tests
-//
-
-bool testPacketInterval() {
-    std::cout << "Test: Packet interval calculation... ";
-
-    struct TimingConfig {
-        uint32_t sampleRate;
-        uint32_t samplesPerPacket;
-        uint64_t expectedIntervalUs;
-    };
-
-    std::vector<TimingConfig> configs = {
-        {48000, 48, 1000},    // 1ms @ 48kHz
-        {96000, 96, 1000},    // 1ms @ 96kHz
-        {192000, 192, 1000},  // 1ms @ 192kHz
-        {48000, 96, 2000},    // 2ms @ 48kHz
-    };
-
-    for (const auto& cfg : configs) {
-        uint64_t intervalUs = (cfg.samplesPerPacket * 1000000ULL) / cfg.sampleRate;
-        TEST_ASSERT(intervalUs == cfg.expectedIntervalUs, "Packet interval calculation");
-    }
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
-// SSRC Tests
-//
-
-bool testSSRCGeneration() {
-    std::cout << "Test: SSRC generation... ";
-
-    // SSRCs should be unique (randomly generated)
-    // We can't test randomness easily, but we can verify the field works
-
-    RTPPacket packet1, packet2, packet3;
-
-    packet1.header.ssrc = 0x12345678;
-    packet2.header.ssrc = 0xABCDEF01;
-    packet3.header.ssrc = 0x87654321;
-
-    TEST_ASSERT(packet1.header.ssrc != packet2.header.ssrc, "SSRCs should be different");
-    TEST_ASSERT(packet2.header.ssrc != packet3.header.ssrc, "SSRCs should be different");
-    TEST_ASSERT(packet1.header.ssrc != packet3.header.ssrc, "SSRCs should be different");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
 // SDP Generation Tests
 //
 
@@ -379,37 +221,6 @@ bool testSDPStringGeneration() {
     TEST_ASSERT(sdpString.find("s=Test Stream") != std::string::npos, "Should contain session name");
     TEST_ASSERT(sdpString.find("m=audio 5004") != std::string::npos, "Should contain media line");
     TEST_ASSERT(sdpString.find("c=IN IP4 239.1.1.1") != std::string::npos, "Should contain connection");
-
-    std::cout << "PASS" << std::endl;
-    return true;
-}
-
-//
-// Channel Interleaving Tests
-//
-
-bool testChannelInterleaving() {
-    std::cout << "Test: Channel interleaving... ";
-
-    // Simulate 2 channels, 4 samples each
-    // Channel 0: [1.0, 2.0, 3.0, 4.0]
-    // Channel 1: [5.0, 6.0, 7.0, 8.0]
-    // Interleaved: [1.0, 5.0, 2.0, 6.0, 3.0, 7.0, 4.0, 8.0]
-
-    float ch0[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-    float ch1[4] = {5.0f, 6.0f, 7.0f, 8.0f};
-
-    float interleaved[8];
-    for (int i = 0; i < 4; ++i) {
-        interleaved[i * 2 + 0] = ch0[i];
-        interleaved[i * 2 + 1] = ch1[i];
-    }
-
-    // Verify interleaving
-    float expected[8] = {1.0f, 5.0f, 2.0f, 6.0f, 3.0f, 7.0f, 4.0f, 8.0f};
-    for (int i = 0; i < 8; ++i) {
-        TEST_ASSERT(interleaved[i] == expected[i], "Interleaving should be correct");
-    }
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -487,17 +298,6 @@ int main() {
     testRTPHeaderNetworkByteOrder();
     std::cout << std::endl;
 
-    std::cout << "Sequence Number Tests:" << std::endl;
-    std::cout << "---------------------" << std::endl;
-    testSequenceNumberIncrement();
-    std::cout << std::endl;
-
-    std::cout << "Timestamp Tests:" << std::endl;
-    std::cout << "---------------" << std::endl;
-    testTimestampIncrement();
-    testTimestampWrap();
-    std::cout << std::endl;
-
     std::cout << "Audio Encoding Tests:" << std::endl;
     std::cout << "--------------------" << std::endl;
     testL16EncodingPrecision();
@@ -505,30 +305,10 @@ int main() {
     testNonFiniteSamples();
     std::cout << std::endl;
 
-    std::cout << "Payload Size Tests:" << std::endl;
-    std::cout << "------------------" << std::endl;
-    testPayloadSizes();
-    std::cout << std::endl;
-
-    std::cout << "Packet Timing Tests:" << std::endl;
-    std::cout << "-------------------" << std::endl;
-    testPacketInterval();
-    std::cout << std::endl;
-
-    std::cout << "SSRC Tests:" << std::endl;
-    std::cout << "----------" << std::endl;
-    testSSRCGeneration();
-    std::cout << std::endl;
-
     std::cout << "SDP Generation Tests:" << std::endl;
     std::cout << "--------------------" << std::endl;
     testSDPForTransmit();
     testSDPStringGeneration();
-    std::cout << std::endl;
-
-    std::cout << "Channel Processing Tests:" << std::endl;
-    std::cout << "------------------------" << std::endl;
-    testChannelInterleaving();
     std::cout << std::endl;
 
     std::cout << "Critical Wait Tests:" << std::endl;

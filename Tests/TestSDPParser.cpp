@@ -272,6 +272,14 @@ a=rtpmap:96 L24/48000/8
     assert(session.has_value());
     assert(session->sessionName == "File Test");
 
+    // Exactly the size limit is read, one byte more is not (#160)
+    std::string padded = sdp + "#";
+    padded.append(SDPParser::kMaxFileBytes - padded.size(), 'x');
+    std::ofstream(testPath) << padded;
+    assert(SDPParser::parseFile(testPath).has_value());
+    std::ofstream(testPath) << padded << 'x';
+    assert(!SDPParser::parseFile(testPath).has_value());
+
     // Cleanup
     std::remove(testPath.c_str());
 
@@ -479,6 +487,14 @@ void testEncodingAndPayloadTypeValidation() {
     assert(!session("L24", 95).isValid());
     assert(!session("L24", 128).isValid());
     assert(!session("L24", 224).isValid());
+
+    // Nor a session without a port, a rate or channels
+    for (const auto& clear : {+[](SDPSession& s) { s.port = 0; }, +[](SDPSession& s) { s.sampleRate = 0; },
+                              +[](SDPSession& s) { s.numChannels = 0; }}) {
+        SDPSession incomplete = session("L24", 96);
+        clear(incomplete);
+        assert(!incomplete.isValid());
+    }
 
     std::cout << "PASSED\n";
 }

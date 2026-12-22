@@ -26,7 +26,7 @@ struct PendingStreamInfo {
 // MARK: - PTP Diagnostics
 
 /// Swift representation of PTP diagnostic information
-/// Not yet connected to the driver (the view shows sample values)
+/// Not yet connected to the driver, so the view has no values to show
 struct PTPDiagnostics {
     // Connection status
     var isConnected: Bool = false
@@ -92,6 +92,7 @@ class DriverManager: ObservableObject {
         if currentRefreshInterval < 0.5 { currentRefreshInterval = 1.0 }
         checkDriverStatus()
         loadConfiguration()
+        warnAboutOverlappingMappings()
         loadDeviceSampleRate()
         startAutoRefresh()
     }
@@ -164,7 +165,7 @@ class DriverManager: ObservableObject {
     enum AddStreamResult {
         case success
         case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
-        case channelLimitExceeded
+        case noFreeChannels(String)
         case invalidChannelCount(String)
         case packetTooLarge(String)
     }
@@ -207,9 +208,9 @@ class DriverManager: ObservableObject {
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
         }
 
-        // Check channel limit
-        if totalChannelsUsed + Int(numChannels) > deviceChannelLimit {
-            return .channelLimitExceeded
+        // Auto-assign the first free block of device channels (#165)
+        guard let deviceChannelStart = firstFreeChannelBlock(count: numChannels, mappings: mappings) else {
+            return .noFreeChannels(noFreeBlockProblem(count: numChannels, mappings: mappings) ?? "")
         }
 
         let stream = StreamInfo(
@@ -224,9 +225,6 @@ class DriverManager: ObservableObject {
             numChannels: numChannels,
             ptpDomain: ptpDomain
         )
-
-        // Auto-assign device channels
-        let deviceChannelStart = UInt16(totalChannelsUsed)
 
         let mapping = ChannelMappingInfo(
             streamID: stream.id,
@@ -287,6 +285,40 @@ class DriverManager: ObservableObject {
 
     // MARK: - Channel Mapping
 
+    private var mappings: [ChannelMappingInfo] { streams.compactMap(\.mapping) }
+
+    /// Why a new stream of `count` channels cannot be mapped, or nil when it can
+    func freeChannelProblem(count: UInt16) -> String? {
+        noFreeBlockProblem(count: count, mappings: mappings)
+    }
+
+    /// Maps each stream to the first block that no other stream uses, and
+    /// says which streams found no block. Those keep the mapping they had.
+    func autoAssignMappings(streamIDs: [UUID]) {
+        var problems: [String] = []
+        for stream in streams where streamIDs.contains(stream.id) {
+            let others = streams.filter { $0.id != stream.id }.compactMap(\.mapping)
+            if let start = firstFreeChannelBlock(count: stream.numChannels, mappings: others) {
+                assignMapping(streamID: stream.id, deviceChannelStart: start,
+                              deviceChannelCount: stream.numChannels)
+            } else if let problem = noFreeBlockProblem(count: stream.numChannels, mappings: others) {
+                problems.append("\"\(stream.name)\": \(problem)")
+            }
+        }
+        if !problems.isEmpty {
+            showAlert(title: "Mapping Not Applied", message: problems.joined(separator: "\n"))
+        }
+    }
+
+    /// Saved overlaps are left as they are, because moving a mapping would
+    /// change which channels an app has to use
+    private func warnAboutOverlappingMappings() {
+        let problems = mappingOverlapProblems(mappings)
+        if !problems.isEmpty {
+            showAlert(title: "Overlapping Channel Mappings", message: problems.joined(separator: "\n"))
+        }
+    }
+
     func assignMapping(streamID: UUID, deviceChannelStart: UInt16, deviceChannelCount: UInt16) {
         guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
 
@@ -304,12 +336,14 @@ class DriverManager: ObservableObject {
         }
 
         streams[index].mapping = mapping
+        updateTotalChannels()
         saveConfiguration()
     }
 
     func clearMapping(streamID: UUID) {
         guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
         streams[index].mapping = nil
+        updateTotalChannels()
         saveConfiguration()
     }
 
@@ -413,12 +447,8 @@ class DriverManager: ObservableObject {
                                    direction: .receive, packetTimeMs: packetTimeMs,
                                    ttl: ttl, ptpDomain: ptpDomain)
             switch result {
-            case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                 showAlert(title: "SDP Not Imported", message: problem)
-            case .channelLimitExceeded:
-                showAlert(title: "SDP Not Imported",
-                          message: "Adding \(numChannels) channels would exceed the " +
-                              "\(deviceChannelLimit) channel limit")
             case .success, .sampleRateMismatch:
                 break
             }
@@ -529,11 +559,13 @@ class DriverManager: ObservableObject {
     // MARK: - Helpers
 
     private func updateTotalChannels() {
-        totalChannelsUsed = streams.reduce(0) { $0 + Int($1.numChannels) }
+        totalChannelsUsed = usedChannelCount(mappings)
     }
 
-    private func startAutoRefresh() {
+    /// Starts the refresh timer, or stops it when auto-refresh is off in Settings
+    func startAutoRefresh() {
         refreshTimer?.invalidate()
+        guard AppSettings().isAutoRefreshOn else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: currentRefreshInterval, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
