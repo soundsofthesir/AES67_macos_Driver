@@ -323,41 +323,6 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
     return bytesReceived;
 }
 
-bool parsePacket(uint8_t* data, size_t length, RTPPacket& packet) {
-    if (length < sizeof(RTPHeader)) {
-        return false;
-    }
-    memcpy(&packet.header, data, sizeof(RTPHeader));
-    packet.header.toHostOrder();
-
-    size_t offset = sizeof(RTPHeader) + 4 * packet.header.cc;
-    if (packet.header.extension) {
-        // 16-bit profile, then the extension length in 32-bit words
-        if (length < offset + 4) {
-            return false;
-        }
-        const size_t words = (static_cast<size_t>(data[offset + 2]) << 8) | data[offset + 3];
-        offset += 4 + 4 * words;
-    }
-    if (length < offset) {
-        return false;
-    }
-
-    size_t end = length;
-    if (packet.header.padding) {
-        // The last byte counts the padding, itself included
-        const size_t padding = data[length - 1];
-        if (padding == 0 || padding > length - offset) {
-            return false;
-        }
-        end -= padding;
-    }
-
-    packet.payload = data + offset;
-    packet.payloadSize = end - offset;
-    return true;
-}
-
 void RTPSocket::close() {
     if (sockfd_ >= 0) {
         // Leave multicast group if receiver
