@@ -147,7 +147,7 @@ aes67ctl browse --interface en0
 sudo aes67ctl add receive --session "Stage Box 1-8" --interface en0
 ```
 
-`browse` lists the streams other devices announce over SAP on the interface, as it hears them, until Ctrl-C. `--seconds` stops it sooner. Most AES67 devices announce every 30 s or so. Devices that announce only over mDNS and RTSP, as some RAVENNA devices do, aren't listed yet ([#379](https://github.com/soundsofthesir/AES67_macos_Driver/issues/379)).
+`browse` lists the streams other devices announce over SAP on the interface, as it hears them, until Ctrl-C. `--seconds` stops it sooner. Most AES67 devices announce every 30 s or so. It also lists the streams RAVENNA devices offer over mDNS, some of which don't use SAP, and asks each device for the stream's details over RTSP. A stream found both ways is listed once. The RAVENNA part follows the published specification and hasn't been tried with a real RAVENNA device yet.
 
 ```
 $ aes67ctl browse --interface en0
@@ -170,7 +170,7 @@ Dante device  10.46.70.40  FOH-Console
 
 In Dante Controller, AES67 mode is on the AES67 Config tab of the device's Device View, if the device supports AES67, and the device restarts to change it. This hasn't been tried with a real Dante device yet.
 
-`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
+`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`. It hears only streams announced over SAP. Add one that `browse` found only over RTSP by its group, as in `add receive 239.69.12.1 --channels 8`.
 
 ### Sending and receiving at once
 
