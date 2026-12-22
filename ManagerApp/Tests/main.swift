@@ -554,12 +554,18 @@ do {
 
 // #468: Quick Start says OK only for what it tested
 let ethernetFlags = UInt32(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST)
-expectTrue(isLocalNetwork(flags: ethernetFlags), "Ethernet with a link")
+expectTrue(isLocalNetwork(flags: ethernetFlags), "Ethernet")
 expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_UP)), "interface turned off")
-expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_RUNNING)), "no link")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_RUNNING)), "not running")
 expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_MULTICAST)), "no multicast")
 expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_LOOPBACK)), "loopback")
 expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_POINTOPOINT)), "VPN")
+
+// #471: an unplugged port can stay UP and RUNNING
+expectTrue(hasLink(["Active": true]), "link")
+expectTrue(!hasLink(["Active": false]), "no link")
+expectTrue(hasLink(nil) && hasLink([:]), "link state not known")
+expectTrue(localNetworkInterfaces { _ in false }.isEmpty, "interfaces without a link left out")
 
 func expectCheck(_ check: CheckResult, _ status: CheckStatus, _ text: String, _ name: String) {
     expectTrue(check.status == status, "\(name): status")
@@ -579,7 +585,7 @@ expectCheck(multicastRouteCheck(routeOutput, interfaces: ["en0", "en5"]), .ok, "
 expectCheck(multicastRouteCheck(routeOutput.replacingOccurrences(of: "en0", with: "utun4"), interfaces: ["en0"]),
             .warning, "utun4, not an active local network", "route to a VPN")
 expectCheck(multicastRouteCheck("", interfaces: ["en0"]), .warning, "No route", "no route")
-expectCheck(multicastRouteCheck(nil, interfaces: ["en0"]), .warning, "No route", "route failed")
+expectCheck(multicastRouteCheck(nil, interfaces: ["en0"]), .warning, "Unknown", "route command failed")
 
 expectCheck(firewallCheck("Firewall is disabled. (State = 0)\n"), .ok, "Off", "firewall off")
 expectCheck(firewallCheck("Firewall is enabled. (State = 1)\n"), .warning, "On", "firewall on")
@@ -591,6 +597,9 @@ expectCheck(firewallCheck(nil), .warning, "Unknown", "firewall command failed")
 expectEqual(commandOutput("/bin/sh", ["-c", "echo text; echo problem >&2"]) ?? "nil", "text\n", "command output")
 expectTrue(commandOutput("/bin/sh", ["-c", "echo text; exit 3"]) == nil, "failed command has no output")
 expectTrue(commandOutput("/nonexistent", []) == nil, "missing command has no output")
+let commandStart = Date()
+expectTrue(commandOutput("/bin/sleep", ["60"], timeLimit: 0.2) == nil, "command over its time limit has no output")
+expectTrue(Date().timeIntervalSince(commandStart) < 30, "command stopped at its time limit")
 
 if failures > 0 {
     exit(1)

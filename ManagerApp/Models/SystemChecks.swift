@@ -1,4 +1,5 @@
 import Foundation
+import SystemConfiguration
 
 // MARK: - Restarting Core Audio
 
@@ -22,19 +23,25 @@ func runCommand(_ path: String, _ arguments: [String]) throws -> CommandResult {
     return CommandResult(status: process.terminationStatus, errorText: String(decoding: errorData, as: UTF8.self))
 }
 
-/// What a command prints, or nil if it can't run or fails. Waits for it, so
-/// call it off the main thread.
-func commandOutput(_ path: String, _ arguments: [String]) -> String? {
+/// What a command prints, or nil if it can't run, fails or takes longer than
+/// `timeLimit` seconds. Reads only after the command ends, so one that prints
+/// more than a pipe holds (64 KB) also gives nil. Call it off the main thread.
+func commandOutput(_ path: String, _ arguments: [String], timeLimit: TimeInterval = 5) -> String? {
     let outputPipe = Pipe()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: path)
     process.arguments = arguments
     process.standardOutput = outputPipe
     process.standardError = FileHandle.nullDevice
+    let ended = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in ended.signal() }
     guard (try? process.run()) != nil else { return nil }
-    let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+    guard ended.wait(timeout: .now() + timeLimit) == .success else {
+        process.terminate()
+        return nil
+    }
+    guard process.terminationStatus == 0 else { return nil }
+    return String(decoding: outputPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 }
 
 enum RestartOutcome: Equatable {
@@ -128,16 +135,28 @@ struct CheckResult: Equatable {
     static let checking = CheckResult(status: .checking, text: "Checking...")
 }
 
-/// Whether an interface with these flags is up, has a link and can carry
-/// multicast on a local network. VPNs are point-to-point.
+/// Whether an interface with these flags is up and can carry multicast on a
+/// local network. VPNs are point-to-point.
 func isLocalNetwork(flags: UInt32) -> Bool {
     let needed = UInt32(IFF_UP | IFF_RUNNING | IFF_MULTICAST)
     let excluded = UInt32(IFF_LOOPBACK | IFF_POINTOPOINT)
     return flags & needed == needed && flags & excluded == 0
 }
 
-/// The names of the local network interfaces that have an IPv4 address.
-func localNetworkInterfaces() -> [String] {
+/// Reads the link state that macOS keeps for an interface. Without one, the
+/// interface's flags have to do.
+func hasLink(_ linkState: [String: Any]?) -> Bool {
+    linkState?[kSCPropNetLinkActive as String] as? Bool ?? true
+}
+
+/// Whether macOS says that the interface has a link. An unplugged port can
+/// stay UP and RUNNING.
+func interfaceHasLink(_ name: String) -> Bool {
+    hasLink(SCDynamicStoreCopyValue(nil, "State:/Network/Interface/\(name)/Link" as CFString) as? [String: Any])
+}
+
+/// The names of the local network interfaces that have a link and an IPv4 address.
+func localNetworkInterfaces(hasLink: (String) -> Bool = interfaceHasLink) -> [String] {
     var first: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&first) == 0 else { return [] }
     defer { freeifaddrs(first) }
@@ -150,7 +169,7 @@ func localNetworkInterfaces() -> [String] {
               isLocalNetwork(flags: entry.ifa_flags) else { continue }
         names.insert(String(cString: entry.ifa_name))
     }
-    return names.sorted()
+    return names.filter(hasLink).sorted()
 }
 
 func interfaceCheck(_ interfaces: [String]) -> CheckResult {
@@ -160,10 +179,12 @@ func interfaceCheck(_ interfaces: [String]) -> CheckResult {
 }
 
 /// Reads the output of `route -n get` for a multicast group. This is where
-/// macOS sends the group, not proof that the network carries it.
+/// macOS sends the group, not proof that the network carries it. Without a
+/// route, the command succeeds and prints nothing to standard output.
 func multicastRouteCheck(_ routeOutput: String?, interfaces: [String]) -> CheckResult {
+    guard let routeOutput else { return CheckResult(status: .warning, text: "Unknown") }
     let prefix = "interface:"
-    let line = (routeOutput ?? "").components(separatedBy: .newlines)
+    let line = routeOutput.components(separatedBy: .newlines)
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .first { $0.hasPrefix(prefix) }
     guard let line else { return CheckResult(status: .warning, text: "No route") }
@@ -187,7 +208,6 @@ func firewallCheck(_ stateOutput: String?) -> CheckResult {
 }
 
 struct NetworkChecks {
-    let interfaces: [String]
     let interface: CheckResult
     let multicastRoute: CheckResult
     let firewall: CheckResult
@@ -199,8 +219,7 @@ func runNetworkChecks() -> NetworkChecks {
     let interfaces = localNetworkInterfaces()
     let route = commandOutput("/sbin/route", ["-n", "get", "239.69.0.1"])
     let firewall = commandOutput("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])
-    return NetworkChecks(interfaces: interfaces,
-                         interface: interfaceCheck(interfaces),
+    return NetworkChecks(interface: interfaceCheck(interfaces),
                          multicastRoute: multicastRouteCheck(route, interfaces: interfaces),
                          firewall: firewallCheck(firewall))
 }

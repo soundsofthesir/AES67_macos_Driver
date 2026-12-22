@@ -194,8 +194,6 @@ struct NetworkCheckStep: View {
     @State private var multicastCheck = CheckResult.checking
     @State private var driverCheck = CheckResult.checking
     @State private var firewallCheck = CheckResult.checking
-    @State private var selectedInterface = "en0"
-    @State private var availableInterfaces: [String] = []
 
     private var isChecking: Bool {
         [interfaceCheck, multicastCheck, driverCheck, firewallCheck].contains(.checking)
@@ -249,22 +247,6 @@ struct NetworkCheckStep: View {
             .background(Color(nsColor: .textBackgroundColor))
             .cornerRadius(8)
             .padding(.horizontal, 40)
-
-            // Interface selector (if multiple available)
-            if !availableInterfaces.isEmpty {
-                HStack {
-                    Text("Network Interface:")
-                        .foregroundColor(.secondary)
-                    Picker("", selection: $selectedInterface) {
-                        ForEach(availableInterfaces, id: \.self) { iface in
-                            Text(iface).tag(iface)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 150)
-                }
-                .padding(.horizontal, 40)
-            }
 
             // Warning or help text
             if driverCheck.status == .error {
@@ -321,7 +303,6 @@ struct NetworkCheckStep: View {
 
             DispatchQueue.main.async {
                 driverManager.refreshStatus()
-                availableInterfaces = checks.interfaces
                 interfaceCheck = checks.interface
                 multicastCheck = checks.multicastRoute
                 driverCheck = driverManager.isDriverLoaded
