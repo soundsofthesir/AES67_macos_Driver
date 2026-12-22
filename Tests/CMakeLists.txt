@@ -776,10 +776,10 @@ endif()
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
 # UDP 127.0.0.1:32760-32762 (32763-32765 for TestPtpTimeReceiver), and lane k
-# moves the binary's ports up by k strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
-# 27000-30999), RTP 300 for the other rows (lanes 1 and 2 of 24000-24299,
-# say, are 24300-24899, below the next row), PTP 30, SAP 20. Lane 0 is the
-# table above.
+# moves the binary's ports up by k strides: RTP 2000 for
+# TestCriticalPathRegressions (lanes 1 and 2 are 27000-30999), RTP 300 for the
+# other rows (lanes 1 and 2 of 24000-24299, say, are 24300-24899, below the
+# next row), PTP 30, SAP 20. Lane 0 is the table above.
 # The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
 # goes through its binary's testPort() helper (or the PTP and SAP helpers),
 # which stops the test if the port is outside its row, and
@@ -790,6 +790,12 @@ endif()
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
 # keeps the rest of the suite off the machine while one runs: their pacing and
 # PTP limits are measured in wall-clock time. Everything else runs in parallel.
+#
+# PtpTimeReceiver and PtpClockSource, the two longest, are the exception: they
+# run beside each other, and beside nothing else. Both wait for most of their
+# time, and they have their own ports and lanes. Each holds one of the two
+# locks, and every other network test holds both. The tests that pace audio
+# packets stay alone: a packet held up for a few ms misses its playout.
 set(AES67_NETWORK_TESTS
     CriticalPathRegressions
     ClockRecovery
@@ -803,10 +809,12 @@ set(AES67_NETWORK_TESTS
     PtpClockSource
 )
 set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
-    RESOURCE_LOCK multicast
+    RESOURCE_LOCK "multicast;multicast-second"
     LABELS network
     PROCESSORS 4
 )
+set_tests_properties(PtpTimeReceiver PROPERTIES RESOURCE_LOCK multicast PROCESSORS 2)
+set_tests_properties(PtpClockSource PROPERTIES RESOURCE_LOCK multicast-second PROCESSORS 2)
 
 # These leave out checks this machine can't make (Tests/TestSkip.h). ctest then
 # lists the whole binary as skipped, though its other checks ran and passed.
@@ -861,3 +869,11 @@ if(APPLE)
     add_test(NAME ManagerAppHelpers
         COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
 endif()
+
+# The two PTP tests leave processors free for ctest to fill. Starting them after
+# every test without a network keeps the busy ones, such as the servo
+# simulations, away from them. DEPENDS only sets the order: they also run when
+# one of those tests fails or isn't selected. Keep this after the last add_test.
+get_property(AES67_OTHER_TESTS DIRECTORY PROPERTY TESTS)
+list(REMOVE_ITEM AES67_OTHER_TESTS ${AES67_NETWORK_TESTS})
+set_tests_properties(PtpTimeReceiver PtpClockSource PROPERTIES DEPENDS "${AES67_OTHER_TESTS}")
