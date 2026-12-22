@@ -7,21 +7,7 @@
 import Foundation
 import SwiftUI
 import CoreAudio
-
-// MARK: - Pending Stream for Sample Rate Mismatch
-
-struct PendingStreamInfo {
-    let name: String
-    let multicastIP: String
-    let port: UInt16
-    let numChannels: UInt16
-    let sampleRate: UInt32
-    let encoding: String
-    let direction: StreamDirection
-    let packetTimeMs: Double
-    let ttl: UInt8
-    let ptpDomain: Int
-}
+import UniformTypeIdentifiers
 
 // MARK: - PTP Diagnostics
 
@@ -37,8 +23,6 @@ struct PTPDiagnostics {
     var offsetNs: Int64 = 0
 
     // Network diagnostics
-    var firewallBlockingPTP: Bool = false
-    var firewallBlockingRTP: Bool = false
     var lastMessageReceived: Int = -1
     var lastMessageTime: Date = Date()
 
@@ -68,13 +52,12 @@ struct PTPDiagnostics {
 class DriverManager: ObservableObject {
     @Published var streams: [StreamInfo] = []
     @Published var isDriverLoaded: Bool = false
+    @Published private(set) var isRestartingCoreAudio = false
     @Published var showAddStreamSheet: Bool = false
     @Published var totalChannelsUsed: Int = 0
 
     // Sample rate management
     @Published var currentDeviceSampleRate: Double = 48000.0
-    @Published var showSampleRateMismatchAlert: Bool = false
-    @Published var pendingStream: PendingStreamInfo?
 
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
@@ -90,185 +73,80 @@ class DriverManager: ObservableObject {
     init() {
         currentRefreshInterval = UserDefaults.standard.double(forKey: "refreshInterval")
         if currentRefreshInterval < 0.5 { currentRefreshInterval = 1.0 }
-        checkDriverStatus()
+        refreshStatus()
         loadConfiguration()
-        warnAboutOverlappingMappings()
-        loadDeviceSampleRate()
         startAutoRefresh()
     }
 
     // MARK: - Driver Status
 
-    func checkDriverStatus() {
-        // Check if AES67Driver.driver exists in HAL plugins
-        let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-        isDriverLoaded = FileManager.default.fileExists(atPath: driverPath)
+    /// Whether the driver is on disk. Core Audio may still not have loaded it.
+    var isDriverInstalled: Bool {
+        FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
     }
 
     func checkDriverInstallation() {
-        checkDriverStatus()
+        refreshStatus()
 
-        if isDriverLoaded {
+        if !isDriverInstalled {
+            showAlert(title: "Driver Not Found",
+                     message: "Please install the AES67 driver package first.")
+        } else if isDriverLoaded {
             showAlert(title: "Driver Installed",
                      message: "AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/")
         } else {
-            showAlert(title: "Driver Not Found",
-                     message: "Please install the AES67 driver package first.")
+            showAlert(title: "Driver Not Loaded", message: "Restart Core Audio to load it.")
         }
     }
 
     func restartCoreAudio() {
-        let task = Process()
-        // launchd starts it again. With SIP on, launchctl kickstart can't restart it.
-        task.launchPath = "/usr/bin/killall"
-        task.arguments = ["coreaudiod"]
+        guard !isRestartingCoreAudio else { return }
+        isRestartingCoreAudio = true
 
-        do {
-            try task.run()
-            task.waitUntilExit()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = restartCoreAudioDaemon()
 
-            if task.terminationStatus == 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.checkDriverStatus()
+            // Give launchd time to start coreaudiod again
+            DispatchQueue.main.asyncAfter(deadline: .now() + (outcome == .restarted ? 1.0 : 0)) {
+                self.isRestartingCoreAudio = false
+                self.refreshStatus()
+                if case .failed(let message) = outcome {
+                    self.showAlert(title: "Core Audio Not Restarted", message: message)
                 }
-            } else {
-                // Fall back to AppleScript with privilege escalation
-                restartCoreAudioWithPrivileges()
-            }
-        } catch {
-            restartCoreAudioWithPrivileges()
-        }
-    }
-
-    private func restartCoreAudioWithPrivileges() {
-        let script = NSAppleScript(source: """
-            do shell script "/usr/bin/killall coreaudiod" with administrator privileges
-            """)
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
-
-        if let error = error {
-            DispatchQueue.main.async {
-                self.showAlert(title: "Restart Failed",
-                             message: "Could not restart Core Audio: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                self.checkDriverStatus()
             }
         }
     }
 
     // MARK: - Stream Management
 
-    /// Result of attempting to add a stream
-    enum AddStreamResult {
-        case success
-        case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
-        case noFreeChannels(String)
-        case invalidChannelCount(String)
-        case packetTooLarge(String)
-    }
-
-    /// Adds a stream, checking for sample rate compatibility
-    /// Returns the result indicating success or the reason for failure
-    @discardableResult
-    func addStream(name: String, multicastIP: String, port: UInt16,
-                   numChannels: UInt16, sampleRate: UInt32, encoding: String,
-                   direction: StreamDirection, packetTimeMs: Double = 1.0,
-                   ttl: UInt8 = 32, ptpDomain: Int = 0, description: String? = nil,
-                   bypassSampleRateCheck: Bool = false) -> AddStreamResult {
-
-        if let problem = streamChannelCountProblem(numChannels) {
-            return .invalidChannelCount(problem)
+    /// Maps `stream` to the first free block of device channels (#165), and
+    /// adds and saves it. Returns why it was not added, or nil when it was.
+    func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
+        if let problem = addStreamProblem(stream, direction: direction, mappings: mappings,
+                                          deviceRate: currentDeviceSampleRate) {
+            return problem
         }
-
-        // The driver refuses a stream whose packets don't fit in one network packet (#100)
-        if let problem = packetSizeProblem(channels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                                           packetTimeMs: packetTimeMs, direction: direction) {
-            return .packetTooLarge(problem)
-        }
-
-        // Check sample rate compatibility unless bypassed
-        if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
-            // Store pending stream for later addition
-            pendingStream = PendingStreamInfo(
-                name: name,
-                multicastIP: multicastIP,
-                port: port,
-                numChannels: numChannels,
-                sampleRate: sampleRate,
-                encoding: encoding,
-                direction: direction,
-                packetTimeMs: packetTimeMs,
-                ttl: ttl,
-                ptpDomain: ptpDomain
-            )
-            showSampleRateMismatchAlert = true
-            return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
-        }
-
-        // Auto-assign the first free block of device channels (#165)
-        guard let deviceChannelStart = firstFreeChannelBlock(count: numChannels, mappings: mappings) else {
-            return .noFreeChannels(noFreeBlockProblem(count: numChannels, mappings: mappings) ?? "")
-        }
-
-        let stream = StreamInfo(
-            id: UUID(),
-            name: name,
-            description: description,
-            multicastIP: multicastIP,
-            port: port,
-            ttl: ttl,
-            encoding: encoding,
-            sampleRate: sampleRate,
-            numChannels: numChannels,
-            ptpDomain: ptpDomain
-        )
-
-        let mapping = ChannelMappingInfo(
-            streamID: stream.id,
-            streamName: name,
-            streamChannelCount: numChannels,
-            deviceChannelStart: deviceChannelStart,
-            deviceChannelCount: numChannels
-        )
 
         var newStream = stream
-        newStream.mapping = mapping
+        newStream.direction = direction
+        newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, mappings: mappings).map { start in
+            ChannelMappingInfo(
+                streamID: stream.id,
+                streamName: stream.name,
+                streamChannelCount: stream.numChannels,
+                deviceChannelStart: start,
+                deviceChannelCount: stream.numChannels
+            )
+        }
 
-        streams.append(newStream)
+        do {
+            try configStore.add(newStream, to: &streams)
+        } catch {
+            showConfigurationAlert(for: error)
+            return .notSaved
+        }
         updateTotalChannels()
-        saveConfiguration()
-
-        return .success
-    }
-
-    /// Adds the pending stream after sample rate change confirmation
-    func addPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        _ = addStream(
-            name: pending.name,
-            multicastIP: pending.multicastIP,
-            port: pending.port,
-            numChannels: pending.numChannels,
-            sampleRate: pending.sampleRate,
-            encoding: pending.encoding,
-            direction: pending.direction,
-            packetTimeMs: pending.packetTimeMs,
-            ttl: pending.ttl,
-            ptpDomain: pending.ptpDomain,
-            bypassSampleRateCheck: true
-        )
-
-        pendingStream = nil
-    }
-
-    /// Cancels the pending stream addition
-    func cancelPendingStream() {
-        pendingStream = nil
-        showSampleRateMismatchAlert = false
+        return nil
     }
 
     func removeStream(_ stream: StreamInfo) {
@@ -278,9 +156,15 @@ class DriverManager: ObservableObject {
     }
 
     func refreshStatus() {
-        checkDriverStatus()
-        // In a real implementation, this would query the driver for current status
-        // For now, we just refresh the driver status
+        // Core Audio calls can hang while coreaudiod restarts
+        guard !isRestartingCoreAudio else { return }
+
+        // Assign only changes: each assignment redraws every view
+        let deviceID = findAES67DeviceID()
+        if isDriverLoaded != (deviceID != nil) { isDriverLoaded = deviceID != nil }
+
+        let sampleRate = deviceID.flatMap { nominalSampleRate(of: $0) } ?? 48000.0
+        if currentDeviceSampleRate != sampleRate { currentDeviceSampleRate = sampleRate }
     }
 
     // MARK: - Channel Mapping
@@ -310,12 +194,15 @@ class DriverManager: ObservableObject {
         }
     }
 
+    var overlaps: [MappingOverlap] { mappingOverlaps(mappings) }
+
     /// Saved overlaps are left as they are, because moving a mapping would
     /// change which channels an app has to use
     private func warnAboutOverlappingMappings() {
-        let problems = mappingOverlapProblems(mappings)
-        if !problems.isEmpty {
-            showAlert(title: "Overlapping Channel Mappings", message: problems.joined(separator: "\n"))
+        let overlaps = overlapsToShowAtLaunch(mappings)
+        if !overlaps.isEmpty {
+            showAlert(title: "Overlapping Channel Mappings",
+                      message: overlaps.map(\.text).joined(separator: "\n") + "\n\n" + mappingOverlapFix)
         }
     }
 
@@ -357,14 +244,95 @@ class DriverManager: ObservableObject {
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                self.parseSDP(from: url)
+                self.importSDP(from: url)
             }
         }
     }
 
-    /// Imports an SDP file directly from a URL (used for drag-and-drop)
-    func importSDPFromURL(_ url: URL) {
-        parseSDP(from: url)
+    /// Imports dropped SDP files and SDP text
+    func importDroppedSDP(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, error in
+                    if let url {
+                        self.importSDP(from: url)
+                    } else {
+                        self.showSDPProblem(error?.localizedDescription ?? "The file can't be read")
+                    }
+                }
+            } else {
+                _ = provider.loadObject(ofClass: String.self) { text, error in
+                    if let text {
+                        self.importSDP(text, fallbackName: "Imported Stream")
+                    } else {
+                        self.showSDPProblem(error?.localizedDescription ?? "The text can't be read")
+                    }
+                }
+            }
+        }
+        return !providers.isEmpty
+    }
+
+    private func importSDP(from url: URL) {
+        guard url.pathExtension.lowercased() == "sdp" else {
+            showSDPProblem("\(url.lastPathComponent) is not an SDP file")
+            return
+        }
+        do {
+            importSDP(try String(contentsOf: url, encoding: .utf8),
+                      fallbackName: url.deletingPathExtension().lastPathComponent)
+        } catch {
+            showSDPProblem(error.localizedDescription)
+        }
+    }
+
+    /// Every SDP import ends here. A drop calls it off the main thread.
+    private func importSDP(_ text: String, fallbackName: String) {
+        do {
+            let stream = try parseSDP(text, fallbackName: fallbackName)
+            DispatchQueue.main.async { self.addImportedStream(stream) }
+        } catch {
+            showSDPProblem(error.localizedDescription)
+        }
+    }
+
+    private func addImportedStream(_ stream: StreamInfo) {
+        var problem = addStream(stream, direction: .receive)
+        if case .sampleRateMismatch(let streamRate, let deviceRate) = problem,
+           Self.supportedSampleRates.contains(Double(streamRate)) {
+            guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
+            guard setDeviceSampleRate(Double(streamRate)) else {
+                showSDPProblem("The device can't be changed to \(kilohertzText(streamRate)) kHz")
+                return
+            }
+            problem = addStream(stream, direction: .receive)
+        }
+
+        switch problem {
+        case nil:
+            showAlert(title: "Stream Imported", message: stream.name)
+        case .refused(let text):
+            showSDPProblem(text)
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            showSDPProblem(sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate))
+        case .notSaved:
+            break
+        }
+    }
+
+    /// An alert rather than a view: File > Import SDP also works while the
+    /// main window is closed or Quick Start covers it
+    private func confirmSampleRateChange(streamRate: UInt32, deviceRate: Double) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Sample Rate Mismatch"
+        alert.informativeText = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        alert.addButton(withTitle: "Change Device to \(kilohertzText(streamRate)) kHz")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func showSDPProblem(_ message: String) {
+        showAlert(title: "SDP Not Imported", message: message)
     }
 
     func exportSDP(for stream: StreamInfo) {
@@ -375,103 +343,16 @@ class DriverManager: ObservableObject {
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                self.generateSDP(for: stream, to: url)
+                self.writeSDP(for: stream, to: url)
             }
         }
     }
 
-    /// Parses an SDP file and adds the stream.
-    /// Uses rtpmap-based parsing for accurate codec/channel extraction.
-    private func parseSDP(from url: URL) {
+    private func writeSDP(for stream: StreamInfo, to url: URL) {
         do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            let lines = content.components(separatedBy: .newlines)
-            var name = url.deletingPathExtension().lastPathComponent
-            var multicastIP = ""
-            var port: UInt16 = 5004
-            var numChannels: UInt16 = 2
-            var sampleRate: UInt32 = 48000
-            var encoding = "L24"
-            var ttl: UInt8 = 32
-            var ptpDomain: Int = 0
-            var packetTimeLine: String?
-
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty else { continue }
-
-                if trimmed.hasPrefix("s=") {
-                    let sessionName = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                    if !sessionName.isEmpty && sessionName != "-" {
-                        name = sessionName
-                    }
-                } else if trimmed.hasPrefix("c=") {
-                    let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if parts.count >= 3 {
-                        let addrParts = parts[2].components(separatedBy: "/")
-                        multicastIP = addrParts[0]
-                        if addrParts.count >= 2, let parsedTTL = UInt8(addrParts[1]) {
-                            ttl = parsedTTL
-                        }
-                    }
-                } else if trimmed.hasPrefix("m=audio ") {
-                    let parts = trimmed.dropFirst(8).components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if let portStr = parts.first?.components(separatedBy: "/").first,
-                       let parsedPort = UInt16(portStr), parsedPort > 0 {
-                        port = parsedPort
-                    }
-                } else if trimmed.contains("rtpmap") {
-                    if let format = parseRtpmapFormat(trimmed) {
-                        encoding = format.encoding
-                        if let r = format.sampleRate { sampleRate = r }
-                        if let c = format.channels { numChannels = c }
-                    }
-                } else if trimmed.hasPrefix("a=ptime:") {
-                    packetTimeLine = trimmed  // read once the rtpmap has given the rate
-                } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
-                    if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
-                        if let d = Int(trimmed[match]) { ptpDomain = d }
-                    }
-                }
-            }
-
-            let packetTimeMs = packetTimeLine.flatMap { parsePacketTime($0, sampleRate: sampleRate) } ?? 1.0
-
-            guard !multicastIP.isEmpty else {
-                print("Failed to import SDP: no multicast address found")
-                return
-            }
-
-            let result = addStream(name: name, multicastIP: multicastIP, port: port,
-                                   numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                                   direction: .receive, packetTimeMs: packetTimeMs,
-                                   ttl: ttl, ptpDomain: ptpDomain)
-            switch result {
-            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
-                showAlert(title: "SDP Not Imported", message: problem)
-            case .success, .sampleRateMismatch:
-                break
-            }
-
+            try sdpText(for: stream).write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            print("Failed to import SDP: \(error)")
-        }
-    }
-
-    private func generateSDP(for stream: StreamInfo, to url: URL) {
-        var sdp = "v=0\n"
-        sdp += "o=- \(Int(Date().timeIntervalSince1970)) 1 IN IP4 127.0.0.1\n"
-        sdp += "s=\(stream.name)\n"
-        sdp += "c=IN IP4 \(stream.multicastIP)/\(stream.ttl)\n"
-        sdp += "t=0 0\n"
-        sdp += "m=audio \(stream.port) RTP/AVP \(stream.payloadType)\n"
-        sdp += "a=rtpmap:\(stream.payloadType) \(stream.encoding)/\(stream.sampleRate)/\(stream.numChannels)\n"
-        sdp += "a=ptime:1\n"
-
-        do {
-            try sdp.write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            print("Failed to export SDP: \(error)")
+            showAlert(title: "SDP Not Exported", message: error.localizedDescription)
         }
     }
 
@@ -494,16 +375,15 @@ class DriverManager: ObservableObject {
             if !config.problems.isEmpty {
                 saveConfiguration()
             }
+            warnAboutOverlappingMappings()
         } catch {
             showConfigurationAlert(for: error)
         }
     }
 
     private func saveConfiguration() {
-        let config = DriverConfiguration(streams: streams.map { StreamConfig($0) },
-                                         mappings: streams.compactMap { $0.mapping })
         do {
-            try configStore.save(config)
+            try configStore.save(DriverConfiguration(streams))
         } catch {
             showConfigurationAlert(for: error)
         }
@@ -590,38 +470,16 @@ class DriverManager: ObservableObject {
 
     // MARK: - Sample Rate Management
 
-    /// Loads the current device sample rate from CoreAudio
-    private func loadDeviceSampleRate() {
-        guard let deviceID = findAES67DeviceID() else {
-            // Fall back to default if device not found
-            currentDeviceSampleRate = 48000.0
-            return
-        }
-
+    private func nominalSampleRate(of deviceID: AudioDeviceID) -> Double? {
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-
-        var sampleRate: Float64 = 48000.0
+        var sampleRate: Float64 = 0
         var dataSize = UInt32(MemoryLayout<Float64>.size)
-
-        let status = AudioObjectGetPropertyData(
-            deviceID,
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &sampleRate
-        )
-
-        if status == noErr {
-            currentDeviceSampleRate = sampleRate
-        } else {
-            print("Failed to get device sample rate: \(status)")
-            currentDeviceSampleRate = 48000.0
-        }
+        let status = AudioObjectGetPropertyData(deviceID, &propertyAddress, 0, nil, &dataSize, &sampleRate)
+        return status == noErr && sampleRate > 0 ? sampleRate : nil
     }
 
     /// Sets the device sample rate
@@ -676,73 +534,30 @@ class DriverManager: ObservableObject {
         }
     }
 
-    /// Changes device sample rate and adds the pending stream
-    func changeSampleRateAndAddPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        if setDeviceSampleRate(Double(pending.sampleRate)) {
-            addPendingStream()
-        }
-
-        showSampleRateMismatchAlert = false
-    }
-
-    /// Finds the AES67 virtual audio device ID
+    /// Finds the driver's device by its UID, DeviceUID in Driver/AES67Device.cpp
     private func findAES67DeviceID() -> AudioDeviceID? {
         var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+        let deviceUID = "com.aes67.driver.device" as CFString
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
 
-        var dataSize: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize
-        )
-
-        guard status == noErr else { return nil }
-
-        let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var devices = [AudioDeviceID](repeating: 0, count: deviceCount)
-
-        status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &devices
-        )
-
-        guard status == noErr else { return nil }
-
-        // Find AES67 device by name
-        for device in devices {
-            var namePropertyAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceName,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
+        let status = withUnsafePointer(to: deviceUID) { uidPointer in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &propertyAddress,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPointer,
+                &dataSize,
+                &deviceID
             )
-
-            var nameSize: UInt32 = 0
-            status = AudioObjectGetPropertyDataSize(device, &namePropertyAddress, 0, nil, &nameSize)
-            guard status == noErr else { continue }
-
-            var name = [CChar](repeating: 0, count: Int(nameSize))
-            status = AudioObjectGetPropertyData(device, &namePropertyAddress, 0, nil, &nameSize, &name)
-            guard status == noErr else { continue }
-
-            let deviceName = String(cString: name)
-            if deviceName.contains("AES67") {
-                return device
-            }
         }
 
-        return nil
+        // An unknown UID is no error: the device is then kAudioObjectUnknown
+        return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
     }
 
     /// Returns a formatted string for the sample rate
