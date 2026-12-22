@@ -1136,6 +1136,9 @@ bool Servo::trustedLine(const Fit& fit) const {
         // With early timestamps about, the line may rest on one that has not
         // been found yet. Or the Sync left out is genuine, and the line is off
         if (samples_[i].outlier) return false;
+        // Repeats that all carry one send time are each a little lower, and
+        // would count in the next band too (#469)
+        if (samples_[i].repeated) continue;
         const double below = -residual(i, fit);
         if (below > 2.0 * config_.trustBandNs) continue;
         if (below > config_.trustBandNs) {
