@@ -41,6 +41,8 @@ All counts cover the measured time only.
 | Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it followed: marked ones after one correct step, any after 8 in a row |
 | IO underruns | IO cycles in which at least one receive stream had no audio for part of the buffer, from its first packet on |
 | Kernel drops | The change in `netstat -s -p udp` "dropped due to full socket buffers", for the whole machine |
+| Loopback queue drops | Packets the kernel dropped from the loopback interface's input queue, before UDP and so not in Kernel drops: the change in `lo0`'s input drop counter (`ifi_iqdrops`), for the whole machine. See below |
+| Queue drops in the kernel log | The same drops as the kernel logged them during the measured time, on any interface. In the workflow's summary only |
 | Stream threads | The policy the stream threads asked for, from `--stream-priority`, and the computation from `--computation-us` when set |
 | Time-constraint threads | Stream threads the kernel gave the time-constraint policy, out of 2N |
 | TX wake late p99 / max | How far past each packet's due time its transmit thread was when it woke for it, over every wake, including those that then skipped packets |
@@ -53,6 +55,16 @@ All counts cover the measured time only.
 | Unmatched / before sendto returned | Received packets the send side has no record of, and packets the receiver judged before their `sendto` returned, which have no sendto-to-arrival time |
 
 The JSON also has how long the receive thread took to place each packet after it arrived (`rxHandledLate*`), packets judged (`rxJudged`), early drops of packets that arrived a link offset or more late (`rxEarlyInTransit`), and the first 64 re-anchors of each stream (`rxReanchorEvents`): when, which stream, shared or private, and how late the packet that caused it arrived. Latencies are in 1 us steps up to 100 ms and 1 ms steps up to 2 s. A p99 of 2,000,000 us means at least 2 s.
+
+### Loopback queue drops
+
+When an interface's input queue passes `net.link.generic.system.rcvq_burst_limit` packets (8192 by default), macOS drops the oldest ones until `rcvq_trim_pct` percent of the limit is left (80 by default). At the defaults that is 1640 packets each time the queue passes the limit by one packet. The receivers count them as lost, and Kernel drops stays at 0. The load test does not subtract them from the lost count, and they don't make it fail. The two numbers can differ by packets still in the queue when measuring starts or ends.
+
+The printout and the JSON (`rcvqBurstLimit`, `rcvqTrimPct`) have both limits as `sysctl` reports them. In Apple's published source for macOS 15 (xnu-11417.140.69), reading `rcvq_trim_pct` returns the burst limit by mistake, so expect 8192 there, not 80. A value that can't be read is `unknown`, or `null` in the JSON. The JSON's `startedUnix` and `endedUnix` are when measuring started and ended. To see the kernel's own messages for a run on a Mac:
+
+```bash
+sudo log show --last 5m --predicate 'processID == 0 AND eventMessage CONTAINS "burst limit"'
+```
 
 ## What the 16-stream runs found (#300)
 

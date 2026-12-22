@@ -28,12 +28,18 @@
 #include "../Shared/Types.h"
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/route.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +47,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -493,6 +500,51 @@ long long kernelUdpDrops() {
     return drops;
 }
 
+// Packets the kernel dropped from the loopback interface's input queue,
+// before UDP saw them, since boot. When that queue passes
+// net.link.generic.system.rcvq_burst_limit packets, the kernel drops the
+// oldest until rcvq_trim_pct percent of the limit is left (#309).
+// kernelUdpDrops() does not include them. Multicast that this Mac sends to
+// itself comes back through lo0 whatever the interface. Empty if the counter
+// could not be read. Needs no root.
+std::optional<uint64_t> loopbackQueueDrops() {
+    const unsigned int index = if_nametoindex("lo0");
+    if (index == 0) return std::nullopt;
+    int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, static_cast<int>(index)};
+    size_t size = 0;
+    if (sysctl(mib, 6, nullptr, &size, nullptr, 0) != 0) return std::nullopt;
+    std::vector<char> buffer(size);
+    if (sysctl(mib, 6, buffer.data(), &size, nullptr, 0) != 0) return std::nullopt;
+    // Every message starts with its length, version and type
+    if_msghdr2 message{};
+    for (size_t at = 0; at + offsetof(if_msghdr2, ifm_addrs) <= size; at += message.ifm_msglen) {
+        std::memcpy(&message, buffer.data() + at, std::min(sizeof(message), size - at));
+        if (message.ifm_msglen == 0) return std::nullopt;
+        if (message.ifm_type == RTM_IFINFO2 && message.ifm_index == index && at + sizeof(message) <= size) {
+            const uint64_t drops = message.ifm_data.ifi_iqdrops;  // copied: the struct is packed to 4 bytes
+            return drops;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<int> sysctlInt(const char* name) {
+    int value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value)) return std::nullopt;
+    return value;
+}
+
+// A value for the printout or, with "null" as the text for a missing one, for the JSON
+template <typename T>
+std::string textOr(const std::optional<T>& value, const char* missing) {
+    return value ? std::to_string(*value) : missing;
+}
+
+double unixSeconds() {
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 double cpuSeconds() {
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
@@ -586,6 +638,11 @@ struct Result {
     uint64_t ioUnderruns{0};
     bool ioTimeConstraint{false};
     long long kernelDrops{-1};
+    std::optional<uint64_t> loopbackQueueDrops;
+    std::optional<int> rcvqBurstLimit;  // as sysctl reports them
+    std::optional<int> rcvqTrimPct;
+    double startedUnix{0};  // when measuring started and ended, to find the kernel's log messages
+    double endedUnix{0};
     int timeConstraintThreads{-1};
     Spread wake;     // send: woke for a due packet, after its due time
     Spread sent;     // send: sendto() returned, after the packet's due time
@@ -637,6 +694,11 @@ std::string toJson(const Result& r) {
         << "  \"ioUnderruns\": " << r.ioUnderruns << ",\n"
         << "  \"ioTimeConstraint\": " << (r.ioTimeConstraint ? "true" : "false") << ",\n"
         << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
+        << "  \"loopbackQueueDrops\": " << textOr(r.loopbackQueueDrops, "null") << ",\n"
+        << "  \"rcvqBurstLimit\": " << textOr(r.rcvqBurstLimit, "null") << ",\n"
+        << "  \"rcvqTrimPct\": " << textOr(r.rcvqTrimPct, "null") << ",\n"
+        << "  \"startedUnix\": " << std::fixed << r.startedUnix << ",\n"
+        << "  \"endedUnix\": " << r.endedUnix << std::defaultfloat << ",\n"
         << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
         << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
         << "  \"streamPriority\": \"" << r.options.streamPriority << "\",\n"
@@ -694,6 +756,8 @@ void printResult(const Result& r) {
               << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
               << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
               << "  Kernel UDP drops    " << r.kernelDrops << "\n"
+              << "  Loopback queue drops " << textOr(r.loopbackQueueDrops, "unknown") << " (sysctl rcvq_burst_limit "
+              << textOr(r.rcvqBurstLimit, "unknown") << ", rcvq_trim_pct " << textOr(r.rcvqTrimPct, "unknown") << ")\n"
               << "  Stream threads      " << r.options.streamPriority << ", computation "
               << (r.options.computationUs > 0 ? std::to_string(r.options.computationUs) + " us" : "half the period")
               << "\n"
@@ -805,6 +869,8 @@ Result run(const Options& options) {
     // Measure
     const TxCounts txBefore = txCounts(transmitters);
     const auto rxBefore = rxCountsEach(receivers);
+    const auto queueDropsBefore = loopbackQueueDrops();
+    result.startedUnix = unixSeconds();
     const uint64_t underrunsBefore = inputUnderruns.load();
     const uint64_t cyclesBefore = io.cycles();
     const uint64_t lateCyclesBefore = io.lateCycles();
@@ -821,6 +887,8 @@ Result run(const Options& options) {
     measuring = false;
     const TxCounts txAfter = txCounts(transmitters);
     const auto rxAfter = rxCountsEach(receivers);
+    const auto queueDropsAfter = loopbackQueueDrops();
+    result.endedUnix = unixSeconds();
     result.ioUnderruns = inputUnderruns.load() - underrunsBefore;
     result.ioCycles = io.cycles() - cyclesBefore;
     result.ioLateCycles = io.lateCycles() - lateCyclesBefore;
@@ -839,6 +907,11 @@ Result run(const Options& options) {
                  txAfter.restarts - txBefore.restarts};
     result.rx = rxDelta(rxBefore, rxAfter);
     if (dropsBefore >= 0 && dropsAfter >= 0) result.kernelDrops = dropsAfter - dropsBefore;
+    if (queueDropsBefore && queueDropsAfter && *queueDropsAfter >= *queueDropsBefore) {
+        result.loopbackQueueDrops = *queueDropsAfter - *queueDropsBefore;
+    }
+    result.rcvqBurstLimit = sysctlInt("net.link.generic.system.rcvq_burst_limit");
+    result.rcvqTrimPct = sysctlInt("net.link.generic.system.rcvq_trim_pct");
     const auto offsetUs = static_cast<uint64_t>(linkOffsetUs);
     result.wake = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.wake; }, offsetUs);
     result.sent = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.sent; }, offsetUs);
