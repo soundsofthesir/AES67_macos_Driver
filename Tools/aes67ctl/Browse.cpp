@@ -1,8 +1,11 @@
 #include "Browse.h"
 
 #include "../../NetworkEngine/LogText.h"
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <iostream>
+#include <mutex>
 #include <thread>
 
 namespace AES67 {
@@ -12,13 +15,10 @@ namespace {
 
 constexpr size_t kMaxNameLength = 128;
 constexpr auto kPollInterval = std::chrono::milliseconds(200);
-
-/// "48 kHz", "44.1 kHz"
-std::string rateText(uint32_t sampleRate) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%g kHz", sampleRate / 1000.0);
-    return text;
-}
+/// Streams joined at once to count packets, so a long list doesn't fill the link
+constexpr size_t kCheckedAtOnce = 8;
+/// Reading the driver's log takes seconds, so not for every stream
+constexpr auto kLookAgainAfter = std::chrono::seconds(60);
 
 /// "1 ms", "0.125 ms"
 std::string packetTimeText(double ptime) {
@@ -34,7 +34,50 @@ bool startListening(SAPListener& listener, std::string* error) {
     return false;
 }
 
+/// Sessions heard and not yet printed. The listener's thread adds them and
+/// must not wait for the checks, or it would miss announcements.
+class Waiting {
+public:
+    void add(const DiscoveredSession& session) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // As many as the listener keeps, so a flood can't grow memory
+        if (sessions_.size() < SAPSessionTable::kMaxSessions) sessions_.push_back(session);
+    }
+
+    std::vector<DiscoveredSession> take(size_t most) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto end = sessions_.begin() + static_cast<std::ptrdiff_t>(std::min(most, sessions_.size()));
+        std::vector<DiscoveredSession> taken(sessions_.begin(), end);
+        sessions_.erase(sessions_.begin(), end);
+        return taken;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<DiscoveredSession> sessions_;
+};
+
+/// Check `sessions` side by side and print them in order.
+void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac& mac, const PacketCounter& count) {
+    std::vector<std::vector<std::string>> problems(sessions.size());
+    std::vector<std::thread> checks;
+    for (size_t i = 0; i < sessions.size(); ++i) {
+        checks.emplace_back([&, i] { problems[i] = playProblems(sessions[i].sdp, mac, count); });
+    }
+    for (auto& check : checks) check.join();
+    for (size_t i = 0; i < sessions.size(); ++i) {
+        std::cout << sessionLine(sessions[i]) << "\n" << playText(problems[i]) << std::flush;
+    }
+}
+
 }  // namespace
+
+std::string playText(const std::vector<std::string>& problems) {
+    if (problems.empty()) return "    will play here\n";
+    std::string text;
+    for (const auto& problem : problems) text += "    " + problem + "\n";
+    return text;
+}
 
 std::string sessionLine(const DiscoveredSession& session) {
     const SDPSession& sdp = session.sdp;
@@ -55,26 +98,41 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
     return named;
 }
 
-int browse(const std::string& interfaceAddress, std::chrono::seconds duration) {
+int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look) {
+    using Clock = std::chrono::steady_clock;
+    Waiting waiting;  // outlives the listener, whose thread adds to it
     SAPListener::Config config;
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
-    size_t printed = 0;
-    // Called on the listener's one thread, so lines never interleave
-    listener.registerSessionCallback([&printed](const DiscoveredSession& session) {
-        std::cout << sessionLine(session) << std::endl;
-        ++printed;
-    });
+    listener.registerSessionCallback([&waiting](const DiscoveredSession& session) { waiting.add(session); });
     std::string error;
     if (!startListening(listener, &error)) {
         std::cerr << error << std::endl;
         return 1;
     }
-    if (duration.count() == 0) {
-        for (;;) std::this_thread::sleep_for(std::chrono::hours(1));  // until Ctrl-C
+    const PacketCounter count = countOn(interfaceAddress);
+    const auto deadline = Clock::now() + duration;
+    std::optional<ThisMac> mac;
+    Clock::time_point looked;
+    size_t printed = 0;
+    for (bool listening = true;;) {
+        if (listening && duration.count() > 0 && Clock::now() >= deadline) {
+            listener.stop();  // what was heard by now is still checked and printed
+            listening = false;
+        }
+        const auto sessions = waiting.take(kCheckedAtOnce);
+        if (sessions.empty()) {
+            if (!listening) break;
+            std::this_thread::sleep_for(kPollInterval);
+            continue;
+        }
+        if (!mac || Clock::now() - looked >= kLookAgainAfter) {
+            mac = look();
+            looked = Clock::now();
+        }
+        checkAndPrint(sessions, *mac, count);
+        printed += sessions.size();
     }
-    std::this_thread::sleep_for(duration);
-    listener.stop();
     if (printed == 0) std::cout << "no streams announced in " << duration.count() << " s" << std::endl;
     return 0;
 }

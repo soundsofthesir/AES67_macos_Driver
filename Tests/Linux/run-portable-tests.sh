@@ -68,7 +68,10 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
-                        Tools/aes67ctl/PacketProbe.cpp NetworkEngine/Discovery/SAPListener.cpp \
+                        Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
+                        NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
+                        NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
+                        NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestToolChecks     Tests/TestToolChecks.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
