@@ -8,6 +8,7 @@
 # Cases:
 #   - no installer script uses /tmp, where any user can plant a symlink (#127)
 #   - a normal run passes and starts a new log
+#   - an Intel Mac gets no warning: the driver is universal (#128)
 #   - when the log can't be written, the checks still run and decide (#127)
 #   - the install stops when a check fails or can't be read, or without root
 #
@@ -29,7 +30,7 @@ setup() {
     LOG="$WORK/log/install.log"
     mkdir -p "$WORK/bin" "$WORK/log"
     printf '#!/bin/sh\necho "${FAKE_OS-15.1}"\n' > "$WORK/bin/sw_vers"
-    printf '#!/bin/sh\necho arm64\n' > "$WORK/bin/uname"
+    printf '#!/bin/sh\necho "${FAKE_ARCH-arm64}"\n' > "$WORK/bin/uname"
     printf '#!/bin/sh\necho "/dev/disk1 900000 100000 ${FAKE_FREE_KB-800000} 10%% /"\n' > "$WORK/bin/df"
     printf '#!/bin/sh\necho "${FAKE_UID-0}"\n' > "$WORK/bin/id"
     chmod +x "$WORK"/bin/*
@@ -62,6 +63,13 @@ run_script
 [ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
 grep -q "Pre-installation checks complete" "$LOG" || fail "result not logged" "$OUT"
 grep -q "old install" "$LOG" && fail "the old log was kept" "$OUT"
+rm -rf "$WORK"
+
+echo "An Intel Mac passes without a warning"
+setup
+FAKE_ARCH=x86_64 run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+echo "$OUT" | grep -qi "WARNING:\|may not work on Intel" && fail "warned about Intel" "$OUT"
 rm -rf "$WORK"
 
 echo "When the log can't be written, the checks still run and decide"
