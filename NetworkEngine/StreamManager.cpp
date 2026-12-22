@@ -160,6 +160,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
 
 StreamManager::~StreamManager() {
     networkMonitor_.reset();  // no interface change may be handled from here on
+    compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     removeAllStreams();
 }
 
@@ -185,7 +186,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
 StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapping& mapping,
                                   const std::string& networkInterface) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     // A stored stream's direction is our role: the sender's SDP may say
     // sendonly (its own view), which would otherwise make this a transmitter
@@ -313,7 +314,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 }
 
 bool StreamManager::removeStream(const StreamID& id) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     auto it = streams_.find(id);
     if (it == streams_.end()) {
@@ -359,7 +360,7 @@ bool StreamManager::removeStream(const StreamID& id) {
 }
 
 void StreamManager::removeAllStreams() {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     // Stop all streams
     for (auto& pair : streams_) {
@@ -402,7 +403,7 @@ StreamID StreamManager::createTxStream(
     const ChannelMapping& mapping,
     const TxOptions& options
 ) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     // Build SDP session for transmit stream
     SDPSession sdp;
@@ -752,6 +753,12 @@ bool StreamManager::isSampleRateCompatible(double sampleRate) const {
     return streamsSupportSampleRate(sampleRate);
 }
 
+std::optional<uint32_t> StreamManager::streamsSampleRate() const {
+    // Streams are only added at the device's rate, so they all share one
+    if (streams_.empty()) return std::nullopt;
+    return streams_.begin()->second.sdp.sampleRate;
+}
+
 bool StreamManager::streamsSupportSampleRate(double sampleRate) const {
     for (const auto& pair : streams_) {
         if (std::abs(pair.second.sdp.sampleRate - sampleRate) > 0.1) {
@@ -772,7 +779,7 @@ const PersistedStreamConfig* enabledConfig(const SavedStreamEntry& entry, double
 } // namespace
 
 size_t StreamManager::loadSavedStreamsAtDeviceRate() {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     const double rate = currentDeviceSampleRate_.load();
     if (std::none_of(keptEntries_.begin(), keptEntries_.end(),
@@ -1318,6 +1325,17 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
 // Callback Invocation
 //
 
+StreamManager::StreamsEditLock::StreamsEditLock(StreamManager& manager)
+    : manager_(manager), lock_(manager.streamsMutex_), rateBefore_(manager.streamsSampleRate()) {}
+
+StreamManager::StreamsEditLock::~StreamsEditLock() {
+    const bool changed = manager_.streamsSampleRate() != rateBefore_;
+    lock_.unlock();
+    if (changed && manager_.compatibleRatesChangedCallback_) {
+        manager_.compatibleRatesChangedCallback_();
+    }
+}
+
 void StreamManager::notifyStreamAdded(const StreamInfo& info) {
     if (streamAddedCallback_) {
         streamAddedCallback_(info);
@@ -1428,7 +1446,7 @@ void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
 //
 
 bool StreamManager::loadSavedStreams() {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
+    StreamsEditLock lock(*this);
 
     // Load configurations from disk
     LoadedStreamConfig saved = configManager_->loadConfig();

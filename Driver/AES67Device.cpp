@@ -137,6 +137,14 @@ void AES67Device::Initialize() {
     StartAtSavedStreamsRate();
     UpdateOutputLatency();
 
+    // GetAvailableSampleRates() depends on the streams (#105)
+    streamManager_->setCompatibleRatesChangedCallback([this] {
+        RunHalCallback("available sample rates changed", [this]() -> OSStatus {
+            NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+            return kAudioHardwareNoError;
+        });
+    });
+
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
     // Last, so its thread finds the stream manager in place.
     StartPtp();
