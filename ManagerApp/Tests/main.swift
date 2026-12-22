@@ -29,6 +29,37 @@ func expectTrue(_ condition: Bool, _ name: String) {
 expectTrue(channelRangeEnd(start: UInt16.max, count: UInt16.max) == 131_070, "range end past UInt16")
 expectEqual(channelRangeText(start: UInt16.max, count: UInt16.max), "65535 - 131069", "range text past UInt16")
 
+// #126: what the Settings window stores reaches the rest of the app
+func testAppSettings() {
+    let suite = "AES67ManagerTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        expectTrue(false, "test settings created")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: defaults)
+
+    expectTrue(settings.isAutoRefreshOn, "auto-refresh is on when never set")
+    expectTrue(settings.defaultPort == 5004, "port when never set")
+    expectTrue(settings.defaultTTL == 32, "TTL when never set")
+
+    defaults.set(false, forKey: "autoRefresh")
+    defaults.set(6000, forKey: "defaultPort")
+    defaults.set(5, forKey: "defaultMulticastTTL")
+    expectTrue(!settings.isAutoRefreshOn, "auto-refresh turned off")
+    expectTrue(settings.defaultPort == 6000, "port from Settings")
+    expectTrue(settings.defaultTTL == 5, "TTL from Settings")
+
+    // Older versions stored any number typed in the port field
+    for port in [-1, 80, 70000] {
+        defaults.set(port, forKey: "defaultPort")
+        expectTrue(settings.defaultPort == 5004, "unusable port \(port)")
+    }
+    defaults.set(256, forKey: "defaultMulticastTTL")
+    expectTrue(settings.defaultTTL == 32, "unusable TTL")
+}
+testAppSettings()
+
 // SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
 let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")
 expectTrue(zeroFormat?.encoding == "L24", "rtpmap /0 encoding")

@@ -30,6 +30,7 @@ let package = Package(
                 "Views/PTPDiagnosticView.swift",
                 "Views/ChannelMappingView.swift",
                 "Views/ChannelMapDiagnosticView.swift",
+                "Models/AppSettings.swift",
                 "Models/StreamInfo.swift",
                 "Models/ChannelRange.swift",
                 "Models/StreamValidation.swift",

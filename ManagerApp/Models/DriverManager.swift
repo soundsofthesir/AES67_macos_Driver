@@ -24,7 +24,7 @@ struct PendingStreamInfo {
 // MARK: - PTP Diagnostics
 
 /// Swift representation of PTP diagnostic information
-/// Not yet connected to the driver (the view shows sample values)
+/// Not yet connected to the driver, so the view has no values to show
 struct PTPDiagnostics {
     // Connection status
     var isConnected: Bool = false
@@ -522,8 +522,10 @@ class DriverManager: ObservableObject {
         totalChannelsUsed = streams.reduce(0) { $0 + Int($1.numChannels) }
     }
 
-    private func startAutoRefresh() {
+    /// Starts the refresh timer, or stops it when auto-refresh is off in Settings
+    func startAutoRefresh() {
         refreshTimer?.invalidate()
+        guard AppSettings().isAutoRefreshOn else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: currentRefreshInterval, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
