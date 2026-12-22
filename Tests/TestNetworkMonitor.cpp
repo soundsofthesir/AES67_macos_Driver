@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/NetworkMonitor.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <atomic>
 #include <chrono>
@@ -77,7 +78,7 @@ void testAutoFollowsTheRoute() {
     const std::string group = "239.69.99.1";
     const auto watched = Detection::currentState("auto", group);
     if (!watched) {
-        std::cout << "  no interface for a multicast group: the rest is not checked" << std::endl;
+        TestSkip::skip("no interface for a multicast group");
         return;
     }
     CHECK(Detection::socketInterfaceIndex("auto", group, index, description) && index == watched->index,
@@ -93,7 +94,7 @@ void testCurrentStateIsThreadSafe() {
     std::cout << "Interface state is resolved correctly from several threads at once" << std::endl;
     const auto other = NetworkInterfaceDetection::currentState("auto");
     if (!other || other->ipv4.empty() || other->ipv4 == "127.0.0.1") {
-        std::cout << "  (skipped: no other interface with an IPv4 address)" << std::endl;
+        TestSkip::skip("no other interface with an IPv4 address");
         return;
     }
     std::atomic<bool> stop{false};
@@ -340,5 +341,5 @@ int main() {
     testMonitorStopsPromptly();
 
     std::cout << "\nNetwork monitor: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

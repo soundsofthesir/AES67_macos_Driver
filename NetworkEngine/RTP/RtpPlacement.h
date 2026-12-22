@@ -37,7 +37,10 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// re-anchoring if its timestamps do not fit. A run must hold at least
 /// kSourceSwitchPackets packets covering Config::sourceSwitchFrames (50 ms by
 /// default) and half a link offset, with margins within a quarter of a link
-/// offset of each other. A timeline change persists while a stall does not:
+/// offset of each other. Its timestamps must advance by that much too: with
+/// margins that agree, the packets then also took about that long to arrive,
+/// so a burst sent all at once is no run, however many packets it has (#429).
+/// A timeline change persists while a stall does not:
 /// a stalled sender's late packets can keep pace for a few packets before
 /// its catch-up burst (whose margins then grow by a packet each), so a
 /// transient stall drops its late packets but never moves the timeline.
@@ -168,6 +171,7 @@ private:
     int candidateCount_{0};
     uint32_t candidateSsrc_{0};
     uint32_t candidateTimestamp_{0};
+    uint32_t candidateFirstTimestamp_{0};
     int64_t candidateFirstMargin_{0};
     int64_t candidateFrames_{0};
 

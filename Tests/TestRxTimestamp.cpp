@@ -248,6 +248,60 @@ void testInterleavedSecondSource() {
     CHECK(stream.reanchors() == 0, "interleaving must not trigger a re-anchor");
 }
 
+// #429: a burst whose timestamps hardly advance has margins that agree, though
+// all of it arrives between two packets of the sender in use
+void testForgedBurstDoesNotReplaceTheSender() {
+    std::cout << "A burst with nearly equal timestamps does not replace the sender" << std::endl;
+
+    for (const bool sameTimeline : {true, false}) {
+        const char* where = sameTimeline ? "same timeline" : "unrelated timestamps";
+        NetworkTimeMapping mapping;
+        RtpPlacement stream(config(), mapping);
+        uint32_t ts = 5000;
+        int64_t now = 30000;
+        for (int i = 0; i < 20; ++i, ts += kFrames, now += kFrames) stream.place(ts, kSsrcA, kFrames, now);
+        const int64_t shared = mapping.offset();
+
+        const uint32_t forgedTs = sameTimeline ? ts : 2000000000u;
+        int foreign = 0;
+        for (int i = 0; i < 4 * kSwitchPackets; ++i) {
+            foreign += stream.place(forgedTs + i, kSsrcB, kFrames, now - kFrames / 2).verdict ==
+                       RtpPlacement::Verdict::Foreign;
+        }
+        CHECK(foreign == 4 * kSwitchPackets, where << ": the whole burst should be dropped (dropped " << foreign << ")");
+
+        int accepted = 0;
+        for (int i = 0; i < 20; ++i, ts += kFrames, now += kFrames) {
+            accepted += stream.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted;
+        }
+        CHECK(accepted == 20, where << ": the sender in use should play on (accepted " << accepted << ")");
+        CHECK(stream.reanchors() == 0 && mapping.offset() == shared, where << ": and nothing should move");
+    }
+}
+
+// The time a run must last is measured by its timestamps, so a real change of
+// sender is followed on the same packet however its packets jitter
+void testNewSenderIsFollowedAfter50ms() {
+    std::cout << "A new sender is followed on the packet that completes 50 ms" << std::endl;
+
+    for (const bool sameTimeline : {true, false}) {
+        const char* where = sameTimeline ? "same timeline" : "unrelated timestamps";
+        NetworkTimeMapping mapping;
+        RtpPlacement stream(config(), mapping);
+        uint32_t ts = 5000;
+        int64_t now = 30000;
+        for (int i = 0; i < 20; ++i, ts += kFrames, now += kFrames) stream.place(ts, kSsrcA, kFrames, now);
+
+        uint32_t newTs = sameTimeline ? ts : 2000000000u;
+        int dropped = 0;
+        for (; dropped < 2 * kSwitchPackets; ++dropped, newTs += kFrames, now += kFrames) {
+            const int64_t jitter = dropped == 0 ? 40 : 0;  // the run arrives over less than 50 ms
+            if (stream.place(newTs, kSsrcB, kFrames, now + jitter).verdict == RtpPlacement::Verdict::Accepted) break;
+        }
+        CHECK(dropped == kSwitchPackets - 1, where << ": packets dropped before the switch: " << dropped);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Restarts
 // ---------------------------------------------------------------------------
@@ -999,6 +1053,8 @@ int main() {
     testMediaClockOffsetIsRemoved();
     testLateAndJitteredPackets();
     testInterleavedSecondSource();
+    testForgedBurstDoesNotReplaceTheSender();
+    testNewSenderIsFollowedAfter50ms();
     testRestartWithNewTimestampsReanchors();
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();

@@ -4,6 +4,8 @@
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
+#include "UnprivilegedUser.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -829,11 +831,22 @@ void testUnreadableFileIsNotMissing() {
     chmod(path.c_str(), 0000);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    const auto status = manager.loadConfig().status;
-    const bool saved = manager.saveConfig({makeConfig("Over")});
+    // The save could replace the file, so only its own care keeps it
+    CHECK(TestSupport::UnprivilegedUser::give(path) &&
+              TestSupport::UnprivilegedUser::give(std::filesystem::path(path).parent_path()),
+          "the file and its directory should change owner");
+    LoadedStreamConfig::Status status{};
+    bool saved = false;
+    std::string whyNot;
+    {
+        const TestSupport::UnprivilegedUser user;
+        whyNot = user.whyNotUsable(path);
+        status = manager.loadConfig().status;
+        saved = manager.saveConfig({makeConfig("Over")});
+    }
     chmod(path.c_str(), 0644);
-    if (geteuid() == 0) {
-        std::cout << "  (skipped: root can read any file)" << std::endl;
+    if (!whyNot.empty()) {
+        TestSkip::skip(whyNot);
         return;
     }
     CHECK(status == LoadedStreamConfig::Status::Corrupt, "an unreadable file should not count as missing");
@@ -897,5 +910,5 @@ int main() {
 
     std::filesystem::remove_all(testDir());
     std::cout << "\nStream config: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

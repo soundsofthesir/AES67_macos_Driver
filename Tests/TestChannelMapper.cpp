@@ -158,6 +158,12 @@ void testMappingValidation() {
     assert(!valid);
     assert(!error.empty());
 
+    ChannelMapping noChannels = invalid;
+    noChannels.deviceChannelStart = 0;
+    assert(noChannels.isValid());
+    noChannels.streamChannelCount = 0;
+    assert(!noChannels.isValid());
+
     std::cout << "✓ PASSED\n";
 }
 
@@ -174,6 +180,8 @@ void testMappingOverlap() {
     mapping1.streamChannelCount = 8;
     mapping1.deviceChannelStart = 10;
     mapping1.deviceChannelCount = 8;
+
+    assert(mapping1.getDeviceChannelEnd() == 18);  // exclusive
 
     bool added1 = mapper.addMapping(mapping1);
     assert(added1);
