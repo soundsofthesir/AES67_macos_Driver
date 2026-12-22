@@ -117,7 +117,7 @@ bool RTPReceiver::start() {
     return false;
 }
 
-bool RTPReceiver::startStreaming() {
+bool RTPReceiver::prepareStreaming() {
     // Playout buffer: room for the playable window (two link offsets ahead of
     // the read point) plus packets in flight, with margin. The IO thread can
     // read a whole Core Audio buffer that starts up to one IO period before
@@ -164,6 +164,14 @@ bool RTPReceiver::startStreaming() {
                       "now: part of every packet comes too late. Raise \"latencyMs\" in streams.json",
                       sdp_.sessionName.c_str(), static_cast<unsigned>(frames),
                       static_cast<long long>(linkOffset));
+    }
+
+    return true;
+}
+
+bool RTPReceiver::startStreaming() {
+    if (!prepareStreaming()) {
+        return false;
     }
 
     running_ = true;
