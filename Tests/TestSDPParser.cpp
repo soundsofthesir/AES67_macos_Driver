@@ -488,6 +488,14 @@ void testEncodingAndPayloadTypeValidation() {
     assert(!session("L24", 128).isValid());
     assert(!session("L24", 224).isValid());
 
+    // Nor a session without a port, a rate or channels
+    for (const auto& clear : {+[](SDPSession& s) { s.port = 0; }, +[](SDPSession& s) { s.sampleRate = 0; },
+                              +[](SDPSession& s) { s.numChannels = 0; }}) {
+        SDPSession incomplete = session("L24", 96);
+        clear(incomplete);
+        assert(!incomplete.isValid());
+    }
+
     std::cout << "PASSED\n";
 }
 
