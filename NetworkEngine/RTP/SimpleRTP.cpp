@@ -48,7 +48,8 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
-bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender) {
+bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender,
+                             int receiveBufferBytes) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
@@ -137,9 +138,7 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
                 multicastIP, port, errno, strerror(errno));
     }
 
-    // Increase receive buffer size (4 MB for high channel counts)
-    int rcvbuf = 4 * 1024 * 1024;
-    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &receiveBufferBytes, sizeof(receiveBufferBytes)) < 0) {
         logOptionFailure("cannot set SO_RCVBUF, using the default size", multicastIP, port);
     }
 

@@ -122,6 +122,17 @@ public:
     /// stop() from running while it uses it.
     RTP::RTPSocket& socket() { return rtpSocket_; }
 
+    /// The socket buffer for a stream: what arrives in kReceiveBufferSeconds,
+    /// so that no packet is lost while the receive thread is held up. The
+    /// thread was measured waking 32 ms late (Docs/Spikes/S1-PTP-Sandbox.md).
+    static int receiveBufferBytes(const SDPSession& sdp);
+    static constexpr double kReceiveBufferSeconds = 0.25;
+    static constexpr int kMinReceiveBufferBytes = 256 * 1024;
+    /// Counted for each packet besides its audio: the headers, and the kernel's
+    /// limit on buffer memory (8 times SO_RCVBUF). A small packet can take 5 KB
+    /// of it: five 256-byte mbufs and a 4 KB cluster.
+    static constexpr int kPacketOverheadBytes = 640;
+
     //
     // Configuration
     //

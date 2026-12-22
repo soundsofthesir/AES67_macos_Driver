@@ -88,7 +88,8 @@ bool RTPReceiver::start() {
         AES67_NOTICEF("WARNING: RTPReceiver: the source address of '%s' isn't an IPv4 address: packets from any "
                       "sender are accepted", sdp_.sessionName.c_str());
     }
-    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender)) {
+    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender,
+                                 receiveBufferBytes(sdp_))) {
         AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription_.c_str(),
                    sdp_.sessionName.c_str());
@@ -242,6 +243,14 @@ void RTPReceiver::resetStatistics() {
         counter->store(0, std::memory_order_relaxed);
     }
     lastMalformed_.store({}, std::memory_order_relaxed);
+}
+
+int RTPReceiver::receiveBufferBytes(const SDPSession& sdp) {
+    const double bytesPerFrame = static_cast<double>(sdp.numChannels) * (sdp.encoding == "L16" ? 2 : 3);
+    const double packetsPerSecond = sdp.sampleRate / static_cast<double>(packetFrameRange(sdp).first);
+    const double bytesPerSecond = sdp.sampleRate * bytesPerFrame + packetsPerSecond * kPacketOverheadBytes;
+    const double bytes = kReceiveBufferSeconds * bytesPerSecond;
+    return static_cast<int>(std::clamp<double>(bytes, kMinReceiveBufferBytes, RTP::RTPSocket::kMaxReceiveBufferBytes));
 }
 
 std::string RTPReceiver::lastMalformedText() const {

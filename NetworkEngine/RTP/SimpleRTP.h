@@ -128,7 +128,10 @@ public:
     /// @param sender The only host to accept packets from; 0.0.0.0 accepts any.
     /// A multicast receiver reads only packets sent to its group, not others
     /// sent to its port.
-    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {});
+    /// @param receiveBufferBytes SO_RCVBUF: how much may wait to be read.
+    bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {},
+                      int receiveBufferBytes = kMaxReceiveBufferBytes);
+    static constexpr int kMaxReceiveBufferBytes = 4 * 1024 * 1024;
 
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
