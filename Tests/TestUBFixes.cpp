@@ -54,6 +54,8 @@ void testStreamIdGenerateIsValidV4() {
         seen.insert(text);
         if (checksFailed) break;
     }
+    CHECK(StreamID::null().isNull() && StreamID::null() == StreamID(), "the null ID is null");
+    CHECK(StreamID::null().toString() == "00000000-0000-0000-0000-000000000000", "and prints as zeros");
     CHECK(seen.size() == 4096, "4096 generated IDs should all differ, got " << seen.size());
 }
 
