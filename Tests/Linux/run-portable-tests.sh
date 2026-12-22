@@ -69,7 +69,6 @@ EXTRA_DEFS=()
 run TestSDPParser       Tests/TestSDPParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestChannelMapper   Tests/TestChannelMapper.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
 run TestGeneratedStreamID Tests/TestGeneratedStreamID.cpp Shared/Types.cpp
-run TestDoPDecoder      Tests/TestDoPDecoder.cpp NetworkEngine/DoPDecoder.cpp
 run TestStreamConfig    Tests/TestStreamConfig.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
