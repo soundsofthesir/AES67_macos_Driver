@@ -65,6 +65,8 @@ namespace Ptp {
 /// before them was sound: it is followed on the same timeline, at the same
 /// rate (upStepSyncs). Syncs below it, by however much, may be
 /// queueing, so a jump down also needs a Delay_Req that moved down with them.
+/// A small one needs three that moved by the same amount as the Syncs, and is
+/// then followed on the same timeline, at the same rate (smallDownDelays).
 /// When the master does not answer Delay_Reqs, or has stopped, Syncs far
 /// below the line confirm a jump down on their own, once they have stayed
 /// there for syncOnlyStepDownSeconds from the first of them (so also after a
@@ -263,7 +265,12 @@ public:
         // so they can't confirm what the first one says: together they count
         // once as a step candidate and once among the estimates that must
         // agree to acquire lock, and give no rate while they are all there
-        // is. Repeats further apart than this count as Syncs of their own.
+        // is. They are one neighbour of another Sync and none of each other,
+        // leave the hull together if all are early, and count once toward a
+        // small step (#469). The histories that judge a held lock, rejected
+        // Syncs and a large step down still count each of them: counting them
+        // once there made some simulated cases better and others worse.
+        // Repeats further apart than this count as Syncs of their own.
         // 0: off
         double repeatGapNs{2e6};
         // A Sync this far above the line, once the line has two Syncs, and
@@ -392,6 +399,59 @@ public:
         // A gap longer than this fraction of the window leaves the line
         // untrusted (#342)
         double trustMaxGapFraction{0.125};
+        // A step down under downStepThresholdNs (#367). Its Syncs look the same
+        // as queued ones. A Delay_Req tells: queueing never makes one come
+        // back lower than the unqueued ones before it, and a step down lowers
+        // it by the step. So the servo looks for Syncs and Delay_Reqs that
+        // moved down by the same amount.
+        //
+        // From the first Sync below a line it trusts, right after one on the
+        // line, each Sync is measured against that line, until one is on it
+        // again or smallDownWindows windows have passed. The step is the
+        // height of the highest Sync since some moment, so none is above that.
+        // It is followed when all of these hold:
+        // - it is more than smallDownMinNs;
+        // - there are so many Syncs since that moment that smallDownExpected
+        //   of them should have been on the line, going by the share of them
+        //   that was before. This is what tells a chance run of queued Syncs;
+        // - smallDownPile of them lie within hullOutlierNs of that height, one
+        //   of them in the newer half of the time. After a change of rate the
+        //   later ones are lower;
+        // - few Syncs came between the line and that height before that
+        //   moment: at most as many as should hold smallDownFalling on the
+        //   line. After a change of rate they go down through all heights;
+        // - smallDownDelays Delay_Reqs sent since then moved by that amount,
+        //   within hullOutlierNs, compared with the lowest two that agree
+        //   from before. One alone may be a forged or broken Delay_Resp;
+        // - the rest of the Delay_Reqs moved too: at least smallDownDelayShare
+        //   of as many as the ones from before lead to expect are near the
+        //   lowest, and as many are below where the lowest were. If nearly
+        //   all Delay_Reqs are held for some time, one that is not held looks
+        //   like a step down, but the rest stay where they were.
+        // With one such Delay_Req the servo stops being Locked. The timeline
+        // and the rate are kept, as after a small step up.
+        //
+        // Where early timestamps are about, upStepShare of the Syncs may be
+        // above that height.
+        //
+        // Not followed: a step of smallDownMinNs or less, one that comes while
+        // the line isn't trusted, and any with no Delay_Resps. At 32 Sync/s or
+        // more, the limit of 512 Syncs is too short for three unqueued
+        // Delay_Reqs. Syncs that are
+        // held while three Delay_Resps claim the same amount too little pass
+        // for a step. So can a sudden fall of the master's rate: at 1 Sync/s
+        // and -5 ppm, a step was followed in 114 of 320 simulated runs.
+        // With two Delay_Reqs in place of three, a step that was not there was
+        // followed in 23 of 1440 simulated runs at 8 Sync/s in which the
+        // network held Syncs by as much as it always held nearly all
+        // Delay_Reqs. With three it was 4. 0 smallDownDelays: off
+        size_t smallDownDelays{3};
+        double smallDownExpected{3.0};
+        double smallDownFalling{3.0};
+        size_t smallDownPile{3};
+        double smallDownMinNs{120000};
+        double smallDownDelayShare{0.5};
+        double smallDownWindows{0.75};
         // After a gap in the Syncs (#342), from the first lock of a timeline
         // on. A gap is longer than three Sync intervals and than a sixteenth
         // of the window: at 1 Sync/s just over 4 s from one Sync to the next,
@@ -628,6 +688,25 @@ private:
         std::optional<double> heightNs;  // where enough of them agree
     };
 
+    // The unqueued Delay_Reqs, against a line
+    struct UnqueuedDelays {
+        double residualNs;  // the lowest that has another near it
+        std::vector<double> all;  // the residuals of all, lowest first
+    };
+
+    // The Syncs since the last one on the line, while none is on it (#367)
+    struct SmallDownStep {
+        LineSnapshot line;    // before the first of them
+        uint64_t lastOnNs;    // the last Sync on it
+        double onLineShare;   // of the Syncs in the window then
+        UnqueuedDelays before;
+        bool earlySyncs;      // the window held some then
+        std::vector<UpStep::Counted> syncs{};
+        bool suspected{false};
+        size_t first{0};      // the first of syncs since the step, once confirmed
+        std::optional<double> heightNs{};  // of the step, below zero, once confirmed
+    };
+
     // A gap in the Syncs, until gapKeepSyncs have come since (#342). A Sync
     // and its repeats count once (#341)
     struct SyncGap {
@@ -673,6 +752,8 @@ private:
     // Where the newest count Syncs begin in samples_, counting a Sync and its
     // repeats once. 0 also when there are fewer
     size_t newestSyncs(size_t count) const;
+    // The first and the last of a Sync and its repeats. Indices into samples_
+    std::pair<size_t, size_t> withRepeats(size_t index) const;
     // The highest of the Syncs from this index on, above the line from before the gap
     double highestFrom(size_t index) const;
     // Delay_Reqs sent since then, measured again: against the line from before
@@ -692,15 +773,18 @@ private:
     void refit();
     void listWindow();  // sets windowSyncs_ and windowHeard_
     void listHeard();   // the latter
-    // The line through samples_ other than outliers and skip, resting on
-    // their upper convex hull, which is left in hull_. Only during a refit:
-    // it reads windowSyncs_ and windowHeard_
+    // The line through samples_ other than outliers, and other than skip and
+    // its repeats, resting on their upper convex hull, which is left in hull_.
+    // Only during a refit: it reads windowSyncs_ and windowHeard_
     Fit fitLine(size_t skip);
     std::optional<double> buildHull(size_t skip);  // sets hull_. The mean heard time of its Syncs, or empty for none
     // Sets unqueued_. before: that line, or the servo's own, at the last refit
     void findUnqueuedLine(const LineSnapshot& before);
     bool cameEarly(size_t index) const;  // by the line of the unqueued Syncs
     void leaveOutEarly();                // those leave the hull
+    // This Sync leaves the hull, and its repeats that are early by the line
+    // without all of them. True if some of them stay
+    bool leaveOutWithRepeats(size_t index, const Fit& without);
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
@@ -712,7 +796,7 @@ private:
     void updateNeighbourReach();     // hullNeighbourSyncs Sync intervals, for neighbourRange and isNew
     bool isNew(size_t index) const;  // under hullNewSyncs Sync intervals old
     void markOnTheLockedLine();      // at a timeline's first lock: Syncs on the line count as arrived on it
-    // Whether a line fitted without the Sync skip has hullLineSyncs Syncs
+    // Whether a line fitted without the Sync skip and its repeats has hullLineSyncs Syncs
     // within hullOutlierNs of it
     bool restsOnEnoughSyncs(size_t skip, const Fit& fit) const;
     double residual(size_t index, const Fit& fit) const;  // above the line, in ns
@@ -743,7 +827,21 @@ private:
     bool upStepSuspected() const;
     bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
     void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
-    void releaseSlope();  // once the Syncs since a small step up give a trusted line
+    void trackSmallDownStep(const Sample& sample, double error);
+    // Empty unless the last Sync was on a trusted line and this one is below it
+    std::optional<SmallDownStep> startSmallDownStep(const Sample& sample, double error) const;
+    // Those sent before then. Empty when there are too few to tell
+    std::optional<UnqueuedDelays> unqueuedDelays(const LineSnapshot& line, uint64_t beforeHostNs) const;
+    void judgeSmallDownStep();
+    // Delay_Reqs that moved by height with the Syncs since then. 0 when the
+    // rest did not
+    size_t delaysMovedBy(double height, uint64_t sinceHostNs) const;
+    void followSmallDownStep();  // keeps the timeline, or starts a new one over downStepThresholdNs
+    // After a small step: keeps the timeline and the line's rate, on these
+    // Syncs only. Move the Delay_Reqs from before the step first. Those
+    // measured since remeasureFromNs are measured again
+    void moveLine(double slope, const std::vector<Sample>& since, uint64_t remeasureFromNs);
+    void releaseSlope();  // once the Syncs since a small step give a trusted line
     double syncIntervalNs() const;   // the one Syncs carry, or recentSyncGapNs if that is longer
     // The median of the latest gaps between accepted Syncs. withRepeats:
     // those between a Sync and its repeats too
@@ -769,13 +867,15 @@ private:
     std::deque<RecentSync> recent_;        // newest last
     std::optional<DownStep> downStep_;     // while a step down is suspected
     std::optional<UpStep> upStep_;         // while a small step up is suspected
+    std::optional<SmallDownStep> smallDown_;  // while no Sync comes on the line
     std::deque<uint64_t> loneAbove_;       // host times of Syncs above the line that were no step
-    std::optional<double> heldSlope_;      // after a small step up: the rate from before it
+    std::optional<double> heldSlope_;      // after a small step: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received
     std::vector<Sample> stepCandidates_;
     std::optional<HeldSync> heldSpike_;    // a Sync above the line, until the next one decides
     std::optional<Sample> burstStart_;     // the last accepted Sync that was not a repeat (#341)
+    std::optional<Sample> receivedStart_;  // the last Sync received that was not a repeat, used or not (#469)
     std::optional<SyncGap> gap_;           // after a gap in the Syncs
 
     // The line E(h) = p0 + intercept + slope * (h - h0): the master's time at
