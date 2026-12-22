@@ -3,6 +3,7 @@
 
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
+#include "../Tools/aes67ctl/Dante.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include <algorithm>
@@ -397,6 +398,47 @@ void testPlayCheckInputsAndPackets() {
     CHECK(playText({"a", "b"}) == "    a\n    b\n", "one line for each problem");
 }
 
+void testSilentDante() {
+    std::cout << "#385: Dante devices that announce no AES67 stream" << std::endl;
+    using std::chrono::seconds;
+    const SilentDante::Clock::time_point start{};
+    const std::string advice = "    announces no AES67 streams: in Dante Controller, turn on its AES67 mode and add a "
+                               "multicast flow with AES67 on\n";
+    const DanteDevice desk{"Desk", {"10.46.70.40"}};
+    const DanteDevice stage{"Stage", {"169.254.3.4", "10.46.70.20"}};  // discovered() announces from its second address
+    const std::vector<DiscoveredSession> sessions = {discovered("Stage 1-8", "239.69.12.1", 48000, 1)};
+    const auto check = [](const std::string& got, const std::string& expected, const std::string& what) {
+        CHECK(got == expected, what << ": expected <" << expected << ">, got <" << got << ">");
+    };
+
+    SilentDante dante;
+    check(dante.report({desk, stage}, sessions, start), "", "nothing at first");
+    check(dante.report({desk, stage}, sessions, start + seconds(39)), "", "still time to announce");
+    check(dante.report({desk, stage}, sessions, start + seconds(40)), "Dante device  10.46.70.40  Desk\n" + advice,
+          "only the device with no stream from its address");
+    check(dante.report({desk, stage}, sessions, start + seconds(90)), "", "printed once");
+    check(dante.report({desk, stage}, {}, start + seconds(100)), "", "a device whose stream has just gone gets time");
+    check(dante.report({desk, stage}, {}, start + seconds(130)), "Dante device  169.254.3.4  Stage\n" + advice,
+          "and is printed when no other follows");
+    check(dante.report({stage}, {}, start + seconds(140)), "", "one device goes away");
+    check(dante.report({desk, stage}, {}, start + seconds(150)), "", "back after a restart, it gets time again");
+    check(dante.report({desk, stage}, {}, start + seconds(190)), "Dante device  10.46.70.40  Desk\n" + advice,
+          "and is printed again");
+
+    SilentDante brief;
+    check(brief.report({desk, stage}, sessions, start), "", "nothing at first");
+    check(brief.report({desk, stage}, sessions, start + seconds(10), true),
+          "Dante device  10.46.70.40  Desk\n"
+          "    no AES67 streams announced in 10 s: browse for 45 s or more to be sure\n",
+          "a short browse doesn't say the device announces none");
+
+    SilentDante odd;
+    const std::vector<DanteDevice> oddDevices = {{"Unresolved", {}}, {"Evil\x1b[2J", {"10.46.70.41"}}};
+    odd.report(oddDevices, {}, start);
+    check(odd.report(oddDevices, {}, start + seconds(40)), "Dante device  10.46.70.41  Evil?[2J\n" + advice,
+          "no address is not checked, and a name can't send escape codes to the terminal");
+}
+
 int main() {
     testParsers();
     testHealthyMac();
@@ -407,6 +449,7 @@ int main() {
     testPlayCheckPtp();
     testPlayCheckFormat();
     testPlayCheckInputsAndPackets();
+    testSilentDante();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

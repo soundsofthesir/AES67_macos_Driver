@@ -162,6 +162,15 @@ listening on en0
 
 Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
 
+A Dante device announces a stream only when its AES67 mode is on and it has a multicast flow with AES67 on. `browse` also looks for Dante devices over mDNS, and lists each one that announces no stream for 40 s:
+
+```
+Dante device  10.46.70.40  FOH-Console
+    announces no AES67 streams: in Dante Controller, turn on its AES67 mode and add a multicast flow with AES67 on
+```
+
+In Dante Controller, AES67 mode is on the AES67 Config tab of the device's Device View, if the device supports AES67, and the device restarts to change it. This hasn't been tried with a real Dante device yet.
+
 `add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`.
 
 ### Sending and receiving at once
@@ -218,7 +227,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 |---|---|
 | `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, and whether the path delay is being measured, then packets per second and peak level on each stream's group. It only listens. |
 | `aes67ctl list` | The configured streams and their device channels. |
-| `aes67ctl browse --interface en0` | The streams other devices announce over SAP, as they are heard, and what would stop each from playing here, until Ctrl-C or `--seconds`. It only listens. |
+| `aes67ctl browse --interface en0` | The streams other devices announce over SAP, as they are heard, and what would stop each from playing here, and Dante devices that announce none, until Ctrl-C or `--seconds`. It sends only mDNS queries. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
