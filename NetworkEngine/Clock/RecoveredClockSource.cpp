@@ -5,9 +5,10 @@
 namespace AES67 {
 
 RecoveredClockSource::RecoveredClockSource(ClockServo::Config config, RateWriter writer, HostTimebase timebase,
-                                           StabilityListener listener)
+                                           StabilityListener listener, DomainListener domainListener)
     : writer_(std::move(writer))
     , listener_(std::move(listener))
+    , domainListener_(std::move(domainListener))
     , timebase_(timebase)
     , config_(config)
     , servo_(config)
@@ -18,28 +19,50 @@ double RecoveredClockSource::secondsOf(uint64_t hostTime) const {
     return static_cast<double>(hostTime) / timebase_.ticksPerSecond();
 }
 
-bool RecoveredClockSource::updateStable() {
-    const bool stable = reference_ == nullptr || servo_.settled();
-    return stable_.exchange(stable, std::memory_order_acq_rel) != stable;
+uint32_t RecoveredClockSource::clockDomainFor(const std::string& streamKey, uint32_t senderAddress, uint32_t ssrc) {
+    // FNV-1a, as PtpClockSource::clockDomainFor(); 0 means "no domain" to Core Audio
+    uint32_t hash = 2166136261u;
+    auto mix = [&hash](uint8_t byte) {
+        hash ^= byte;
+        hash *= 16777619u;
+    };
+    for (const char c : streamKey) mix(static_cast<uint8_t>(c));
+    for (const uint32_t value : {senderAddress, ssrc}) {
+        for (int shift = 0; shift < 32; shift += 8) mix(static_cast<uint8_t>(value >> shift));
+    }
+    return hash == 0 ? 1 : hash;
 }
 
-void RecoveredClockSource::notifyIf(bool changed) const {
-    if (changed && listener_) {
+RecoveredClockSource::Changes RecoveredClockSource::publish() {
+    const bool stable = reference_ == nullptr || servo_.settled();
+    Changes changes;
+    changes.stable = stable_.exchange(stable, std::memory_order_acq_rel) != stable;
+    changes.domain = clockDomain_.exchange(domain_, std::memory_order_acq_rel) != domain_;
+    return changes;
+}
+
+void RecoveredClockSource::notify(Changes changes) const {
+    if (changes.stable && listener_) {
         listener_();
     }
+    if (changes.domain && domainListener_) {
+        domainListener_();
+    }
 }
 
-void RecoveredClockSource::observe(const void* stream, uint64_t arrivalHostTime, double margin) {
-    bool changed = false;
+void RecoveredClockSource::observe(const void* stream, uint64_t arrivalHostTime, double margin,
+                                   uint32_t senderDomain) {
+    Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        observeLocked(stream, arrivalHostTime, margin);
-        changed = updateStable();
+        observeLocked(stream, arrivalHostTime, margin, senderDomain);
+        changed = publish();
     }
-    notifyIf(changed);
+    notify(changed);
 }
 
-void RecoveredClockSource::observeLocked(const void* stream, uint64_t arrivalHostTime, double margin) {
+void RecoveredClockSource::observeLocked(const void* stream, uint64_t arrivalHostTime, double margin,
+                                         uint32_t senderDomain) {
     if (reference_ == nullptr) {
         reference_ = stream;
     } else if (stream != reference_) {
@@ -52,36 +75,60 @@ void RecoveredClockSource::observeLocked(const void* stream, uint64_t arrivalHos
         reference_ = stream;
         servo_.reacquire();
     }
+    if (senderDomain != 0 && senderDomain != senderDomain_) {
+        // Another sender, or the first: settle on its clock before taking its domain
+        servo_.reacquire();
+        senderDomain_ = senderDomain;
+    }
     lastReferenceArrival_ = arrivalHostTime;
     const std::optional<double> ratio = servo_.observe(secondsOf(arrivalHostTime), margin);
     if (ratio && writer_) {
         writer_(arrivalHostTime, *ratio);
     }
+    if (servo_.settled()) {
+        domain_ = senderDomain;
+    } else if (domain_ != senderDomain) {
+        domain_ = 0;  // another sender: not in its domain until settled
+    }
 }
 
 void RecoveredClockSource::streamReanchored(const void* stream) {
-    bool changed = false;
+    Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stream == reference_) {
             servo_.reacquire();
         }
-        changed = updateStable();
+        changed = publish();
     }
-    notifyIf(changed);
+    notify(changed);
 }
 
 void RecoveredClockSource::streamStopped(const void* stream) {
-    bool changed = false;
+    Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stream == reference_) {
             reference_ = nullptr;
+            domain_ = 0;
             servo_.reacquire();
         }
-        changed = updateStable();
+        changed = publish();
     }
-    notifyIf(changed);
+    notify(changed);
+}
+
+void RecoveredClockSource::streamSilent(const void* stream) {
+    Changes changed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stream == reference_) {
+            reference_ = nullptr;
+            domain_ = 0;
+        }
+        changed = publish();
+    }
+    notify(changed);
 }
 
 void RecoveredClockSource::reset(double sampleRate) {
@@ -89,6 +136,7 @@ void RecoveredClockSource::reset(double sampleRate) {
     config_.sampleRate = sampleRate;
     servo_ = ClockServo(config_);
     reference_ = nullptr;
+    domain_ = 0;
     lastReferenceArrival_ = 0;
 }
 

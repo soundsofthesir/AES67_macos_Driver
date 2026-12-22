@@ -6,6 +6,7 @@
 
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
+#include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
 #include "../../Driver/DebugLog.h"
 #include <algorithm>
@@ -44,6 +45,11 @@ RTPReceiver::RTPReceiver(
 {
     // The interface is resolved at each start(), never here: its address or
     // index may change while the stream exists (DHCP, Wi-Fi roam, replug)
+
+    if (!context_.clockStream.empty() &&
+        context_.clockStream != ClockSourceSetting::streamKey(sdp.connectionAddress, sdp.port)) {
+        context_.clockRecovery = nullptr;  // another stream was chosen to steer the clock
+    }
 }
 
 RTPReceiver::~RTPReceiver() {
@@ -298,7 +304,13 @@ void RTPReceiver::receiveLoop() {
 
     RTP::RTPPacket packet;
 
+    clockHeardAt_ = hostTimeNow();
+    clockSilent_ = false;
+    clockDomain_ = 0;
+
     while (running_) {
+        checkClockSilence();
+
         // Set up select with 1ms timeout (responsive but not spinning)
         FD_ZERO(&readfds);
         int sockfd = rtpSocket_.getFd();
@@ -325,6 +337,22 @@ void RTPReceiver::receiveLoop() {
             }
         }
     }
+}
+
+void RTPReceiver::checkClockSilence() {
+    if (!context_.clockRecovery || context_.clockStream.empty() || clockSilent_) {
+        return;
+    }
+    const uint64_t now = hostTimeNow();
+    if (now <= clockHeardAt_ || static_cast<double>(now - clockHeardAt_) <
+                                    kClockSilenceSeconds * HostTimebase::current().ticksPerSecond()) {
+        return;
+    }
+    clockSilent_ = true;
+    clockDomain_ = 0;  // whoever sends next may be another device
+    context_.clockRecovery->streamSilent(this);
+    AES67_NOTICEF("Clock source: nothing to follow from stream %s for %g s; the device clock keeps its rate",
+                  context_.clockStream.c_str(), kClockSilenceSeconds);
 }
 
 void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
@@ -484,7 +512,22 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         // How far ahead of the read point the packet's end landed (samples).
         // The servo holds this constant, locking the device clock to the sender.
         const int64_t wholeMargin = placed.position + static_cast<int64_t>(frames) - (arrival.sample - linkOffsetFrames_);
-        context_.clockRecovery->observe(this, arrivalHostTime, static_cast<double>(wholeMargin) - arrival.fraction);
+        if (!context_.clockStream.empty()) {
+            clockHeardAt_ = arrivalHostTime;
+            if (clockSilent_) {
+                clockSilent_ = false;
+                AES67_NOTICEF("Clock source: following stream %s again", context_.clockStream.c_str());
+            }
+            // Not on a new address alone: one SSRC from two addresses in turn
+            // would change the domain with every packet
+            if (clockDomain_ == 0 || clockDomainSsrc_ != packet.header.ssrc) {
+                clockDomainSsrc_ = packet.header.ssrc;
+                clockDomain_ = RecoveredClockSource::clockDomainFor(context_.clockStream, packet.source.s_addr,
+                                                                    packet.header.ssrc);
+            }
+        }
+        context_.clockRecovery->observe(this, arrivalHostTime, static_cast<double>(wholeMargin) - arrival.fraction,
+                                        clockDomain_);
     }
 
     if (decode(packet.payload, packet.payloadSize) == frames) {

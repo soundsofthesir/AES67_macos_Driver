@@ -70,7 +70,8 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
         .ClockAlgorithm = kAudioDeviceClockAlgorithmRaw
     })
     , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
-                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); })
+                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); },
+                     [this] { NotifyPropertyChanged(kAudioDevicePropertyClockDomain); })
 {
     AES67_LOGF("AES67Device constructor: Starting initialization, version %s", kVersionString);
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
@@ -118,7 +119,8 @@ void AES67Device::Initialize() {
     // Initialize Stream Manager (manages all AES67 network streams)
     AES67_LOG("AES67Device: Creating StreamManager");
     streamManager_ = std::make_unique<StreamManager>(
-        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_, &clockRecovery_, &inputUnderruns_},
+        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_,
+                  clockSource_.usesStreams() ? &clockRecovery_ : nullptr, &inputUnderruns_, clockSource_.stream},
         TxContext{mediaClock_, txRouting_, &networkTime_});
     AES67_LOG("AES67Device: StreamManager created successfully");
 
@@ -135,6 +137,7 @@ void AES67Device::Initialize() {
 
     StartAtSavedStreamsRate();
     UpdateOutputLatency();
+    LogClockSource();
 
     // GetAvailableSampleRates() depends on the streams (#105)
     streamManager_->setCompatibleRatesChangedCallback([this] {
@@ -395,6 +398,25 @@ void AES67Device::ApplyRecoveredRate(double ratio) {
                         MediaClock::samplesPerTick(currentSampleRate_.load(), ratio, HostTimebase::current()));
 }
 
+void AES67Device::LogClockSource() const {
+    switch (clockSource_.kind) {
+        case ClockSourceSetting::Kind::Automatic:
+            break;
+        case ClockSourceSetting::Kind::Ptp:
+            AES67_NOTICEF("Clock source: %s", "PTP only; the device runs on the Mac's own clock until PTP locks");
+            break;
+        case ClockSourceSetting::Kind::Mac:
+            AES67_NOTICEF("Clock source: %s", "the Mac's own clock");
+            break;
+        case ClockSourceSetting::Kind::Stream:
+            AES67_NOTICEF("Clock source: stream %s only%s", clockSource_.stream.c_str(),
+                          streamManager_->hasReceiveStream(clockSource_.stream)
+                              ? ""
+                              : ", but no such receive stream is loaded: the device runs on the Mac's own clock");
+            break;
+    }
+}
+
 void AES67Device::StartPtp() {
     std::string path;
     std::string error;
@@ -406,6 +428,15 @@ void AES67Device::StartPtp() {
     }
     if (!settings.enabled) {
         AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
+        if (clockSource_.kind == ClockSourceSetting::Kind::Ptp) {
+            AES67_NOTICEF("WARNING: \"clockSource\" is \"ptp\", but PTP is off (%s): the device runs on the Mac's "
+                          "own clock", path.empty() ? "no ptp.json" : path.c_str());
+        }
+        return;
+    }
+    if (!clockSource_.usesPtp()) {
+        AES67_NOTICEF("PTP: off: \"clockSource\" in streams.json is \"%s\"",
+                      clockSource_.stream.empty() ? "mac" : clockSource_.stream.c_str());
         return;
     }
 
@@ -509,7 +540,8 @@ UInt32 AES67Device::GetClockDomain() const {
             return ptpClock_->clockDomain();
         }
     }
-    return aspl::Device::GetClockDomain();
+    // 0, no domain, unless "clockSource" names a stream and it is followed (#170)
+    return clockRecovery_.clockDomain();
 }
 
 int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) const {

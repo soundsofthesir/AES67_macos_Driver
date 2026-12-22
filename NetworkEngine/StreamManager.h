@@ -193,6 +193,9 @@ public:
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
 
+    /// Whether a receive stream with this ClockSourceSetting::streamKey() is loaded.
+    bool hasReceiveStream(const std::string& streamKey) const;
+
     // Check if stream exists
     bool hasStream(const StreamID& id) const;
 

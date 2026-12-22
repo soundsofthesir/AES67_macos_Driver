@@ -128,7 +128,8 @@ public:
 
     // The device's media clock: Core Audio's zero timestamps are computed from
     // it. Snapshots are real-time safe. Driven by PTP when ptp.json enables it
-    // and a master is followed, otherwise by a received stream or the host.
+    // and a master is followed, otherwise by a received stream or the host,
+    // unless "clockSource" in streams.json allows only one of these (#170).
     const MediaClock& GetMediaClock() const { return mediaClock_; }
 
     // PTP, if enabled (null otherwise)
@@ -143,6 +144,8 @@ public:
     // changed when another grandmaster is selected. It is kept through loss
     // of lock and holdover, and cleared (0) on stop, on an interface
     // restart, or when no master is selected outside holdover (#110).
+    // Without PTP it is 0, unless "clockSource" names a receive stream: then
+    // RecoveredClockSource::clockDomain() (#170).
     bool GetClockIsStable() const override;
     UInt32 GetClockDomain() const override;
 
@@ -250,6 +253,11 @@ private:
     // Receive latency: playout reads this far behind now. "latencyMs" in
     // streams.json, read once when the device is made.
     const double latencyMs_{StreamConfigManager::loadLatencyMs()};
+
+    // What may steer the clock: "clockSource" in streams.json, read once too
+    const ClockSourceSetting clockSource_{StreamConfigManager::loadClockSource()};
+    void LogClockSource() const;
+
     int64_t LinkOffsetFramesFor(Float64 sampleRate) const;
 
     // Tell the HAL how long output waits before it is sent: a sample goes out
