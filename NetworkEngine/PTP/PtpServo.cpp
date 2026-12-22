@@ -61,6 +61,7 @@ void Servo::startTimeline() {
     recent_.clear();
     downStep_.reset();
     upStep_.reset();
+    smallDown_.reset();
     loneAbove_.clear();
     heldSlope_.reset();
     congestionRecoveryCooldown_ = 0;
@@ -118,6 +119,7 @@ void Servo::changePath(double pathDelayNs) {
     recent_.clear();
     downStep_.reset();
     upStep_.reset();
+    smallDown_.reset();
     stepCandidates_.clear();
     heldSpike_.reset();
     gap_.reset();
@@ -185,6 +187,7 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         if (recent_.size() > std::max(config_.stepBiasSamples, config_.downStepSamples + 1)) recent_.pop_front();
         trackDownStep();
         trackUpStep(sample, error);
+        trackSmallDownStep(sample, error);
         const bool downStepConfirmed = downStepEvidence();
         // A receive-queue episode can leave the line resting on queued Syncs.
         // Once the queue drains, clean Syncs land above that line: let enough
@@ -256,6 +259,10 @@ void Servo::onSync(uint64_t hostReceiveNs, uint64_t masterSendNs, double correct
         }
         if (upStepConfirmed()) {
             followUpStep();
+            return;
+        }
+        if (smallDown_ && smallDown_->heightNs) {
+            followSmallDownStep();
             return;
         }
         stepCandidates_.clear();
@@ -1198,14 +1205,16 @@ void Servo::followUpStep() {
     // from before it. An exchange from before the step that is not moved
     // reads low by the height, and the path delay follows it down. One from
     // after it that is moved reads high, as a queued one does. So move all
-    for (DelayPair& d : delays_) {
-        d.masterReceive += static_cast<uint64_t>(std::llround(height));
-        // One from before the step may have been measured again since, on a
-        // line the step had lifted: it is measured again below too (#362)
-        d.measuredAtNs = d.lastMeasuredAtNs;
-    }
+    for (DelayPair& d : delays_) d.masterReceive += static_cast<uint64_t>(std::llround(height));
+    moveLine(step.line.slope, since, step.syncs.front().sample.host);
+}
+
+void Servo::moveLine(double slope, const std::vector<Sample>& since, uint64_t remeasureFromNs) {
+    // A Delay_Req from before the step may have been measured again since, on
+    // a line the step had lifted: it is measured again below too (#362)
+    for (DelayPair& d : delays_) d.measuredAtNs = d.lastMeasuredAtNs;
     // The new Syncs are too few to give a rate. The old line gives it
-    heldSlope_ = step.line.slope;
+    heldSlope_ = slope;
     samples_.assign(since.begin(), since.end());
     burstStart_ = samples_.back();
     predictionErrors_.clear();
@@ -1213,17 +1222,187 @@ void Servo::followUpStep() {
     recent_.clear();
     downStep_.reset();
     upStep_.reset();
+    smallDown_.reset();
     stepCandidates_.clear();
     heldSpike_.reset();
     gap_.reset();
     congestionRecoveryCooldown_ = 0;
     refit();
-    // The Syncs above the old line may have lifted it: those measured since
-    // the first of them are measured again
-    remeasureDelays(step.syncs.front().sample.host);
+    // The Syncs off the old line may have moved it: those measured since the
+    // first of them are measured again
+    remeasureDelays(remeasureFromNs);
     updatePathDelay(false);
     estimates_.push_back(*estimate());
     judgeLock();
+}
+
+std::optional<Servo::UnqueuedDelays> Servo::unqueuedDelays(const LineSnapshot& line, uint64_t beforeHostNs) const {
+    std::vector<double> residuals;
+    for (const DelayPair& d : delays_) {
+        if (nanosBetween(d.hostSend, beforeHostNs) < 0.0) residuals.push_back(delayResidual(line, d));
+    }
+    if (residuals.size() < config_.downStepBaselineDelays) return std::nullopt;
+    std::sort(residuals.begin(), residuals.end());
+    // One low one alone may be forged
+    for (size_t i = 0; i + 1 < residuals.size(); ++i) {
+        if (residuals[i + 1] - residuals[i] <= config_.hullOutlierNs) return UnqueuedDelays{residuals[i], residuals};
+    }
+    return std::nullopt;
+}
+
+std::optional<Servo::SmallDownStep> Servo::startSmallDownStep(const Sample& sample, double error) const {
+    const Sample& last = samples_.back();
+    const double windowNs = config_.windowSeconds * 1e9;
+    if (error >= -config_.hullLiftNs) return std::nullopt;
+    if (nanosBetween(sample.host, last.host) > config_.trustMaxGapFraction * windowNs) return std::nullopt;
+    LineSnapshot line{h0_, p0_, slope_, intercept_};
+    const auto isOnLine = [this, &line](const Sample& s) {
+        return std::fabs(syncResidual(line, s)) <= config_.hullLiftNs;
+    };
+    if (!isOnLine(last) || !trustedLine(Fit{slope_, intercept_})) {
+        // The line of the unqueued Syncs can do, as in trackUpStep
+        const double span = nanosBetween(last.host, samples_.front().host);
+        if (!unqueued_ || span < kTrustedSpanFraction * windowNs) return std::nullopt;
+        line = unqueued_->line;
+        if (!isOnLine(last) || syncResidual(line, sample) >= -config_.hullLiftNs) return std::nullopt;
+    }
+    const std::optional<UnqueuedDelays> before = unqueuedDelays(line, last.host);
+    if (!before) return std::nullopt;
+    const double burstNs = burstGapNs();
+    size_t counted = 0, onLine = 0;
+    std::optional<uint64_t> lastNs;  // the Syncs of one burst share their queueing: count one (#193)
+    for (const Sample& s : samples_) {
+        if (lastNs && nanosBetween(s.host, *lastNs) < burstNs) continue;
+        lastNs = s.host;
+        ++counted;
+        if (isOnLine(s)) ++onLine;
+    }
+    return SmallDownStep{line, last.host, static_cast<double>(onLine) / static_cast<double>(counted), *before,
+                         unqueued_ && !unqueued_->early.empty()};
+}
+
+void Servo::trackSmallDownStep(const Sample& sample, double error) {
+    if (config_.smallDownDelays == 0 || !lockedOnce_) return;
+    if (smallDown_) {
+        constexpr size_t kMaxSyncs = 512;  // a flood of Syncs does not grow the list
+        const double windowNs = config_.windowSeconds * 1e9;
+        const double gapNs = nanosBetween(sample.host, smallDown_->syncs.back().sample.host);
+        if (smallDown_->syncs.size() >= kMaxSyncs || gapNs > config_.trustMaxGapFraction * windowNs ||
+            nanosBetween(sample.host, smallDown_->lastOnNs) > config_.smallDownWindows * windowNs ||
+            std::fabs(syncResidual(smallDown_->line, sample)) <= config_.hullLiftNs) {
+            smallDown_.reset();
+        }
+    }
+    if (!smallDown_) smallDown_ = startSmallDownStep(sample, error);
+    if (!smallDown_) return;
+    std::vector<UpStep::Counted>& syncs = smallDown_->syncs;
+    const auto last = std::find_if(syncs.rbegin(), syncs.rend(), [](const auto& s) { return s.counts; });
+    const bool counts = last == syncs.rend() || nanosBetween(sample.host, last->sample.host) >= burstGapNs();
+    syncs.push_back(UpStep::Counted{sample, syncResidual(smallDown_->line, sample), counts});
+    judgeSmallDownStep();
+}
+
+size_t Servo::delaysMovedBy(double height, uint64_t sinceHostNs) const {
+    const UnqueuedDelays& before = smallDown_->before;
+    const double toleranceNs = config_.hullOutlierNs;
+    size_t sent = 0, near = 0, below = 0;
+    for (const DelayPair& d : delays_) {
+        if (nanosBetween(d.hostSend, sinceHostNs) < 0.0) continue;
+        ++sent;
+        const double by = delayResidual(smallDown_->line, d) - before.residualNs;
+        if (std::fabs(by - height) <= toleranceNs) ++near;
+        if (by < -toleranceNs) ++below;
+    }
+    // Moved down by the step, those from before would lie as those since do
+    const auto enough = [&](size_t count, double upToNs) {
+        const auto end = std::upper_bound(before.all.begin(), before.all.end(), before.residualNs + upToNs);
+        const double share = static_cast<double>(end - before.all.begin()) / static_cast<double>(before.all.size());
+        return static_cast<double>(count) >= config_.smallDownDelayShare * share * static_cast<double>(sent);
+    };
+    return enough(near, toleranceNs) && enough(below, -height - toleranceNs) ? near : 0;
+}
+
+void Servo::judgeSmallDownStep() {
+    SmallDownStep& step = *smallDown_;
+    step.suspected = false;
+    step.heightNs.reset();
+    // Without a low Delay_Req there is nothing to look for. Most of the time
+    // there is none
+    const double lowNs = step.before.residualNs - config_.smallDownMinNs + config_.hullOutlierNs;
+    if (std::none_of(delays_.begin(), delays_.end(), [&](const DelayPair& d) {
+            return nanosBetween(d.hostSend, step.lastOnNs) > 0.0 && delayResidual(step.line, d) < lowNs;
+        })) {
+        return;
+    }
+    // When the step came is not known. Going back from the newest Sync, it may
+    // have come after each one that is higher than all since. The earliest
+    // such moment that passes is taken
+    const double toleranceNs = config_.hullOutlierNs;
+    const auto expected = [&step](size_t syncs) { return static_cast<double>(syncs) * step.onLineShare; };
+    double height = -std::numeric_limits<double>::infinity();
+    size_t counted = 0, early = 0;
+    for (size_t i = step.syncs.size(); i-- > 0;) {
+        const UpStep::Counted& first = step.syncs[i];
+        if (first.counts) ++counted;
+        if (step.earlySyncs && first.aboveNs > height + toleranceNs &&
+            static_cast<double>(early + 1) <= config_.upStepShare * static_cast<double>(counted)) {
+            ++early;
+            continue;
+        }
+        height = std::max(height, first.aboveNs);
+        if (height > -config_.smallDownMinNs) return;
+        if (i > 0 && step.syncs[i - 1].aboveNs <= height + toleranceNs) continue;
+        if (expected(counted) < config_.smallDownExpected) continue;
+        const uint64_t firstNs = first.sample.host;
+        const double halfNs = nanosBetween(step.syncs.back().sample.host, firstNs) / 2.0;
+        size_t pile = 0, newerPile = 0, falling = 0;
+        for (size_t j = 0; j < step.syncs.size(); ++j) {
+            const UpStep::Counted& s = step.syncs[j];
+            if (!s.counts) continue;
+            if (j < i) {
+                if (s.aboveNs > height + toleranceNs && s.aboveNs < -config_.hullLiftNs) ++falling;
+            } else if (std::fabs(s.aboveNs - height) <= toleranceNs) {
+                ++pile;
+                if (nanosBetween(s.sample.host, firstNs) >= halfNs) ++newerPile;
+            }
+        }
+        if (pile < config_.smallDownPile || newerPile == 0) continue;
+        if (expected(falling) > config_.smallDownFalling) continue;
+        const size_t moved = delaysMovedBy(height, firstNs);
+        if (moved > 0) step.suspected = true;
+        if (moved >= config_.smallDownDelays) {
+            step.heightNs = height;
+            step.first = i;
+        }
+    }
+}
+
+void Servo::followSmallDownStep() {
+    const SmallDownStep step = *smallDown_;
+    const double height = *step.heightNs;
+    const bool isLarge = height < -config_.downStepThresholdNs;
+    std::vector<Sample> since;
+    for (size_t i = step.first; i < step.syncs.size(); ++i) {
+        const UpStep::Counted& s = step.syncs[i];
+        if (s.aboveNs > height + config_.hullOutlierNs) continue;  // an early timestamp
+        const double arrivalNs = isLarge ? std::numeric_limits<double>::infinity() : s.aboveNs - height;
+        since.push_back(Sample{s.sample.host, s.sample.master, false, arrivalNs});
+    }
+    if (isLarge) {
+        restart();
+        for (const Sample& s : since) addSample(s);
+        return;
+    }
+    // Move the Delay_Reqs that were surely sent before the step. One from
+    // before it that is not moved reads high, as a queued one does. One from
+    // after it that is moved would read low, and pull the path delay down
+    const auto movedBy = static_cast<uint64_t>(std::llround(height));
+    for (DelayPair& d : delays_) {
+        if (nanosBetween(d.hostSend, step.lastOnNs) < 0.0) d.masterReceive += movedBy;
+    }
+    // From the last Sync on the old line: one sent just after that may be from
+    // after the step, and was still measured against the old line
+    moveLine(step.line.slope, since, step.lastOnNs);
 }
 
 void Servo::releaseSlope() {
@@ -1350,7 +1529,7 @@ void Servo::judgeLock() {
     const size_t rejected = static_cast<size_t>(std::count(rejected_.begin(), rejected_.end(), true));
     const bool consistent = !rejected_.empty() &&
         static_cast<double>(rejected) <= config_.maxRejectedFraction * static_cast<double>(rejected_.size());
-    // After a small step up settled() does not ask for a span, so cutShort() does
+    // After a small step settled() does not ask for a span, so cutShort() does
     const bool enough = settled() && !cutShort() && predictionErrors_.size() >= config_.lockHistory;
 
     bool predicts = false;
@@ -1376,8 +1555,10 @@ void Servo::judgeLock() {
     // once a Delay_Req confirms the master's time moved down
     const bool steppedDown = downStepEvidence();
     // Syncs above a sound line are never queueing: while a step up is
-    // suspected, the line is most likely the old time (#339)
-    transitionTo((enough && predicts && consistent && plausible && !steppedDown && !upStepSuspected() && !waits)
+    // suspected, the line is most likely the old time (#339). Nor do Syncs and
+    // a Delay_Req move down together (#367)
+    const bool smallStep = upStepSuspected() || (smallDown_ && smallDown_->suspected);
+    transitionTo((enough && predicts && consistent && plausible && !steppedDown && !smallStep && !waits)
                      ? State::Locked
                      : State::Acquiring);
 }
