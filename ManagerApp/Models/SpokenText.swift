@@ -71,6 +71,17 @@ func spokenDeviceChannel(streamName: String?, selectedStreamName: String?) -> St
     return streamName ?? "Available"
 }
 
+/// The value of a cell in the Diagnostic grid, which shows the direction by its
+/// colour. A direction that is not known is left out.
+func spokenDiagnosticChannel(_ stream: StreamInfo?) -> String {
+    guard let stream else { return "Unassigned" }
+    switch stream.direction {
+    case .receive: return "\(stream.name), input"
+    case .send: return "\(stream.name), output"
+    case nil: return stream.name
+    }
+}
+
 /// The label of a row whose title ends with a colon.
 func spokenTitle(_ title: String) -> String {
     title.hasSuffix(":") ? String(title.dropLast()) : title

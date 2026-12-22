@@ -58,6 +58,14 @@ func testSpokenRows() {
                 "channel of the selected stream")
     expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: "Choir"), "Choir, selected stream",
                 "channel where the selected stream overlaps another")
+
+    // #476: the direction is read only when it is known
+    expectEqual(spokenDiagnosticChannel(nil), "Unassigned", "channel without a stream")
+    expectEqual(spokenDiagnosticChannel(stream), "Stage", "channel of a stream without a known direction")
+    stream.direction = .receive
+    expectEqual(spokenDiagnosticChannel(stream), "Stage, input", "channel of a receive stream")
+    stream.direction = .send
+    expectEqual(spokenDiagnosticChannel(stream), "Stage, output", "channel of a send stream")
 }
 testSpokenRows()
 
