@@ -912,9 +912,10 @@ bool StreamManager::validateSampleRate(const SDPSession& sdp, std::string* error
 }
 
 bool StreamManager::validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const {
-    if (numChannels == 0 || numChannels > 128) {
+    if (numChannels == 0 || numChannels > DeviceConfig::kMaxChannels) {
         if (errorOut) {
-            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-128)";
+            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-" +
+                       std::to_string(DeviceConfig::kMaxChannels) + ")";
         }
         return false;
     }

@@ -44,7 +44,7 @@ public:
     //
     AES67IOHandler(
         RTSafeStreamInterface& rtInterface,
-        UInt32 channelCount = 128,
+        UInt32 channelCount = DeviceConfig::kMaxChannels,
         UInt32 bytesPerSample = sizeof(Float32)
     );
 
@@ -109,7 +109,7 @@ private:
     std::atomic<int64_t> underrunsCountedTo_{INT64_MIN};
 
     // Constants
-    static constexpr size_t kNumChannels = 128;
+    static constexpr size_t kNumChannels = DeviceConfig::kMaxChannels;
 
     // Largest block processOutput handles at once
     static constexpr UInt32 kMaxFramesPerChunk = 4096;
