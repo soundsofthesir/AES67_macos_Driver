@@ -1753,10 +1753,22 @@ void testGroupIsJoinedAgainAfterAnInterfaceChange() {
     CHECK(!rx.inGroup(), "then leaves");
     at(8, 0);
     CHECK(rx.inGroup() && rejoin.rejoins() == 1, "and joins again");
-    at(37, 0);
-    CHECK(rx.inGroup(), "once: the next is 30 s later");
-    at(38, 0);
-    CHECK(!rx.inGroup(), "as in any silence");
+    // The switch may have missed that report: the usual 10 s run on
+    at(14, 0);
+    CHECK(rx.inGroup(), "it stays until 10 s after the change");
+    at(15, 0);
+    CHECK(!rx.inGroup(), "then leaves as in any silence");
+    at(16, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 2, "and joins again");
+    at(45, 0);
+    CHECK(rx.inGroup(), "from then on 30 s after each join");
+    at(46, 0);
+    CHECK(!rx.inGroup(), "it leaves again");
+    at(47, 0);
+    at(76, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 3, "every 31 s");
+    at(77, 0);
+    CHECK(!rx.inGroup(), "while the sender is off");
 }
 
 // #489: the manager does that when an interface changes but keeps its index,

@@ -36,10 +36,12 @@ namespace AES67 {
 /// threads run on, so a stream whose packets return goes on as after any
 /// silence.
 ///
-/// A stream restarted because its interface changed joins at once, which the
-/// kernel often doesn't report: another socket was still in the group, or the
-/// join came too soon after the leave. So interfaceChanged() has a group that
-/// isn't heard after the change left and joined again without the long wait.
+/// A stream restarted because its interface changed leaves and joins at once.
+/// The kernel reports nothing then if another socket is still in the group: an
+/// RTCP socket, or a second stream, as they restart one by one. For a stream on
+/// its own it often does report. So interfaceChanged() has a group that isn't
+/// heard after the change left and joined again early. This is extra: the usual
+/// rejoins come when they would have come without it.
 ///
 /// A silence is logged once, and only if a stream of the group had received
 /// packets since the last such line. A sender that is off is not logged.
@@ -51,7 +53,7 @@ public:
         uint64_t afterNs{10'000'000'000};  // nothing heard for this long: leave the group
         uint64_t everyNs{30'000'000'000};  // at least this long from joining again to the next leave
         uint64_t gapNs{1'000'000'000};     // from leaving to joining: a join too soon can cancel both reports
-        uint64_t afterChangeNs{2'000'000'000};  // as afterNs, once after a change of the interface
+        uint64_t afterChangeNs{2'000'000'000};  // the early rejoin after a change of the interface
     };
 
     /// One running receive stream
@@ -101,7 +103,7 @@ public:
     }
 
     /// The interface of this stream's group changed, and the stream was started
-    /// again on it. The next poll() starts the short wait.
+    /// again on it. The next poll() starts the wait for the early rejoin.
     void interfaceChanged(const RTP::RTPSocket& socket) {
         if (!socket.canRejoin()) return;
         const Key key{socket.interfaceIndex(), socket.group().s_addr};
@@ -128,6 +130,7 @@ private:
         std::optional<uint64_t> joinDueNs;  // out of the group until then
         bool interfaceChanged{false};       // since the last poll
         std::optional<uint64_t> changeCheckNs;  // leave then, if nothing is heard before
+        bool isEarly{false};        // the last leave was for that, not for the silence
         bool allLeft{false};
         bool logSilence{false};     // packets came since the last silence logged
         bool failureLogged{false};  // since the last rejoin that worked
@@ -176,7 +179,10 @@ private:
                           static_cast<unsigned long long>(times_.everyNs / kSecondNs));
             group.logSilence = false;
         }
-        group.silence.rejoining(nowNs);
+        // An early rejoin doesn't put off the usual one: a switch port can start
+        // to forward some seconds after its link is up, and miss the early report
+        group.isEarly = !group.silence.rejoinDue(nowNs);
+        if (!group.isEarly) group.silence.rejoining(nowNs);
         group.changeCheckNs.reset();
         group.joinDueNs = nowNs + times_.gapNs;
         group.allLeft = true;
@@ -207,7 +213,7 @@ private:
         }
         if (!allJoined) return;
         group.joinDueNs.reset();
-        group.silence.rejoined(nowNs);
+        if (!group.isEarly) group.silence.rejoined(nowNs);
         if (!group.allLeft) return;  // one never left, so nothing was reported: the next rejoin tries again
         ++rejoins_;
         group.failureLogged = false;
