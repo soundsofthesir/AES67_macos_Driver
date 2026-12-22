@@ -191,7 +191,7 @@ std::string mappingProblem(const StreamChannelMapper& mapper, const ChannelMappi
             std::min<size_t>(end, static_cast<size_t>(other.deviceChannelStart) + other.deviceChannelCount);
         if (sharedFirst < sharedEnd) {
             return "'" + other.streamName + "' was using its " + channels(sharedFirst, sharedEnd) +
-                   " when it was loaded. Give one of them other channels";
+                   " when it was loaded";
         }
     }
     return "Its " + channels(first, end) + " could not be reserved";
@@ -1883,8 +1883,10 @@ std::vector<Control::ListedStream> StreamManager::listStreams() const {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         loaded.reserve(streams_.size());
         for (const auto& [id, managed] : streams_) {
-            // Active too while a receiver only waits for IO (see setStreamRunning)
-            loaded.emplace_back(persistedConfig(managed), managed.info.isActive
+            // Without IO a receiver only waits for it. Nothing tries its
+            // start again until then, so an earlier failure may no longer hold
+            const bool waitsForIO = managed.receiver && !ioActive_.load();
+            loaded.emplace_back(persistedConfig(managed), managed.info.isActive || waitsForIO
                                                               ? std::nullopt
                                                               : std::optional<std::string>(managed.startFailure));
         }

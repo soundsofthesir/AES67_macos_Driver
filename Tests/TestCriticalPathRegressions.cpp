@@ -3711,6 +3711,53 @@ void testStreamThatDoesNotStartSaysWhy() {
     CHECK(reasonOf(manager, rx) == "(none)", "and none when IO stops");
 }
 
+// #27: once IO stops, nothing tries a receiver's start again, so its reason
+// could go stale. A send stream is still tried, and keeps its reason
+void testReceiverHasNoReasonWithoutIo() {
+    std::cout << "#27: a receiver that failed has no reason once IO stops" << std::endl;
+    const std::string path = useEmptyConfig("ioreason");
+    SDPSession sdp = makeRxSDP("239.69.110.227", testPort(26984), 2);
+    sdp.sessionName = "Failing TX";
+    sdp.direction = "sendonly";
+    const ChannelMapping mapping = makeMapping(2, 0);
+    PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, mapping);
+    config.networkInterface = "lo0";
+    writeStreamsFile(path, {StreamConfigManager::configToJSON(config).dump()});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    manager.failNewTransmitterStartsForTesting(true);
+    manager.loadSavedStreams();
+    const StreamID tx = mapping.streamID;
+    const StreamID rx = manager.addStream(makeRxSDP("239.69.110.228", testPort(26986), 2), makeMapping(2, 0));
+    CHECK(!rx.isNull(), "the receiver is added while IO is stopped");
+
+    std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+    for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+        blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+        CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+    }
+    const auto expect = [&](const StreamID& id, const std::string& reason, const char* when) {
+        const std::string got = reasonOf(manager, id);
+        CHECK(got == reason, when << ": '" << got << "' instead of '" << reason << "'");
+    };
+    manager.setIOActive(true);
+    expect(rx, "The device can't connect the stream to its input channels 1-2", "the receiver fails when IO starts");
+    manager.setIOActive(false);
+    expect(rx, "(none)", "the receiver after IO stops");
+    expect(tx, "A test made this start fail", "the send stream after IO stops");
+
+    CHECK(manager.updateMapping(rx, makeMapping(2, 4)), "the receiver can be moved while IO is stopped");
+    expect(rx, "(none)", "the receiver after the move");
+    manager.setIOActive(true);
+    expect(rx, "The device can't connect the stream to its input channels 5-6", "the receiver fails at the next start");
+    expect(tx, "A test made this start fail", "the send stream while IO runs");
+
+    for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+    manager.setIOActive(false);
+}
+
 // #27: saved streams that aren't loaded are listed with the reason too
 void testStreamsNotLoadedSayWhy() {
     std::cout << "#27: saved streams that aren't loaded say why" << std::endl;
@@ -3747,7 +3794,7 @@ void testStreamsNotLoadedSayWhy() {
               "'" << reasonOf(manager, mapping.streamID) << "' instead of '" << reason << "'");
     };
     expect(running, "(none)");
-    expect(clashing, "'Running' was using its input channel 2 when it was loaded. Give one of them other channels");
+    expect(clashing, "'Running' was using its input channel 2 when it was loaded");
     expect(off, "Turned off in streams.json");
     expect(at96, "Sample rate mismatch: stream=96000 Hz, device=48000 Hz");
     expect(unreadable, "Its entry in streams.json can't be read: a field is missing, has the wrong type or doesn't fit");
@@ -5807,6 +5854,7 @@ int main() {
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
     testStreamThatDoesNotStartSaysWhy();
+    testReceiverHasNoReasonWithoutIo();
     testStreamsNotLoadedSayWhy();
     testStreamCallbacksMayUseTheManager();
     testStreamCallbackReplacedWhileItRuns();

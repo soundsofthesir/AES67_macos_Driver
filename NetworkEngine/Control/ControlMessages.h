@@ -25,12 +25,13 @@ namespace AES67::Control {
 // is any field without a value.
 //
 // No text is longer than kMaxTextBytes, or kMaxReasonBytes for a reason and
-// for PtpStatus's three sentences: the apps read the messages again and again, and must not have to read what a
-// sender put in a name of thousands of bytes. A longer one is cut between two
-// characters and ends in an ellipsis (U+2026), which counts too. So two
-// streams can show the same name: apps tell streams apart by ID only. They
-// compare IDs as UUIDs, not as text: an entry edited by hand can have its ID in
-// capitals, and "aess" writes the same ID in small letters.
+// for PtpStatus's three sentences: the apps read the messages again and again,
+// and must not have to read what a sender put in a name of thousands of bytes.
+// A longer one is cut between two characters and ends in an ellipsis (U+2026),
+// which counts too. So two streams can show the same name: apps tell streams
+// apart by ID only. They compare IDs as UUIDs, not as text: an entry edited by
+// hand can have its ID in capitals, and "aess" writes the same ID in small
+// letters.
 //
 // Adding a field raises kProtocolMinor. Removing one or changing what it
 // means raises kProtocolMajor. The files in Tests/ControlMessages show each
