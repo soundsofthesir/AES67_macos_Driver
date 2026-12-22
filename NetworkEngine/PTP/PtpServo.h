@@ -97,6 +97,13 @@ class Servo {
 public:
     struct Config {
         double windowSeconds{64.0};      // Syncs used for the estimate
+        // At most this many Syncs are kept for each second of the window, so a
+        // flood of them can't grow memory, or the work for each Sync, without
+        // end (#346). A quarter more than the fastest Sync rate PTP profiles
+        // use, 128 per second; AES67 allows up to 16. When more come, the
+        // oldest go first and the history gets shorter than the window. The
+        // servo is not Locked while it is shorter than minSpanSeconds
+        double maxSyncsPerSecond{160.0};
         size_t minSamples{8};            // before lock can be declared
         double minSpanSeconds{8.0};
         // The hull may rise this far above the chord the slope is taken from;
@@ -512,6 +519,7 @@ public:
     State state() const { return state_; }
     uint32_t generation() const { return generation_; }
     double pathDelayNs() const { return pathDelayNs_; }
+    size_t syncsKept() const { return samples_.size(); }
     std::optional<Estimate> estimate() const;
 
 private:
@@ -650,7 +658,10 @@ private:
     // the gap moved down to the new Syncs, or where the new line puts them higher
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
-    // Those older than the window, unless kept after a gap. That goes on for
+    size_t maxSyncs() const;  // the most samples_ may hold
+    bool cutShort() const;    // by that limit, to less than minSpanSeconds
+    // Those over maxSyncs(), the oldest first, whatever else is said here.
+    // Then those older than the window, unless kept after a gap. That goes on for
     // those since the gap when none from before it is left, until there are
     // gapKeepSyncs of them: with a slow master they take longer than a window.
     // When the last from before the gap goes: from when to measure Delay_Reqs
