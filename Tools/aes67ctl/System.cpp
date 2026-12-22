@@ -222,8 +222,9 @@ bool prepareConfigDirectory(std::string* error) {
 }
 
 bool writeFile(const std::string& path, const std::string& contents, std::string* error) {
-    if (StreamConfigManager::writeFileAtomically(path, contents)) return true;
-    if (error) *error = "can't write " + path;
+    std::string reason;
+    if (StreamConfigManager::writeFileAtomically(path, contents, &reason)) return true;
+    if (error) *error = "can't write " + path + ": " + reason;
     return false;
 }
 

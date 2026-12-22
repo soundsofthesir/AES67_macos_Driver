@@ -324,6 +324,23 @@ void testUnreadableFileIsReported() {
     unsetenv("AES67_PTP_CONFIG_PATH");
 }
 
+void testOversizedFileIsRefused() {
+    std::cout << "#160: a ptp.json over the size limit leaves PTP off, with a reason" << std::endl;
+    const std::string path = "/tmp/aes67_ptp_settings_size_" + std::to_string(getpid()) + ".json";
+    std::string text = R"({"enabled": true})";
+    text.append(Settings::kMaxFileBytes - text.size(), ' ');
+    setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
+    std::string foundAt;
+    std::string error;
+    std::ofstream(path) << text;
+    CHECK(Settings::load(&foundAt, &error).enabled && error.empty(), "exactly the limit is read: " << error);
+    std::ofstream(path) << text << ' ';
+    CHECK(!Settings::load(&foundAt, &error).enabled && foundAt == path && error.find("larger than") != std::string::npos,
+          "error: '" << error << "' at '" << foundAt << "'");
+    unsetenv("AES67_PTP_CONFIG_PATH");
+    unlink(path.c_str());
+}
+
 void testEventPortOverride() {
     std::cout << "AES67_PTP_EVENT_PORT moves the PTP ports for tests" << std::endl;
     unsetenv("AES67_PTP_EVENT_PORT");
@@ -348,6 +365,7 @@ int main() {
     testServoRangesFitTheFixedLimits();
     testLoadsFromTheOverridePath();
     testUnreadableFileIsReported();
+    testOversizedFileIsRefused();
     testEventPortOverride();
 
     std::cout << "\nPTP settings: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
