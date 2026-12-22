@@ -78,10 +78,11 @@ bool TimeReceiver::openSockets() {
     groupInterface_ = index;
     groupAddress_ = selfAddress_;
 
-    // In hybrid mode Delay_Req goes unicast: pinned to the interface, so it
-    // cannot leave by another route on a multi-homed Mac
+    // In hybrid mode Delay_Req goes unicast, and so do a grandmaster's answers
+    // to slaves in hybrid mode: pinned to the interface, so they cannot leave
+    // by another route on a multi-homed Mac
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
-    event.boundToInterface = config_.unicastDelayRequests;
+    event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
     Socket::Options general = event;
     general.port = config_.generalPort;
