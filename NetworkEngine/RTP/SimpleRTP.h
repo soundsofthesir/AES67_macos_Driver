@@ -193,7 +193,7 @@ public:
     bool isOpen() const { return sockfd_ >= 0; }
     bool isValid() const;
 
-    // Get socket file descriptor for select/poll
+    // Get socket file descriptor for poll()
     int getFd() const { return sockfd_; }
 
 private:

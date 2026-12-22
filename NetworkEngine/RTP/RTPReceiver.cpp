@@ -15,7 +15,7 @@
 #include <cstring>
 #include <chrono>
 #include <exception>
-#include <sys/select.h>
+#include <poll.h>
 
 namespace AES67 {
 
@@ -167,7 +167,7 @@ bool RTPReceiver::startStreaming() {
     }
 
     running_ = true;
-    // Wakes per packet, and at least every 1 ms (the select timeout)
+    // Wakes per packet, and at least every 1 ms (the poll timeout)
     const auto wakePeriod = std::min<std::chrono::nanoseconds>(
         std::chrono::nanoseconds(std::llround(sdp_.ptime * 1e6)), std::chrono::milliseconds(1));
     receiveThread_ = std::thread([this, wakePeriod]() {
@@ -325,30 +325,26 @@ bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
 }
 
 void RTPReceiver::receiveLoop() {
-    fd_set readfds;
-    struct timeval tv;
-
     RTP::RTPPacket packet;
 
     margins_.begin(hostTimeNow());
     while (running_) {
         margins_.advance(hostTimeNow());
 
-        // Set up select with 1ms timeout (responsive but not spinning)
-        FD_ZERO(&readfds);
         int sockfd = rtpSocket_.getFd();
         if (sockfd < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        FD_SET(sockfd, &readfds);
 
-        tv.tv_sec = 0;
-        tv.tv_usec = 1000;  // 1ms timeout
+        // poll(), not select(): an fd_set has no room for descriptors from 1024 up.
+        // 1 ms timeout: responsive but not spinning
+        pollfd waiting{sockfd, POLLIN, 0};
+        const int ready = ::poll(&waiting, 1, 1);
+        const bool gone = (waiting.revents & (POLLHUP | POLLNVAL)) != 0;
+        bool failed = ready < 0 || gone || (waiting.revents & POLLERR) != 0;
 
-        int ret = select(sockfd + 1, &readfds, nullptr, nullptr, &tv);
-
-        if (ret > 0 && FD_ISSET(sockfd, &readfds)) {
+        if (ready > 0 && !gone) {  // on POLLERR too: reading clears the error
             uint64_t arrivalHostTime = 0;
             ssize_t bytesReceived = rtpSocket_.receive(packet, receiveBuffer_, sizeof(receiveBuffer_), &arrivalHostTime);
             if (bytesReceived > 0) {
@@ -357,7 +353,13 @@ void RTPReceiver::receiveLoop() {
                 processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : hostTimeNow());
             } else if (bytesReceived == RTP::RTPSocket::kUnreadable) {
                 countMalformed({MalformedReason::Unreadable});
+            } else if (bytesReceived < 0) {
+                failed = true;
             }
+        }
+        if (failed) {
+            // poll() may return at once again: wait as long as its timeout
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 }
