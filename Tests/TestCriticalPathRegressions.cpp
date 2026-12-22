@@ -2694,6 +2694,177 @@ void testOldFileSurvivesLoadAndSave() {
           "64-bit IDs above 2^53 should be exact");
 }
 
+// #157: a save used to replace a running stream's description with its SDP's
+// i= line, set both timestamps to now and drop every field it didn't know
+void testRunningStreamKeepsItsSavedFields() {
+    std::cout << "#157: running streams keep their description, timestamps and unknown fields across saves" << std::endl;
+    const std::string path = useEmptyConfig("savedfields");
+    const auto entry = [](const char* group, int port, uint16_t deviceStart, const char* direction) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionInfo = "From the i= line";
+        sdp.direction = direction;
+        sdp.customAttributes["mid"] = "primary";
+        PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, makeMapping(2, deviceStart), "By the door");
+        config.createdTimestamp = 1759400000;
+        config.modifiedTimestamp = 1759400001;
+        std::string text = StreamConfigManager::configToJSON(config).dump();
+        text = replaced(text, "\"enabled\"", "\"futureField\": {\"x\": [1, 2]}, \"enabled\"");
+        text = replaced(text, "\"sessionName\"", "\"futureSdp\": 7, \"sessionName\"");
+        return replaced(text, "\"streamID\"", "\"futureMapping\": \"m\", \"streamID\"");
+    };
+    writeStreamsFile(path, {entry("239.69.99.63", 25093, 0, "recvonly"), entry("239.69.99.64", 25094, 0, "sendonly")});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "both streams should load");
+    CHECK(manager.saveAllStreams(), "and save");
+
+    const auto checkKept = [](const SavedStreamEntry& saved) {
+        CHECK(saved.config, "the saved entry should be readable");
+        if (!saved.config) return;
+        CHECK(saved.config->description == "By the door", "the description should be the user's, not the i= line (is "
+                                                              << saved.config->description << ")");
+        CHECK(saved.config->sdp.sessionInfo == "From the i= line", "the i= line should be kept too");
+        CHECK(saved.config->createdTimestamp == 1759400000, "the created time should be kept");
+        const JsonValue* sdp = saved.raw.find("sdp");
+        const JsonValue* mapping = saved.raw.find("mapping");
+        CHECK(saved.raw.find("futureField") && sdp->find("futureSdp") && mapping->find("futureMapping"),
+              "fields this version doesn't know should be kept");
+        CHECK(saved.config->sdp.customAttributes.count("mid") == 1, "the SDP's other attributes should be kept");
+    };
+    auto saved = savedEntries(path);
+    CHECK(saved.size() == 2, "both streams should be in the file (got " << saved.size() << ")");
+    for (const auto& one : saved) {
+        checkKept(one);
+        CHECK(one.config && one.config->modifiedTimestamp == 1759400001, "a stream nobody changed keeps its modified time");
+    }
+
+    // Moving a stream to other channels changes it
+    StreamID received;
+    for (const auto& one : saved) {
+        if (one.config && one.config->sdp.direction == "recvonly") received = one.config->mapping.streamID;
+    }
+    CHECK(manager.updateMapping(received, makeMapping(2, 10)), "the receive stream should move");
+    saved = savedEntries(path);
+    CHECK(saved.size() == 2, "both streams should still be in the file");
+    for (const auto& one : saved) {
+        checkKept(one);
+        if (!one.config) continue;
+        const bool moved = one.config->mapping.streamID == received;
+        CHECK((one.config->modifiedTimestamp > 1759400001) == moved, "only the moved stream has a new modified time");
+        CHECK(!moved || one.config->mapping.deviceChannelStart == 10, "the move should be saved");
+    }
+}
+
+void testFileOfUnknownVersionIsLeftAlone() {
+    std::cout << "#157: a streams.json of a newer version is not saved over" << std::endl;
+    const std::string path = useEmptyConfig("newerfile");
+    writeStreamsFile(path, {savedEntry(makeRxSDP("239.69.99.65", testPort(25095), 2), makeMapping(2, 0), true)});
+    const std::string newer = replaced(readText(path), "\"1.0\"", "\"2.0\"");
+    std::ofstream(path) << newer;
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(!manager.loadSavedStreams() && manager.getStreamCount() == 0, "none of its streams should run");
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.66", testPort(25096), 2), makeMapping(2, 0)).isNull(),
+          "a stream can still be added");
+    CHECK(!manager.saveAllStreams(), "a save should fail");
+    CHECK(readText(path) == newer, "the file should be as it was");
+
+    // Broken as well, so its version can't be read
+    const std::string broken = newer.substr(0, newer.size() - 2);
+    std::ofstream(path) << broken;
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.67", testPort(25097), 2), makeMapping(2, 2)).isNull(),
+          "another stream can be added");
+    CHECK(readText(path) == broken, "the autosave should leave the broken file as it was");
+}
+
+// #157: the driver holds none of the streams of a file it couldn't load. A
+// save after the user repaired that file would drop them all.
+void testRepairedFileIsNotSavedOverUntilLoaded() {
+    std::cout << "#157: a streams.json repaired while the driver runs is not saved over until it is loaded" << std::endl;
+    const std::string path = useEmptyConfig("repairedfile");
+    SDPSession enabled = makeRxSDP("239.69.99.61", testPort(25091), 2);
+    enabled.sessionName = "Repaired One";
+    SDPSession disabled = makeRxSDP("239.69.99.62", testPort(25092), 2);
+    disabled.sessionName = "Repaired Two";
+    writeStreamsFile(path, {savedEntry(enabled, makeMapping(2, 0), true), savedEntry(disabled, makeMapping(2, 2), false)});
+    const std::string repaired = readText(path);
+
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    const auto add = [](StreamManager& manager, const char* name, const char* group, uint16_t deviceStart) {
+        SDPSession sdp = makeRxSDP(group, testPort(25093), 2);
+        sdp.sessionName = name;
+        const StreamID id = manager.addStream(sdp, makeMapping(2, deviceStart));
+        CHECK(!id.isNull(), name << " should be added");
+        return id;
+    };
+    const auto rewrite = [&path](const std::string& text) {
+        std::filesystem::remove_all(path);
+        std::ofstream(path) << text;
+    };
+
+    const struct {
+        const char* what;
+        std::string text;  // empty: a directory, whose read fails as root too
+    } unusable[] = {
+        {"malformed", repaired.substr(0, repaired.size() - 2)},
+        {"version 2.0", replaced(repaired, "\"1.0\"", "\"2.0\"")},
+        {"unreadable", ""},
+    };
+    for (const auto& c : unusable) {
+        const auto breakFile = [&] {
+            rewrite(c.text);
+            if (!c.text.empty()) return;
+            std::filesystem::remove(path);
+            std::filesystem::create_directory(path);
+        };
+        {
+            breakFile();
+            StreamManager manager(harness.context(), txContext, testSap());
+            CHECK(!manager.loadSavedStreams(), c.what << ": the file should not load");
+            const StreamID first = add(manager, "Added One", "239.69.99.63", 4);
+            CHECK(c.text.empty() ? std::filesystem::is_directory(path) : readText(path) == c.text,
+                  c.what << ": the file should stay after an add");
+
+            rewrite(repaired);
+            add(manager, "Added Two", "239.69.99.64", 6);
+            CHECK(readText(path) == repaired, c.what << ": an add should leave the repaired file alone");
+            CHECK(manager.updateMapping(first, makeMapping(2, 8)), c.what << ": the stream should move");
+            CHECK(readText(path) == repaired, c.what << ": so should a move");
+            CHECK(manager.removeStream(first), c.what << ": the stream should be removed");
+            CHECK(readText(path) == repaired, c.what << ": so should a removal");
+            CHECK(!manager.saveAllStreams() && readText(path) == repaired, c.what << ": so should saveAllStreams()");
+
+            CHECK(manager.loadSavedStreams(), c.what << ": the repaired file should load");
+            add(manager, "Added Three", "239.69.99.65", 10);
+            const std::string saved = readText(path);
+            for (const char* name : {"Repaired One", "Repaired Two", "Added Two", "Added Three"}) {
+                CHECK(saved.find(name) != std::string::npos, c.what << ": " << name << " should be saved after the reload");
+            }
+            CHECK(savedEntries(path).size() == 4, c.what << ": and nothing else");
+        }
+        for (const bool emptied : {false, true}) {
+            breakFile();
+            StreamManager manager(harness.context(), txContext, testSap());
+            CHECK(!manager.loadSavedStreams(), c.what << ": the file should not load");
+            std::filesystem::remove_all(path);
+            if (emptied) rewrite("");
+            const char* how = emptied ? "emptied" : "removed";
+            add(manager, "Added One", "239.69.99.63", 4);
+            CHECK(savedEntries(path).size() == 1, c.what << ": a save should work once the file is " << how);
+            add(manager, "Added Two", "239.69.99.64", 6);
+            CHECK(savedEntries(path).size() == 2, c.what << ": and go on working, " << how);
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(path + ".bak", ec);
+}
+
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");
@@ -4621,6 +4792,9 @@ int main() {
     testConfigWithNoLoadableStreamIsKept();
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
+    testRunningStreamKeepsItsSavedFields();
+    testFileOfUnknownVersionIsLeftAlone();
+    testRepairedFileIsNotSavedOverUntilLoaded();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();

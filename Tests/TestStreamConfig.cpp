@@ -455,6 +455,96 @@ void testKeptEntriesAreWrittenBack() {
     CHECK(loaded.entries[2].raw.dump() == kept[1].dump(), "an entry we can't read is kept exactly");
 }
 
+// #157: nothing in an entry is lost when it is read and saved
+void testEveryFieldRoundTrips() {
+    std::cout << "#157: an entry keeps its metadata, whole SDP and unknown fields" << std::endl;
+    PersistedStreamConfig config = makeConfig("Whole");
+    config.description = "By the door";
+    config.createdTimestamp = 1759400000;
+    config.modifiedTimestamp = 1759400001;
+    CHECK(entryText(config).find("customAttributes") == std::string::npos &&
+              entryText(config).find("transport") == std::string::npos,
+          "SDP fields at their usual values are not written");
+    config.sdp.originNetworkType = "IN2";
+    config.sdp.originAddressType = "IP6";
+    config.sdp.connectionType = "IN3";
+    config.sdp.connectionNetwork = "IP5";
+    config.sdp.mediaType = "audio2";
+    config.sdp.transport = "RTP/AVPF";
+    config.sdp.timeStart = 3900000000;
+    config.sdp.timeStop = 18446744073709551615ull;
+    config.sdp.customAttributes = {{"mid", "primary"}, {"rtcp-mux", ""}};
+    std::string text = entryText(config);
+    text = replaced(text, "\"enabled\": true", "\"enabled\": true, \"futureField\": {\"x\": [1, 2.50, null]}");
+    text = replaced(text, "\"sessionName\"", "\"futureSdp\": 18446744073709551616, \"sessionName\"");
+    text = replaced(text, "\"streamID\"", "\"futureMapping\": \"m\", \"streamID\"");
+
+    const std::string path = testDir() + "/streams.json";
+    writeFile(path, fileWithEntries({text}));
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    const auto loaded = manager.loadConfig();
+    CHECK(loaded.entries.size() == 1 && loaded.entries[0].config, "the entry should load");
+    if (loaded.entries.size() != 1 || !loaded.entries[0].config) return;
+    CHECK(manager.saveConfig({*loaded.entries[0].config}), "should save");
+    const auto again = manager.loadConfig();
+    CHECK(again.entries.size() == 1 && again.entries[0].config, "the saved entry should load");
+    if (again.entries.size() != 1 || !again.entries[0].config) return;
+
+    const PersistedStreamConfig& kept = *again.entries[0].config;
+    CHECK(kept.description == "By the door", "the description is kept");
+    CHECK(kept.createdTimestamp == 1759400000 && kept.modifiedTimestamp == 1759400001, "the timestamps are kept");
+    CHECK(kept.sdp.originNetworkType == "IN2" && kept.sdp.originAddressType == "IP6", "the o= types are kept");
+    CHECK(kept.sdp.connectionType == "IN3" && kept.sdp.connectionNetwork == "IP5", "the c= types are kept");
+    CHECK(kept.sdp.mediaType == "audio2" && kept.sdp.transport == "RTP/AVPF", "the m= fields are kept");
+    CHECK(kept.sdp.timeStart == 3900000000 && kept.sdp.timeStop == 18446744073709551615ull, "the t= times are kept");
+    CHECK(kept.sdp.customAttributes == config.sdp.customAttributes, "the other a= lines are kept");
+
+    const JsonValue& raw = again.entries[0].raw;
+    const JsonValue* future = raw.find("futureField");
+    CHECK(future && future->dump() == JsonValue::parse(R"({"x": [1, 2.50, null]})")->dump(),
+          "an unknown field of the entry is kept as written");
+    const JsonValue* futureSdp = raw.find("sdp")->find("futureSdp");
+    CHECK(futureSdp && futureSdp->dump() == "18446744073709551616", "an unknown field in sdp is kept as written");
+    const JsonValue* futureMapping = raw.find("mapping")->find("futureMapping");
+    CHECK(futureMapping && futureMapping->dump() == "\"m\"", "an unknown field in mapping is kept as written");
+
+    const std::string once = readFile(path);
+    CHECK(manager.saveConfig({kept}) && readFile(path) == once, "saving again changes nothing");
+}
+
+// #157: the file's version is read
+void testFileVersion() {
+    std::cout << "#157: a file of an unknown version is neither loaded nor saved over" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    const std::string file = fileWithEntries({entryText(makeConfig("Versioned"))});
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+
+    for (const char* known : {"\"version\": \"1.0\", ", "", "\"version\": 1.0, ", "\"version\": 1, "}) {
+        writeFile(path, replaced(file, "\"version\": \"1.0\", ", known));
+        const auto loaded = manager.loadConfig();
+        CHECK(loaded.status == LoadedStreamConfig::Status::Loaded && loaded.entries.size() == 1 && loaded.entries[0].config,
+              "a file with <" << known << "> should load");
+        CHECK(manager.saveConfig({makeConfig("Saved")}), "a file with <" << known << "> should be saved over");
+        CHECK(readFile(path).find("\"version\": \"1.0\"") != std::string::npos, "and be version 1.0 then");
+    }
+
+    for (const char* unknown : {"\"1.1\"", "\"2.0\"", "\"10.0\"", "2", "\"next\"", "null"}) {
+        const std::string text = replaced(file, "\"1.0\"", unknown);
+        writeFile(path, text);
+        const auto loaded = manager.loadConfig();
+        CHECK(loaded.status == LoadedStreamConfig::Status::UnknownVersion && loaded.entries.empty(),
+              "version " << unknown << " should not load");
+        CHECK(!StreamConfigManager::fromJSON(text), "nor be read as a list of streams");
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "version " << unknown << " should not be saved over");
+        CHECK(readFile(path) == text, "version " << unknown << " should stay as it was");
+    }
+    CHECK(!std::filesystem::exists(path + ".bak"), "it isn't treated as corrupt");
+    CHECK(StreamConfigManager::unknownVersion("{\"version\": \"2\\u001b[2J\"}") == std::optional<std::string>("2?[2J"),
+          "control characters in a version are not printed");
+}
+
 // #169: the device's receive latency
 void testLatencySetting() {
     std::cout << "#169: latencyMs is read, checked and kept across saves" << std::endl;
@@ -479,6 +569,8 @@ void testLatencySetting() {
         {R"({"latencyMs": null, "streams": []})", 8.0},
         {R"({"latencyMs": 4, "streams": [)", 8.0},
         {R"([4])", 8.0},
+        {R"({"version": 1, "latencyMs": 4, "streams": []})", 4.0},
+        {R"({"version": "2.0", "latencyMs": 4, "streams": []})", 8.0},  // #157
     };
     for (const auto& c : cases) {
         writeFile(path, c.text);
@@ -565,17 +657,46 @@ void testAtomicSaveFlushesCurrentDirectoryForRelativePath() {
     std::filesystem::remove(path);
 }
 
-void testSaveAfterCorruptLoadKeepsTheBackup() {
-    std::cout << "Saving over a corrupt file leaves the copy in .bak" << std::endl;
+void testBrokenFileIsNotSavedOver() {
+    std::cout << "#157: a file that can't be understood is not saved over; an empty or missing one is" << std::endl;
     const std::string path = testDir() + "/streams.json";
-    const std::string corrupt = "{\"streams\": [{\"enabled\": tru";
-    writeFile(path, corrupt);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "the file is corrupt");
-    CHECK(manager.saveConfig({makeConfig("Fresh")}), "a save should replace it");
-    CHECK(manager.loadConfig().entries.size() == 1, "the new file should load");
-    CHECK(readFile(path + ".bak") == corrupt, "the corrupt original should still be in .bak");
+    const std::string broken[] = {
+        "{\"streams\": [{\"enabled\": tru",
+        "{\"version\": \"2.0\", \"streams\": [{\"enabled\": true},",
+        "not json",
+        "\n",
+        "[]",
+        "\"streams\"",
+        "{}",
+        "{\"version\": \"1.0\", \"latencyMs\": 4}",
+        "{\"version\": \"1.0\", \"streams\": {\"a\": 1}}",
+    };
+    for (const auto& text : broken) {
+        writeFile(path, text);
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "a save over <" << text << "> should fail");
+        CHECK(readFile(path) == text, "<" << text << "> should stay as it was without a load first");
+        CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "<" << text << "> is corrupt");
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "a save after loading <" << text << "> should fail too");
+        CHECK(readFile(path) == text && readFile(path + ".bak") == text, "<" << text << "> should stay, with its copy in .bak");
+    }
+
+    const std::string backup = readFile(path + ".bak");
+    writeFile(path, "");
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Missing, "an empty file counts as none");
+    CHECK(!backup.empty() && readFile(path + ".bak") == backup, "and is not copied over the .bak");
+    CHECK(manager.saveConfig({makeConfig("Fresh")}), "an empty file should be saved over");
+    CHECK(manager.loadConfig().entries.size() == 1, "and load then");
+    std::filesystem::remove(path);
+    CHECK(manager.saveConfig({makeConfig("Fresh")}), "a missing file should be saved");
+    CHECK(manager.loadConfig().entries.size() == 1, "and load then");
+
+    // open() works on a directory and read() fails, as on a failing disk
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "a failed read is not a missing file");
+    CHECK(!manager.saveConfig({makeConfig("Over")}), "nor something to save over");
 }
 
 void testSaveWritesThroughSymlink() {
@@ -616,12 +737,14 @@ void testUnreadableFileIsNotMissing() {
     StreamConfigManager manager;
     manager.setConfigPath(path);
     const auto status = manager.loadConfig().status;
+    const bool saved = manager.saveConfig({makeConfig("Over")});
     chmod(path.c_str(), 0644);
     if (geteuid() == 0) {
         std::cout << "  (skipped: root can read any file)" << std::endl;
         return;
     }
     CHECK(status == LoadedStreamConfig::Status::Corrupt, "an unreadable file should not count as missing");
+    CHECK(!saved && readFile(path).find("Locked") != std::string::npos, "nor be saved over (#157)");
 }
 
 void testSaveKeepsFilePermissions() {
@@ -663,11 +786,13 @@ int main() {
     testClockReferencesRoundTrip();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
+    testEveryFieldRoundTrips();
+    testFileVersion();
     testLatencySetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
-    testSaveAfterCorruptLoadKeepsTheBackup();
+    testBrokenFileIsNotSavedOver();
     testSaveWritesThroughSymlink();
     testByteOrderMarkIsIgnored();
     testUnreadableFileIsNotMissing();

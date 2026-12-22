@@ -210,7 +210,16 @@ bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
     return true;
 }
 
-/// The streams file's entries ({} if there is none). Read here rather than
+/// False, with a message, for a streams file that must stay as it is (#157).
+bool canReplace(const std::string& path, const std::string& contents) {
+    const auto reason = StreamConfigManager::whyNotReplace(contents);
+    if (!reason) return true;
+    std::cerr << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
+              << "if a newer version wrote it" << std::endl;
+    return false;
+}
+
+/// The streams file's entries ({} if there is none, or it is empty). Read here rather than
 /// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
 /// and as root in a directory _coreaudiod can write, a planted .bak symlink
 /// would aim that copy anywhere. Symlinks are refused.
@@ -218,19 +227,16 @@ std::optional<std::vector<SavedStreamEntry>> loadStreams() {
     const std::string path = streamsPath();
     std::optional<std::string> text;
     if (!readConfigFile(path, text)) return std::nullopt;
-    if (!text) return std::vector<SavedStreamEntry>{};
-    auto entries = StreamConfigManager::fromJSON(*text);
-    if (!entries) {
-        std::cerr << path << " is not a streams file; fix or remove it" << std::endl;
-        return std::nullopt;
-    }
-    return entries;
+    if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
+    if (!canReplace(path, *text)) return std::nullopt;
+    return StreamConfigManager::fromJSON(*text);
 }
 
 bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), existing)) return false;
+    if (existing && !canReplace(streamsPath(), *existing)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
     if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;
