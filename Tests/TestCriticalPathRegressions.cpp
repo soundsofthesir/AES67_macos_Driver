@@ -1680,7 +1680,7 @@ void testManagerRejoinsRtcpSockets() {
     std::cout << "#459: the manager takes its RTCP sockets out of a silent group too" << std::endl;
     std::ofstream(useEmptyConfig("rtcprejoin")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
     constexpr const char* kGroup = "239.69.99.247";
-    const uint16_t txPort = testPort(26940);
+    const uint16_t txPort = testPort(26954);
     const uint16_t rxPort = testPort(26942);
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(20);
