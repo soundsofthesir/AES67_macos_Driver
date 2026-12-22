@@ -39,6 +39,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 - The log and `aes67ctl status` say when the only master is on another PTP domain, and when the master doesn't answer Delay_Req.
 - `ptp.json` takes optional servo settings.
 - With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. No other device has been tried with it yet.
+- `ptp.json` can [name the only grandmasters to follow](Docs/StreamConfig.md#limiting-who-can-be-the-grandmaster), and the log says when the grandmaster changes.
 
 [Docs/StreamConfig.md](Docs/StreamConfig.md#ptpjson) has the details.
 
