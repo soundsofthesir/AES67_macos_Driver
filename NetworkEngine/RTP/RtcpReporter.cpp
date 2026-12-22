@@ -83,8 +83,30 @@ int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
     return -1;
 }
 
+/// Join `group`, for one source only unless it is 0.0.0.0. Without the source a
+/// stream's RTCP would bring its group's other senders to this Mac.
+bool join(int fd, const sockaddr_in& group, unsigned interfaceIndex, in_addr source) {
+    if (interfaceIndex != 0) {
+        group_source_req request{};
+        request.gsr_interface = interfaceIndex;
+        std::memcpy(&request.gsr_group, &group, sizeof(group));
+        sockaddr_in from{};
+        from.sin_len = sizeof(from);
+        from.sin_family = AF_INET;
+        from.sin_addr = source;
+        std::memcpy(&request.gsr_source, &from, sizeof(from));
+        return ::setsockopt(fd, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &request, sizeof(request)) == 0;
+    }
+    ip_mreq_source request{};
+    request.imr_multiaddr = group.sin_addr;
+    request.imr_sourceaddr = source;
+    request.imr_interface.s_addr = htonl(INADDR_ANY);
+    return ::setsockopt(fd, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &request, sizeof(request)) == 0;
+}
+
 /// Join or leave `group`. On interface 0 the kernel chooses which.
-bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, bool isJoining) {
+bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, in_addr source, bool isJoining) {
+    if (isJoining && source.s_addr != 0) return join(fd, group, interfaceIndex, source);
     if (interfaceIndex != 0) {
         group_req request{};
         request.gr_interface = interfaceIndex;
@@ -102,15 +124,27 @@ bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, bo
 /// A socket that hears `group`, or -1 with the reason in errno. Bound to the
 /// group's address, so it takes no unicast packet from a receive stream that
 /// uses the same port.
-int openReceiving(const sockaddr_in& group, unsigned interfaceIndex) {
+int openReceiving(const sockaddr_in& group, unsigned interfaceIndex, in_addr source) {
     const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     const int on = 1;
     const bool ok = ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
                     ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == 0 &&
                     ::bind(fd, reinterpret_cast<const sockaddr*>(&group), sizeof(group)) == 0 &&
-                    setMembership(fd, group, interfaceIndex, true);
+                    setMembership(fd, group, interfaceIndex, source, true);
     if (ok) return fd;
+    const int error = errno;
+    ::close(fd);
+    errno = error;
+    return -1;
+}
+
+/// A socket on a unicast receive stream's RTCP port, or -1 with the reason in
+/// errno. Not shared: macOS gives a unicast packet to one socket only, and it
+/// could be another program's.
+int openUnicastReceiving(const sockaddr_in& address) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0 || ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) return fd;
     const int error = errno;
     ::close(fd);
     errno = error;
@@ -163,7 +197,8 @@ void RtcpReporter::start(const StreamID& id, const Stream& stream) {
     // Under mutex_, as is every use of the session
     auto random = [this] { return std::uniform_real_distribution<double>(0.0, 1.0)(random_); };
     std::unique_ptr<Entry> entry(new Entry{
-        stream, RtcpSession(stream.ssrc, cname_, stream.rtpBytesPerSecond, secondsNow(), std::move(random))});
+        stream, RtcpSession(stream.ssrc, cname_, stream.rtpBytesPerSecond, secondsNow(), std::move(random),
+                            stream.role)});
     if (openSockets(*entry, interfaceIndex)) {
         entries_[id] = std::move(entry);
     }
@@ -173,6 +208,15 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
     const sockaddr_in address = rtcpAddress(entry.stream);
     const std::string name = forLog(entry.stream.name, kMaxLoggedName);
     entry.interfaceIndex = interfaceIndex;
+    if (isUnicastReceiver(entry)) {
+        entry.senderAt.reset();
+        entry.receiving.reset(-1);  // the new one needs its port
+        entry.receiving.reset(openUnicastReceiving(address));
+        if (entry.receiving.fd() >= 0) return true;
+        AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't use port %u (%s)", name.c_str(),
+                      static_cast<unsigned>(ntohs(address.sin_port)), std::strerror(errno));
+        return false;
+    }
     entry.sending.reset(openSending(address, interfaceIndex, entry.stream.ttl));
     if (entry.sending.fd() < 0) {
         AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't open a socket (%s)", name.c_str(),
@@ -180,13 +224,17 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
         return false;
     }
     if (isMulticast(address.sin_addr)) {
-        entry.receiving.reset(openReceiving(address, interfaceIndex));
+        entry.receiving.reset(openReceiving(address, interfaceIndex, entry.stream.source));
         entry.isInGroup = entry.receiving.fd() >= 0;
         if (entry.receiving.fd() < 0) {
-            AES67_NOTICEF("WARNING: RTCP: can't hear the receivers of '%s' (%s)", name.c_str(), std::strerror(errno));
+            AES67_NOTICEF("WARNING: RTCP: can't hear the reports on '%s' (%s)", name.c_str(), std::strerror(errno));
         }
     }
     return true;
+}
+
+bool RtcpReporter::isUnicastReceiver(const Entry& entry) {
+    return entry.stream.role == RtcpSession::Role::Receiver && !isMulticast(rtcpAddress(entry.stream).sin_addr);
 }
 
 void RtcpReporter::stop(const StreamID& id) {
@@ -227,7 +275,7 @@ bool RtcpReporter::setInGroup(unsigned interfaceIndex, in_addr group, bool isInG
         if (entry->interfaceIndex != interfaceIndex && entry->interfaceIndex != 0) continue;
         const sockaddr_in address = rtcpAddress(entry->stream);
         if (address.sin_addr.s_addr != group.s_addr) continue;
-        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, isInGroup)) {
+        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup)) {
             entry->isInGroup = isInGroup;
         } else {
             error = errno;
@@ -257,8 +305,9 @@ bool RtcpReporter::runOnce() {
         if (stopping_) return false;
         const double now = secondsNow();
         for (const auto& [id, entry] : entries_) {
+            // poll() skips one that is -1
             waiting.push_back({entry->sending.fd(), POLLIN, 0});
-            waiting.push_back({entry->receiving.fd(), POLLIN, 0});  // poll() skips it if it is -1
+            waiting.push_back({entry->receiving.fd(), POLLIN, 0});
             wait = std::min(wait, entry->session.due() - now);
         }
     }
@@ -295,9 +344,13 @@ bool RtcpReporter::readSocket(Entry& entry, int fd) {
                                         reinterpret_cast<sockaddr*>(&from), &fromSize);
         if (size < 0) return false;
         // One that fills the buffer may have been cut off
-        if (static_cast<size_t>(size) < sizeof(datagram)) {
-            entry.session.onPacket(datagram, static_cast<size_t>(size), from.sin_addr.s_addr, secondsNow());
-        }
+        if (static_cast<size_t>(size) == sizeof(datagram)) continue;
+        const in_addr source = entry.stream.source;
+        if (source.s_addr != 0 && source.s_addr != from.sin_addr.s_addr) continue;
+        const Counters counters = entry.stream.counters(hostTimeNow());
+        const bool isFromSource = entry.session.onPacket(datagram, static_cast<size_t>(size), from.sin_addr.s_addr,
+                                                         secondsNow(), counters.reception);
+        if (isFromSource && isUnicastReceiver(entry)) entry.senderAt = from;
     }
     return true;
 }
@@ -310,12 +363,14 @@ RtcpSession::SenderState RtcpReporter::stateOf(const Entry& entry) {
     const Counters counters = entry.stream.counters(hostTimeNow());
     return {counters.packets, counters.octets,
             Rtcp::ntpTimestamp(static_cast<uint64_t>(wall.tv_sec), static_cast<uint32_t>(wall.tv_nsec)),
-            counters.rtpTimestamp};
+            counters.rtpTimestamp, counters.reception};
 }
 
 void RtcpReporter::send(Entry& entry, const std::vector<uint8_t>& packet) {
-    const sockaddr_in to = rtcpAddress(entry.stream);
-    if (::sendto(entry.sending.fd(), packet.data(), packet.size(), MSG_DONTWAIT,
+    const bool isAnswer = isUnicastReceiver(entry);
+    if (isAnswer && !entry.senderAt) return;  // nobody to send it to yet
+    const sockaddr_in to = isAnswer ? *entry.senderAt : rtcpAddress(entry.stream);
+    if (::sendto(isAnswer ? entry.receiving.fd() : entry.sending.fd(), packet.data(), packet.size(), MSG_DONTWAIT,
                  reinterpret_cast<const sockaddr*>(&to), sizeof(to)) < 0) {
         AES67_LOGF("RTCP: sending a report for '%s' failed (%s)",
                    forLog(entry.stream.name, kMaxLoggedName).c_str(), std::strerror(errno));
@@ -323,6 +378,7 @@ void RtcpReporter::send(Entry& entry, const std::vector<uint8_t>& packet) {
 }
 
 void RtcpReporter::logReceivers(Entry& entry) {
+    if (entry.stream.role != RtcpSession::Role::Sender) return;  // StreamManager logs what those hear
     const RtcpSession::Status status = entry.session.status();
     if (!entry.receiverLog.isDue({status.receiversHeard, status.receiversLeft, status.lossReports},
                                  std::chrono::steady_clock::now())) {

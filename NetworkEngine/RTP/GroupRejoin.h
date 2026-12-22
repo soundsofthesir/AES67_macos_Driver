@@ -28,7 +28,7 @@ namespace AES67 {
 /// interface leave together and join together, and only when none of them
 /// hears anything: while one does, the network still sends the group.
 ///
-/// A send stream's RTCP socket is in its group too. Such sockets leave and join
+/// A stream's RTCP socket is in its group too. Such sockets leave and join
 /// together with the receive streams (OtherSockets), but what they hear doesn't
 /// count.
 ///
