@@ -11,6 +11,7 @@
 #include "Ravenna.h"
 #include "../../NetworkEngine/Discovery/SAPListener.h"
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -44,9 +45,11 @@ public:
 
     /// Whether to list `session`, just heard `over` one of the two. The same
     /// stream has the same address and port, and either the same o= line or
-    /// the same sender. The first time it comes over the second way it is
-    /// listed again only if its session version is newer. SAPListener reports
-    /// a session only when it is new or changed, so after that SAP's are.
+    /// the same sender. After it is listed, the first time it comes the other
+    /// way is taken for the same news, unless its session version is newer.
+    /// After that a change is listed whichever way it comes. SAPListener
+    /// reports only new and changed sessions. A session read over RTSP again
+    /// has changed if its SDP is another one.
     bool isNews(const DiscoveredSession& session, Over over);
 
 private:
@@ -56,8 +59,9 @@ private:
         std::string group;
         uint16_t port{0};
         uint64_t version{0};
-        bool overSap{false};   ///< heard so, in this version
+        bool overSap{false};   ///< heard so since it was last listed
         bool overRtsp{false};
+        size_t rtspSdp{0};     ///< hash of the SDP last read over RTSP
     };
     std::vector<Stream> streams_;  ///< oldest first
 };
@@ -67,7 +71,9 @@ private:
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
 /// minute old. The devices `dante` finds that announce no stream are printed
 /// too, and the streams `ravenna` finds are listed with the announced ones.
-/// Returns an exit code.
+/// Those found and not read yet when `duration` is over are still read,
+/// which may take some seconds (RavennaStreams::finish()). Returns an exit
+/// code.
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
            const MdnsFinder& dante, const MdnsFinder& ravenna);
 

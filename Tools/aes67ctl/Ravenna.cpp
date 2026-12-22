@@ -3,6 +3,7 @@
 #include "../../NetworkEngine/Discovery/RTSPClient.h"
 #include "../../NetworkEngine/LogText.h"
 #include <algorithm>
+#include <thread>
 #include <utility>
 
 namespace AES67 {
@@ -11,6 +12,11 @@ namespace Ctl {
 namespace {
 
 constexpr size_t kMaxNameLength = 128;
+constexpr auto kFinishPoll = std::chrono::milliseconds(10);
+
+std::string notRead(const std::string& address, const std::string& name, const std::string& why) {
+    return "RAVENNA stream  " + address + "  " + forLog(name, kMaxNameLength) + "\n    " + why + "\n";
+}
 
 std::optional<DiscoveredSession> describe(const std::string& url, const std::string& address,
                                           std::chrono::milliseconds timeout) {
@@ -43,9 +49,39 @@ std::string ravennaUrl(const std::string& address, uint16_t port, const std::str
 RavennaStreams::RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout)
     : finder_(std::move(finder)), timeout_(timeout) {}
 
-RavennaStreams::Found RavennaStreams::take(Clock::time_point now, bool askMore) {
-    const std::vector<MdnsService> services = askMore ? finder_() : std::vector<MdnsService>{};
+RavennaStreams::Found RavennaStreams::take(Clock::time_point now) {
+    const auto services = finder_();
     Found found;
+    collect(services, now, found);
+    ask(services, now, false);
+    return found;
+}
+
+RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
+    const auto services = finder_();
+    const auto end = Clock::now() + asking;
+    Found found;
+    for (;;) {
+        const auto now = Clock::now();
+        collect(services, now, found);
+        if (now < end) ask(services, now, true);
+        if (!waiting()) break;  // nothing left to ask, or no time
+        std::this_thread::sleep_for(kFinishPoll);
+    }
+    for (const auto& service : services) {
+        if (service.addresses.empty() || service.port == 0) continue;
+        const auto known = asked_.find(service.name);
+        if (known != asked_.end() &&
+            (known->second.answered || known->second.failures >= service.addresses.size())) {
+            continue;
+        }
+        found.failures += notRead(service.addresses.front(), service.name,
+                                  "not read over RTSP before browse ended: browse for longer");
+    }
+    return found;
+}
+
+void RavennaStreams::collect(const std::vector<MdnsService>& services, Clock::time_point now, Found& found) {
     for (auto& [name, asked] : asked_) {
         if (!asked.reply.valid() || asked.reply.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             continue;
@@ -63,13 +99,10 @@ RavennaStreams::Found RavennaStreams::take(Clock::time_point now, bool askMore) 
         // Its other addresses come first
         const bool triedAll = service == services.end() || asked.failures >= service->addresses.size();
         if (triedAll && !asked.printed) {
-            found.failures += "RAVENNA stream  " + asked.address + "  " + forLog(name, kMaxNameLength) +
-                              "\n    no stream description over RTSP\n";
+            found.failures += notRead(asked.address, name, "no stream description over RTSP");
             asked.printed = true;
         }
     }
-    if (askMore) ask(services, now);
-    return found;
 }
 
 bool RavennaStreams::waiting() const { return running() > 0; }
@@ -80,7 +113,7 @@ size_t RavennaStreams::running(const std::string& address) const {
     }));
 }
 
-void RavennaStreams::ask(const std::vector<MdnsService>& services, Clock::time_point now) {
+void RavennaStreams::ask(const std::vector<MdnsService>& services, Clock::time_point now, bool finishing) {
     // Forget the sessions that have gone. One still being asked stays until
     // its answer comes, because dropping it would wait for its thread.
     for (auto it = asked_.begin(); it != asked_.end();) {
@@ -97,7 +130,9 @@ void RavennaStreams::ask(const std::vector<MdnsService>& services, Clock::time_p
         if (known != asked_.end()) {
             const Asked& asked = known->second;
             const bool triedAll = failures % service.addresses.size() == 0;
-            if (asked.reply.valid() || asked.answered || (triedAll && now - asked.at < kDescribeAgainAfter)) continue;
+            // When finishing, those that failed don't take the others' time
+            const bool leave = triedAll && (finishing || now - asked.at < kDescribeAgainAfter);
+            if (asked.reply.valid() || asked.answered || leave) continue;
         }
         if (running(address) >= kAskedAtOncePerAddress) continue;
         Asked& asked = asked_[service.name];

@@ -9,9 +9,11 @@
 #include "../Tools/aes67ctl/Ravenna.h"
 #include "RtspTestServer.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -455,6 +457,12 @@ RavennaStreams::Found readUntil(RavennaStreams& streams, size_t count, RavennaCl
     return all;
 }
 
+size_t timesIn(const std::string& text, const std::string& part) {
+    size_t times = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) ++times;
+    return times;
+}
+
 void testRavennaUrl() {
     std::cout << "#379: the RTSP address of a RAVENNA session" << std::endl;
     // The example in "RAVENNA Operating Principles" section 3.5.3.3
@@ -514,9 +522,35 @@ void testRavennaStreams() {
         streams.take(start);
         CHECK(RavennaClock::now() - before < std::chrono::seconds(1), "take() doesn't wait for a silent device");
         CHECK(streams.waiting(), "though it is being asked");
-        const auto last = RavennaClock::now();
-        streams.take(start, false);
-        CHECK(RavennaClock::now() - last < std::chrono::seconds(1), "nor when browse is ending");
+        // 4 are being asked, and with no time to ask more the others are named
+        const auto found = streams.finish(std::chrono::seconds(0));
+        CHECK(RavennaClock::now() - before < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
+        CHECK(timesIn(found.failures, "    no stream description over RTSP\n") == 4 &&
+                  timesIn(found.failures, "    not read over RTSP before browse ended: browse for longer\n") == 36,
+              "each session is accounted for: " << found.failures);
+    }
+    {
+        // The end comes when only the first few sessions have been asked
+        std::vector<MdnsService> services;
+        for (int i = 0; i < 20; ++i) services.push_back({"A" + std::to_string(i), here, server.port()});
+        RavennaStreams streams([&services] { return services; });
+        const size_t early = streams.take(start).sessions.size();
+        const auto found = streams.finish(std::chrono::seconds(20));
+        CHECK(early + found.sessions.size() == 20 && found.failures.empty(),
+              "finish() reads the sessions not asked yet: " << found.sessions.size() << found.failures);
+    }
+    {
+        const std::vector<MdnsService> services{{"Stage", {"127.0.0.2", "127.0.0.1"}, server.port()}};
+        RavennaStreams streams([&services] { return services; });
+        streams.take(start);
+        const auto found = streams.finish(std::chrono::seconds(20));
+        CHECK(found.sessions.size() == 1 && found.failures.empty(), "finish() tries a device's other address too");
+        RavennaStreams brief([&services] { return services; }, std::chrono::milliseconds(500));
+        brief.take(start);
+        const std::string failures = brief.finish(std::chrono::seconds(0)).failures;
+        CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
+                          "    not read over RTSP before browse ended: browse for longer\n",
+              "without time for it, the device isn't said to have failed: " << failures);
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
@@ -552,6 +586,25 @@ void testRavennaStreams() {
     }
 }
 
+void testBrowseEndsEarly() {
+    std::cout << "#379: browse --seconds lists every RAVENNA stream found by then" << std::endl;
+    // Each request gets a stream on a group of its own
+    std::atomic<int> streams{0};
+    RtspTest::TestServer server([&streams](int cseq) {
+        std::string reply = RtspTest::describeReply(cseq, "Stage");
+        reply.replace(reply.find("239.69.1.1/"), 10, "239.69.1." + std::to_string(++streams));
+        return RtspTest::Reply{{}, {reply}};
+    });
+    std::vector<MdnsService> services;
+    for (int i = 0; i < 9; ++i) services.push_back({"A" + std::to_string(i), {"127.0.0.1"}, server.port()});
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    const int code = browse("127.0.0.1", std::chrono::seconds(1), lockedMac,
+                            [] { return std::vector<MdnsService>{}; }, [&services] { return services; });
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 9, "all 9 are listed: " << out.str());
+}
+
 void testListedOnce() {
     std::cout << "#379: a stream found over SAP and RTSP is listed once" << std::endl;
     using Over = ListedStreams::Over;
@@ -571,12 +624,28 @@ void testListedOnce() {
         CHECK(!listed.isNews(first, other), "not when it is found the other way too");
         CHECK(listed.isNews(stream(2, "7", "10.46.70.50"), over), "a newer version is listed");
         CHECK(!listed.isNews(stream(2, "7", "10.46.70.50"), other), "once");
-        CHECK(!listed.isNews(first, Over::Rtsp), "an old version over RTSP isn't");
+        CHECK(!listed.isNews(stream(2, "7", "10.46.70.50"), Over::Rtsp), "nor when it is read again unchanged");
+        // A device that restarts may give the stream another o= line, or start its versions again
+        CHECK(listed.isNews(stream(9, "8", "10.46.70.50"), Over::Rtsp), "a new session read over RTSP is listed");
+        auto reformatted = stream(1, "8", "10.46.70.50");
+        reformatted.sdpText += "a=rtpmap:96 L16/48000/8\r\n";
+        CHECK(listed.isNews(reformatted, Over::Rtsp), "so is another format with a lower version");
+        CHECK(!listed.isNews(reformatted, Over::Sap), "once, when SAP brings the same change");
+        CHECK(listed.isNews(stream(1, "9", "10.46.70.50"), Over::Sap), "a new session over SAP is listed");
+        CHECK(!listed.isNews(stream(1, "9", "10.46.70.50"), Over::Rtsp), "once, when it is read over RTSP");
+        CHECK(listed.isNews(stream(2, "9", "10.46.70.50"), Over::Rtsp), "and its next version is compared with it");
+    }
+    {
+        // The o= line stored is that of the last change
+        ListedStreams listed;
+        listed.isNews(first, Over::Sap);
+        listed.isNews(stream(1, "9", "10.46.70.50"), Over::Sap);
+        CHECK(listed.isNews(stream(2, "9", "10.46.70.50"), Over::Rtsp), "a newer version of the changed session");
     }
     ListedStreams listed;
     listed.isNews(first, Over::Rtsp);
     CHECK(!listed.isNews(stream(1, "7", "169.254.1.2"), Over::Sap), "the same o= line from the device's other address");
-    CHECK(!listed.isNews(stream(9, "8", "10.46.70.50"), Over::Rtsp), "the same sender, with another o= line");
+    CHECK(!ListedStreams(listed).isNews(first, Over::Rtsp), "the same session read again");
     CHECK(listed.isNews(stream(1, "7", "10.46.70.50", "239.69.1.2"), Over::Rtsp), "another group is another stream");
     CHECK(listed.isNews(stream(1, "8", "10.46.70.51"), Over::Rtsp), "so is another device on the same group");
     // The listener has already left out what is no change
@@ -597,6 +666,7 @@ int main() {
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();
+    testBrowseEndsEarly();
     testListedOnce();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -85,21 +86,25 @@ bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
                (stream.sender == session.sourceAddress || (!identity.empty() && stream.identity == identity));
     });
     const bool sap = over == Over::Sap;
-    // Versions of different o= lines can't be compared
-    const bool newer = known == streams_.end() ||
-                       (known->identity == identity && sdp.sessionVersion > known->version);
-    if (!newer) {
-        const bool heardSo = sap ? known->overSap : known->overRtsp;
-        (sap ? known->overSap : known->overRtsp) = true;
-        return sap && heardSo;
-    }
+    const size_t sdpHash = std::hash<std::string>{}(session.sdpText);
+    size_t rtspSdp = sap ? 0 : sdpHash;
     if (known != streams_.end()) {
+        // Versions of different o= lines can't be compared
+        const bool newer = known->identity == identity && sdp.sessionVersion > known->version;
+        const bool heardSo = sap ? known->overSap : known->overRtsp;
+        const bool changed = heardSo && (sap || known->rtspSdp != sdpHash);
+        if (sap) rtspSdp = known->rtspSdp;
+        if (!newer && !changed) {
+            (sap ? known->overSap : known->overRtsp) = true;
+            known->rtspSdp = rtspSdp;
+            return false;
+        }
         streams_.erase(known);
     } else if (streams_.size() >= kMaxListed) {
         streams_.erase(streams_.begin());
     }
     streams_.push_back(
-        {identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, sap, !sap});
+        {identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, sap, !sap, rtspSdp});
     return true;
 }
 
@@ -152,21 +157,24 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     RavennaStreams ravennaStreams(ravenna);
     SilentDante silentDante;
     std::string lastDante;
+    const auto addRavenna = [&waiting](const RavennaStreams::Found& found) {
+        for (const auto& session : found.sessions) waiting.add(session, ListedStreams::Over::Rtsp);
+        std::cout << found.failures << std::flush;
+    };
     for (bool listening = true;;) {
         if (listening && duration.count() > 0 && Clock::now() >= deadline) {
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
             lastDante = silentDante.report(dante(), listener.discoveredSessions(), Clock::now(), true);
+            addRavenna(ravennaStreams.finish());
         }
         if (listening) {
             std::cout << silentDante.report(dante(), listener.discoveredSessions(), Clock::now()) << std::flush;
+            addRavenna(ravennaStreams.take(Clock::now()));
         }
-        const auto described = ravennaStreams.take(Clock::now(), listening);
-        for (const auto& session : described.sessions) waiting.add(session, ListedStreams::Over::Rtsp);
-        std::cout << described.failures << std::flush;
         const auto sessions = waiting.take(kCheckedAtOnce);
         if (sessions.empty()) {
-            if (!listening && !ravennaStreams.waiting()) break;
+            if (!listening) break;
             std::this_thread::sleep_for(kPollInterval);
             continue;
         }

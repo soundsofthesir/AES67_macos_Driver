@@ -28,6 +28,9 @@ constexpr std::chrono::milliseconds kDescribeTimeout{3000};
 /// How long until a device that gave no description is asked again
 constexpr std::chrono::seconds kDescribeAgainAfter{30};
 
+/// How long finish() goes on asking
+constexpr std::chrono::seconds kFinishAsking{5};
+
 /// Looks for RAVENNA sessions with macOS's mDNS on `interfaceName`. If that
 /// fails it says so on stderr, and finds none.
 MdnsFinder ravennaOn(const std::string& interfaceName);
@@ -50,14 +53,20 @@ public:
 
     struct Found {
         std::vector<DiscoveredSession> sessions;
-        std::string failures;  ///< lines to print: the sessions that gave no description, each once
+        std::string failures;  ///< lines to print: the sessions not read, and why, each once
     };
 
     explicit RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout = kDescribeTimeout);
 
-    /// What was read since the last call. Doesn't wait. With `askMore`, new
-    /// sessions are asked for as well. One that goes away and comes back is new.
-    Found take(Clock::time_point now, bool askMore = true);
+    /// What was read since the last call, and ask for new sessions. Doesn't
+    /// wait. One that goes away and comes back is new.
+    Found take(Clock::time_point now);
+
+    /// The rest, before browse ends: asks for the sessions found by now and
+    /// not read yet, and waits for the answers. It stops asking after
+    /// `asking`, so it takes at most that and the timeout, and `failures`
+    /// then names those still not asked.
+    Found finish(std::chrono::milliseconds asking = kFinishAsking);
 
     /// Whether any answer is still to come
     bool waiting() const;
@@ -73,7 +82,8 @@ private:
         bool printed{false};
     };
 
-    void ask(const std::vector<MdnsService>& services, Clock::time_point now);
+    void collect(const std::vector<MdnsService>& services, Clock::time_point now, Found& found);
+    void ask(const std::vector<MdnsService>& services, Clock::time_point now, bool finishing);
     size_t running(const std::string& address = "") const;
 
     MdnsFinder finder_;
