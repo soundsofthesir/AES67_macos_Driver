@@ -233,7 +233,7 @@ Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/iss
 
 ### Step 0: probe
 
-A small driver and client next to the other spikes in `Tools/`, run once on a real Mac, with the results in `Docs/Spikes`. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 and 8 must be known before step 2, and the rest before step 6.
+A small driver and client next to the other spikes in `Tools/`, run once on a real Mac, with the results in `Docs/Spikes`. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it. It hasn't run yet. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 and 8 must be known before step 2, and the rest before step 6.
 
 1. Text of 1 KB, 64 KB and 1 MB, read and written by a client, arrives whole.
 2. A normal user and an administrator can both read and write.
