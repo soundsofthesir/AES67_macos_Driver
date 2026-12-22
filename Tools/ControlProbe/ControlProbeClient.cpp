@@ -338,6 +338,20 @@ Item slowGetter(const Accounts& accounts) {
     if (!ready || !before.has("otherms") || !slow.ok("status") || slow.number("ms") < kSlowSeconds * 1000.0 * 0.9) {
         return item;
     }
+    // Both workers read the same clock. A watch that never ended has no end time.
+    const double watchStart = during.number("start");
+    const double watchEnd = during.number("end");
+    const double slowStart = slow.number("start");
+    const double slowEnd = slow.number("end");
+    const auto seconds = [watchStart](double time) { return fixed((time - watchStart) / 1e9, 2) + " s"; };
+    item.add("Times from the start of the watch: the slow read began at " + seconds(slowStart) + " and ended at " +
+             seconds(slowEnd) + ", the watch ended at " + (during.has("end") ? seconds(watchEnd) : "no answer"));
+    if (!during.has("start") || slowEnd <= watchStart || (during.has("end") && slowStart >= watchEnd)) {
+        item.add("The slow read wasn't during the watch");
+        return item;
+    }
+    const bool inside = slowStart >= watchStart && slowEnd <= watchEnd;
+
     const bool callsHeldUp = !during.has("otherms") || during.number("otherms") > kSlowCallMs;
     const bool soundHeldUp = during["sound"] == "yes" &&
                              (during.number("jumps") > before.number("jumps") ||
@@ -345,6 +359,8 @@ Item slowGetter(const Accounts& accounts) {
                               during.number("gapms") > kPlaybackGapMs || during.number("callbacks") <= 0.0);
     if (callsHeldUp || soundHeldUp) {
         item.verdict = Verdict::fail;
+    } else if (!inside) {
+        item.add("Only a part of the slow read was during the watch, so this isn't a pass");
     } else if (before["sound"] == "yes" && during["sound"] == "yes") {
         item.verdict = Verdict::pass;
     } else {

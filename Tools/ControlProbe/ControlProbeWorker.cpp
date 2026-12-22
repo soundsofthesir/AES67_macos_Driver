@@ -364,8 +364,12 @@ int runTick(AudioObjectID device, double seconds) {
 int runSlow(AudioObjectID device) {
     std::string text;
     const uint64_t start = nowNs();
-    print("status", statusText(readText(device, kSlow, text)));
-    printMs("ms", nowNs() - start);
+    const OSStatus status = readText(device, kSlow, text);
+    const uint64_t end = nowNs();
+    print("status", statusText(status));
+    printMs("ms", end - start);
+    print("start", start);
+    print("end", end);
     return 0;
 }
 
@@ -515,7 +519,9 @@ int runWatch(AudioObjectID device, double seconds) {
     uint64_t longestOther = 0;
     uint64_t longestProbe = 0;
     uint64_t rounds = 0;
-    const uint64_t end = nowNs() + static_cast<uint64_t>(seconds * 1e9);
+    const uint64_t watchStart = nowNs();
+    print("start", watchStart);
+    const uint64_t end = watchStart + static_cast<uint64_t>(seconds * 1e9);
     while (nowNs() < end) {
         uint64_t start = nowNs();
         address = globalAddress(kAudioHardwarePropertyDevices);
@@ -539,6 +545,7 @@ int runWatch(AudioObjectID device, double seconds) {
         sleepMs(20);
     }
 
+    const uint64_t watchEnd = nowNs();
     const uint64_t gap = playback.longestGap;
     const uint64_t callbacks = playback.callbacks - firstCallbacks;
     const uint64_t jumps = playback.jumps - firstJumps;
@@ -551,6 +558,7 @@ int runWatch(AudioObjectID device, double seconds) {
     }
     mach_timebase_info_data_t timebase{};
     mach_timebase_info(&timebase);
+    print("end", watchEnd);
     print("rounds", rounds);
     printMs("otherms", longestOther);
     printMs("probems", longestProbe);
