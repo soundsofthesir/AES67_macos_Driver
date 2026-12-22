@@ -106,6 +106,16 @@ bool TimeReceiver::openSockets() {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
                    markFailure.c_str());
     }
+    for (const auto& [socket, port] : {std::pair(&event_, config_.eventPort), std::pair(&general_, config_.generalPort)}) {
+        if (!socket->timestampFailure().empty()) {
+            AES67_NOTICEF("PTP: no kernel receive times on port %u (%s): using the time the thread wakes, which can be "
+                          "tens of milliseconds late", static_cast<unsigned>(port), socket->timestampFailure().c_str());
+        }
+        if (!socket->optionFailures().empty()) {
+            AES67_NOTICEF("PTP: cannot set socket options on port %u (%s)", static_cast<unsigned>(port),
+                          socket->optionFailures().c_str());
+        }
+    }
     return true;
 }
 
