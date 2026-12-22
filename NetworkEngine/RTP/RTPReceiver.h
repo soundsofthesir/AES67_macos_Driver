@@ -130,7 +130,15 @@ public:
 private:
     static constexpr size_t kMaxFramesPerPacket = AES67::kMaxFramesPerPacket;
 
-    /// Allocate the playout buffer, publish the route and start the thread.
+    // Tests/TestRTPReceiverPackets.cpp: passes single packets to
+    // processPacket(), without a socket or a receive thread (#248)
+    friend struct RTPReceiverTestAccess;
+
+    /// Allocate the playout buffer, start this run's state over and publish
+    /// the route. May throw (allocation).
+    bool prepareStreaming();
+
+    /// prepareStreaming(), then start the thread.
     /// May throw (allocation/thread creation); start() rolls back on failure.
     bool startStreaming();
 
