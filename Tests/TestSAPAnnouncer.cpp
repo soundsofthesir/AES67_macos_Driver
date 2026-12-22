@@ -301,7 +301,8 @@ void testListenerHearsTheAnnouncer() {
         return sessions.size() == 1 && sessions[0].sdp.sessionName == name;
     };
     CHECK(TestWait::waitUntil([&] { return named("Announced"); }), "the session is listed once");
-    CHECK(heard.load() >= 1, "the callback runs");
+    // The listener lists a session just before it calls back
+    CHECK(TestWait::waitUntil([&] { return heard.load() >= 1; }), "the callback runs");
 
     std::string changed = kSdp;
     changed.replace(changed.find("o=- 1234 1 "), 11, "o=- 1234 2 ");
