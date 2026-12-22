@@ -13,6 +13,7 @@ constexpr size_t kTimestampLength = 10;
 constexpr size_t kPortIdentityLength = 10;
 constexpr size_t kAnnounceLength = 64;
 constexpr size_t kDelayRespLength = kHeaderLength + kTimestampLength + kPortIdentityLength;  // 54
+constexpr size_t kPdelayLength = kDelayRespLength;  // all three: a Pdelay_Req has 10 reserved bytes at the end
 constexpr size_t kEventLength = kHeaderLength + kTimestampLength;                            // 44
 constexpr uint32_t kNanosecondsPerSecond = 1000000000;
 // Largest seconds value we accept (about the year 2514). Timestamp::totalNanoseconds()
@@ -95,6 +96,10 @@ size_t minimumLength(MessageType type) {
             return kEventLength;
         case MessageType::DelayResp:
             return kDelayRespLength;
+        case MessageType::PdelayReq:
+        case MessageType::PdelayResp:
+        case MessageType::PdelayRespFollowUp:
+            return kPdelayLength;
         case MessageType::Announce:
             return kAnnounceLength;
         default:
@@ -138,9 +143,12 @@ std::optional<Message> parse(const uint8_t* data, size_t length) {
         case MessageType::Sync:
         case MessageType::DelayReq:
         case MessageType::FollowUp:
+        case MessageType::PdelayReq:
             m.timestamp = readTimestamp(body);
             break;
         case MessageType::DelayResp:
+        case MessageType::PdelayResp:
+        case MessageType::PdelayRespFollowUp:
             m.timestamp = readTimestamp(body);
             m.requestingPort = readPortIdentity(body + kTimestampLength);
             break;
@@ -175,6 +183,34 @@ std::vector<uint8_t> buildDelayReq(const PortIdentity& source, uint8_t domain, u
     auto out = buildHeader(MessageType::DelayReq, kEventLength, domain, unicast ? kFlagUnicast : 0, 0, source,
                            sequenceId, kControlDelayReq, 0x7F);
     writeTimestamp(out, Timestamp{});
+    return out;
+}
+
+std::vector<uint8_t> buildPdelayReq(const PortIdentity& source, uint8_t domain, uint16_t sequenceId) {
+    auto out = buildHeader(MessageType::PdelayReq, kPdelayLength, domain, 0, 0, source, sequenceId, kControlOther,
+                           0x7F);
+    writeTimestamp(out, Timestamp{});
+    out.insert(out.end(), kPortIdentityLength, 0x00);  // reserved, so that request and answer are equally long
+    return out;
+}
+
+std::vector<uint8_t> buildPdelayResp(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, bool twoStep,
+                                     const Timestamp& requestReceipt, const PortIdentity& requestingPort,
+                                     int64_t correction) {
+    auto out = buildHeader(MessageType::PdelayResp, kPdelayLength, domain, twoStep ? kFlagTwoStep : 0, correction,
+                           source, sequenceId, kControlOther, 0x7F);
+    writeTimestamp(out, requestReceipt);
+    writePortIdentity(out, requestingPort);
+    return out;
+}
+
+std::vector<uint8_t> buildPdelayRespFollowUp(const PortIdentity& source, uint8_t domain, uint16_t sequenceId,
+                                             const Timestamp& responseOrigin, const PortIdentity& requestingPort,
+                                             int64_t correction) {
+    auto out = buildHeader(MessageType::PdelayRespFollowUp, kPdelayLength, domain, 0, correction, source, sequenceId,
+                           kControlOther, 0x7F);
+    writeTimestamp(out, responseOrigin);
+    writePortIdentity(out, requestingPort);
     return out;
 }
 
