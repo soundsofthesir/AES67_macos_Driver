@@ -6,6 +6,7 @@
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/Dante.h"
 #include "../Tools/aes67ctl/HttpGet.h"
+#include "../Tools/aes67ctl/KeepAlive.h"
 #include "../Tools/aes67ctl/Nmos.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
@@ -117,6 +118,15 @@ void testArgs() {
     refused("status", {"--no-restart"}, "unknown option: --no-restart");
     refused("list", {"-v"}, "unexpected argument: -v");
     CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
+}
+
+void testNewProblems() {
+    std::cout << "#515: keepalive logs a problem once, and again when it changes" << std::endl;
+    NewProblems log;
+    CHECK(!log.isNews(""), "no problem");
+    CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
+    CHECK(log.isNews("a symlink"), "another one is logged");
+    CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
 }
 
 void testParsers() {
@@ -1100,6 +1110,7 @@ void testListedOnce() {
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
+    testNewProblems();
     testParsers();
     testHealthyMac();
     testProblems();

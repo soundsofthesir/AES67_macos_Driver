@@ -231,6 +231,16 @@ cp "$AES67_CONFIG_PATH" "$DIR/newer.json"
 "$CTL" add receive 239.69.252.3 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
 check "add refuses a streams file of a newer version" '[ $? -eq 1 ] && grep -q "has version \"2.0\"" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/newer.json"'
 
+# keepalive looks at the file every 5 s, and logs a problem once (#515). With
+# a file it can't use, it never starts IO
+echo "not json" >"$AES67_CONFIG_PATH"
+"$CTL" keepalive >/dev/null 2>"$DIR/err" &
+keepalive=$!
+sleep 12
+kill "$keepalive"
+wait "$keepalive" 2>/dev/null
+check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
+
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
 check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'

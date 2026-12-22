@@ -36,6 +36,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <sstream>
 #include <thread>
 
 using namespace AES67;
@@ -149,17 +150,18 @@ bool checkGroups(const std::vector<std::string>& groups) {
 
 /// Reads a config file into `text`, which has no value if there is no file.
 /// Symlinks and files over `maxBytes` are refused.
-/// @return false, with the reason printed, if the file can't be read.
-bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text) {
+/// @return false, with the reason written to `out`, if the file can't be read.
+bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text,
+                    std::ostream& out = std::cerr) {
     std::string contents;
     const int error = readFileUpTo(path, maxBytes, contents, O_NOFOLLOW);
     if (error == ENOENT) return true;
     if (error == ELOOP) {
-        std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
+        out << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
         return false;
     }
     if (error != 0) {
-        std::cerr << "can't read " << path << ": " << readErrorText(error, maxBytes) << "; fix or remove it" << std::endl;
+        out << "can't read " << path << ": " << readErrorText(error, maxBytes) << "; fix or remove it" << std::endl;
         return false;
     }
     text = std::move(contents);
@@ -167,11 +169,11 @@ bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std:
 }
 
 /// False, with a message, for a streams file that must stay as it is (#157).
-bool canReplace(const std::string& path, const std::string& contents) {
+bool canReplace(const std::string& path, const std::string& contents, std::ostream& out = std::cerr) {
     const auto reason = StreamConfigManager::whyNotReplace(contents);
     if (!reason) return true;
-    std::cerr << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
-              << "if a newer version wrote it" << std::endl;
+    out << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
+        << "if a newer version wrote it" << std::endl;
     return false;
 }
 
@@ -179,12 +181,13 @@ bool canReplace(const std::string& path, const std::string& contents) {
 /// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
 /// and as root in a directory _coreaudiod can write, a planted .bak symlink
 /// would aim that copy anywhere. Symlinks are refused.
-std::optional<std::vector<SavedStreamEntry>> loadStreams() {
+/// nullopt, with the reason written to `out`, if the file can't be used.
+std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
-    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text)) return std::nullopt;
+    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
-    if (!canReplace(path, *text)) return std::nullopt;
+    if (!canReplace(path, *text, out)) return std::nullopt;
     return StreamConfigManager::fromJSON(*text);
 }
 
@@ -719,8 +722,10 @@ int main(int argc, char** argv) {
     if (command == "status") return status();
     if (command == "version" || command == "--version") return version();
     if (command == "keepalive") {
-        return keepAlive([]() -> std::optional<bool> {
-            const auto entries = loadStreams();
+        return keepAlive([log = NewProblems{}]() mutable -> std::optional<bool> {
+            std::ostringstream problem;
+            const auto entries = loadStreams(problem);
+            if (log.isNews(problem.str())) std::cerr << problem.str() << std::flush;
             if (!entries) return std::nullopt;
             return Setup::hasEnabledSend(*entries);
         });
