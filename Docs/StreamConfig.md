@@ -255,9 +255,11 @@ By default the driver measures the delay all the way to the master, with Delay_R
 
 This has been tested in simulation and on the Mac's loopback interface only, not with a real switch ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). Turn it on only if every switch between the Mac and the master uses peer-to-peer delay. If one doesn't, its delay is missing and the Mac's time is late by that much.
 
-- The driver sends one Pdelay_Req a second to 224.0.0.107, and no Delay_Req. It answers the neighbour's Pdelay_Req, at most 160 a second.
+- The driver sends one Pdelay_Req a second to 224.0.0.107, and no Delay_Req. It answers the neighbour's Pdelay_Req, about 160 a second at most, and as many from all other ports together. It ignores peer delay messages that are not sent to that group.
 - The first port to answer is the neighbour. Answers from another port or address are ignored until the neighbour has left at least four in a row unanswered.
+- A delay over 0.5 ms is too long for one link and isn't used. The log then has a line `PTP: ignored N Pdelay_Resp`, at most every 10 seconds.
 - The path delay on the `PTP: locked` line is that of the link to the neighbour.
+- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
 - When the same grandmaster starts arriving through another device, the driver always starts a new timeline, which can interrupt streams.
 
 The driver logs these lines instead of the [path delay messages](#path-delay-messages). `aes67ctl status` doesn't show them.
@@ -265,7 +267,7 @@ The driver logs these lines instead of the [path delay messages](#path-delay-mes
 | The line says | What it means |
 |---|---|
 | `PTP: peer delay: being measured, N at ADDRESS answers Pdelay_Req` | It works. N is the neighbour's clock identity. |
-| `PTP: peer delay: no usable answer to Pdelay_Req` | Nothing has answered for 4 seconds or more, or only with times that can't be right. The switch port may not have peer-to-peer delay turned on. The driver carries on with the last delay it measured, or without one. |
+| `PTP: peer delay: no usable answer to Pdelay_Req` | Nothing has answered for 4 seconds or more, or only with times that can't be right or a delay over 0.5 ms. The switch port may not have peer-to-peer delay turned on. The driver carries on with the last delay it measured, or without one. |
 | `PTP: peer delay: cannot send Pdelay_Req` | macOS refused to send them, with the reason. |
 | `PTP: peer delay: more than one port answers Pdelay_Req` | A switch in between passes the messages on, so it doesn't use peer-to-peer delay, or an answer is forged. |
 
