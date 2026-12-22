@@ -496,8 +496,9 @@ private:
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP, or withdraw it when it isn't
-    // running or has no address (caller holds streamsMutex_)
-    void announceTx(const StreamID& id, ManagedStream& managed);
+    // running or has no address (caller holds streamsMutex_). After a change
+    // of its interface, from a new socket
+    void announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged = false);
 
     // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
     // reads the transmitter or receiver: call stopRtcp() before deleting it

@@ -1222,7 +1222,7 @@ std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& 
     return rtcp_ ? rtcp_->status(id) : std::nullopt;
 }
 
-void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
+void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged) {
     followRtcp(id, managed);  // on unicast streams too
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
@@ -1304,7 +1304,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
     const std::string description = SDPParser::generate(sdp);
-    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged)) {
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
                       forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
@@ -1497,7 +1497,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             const bool started = managed.transmitter->start();
             setStreamRunning(managed, started);
             if (started) {
-                announceTx(id, managed);  // its address may have changed
+                announceTx(id, managed, true);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
                 stopRtcp(id);
