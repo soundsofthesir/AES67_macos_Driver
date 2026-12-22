@@ -80,6 +80,9 @@ struct TimeReceiverTestAccess {
         r.bestMaster_.emplace(bestMaster);
         r.servo_.emplace(r.config_.servo);
     }
+    /// What one pass of the thread does about being the grandmaster (#380)
+    static void decideGrandmaster(TimeReceiver& r, uint64_t nowNs) { r.decideGrandmaster(nowNs); }
+    static bool isGrandmaster(const TimeReceiver& r) { return r.ownMaster_.active(); }
     static unsigned groupInterface(const TimeReceiver& r) { return r.groupInterface_; }
     static const Servo& servo(const TimeReceiver& r) { return *r.servo_; }
     static void tick(TimeReceiver& r, uint64_t nowNs) { r.servo_->tick(nowNs); }
@@ -1706,23 +1709,43 @@ void testARealGrandmasterWins() {
     ours.stop();
 }
 
+void testTheLowerIdentityStaysGrandmaster() {
+    std::cout << "#380: while the grandmaster, only a better one's Announces make ours stop" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{*grandmasterConfig(0x20).identity, 1};
+    // Two Announces from another Mac, which differs from ours only in its identity
+    const auto staysAgainst = [&](uint8_t otherByte) {
+        TimeReceiver ours(grandmasterConfig(0x20));
+        Access::begin(ours, self, htonl(0x0A000002));
+        Access::decideGrandmaster(ours, hostNanos());
+        CHECK(Access::isGrandmaster(ours), "the grandmaster at first");
+        const PortIdentity other{*grandmasterConfig(otherByte).identity, 1};
+        const Candidate same = OwnMaster(-2).candidate(other);
+        for (uint16_t sequence = 0; sequence < 2; ++sequence) {
+            Access::receive(ours, buildAnnounce(other, 0, sequence, -2, same.announce), 0, htonl(0x0A000003));
+        }
+        Access::decideGrandmaster(ours, hostNanos());
+        CHECK(Access::isGrandmaster(ours) == !Access::master(ours), "it follows the other only once it has stopped");
+        return Access::isGrandmaster(ours);
+    };
+    CHECK(staysAgainst(0x30), "ours stays against a higher identity");
+    CHECK(!staysAgainst(0x10), "and stops for a lower one");
+}
+
 void testOnlyOneOfTwoStaysGrandmaster() {
-    std::cout << "#380: two Macs become the grandmaster together: the lower identity stays" << std::endl;
-    TimeReceiver lower(grandmasterConfig(0x10));
-    TimeReceiver higher(grandmasterConfig(0x20));
-    CHECK(lower.start() && higher.start(), "both should start");
-    CHECK(TestWait::waitUntil(
-              [&] {
-                  const auto status = higher.status();
-                  return lower.status().isGrandmaster && !status.isGrandmaster && status.master &&
-                         status.master->sender == lower.identity();
-              },
-              kStateTimeout),
-          "the higher one follows the lower one");
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    CHECK(lower.status().isGrandmaster && !higher.status().isGrandmaster, "and it stays that way");
-    higher.stop();
-    lower.stop();
+    std::cout << "#380: two Macs start together: one is the grandmaster and the other follows it" << std::endl;
+    TimeReceiver a(grandmasterConfig(0x10));
+    TimeReceiver b(grandmasterConfig(0x20));
+    CHECK(a.start() && b.start(), "both should start");
+    // Either: one that hears the other's Announces before its own wait is over follows it
+    const auto leads = [](const TimeReceiver& master, const TimeReceiver& slave) {
+        const auto status = slave.status();
+        return master.status().isGrandmaster && !status.isGrandmaster && status.master &&
+               status.master->sender == master.identity();
+    };
+    CHECK(TestWait::waitUntil([&] { return leads(a, b) || leads(b, a); }, kStateTimeout), "one follows the other");
+    b.stop();
+    a.stop();
 }
 
 int main(int argc, char** argv) {
@@ -1773,6 +1796,7 @@ int main(int argc, char** argv) {
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
         {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},
         {"grandmasterYields", testARealGrandmasterWins},
+        {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
     };
     for (const auto& [name, test] : tests) {

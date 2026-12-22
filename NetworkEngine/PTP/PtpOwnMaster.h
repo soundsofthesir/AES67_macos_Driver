@@ -48,7 +48,7 @@ public:
 
     /// This Mac as its Announces describe it. Every field the best master
     /// algorithm compares has the worst value a grandmaster may have, so any
-    /// other grandmaster wins. Between two Macs the lower identity does.
+    /// other grandmaster wins. Between two Macs that both send, the lower identity does.
     Candidate candidate(const PortIdentity& self) const {
         Candidate own;
         own.sender = self;
