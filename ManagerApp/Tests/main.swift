@@ -144,6 +144,101 @@ expectEqual(packetSizeProblem(channels: 17, sampleRate: 44100, encoding: "L16", 
                 "driver receives at most 1500. The most is 16.",
             "receive packet error text")
 
+// #164: the saved configuration is never lost
+func savedStream(_ name: String, ttl: UInt8 = 32) -> StreamConfig {
+    StreamConfig(StreamInfo(id: UUID(), name: name, multicastIP: "239.1.1.1", port: 5004, ttl: ttl,
+                            encoding: "L24", sampleRate: 48000, numChannels: 2))
+}
+
+func problem(_ body: () throws -> Void) -> ConfigurationProblem? {
+    do {
+        try body()
+        return nil
+    } catch {
+        return error as? ConfigurationProblem
+    }
+}
+
+func isUnreadable(_ problem: ConfigurationProblem?) -> Bool {
+    if case .unreadable = problem { return true }
+    return false
+}
+
+func testConfigurationStore(in folder: URL) throws {
+    let url = folder.appendingPathComponent("AES67Driver/config.json")
+    func text(_ file: URL) -> String? { try? String(contentsOf: file, encoding: .utf8) }
+    func put(_ content: String) throws { try content.write(to: url, atomically: true, encoding: .utf8) }
+
+    // No file yet: loads nothing, and the first save makes the folder
+    var store = ConfigurationStore(url: url)
+    expectTrue(try store.load() == nil, "no file loads as nothing")
+    try store.save(DriverConfiguration(streams: [savedStream("First", ttl: 5)]))
+    expectTrue(text(store.backupURL) == nil, "no backup of a file that wasn't there")
+    let first = try store.load()
+    expectTrue(first?.schemaVersion == DriverConfiguration.currentSchemaVersion, "schema version saved")
+    expectTrue(first?.streams.first.map { StreamInfo($0, mappings: []).ttl } == 5, "TTL kept")
+
+    // The next save keeps the previous file as the backup
+    let firstText = text(url)
+    try store.save(DriverConfiguration(streams: [savedStream("Second")]))
+    expectTrue(firstText != nil && text(store.backupURL) == firstText, "backup is the previous file")
+
+    // A file from before the schema version loads, with the default TTL and its mapping
+    try put(savedConfig)
+    let old = try store.load()
+    expectTrue(old?.streams.count == 2, "older file loads")
+    let oldStream = old.flatMap { config in config.streams.first.map { StreamInfo($0, mappings: config.mappings) } }
+    expectTrue(oldStream?.ttl == 32, "older file gets TTL 32")
+    expectTrue(oldStream?.mapping?.streamName == "Good", "older file keeps its mapping")
+    expectTrue(text(url) == savedConfig, "loading doesn't change the file")
+
+    // A file with a missing entry stays as it is, and so does the backup
+    let backup = text(store.backupURL)
+    let damaged = savedConfig.replacingOccurrences(of: "\"payloadType\": 97, ", with: "")
+    try put(damaged)
+    expectTrue(isUnreadable(problem { _ = try store.load() }), "damaged file reported")
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "save over damaged file refused")
+    expectTrue(text(url) == damaged && text(store.backupURL) == backup, "damaged file and backup unchanged")
+
+    // Repaired while the app is open: the app hasn't loaded it, so it still stays
+    try put(savedConfig)
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "save over repaired file refused")
+    expectTrue(text(url) == savedConfig, "repaired file unchanged")
+
+    // Starting over keeps every file set aside
+    try put(damaged)
+    let aside = try store.setAside()
+    try store.save(DriverConfiguration(streams: [savedStream("New")]))
+    expectTrue(text(aside) == damaged, "damaged file kept under another name")
+    expectTrue(try store.load()?.streams.map(\.name) == ["New"], "new file saved after starting over")
+    try put("")
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "file damaged after loading stays")
+    let secondAside = try store.setAside()
+    expectTrue(secondAside != aside && text(aside) == damaged, "first file set aside not replaced")
+
+    // A newer file stays, also when it appears after loading or can't be decoded here
+    try store.save(DriverConfiguration())
+    _ = try store.load()
+    let newer = "{\"schemaVersion\": 99, \"streams\": {}}"
+    try put(newer)
+    expectTrue(problem { try store.save(DriverConfiguration()) } == .newerVersion(99), "save over newer file refused")
+    expectTrue(problem { _ = try store.load() } == .newerVersion(99), "newer file reported")
+    expectTrue(text(url) == newer, "newer file unchanged")
+
+    // Once the user has moved the file away, saving works again
+    try FileManager.default.removeItem(at: url)
+    expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
+}
+
+let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
+do {
+    try testConfigurationStore(in: testFolder)
+} catch {
+    print("FAIL configuration store: \(error)")
+    failures += 1
+}
+try? FileManager.default.removeItem(at: testFolder)
+
 if failures > 0 {
     exit(1)
 }
