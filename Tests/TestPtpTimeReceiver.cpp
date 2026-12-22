@@ -1193,6 +1193,42 @@ void testReportsDelayReqsThatCannotBeSent() {
     CHECK(TimeReceiverTestAccess::counters(receiver).delayRequests == 0 && report.requests == 0, "none counted as sent");
 }
 
+// #351: the unicast sends fail, as with no route to the master, and the
+// multicast ones work. A real socket on lo0 refuses this address, as it is
+// not allowed to broadcast
+void testUnsentUnicastFallsBackToMulticast() {
+    std::cout << "#351: hybrid mode falls back to multicast when unicast Delay_Req cannot be sent" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity other{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x03}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    TimeReceiver receiver(receiverConfig(true));
+    if (!Access::open(receiver, 100 * kOneSecond)) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    Access::begin(receiver, self, loopback);
+    Access::follow(receiver, self, loopback, master, INADDR_BROADCAST);
+    const auto& counters = Access::counters(receiver);
+    const auto& report = Access::pathDelayReport(receiver);
+
+    for (uint64_t i = 0; i < 4; ++i) Access::sendDelayReq(receiver, (100 + i) * kOneSecond);
+    CHECK(counters.delayRequests == 0, "the unicast ones cannot be sent (" << counters.delayRequests << " sent)");
+    CHECK(!Access::fallenBack(receiver), "four in 3 s: still unicast");
+    Access::sendDelayReq(receiver, 104 * kOneSecond);
+    CHECK(Access::fallenBack(receiver), "4 s after the first: multicast");
+    CHECK(report.state == DelayState::CannotSend && report.sendError != 0,
+          "and the log says why (state " << int(report.state) << ", error " << report.sendError << ")");
+    Access::sendDelayReq(receiver, 105 * kOneSecond);
+    CHECK(counters.delayRequests == 1, "the next one is sent (" << counters.delayRequests << " sent)");
+
+    AnnounceBody body;
+    body.grandmasterIdentity = other.clock;
+    for (uint16_t i = 0; i < 2; ++i) Access::receive(receiver, buildAnnounce(other, 0, i, 0, body), 0, loopback);
+    CHECK(Access::master(receiver) == other && !Access::fallenBack(receiver), "a new master: unicast again");
+}
+
 // #197: PTP goes quiet, as when a switch stops forwarding the group. The
 // receiver joins it again and keeps its line for the master's return
 void testRejoinsAfterASilence() {
@@ -1782,6 +1818,7 @@ int main(int argc, char** argv) {
         {"delayPathCheck", testSilenceDuringThePathCheck},
         {"delayFallback", testFallbackStartsTheCountAgain},
         {"delayCannotSend", testReportsDelayReqsThatCannotBeSent},
+        {"hybridUnsent", testUnsentUnicastFallsBackToMulticast},
         {"rejoinSilence", testRejoinsAfterASilence},
         {"rejoinOwnPackets", testOurOwnPacketsDoNotHideASilence},
         {"rejoinHeard", testWhatCountsAsHeard},

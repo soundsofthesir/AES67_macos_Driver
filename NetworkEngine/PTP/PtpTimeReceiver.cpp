@@ -702,13 +702,16 @@ void TimeReceiver::noteRefusedDelayResp(const Message& message, uint32_t sourceA
     pathDelayMonitor_.refused(reason);
 }
 
+bool TimeReceiver::unicastFailed(uint64_t sentNs, uint64_t nowNs) {
+    if (!route_.unanswered(sentNs, nowNs)) return false;
+    AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered or not sent over %.0f s: sending them multicast",
+                  config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
+    pathDelayMonitor_.restartRun();  // the multicast ones get their own chance to be answered
+    return true;
+}
+
 void TimeReceiver::judgeLastDelayReq(uint64_t nowNs) {
-    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
-        AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered over %.0f s: sending them multicast",
-                      config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
-        pathDelayMonitor_.restartRun();  // the multicast ones get their own chance to be answered
-        return;
-    }
+    if (lastRequestUnicast_ && delayTimes_.sequenceId() && unicastFailed(*delayTimes_.t3(), nowNs)) return;
     if (pathCheck_ || !addresses_.selectedAddress()) {
         // The servo takes no answer during the check, and none counts
         // without the master's address: silence means nothing in either
@@ -764,6 +767,7 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     } else {
         delayTimes_.clear();
         if (pathDelayMonitor_.sendFailed(sendError, nowNs)) logPathDelay(nowNs);
+        if (unicast) unicastFailed(nowNs, nowNs);  // no answer can come (#351)
     }
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;
