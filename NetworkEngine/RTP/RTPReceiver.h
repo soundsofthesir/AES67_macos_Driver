@@ -86,6 +86,11 @@ public:
     /// Open the socket, publish this stream's buffer and start receiving.
     bool start();
 
+    /// Why the last start() failed, in words for the user. Empty if it didn't,
+    /// or if there was no memory for the text. The caller keeps start() from
+    /// running meanwhile.
+    const std::string& startFailure() const { return startFailure_; }
+
     /// Stop receiving and unpublish the buffer (waits for in-flight IO reads).
     void stop();
 
@@ -246,6 +251,8 @@ private:
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)
     std::string interfaceDescription_;  // what the last start() resolved it to (logs)
+
+    std::string startFailure_;
 };
 
 } // namespace AES67

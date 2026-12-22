@@ -71,6 +71,12 @@ public:
     //
 
     bool start();
+
+    /// Why the last start() failed, in words for the user. Empty if it didn't,
+    /// or if there was no memory for the text. The caller keeps start() from
+    /// running meanwhile.
+    const std::string& startFailure() const { return startFailure_; }
+
     void stop();
     bool isRunning() const { return running_.load(); }
 
@@ -151,6 +157,7 @@ private:
     ChannelMapping mapping_;
     TxContext context_;
     std::string networkInterface_;
+    std::string startFailure_;
     const uint8_t dscp_;
     const uint32_t framesPerPacket_;
     // Next packet's media position and RTP offset; kept across stop and
