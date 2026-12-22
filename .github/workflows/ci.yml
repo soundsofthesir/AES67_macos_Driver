@@ -39,6 +39,7 @@ jobs:
       # listed as a delete and an add, so a file renamed to .md runs full CI.
       # Deleting any file runs full CI too: README.md is installed and
       # checked by check-install.sh. An empty or failed diff runs full CI.
+      # -z: git quotes names with non-ASCII characters otherwise.
       # no_cpp is for clang-tidy, which reads only .cpp and .cc files.
       - id: diff
         if: github.event_name == 'pull_request'
@@ -46,7 +47,7 @@ jobs:
           changed=0
           docs_only=true
           no_cpp=true
-          while IFS=$'\t' read -r status path; do
+          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
             echo "$status $path"
             changed=1
             [ "$status" = D ] && docs_only=false
@@ -57,7 +58,7 @@ jobs:
             case "$path" in
               *.cpp|*.cc|.github/workflows/ci.yml|.github/scripts/clang-tidy-changed.py) no_cpp=false ;;
             esac
-          done < <(git diff --no-renames --name-status HEAD^1 HEAD)
+          done < <(git diff --no-renames --name-status -z HEAD^1 HEAD)
           if [ "$changed" = 1 ] && [ "$docs_only" = true ]; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
           fi
@@ -191,19 +192,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # Script tests that need macOS: pkgbuild and productbuild, and the bash
-      # and sed that the scripts meet on a user's Mac. They take a few seconds,
-      # so they run here and not in a macOS job of their own.
-      - name: Installer and report script tests
-        if: ${{ !cancelled() && matrix.name == 'release' }}
-        run: |
-          status=0
-          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh; do
-            echo "== $test"
-            bash "$test" || status=1
-          done
-          exit "$status"
-
       # The README and the installer promise a universal driver for macOS 13;
       # nothing else in the build checks that the bundle says so
       - name: Check bundle metadata
@@ -233,6 +221,19 @@ jobs:
           path: Installer/output/*.pkg
           if-no-files-found: error
           retention-days: 7
+
+      # Script tests that need macOS: pkgbuild and productbuild, and the bash
+      # and sed that the scripts meet on a user's Mac. They take a few seconds,
+      # so they run here and not in a macOS job of their own.
+      - name: Installer and report script tests
+        if: ${{ !cancelled() && matrix.name == 'release' }}
+        run: |
+          status=0
+          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh; do
+            echo "== $test"
+            bash "$test" || status=1
+          done
+          exit "$status"
 
   linux-portable:
     # The tests that don't need Core Audio or macOS socket options, under
