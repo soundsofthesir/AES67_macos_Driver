@@ -1529,7 +1529,7 @@ void Servo::judgeLock() {
     const size_t rejected = static_cast<size_t>(std::count(rejected_.begin(), rejected_.end(), true));
     const bool consistent = !rejected_.empty() &&
         static_cast<double>(rejected) <= config_.maxRejectedFraction * static_cast<double>(rejected_.size());
-    // After a small step up settled() does not ask for a span, so cutShort() does
+    // After a small step settled() does not ask for a span, so cutShort() does
     const bool enough = settled() && !cutShort() && predictionErrors_.size() >= config_.lockHistory;
 
     bool predicts = false;
