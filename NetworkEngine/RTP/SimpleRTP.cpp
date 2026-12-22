@@ -6,6 +6,7 @@
 
 #include "SimpleRTP.h"
 #include "../Dscp.h"
+#include "../../Driver/DebugLog.h"
 #include "../Clock/HostTime.h"
 #include <cstring>
 #include <unistd.h>
@@ -17,6 +18,20 @@
 
 namespace AES67 {
 namespace RTP {
+
+namespace {
+
+/// Logs an option the socket works without. Uses errno: call it right after the failure.
+void logOptionFailure(const char* what, const char* address, uint16_t port) {
+    AES67_NOTICEF("RTP %s:%u: %s (%s)", address, port, what, strerror(errno));
+}
+
+bool setNonBlocking(int fd) {
+    const int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+} // namespace
 
 //
 // RTPSocket Implementation
@@ -94,22 +109,26 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     }
 
     // Set non-blocking mode
-    int flags = fcntl(sockfd_, F_GETFL, 0);
-    fcntl(sockfd_, F_SETFL, flags | O_NONBLOCK);
+    if (!setNonBlocking(sockfd_)) {
+        logOptionFailure("cannot make the receive socket non-blocking", multicastIP, port);
+    }
 
     // Add receive timeout (100ms) to prevent indefinite blocking
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 100000; // 100ms
     if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
-        // Log warning but continue - non-critical
         // Timeout is a safeguard; non-blocking mode is primary mechanism
+        logOptionFailure("cannot set SO_RCVTIMEO", multicastIP, port);
     }
 
     // Kernel arrival timestamps in host ticks: receive threads in the driver
     // host can be scheduled tens of milliseconds late (Docs/Spikes/S1-PTP-Sandbox.md)
     int timestampOn = 1;
-    setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn)) < 0) {
+        logOptionFailure("no kernel receive times: using the time the thread wakes, which can be tens of "
+                         "milliseconds late", multicastIP, port);
+    }
 
     // Where each packet was sent: the group, or this host's own address
     int destinationOn = 1;
@@ -120,7 +139,9 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
 
     // Increase receive buffer size (4 MB for high channel counts)
     int rcvbuf = 4 * 1024 * 1024;
-    setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
+        logOptionFailure("cannot set SO_RCVBUF, using the default size", multicastIP, port);
+    }
 
     isReceiver_ = true;
 
@@ -239,7 +260,17 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
 
     // Increase send buffer size
     int sndbuf = 4 * 1024 * 1024;
-    setsockopt(sockfd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
+        logOptionFailure("cannot set SO_SNDBUF, using the default size", multicastIP, port);
+    }
+
+    // A full send buffer must not hold up the transmit thread
+    if (!setNonBlocking(sockfd_)) {
+        logOptionFailure("cannot make the send socket non-blocking", multicastIP, port);
+        ::close(sockfd_);
+        sockfd_ = -1;
+        return false;
+    }
 
     isReceiver_ = false;
 
@@ -294,7 +325,14 @@ ssize_t RTPSocket::send(const RTPPacket& packet) {
     msg.msg_iov = iov;
     msg.msg_iovlen = 2;
 
-    return sendmsg(sockfd_, &msg, 0);
+    // Tries again at once, never waits: the next packet is due soon
+    for (int attempt = 1;; ++attempt) {
+        const ssize_t sent = sendmsg(sockfd_, &msg, 0);
+        const bool canRetry = sent < 0 && (errno == EINTR || errno == EAGAIN);
+        if (!canRetry || attempt == kSendAttempts) {
+            return sent;
+        }
+    }
 }
 
 ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize, uint64_t* kernelHostTime) {
