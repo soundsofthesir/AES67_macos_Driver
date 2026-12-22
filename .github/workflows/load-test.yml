@@ -22,16 +22,12 @@ on:
         description: IO buffer size in frames
         default: "256"
   # A dispatch only works once the workflow is on the default branch, so a
-  # PR that changes the load test runs it too
+  # PR that changes the load test runs it too, once it is not a draft. The
+  # nightly run covers changes to the code that it measures.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - Tests/LoadTest.cpp
-      - Tests/TestPorts.h
-      - Tests/RxTestSupport.h
-      - NetworkEngine/RTP/RTPTransmitter.*
-      - NetworkEngine/RTP/RTPReceiver.*
-      - Driver/AES67IOHandler.*
-      - Driver/AudioThreadPriority.*
       - .github/workflows/load-test.yml
       - .github/scripts/load-test-summary.py
 
@@ -48,6 +44,7 @@ env:
 jobs:
   load-test:
     name: Load test
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
