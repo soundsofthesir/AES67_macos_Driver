@@ -168,6 +168,12 @@ public:
     /// A running stream's mapping (a saved stream's is in getStreamsNotLoaded()).
     std::optional<ChannelMapping> getMapping(const StreamID& id) const;
 
+    /// A name for each of the device's channels in one direction: the running
+    /// stream's name and the channel's number in it ("Stage box 1"), or only
+    /// the name for a 1-channel stream. A channel no running stream uses, or
+    /// whose stream has no name, has its device channel number, from 1.
+    std::vector<std::string> channelNames(Direction direction) const;
+
     /// The running streams' mappings in one direction.
     std::vector<ChannelMapping> getAllMappings(Direction direction) const;
 
@@ -314,6 +320,13 @@ public:
         compatibleRatesChangedCallback_ = std::move(callback);
     }
 
+    /// Register a callback for after streams were added, removed or moved to
+    /// other channels, when channelNames() may have changed. It runs as the
+    /// one above does, and must not throw.
+    void setStreamsEditedCallback(std::function<void()> callback) {
+        streamsEditedCallback_ = std::move(callback);
+    }
+
     // Register callback for stream status changed. It runs with the streams
     // lock held, on the thread that changed the status (Core Audio StartIO,
     // or the network monitor): it must not call back into StreamManager
@@ -364,7 +377,8 @@ private:
     };
 
     // Holds streamsMutex_ while streams are added or removed. After unlocking
-    // it calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    // it calls compatibleRatesChangedCallback_ if the edit changed the rates,
+    // then streamsEditedCallback_.
     class StreamsEditLock {
     public:
         explicit StreamsEditLock(StreamManager& manager);
@@ -497,6 +511,7 @@ private:
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
     std::function<void()> compatibleRatesChangedCallback_;
+    std::function<void()> streamsEditedCallback_;
 };
 
 } // namespace AES67

@@ -13,9 +13,11 @@
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
+#include "../Shared/DeviceIdentity.h"
 #include "Version.h"
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/AudioHardwareBase.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <cmath>
 #include <utility>
 
@@ -53,22 +55,44 @@ private:
     std::shared_ptr<aspl::MuteControl> mute_;
 };
 
-} // namespace
+// The caller releases it. Null if `text` isn't UTF-8.
+CFStringRef CopyAsCFString(const std::string& text) {
+    return CFStringCreateWithCString(nullptr, text.c_str(), kCFStringEncodingUTF8);
+}
 
-AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
-    : aspl::Device(context, aspl::DeviceParameters{
-        .Name = "AES67 Device",
+// "deviceName" in streams.json, read once when the device is made. Empty if
+// there is none the device can have.
+std::string ConfiguredDeviceName() {
+    std::string name = StreamConfigManager::loadDeviceName();
+    CFStringRef text = CopyAsCFString(name);
+    if (!text) {
+        AES67_NOTICEF("WARNING: %s", "\"deviceName\" in streams.json isn't UTF-8; the device keeps its usual name");
+        return "";
+    }
+    CFRelease(text);
+    return name;
+}
+
+aspl::DeviceParameters MakeDeviceParameters(const std::string& configuredName) {
+    return aspl::DeviceParameters{
+        .Name = configuredName.empty() ? kDefaultDeviceName : configuredName,
         .Manufacturer = "AES67 Driver",
-        .DeviceUID = "com.aes67.driver.device",
+        .DeviceUID = deviceUIDFor(configuredName),
         .ModelUID = "com.aes67.driver.model",
         .CanBeDefault = true,
         .CanBeDefaultForSystemSounds = false,
-        .SampleRate = kDefaultSampleRate,
-        .ChannelCount = kNumChannels,
-        .ZeroTimeStampPeriod = kZeroTimeStampPeriod,
+        .SampleRate = AES67Device::kDefaultSampleRate,
+        .ChannelCount = AES67Device::kNumChannels,
+        .ZeroTimeStampPeriod = AES67Device::kZeroTimeStampPeriod,
         .ClockIsStable = true,
         .ClockAlgorithm = kAudioDeviceClockAlgorithmRaw
-    })
+    };
+}
+
+} // namespace
+
+AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
+    : aspl::Device(context, MakeDeviceParameters(ConfiguredDeviceName()))
     , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
                      HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); })
 {
@@ -76,6 +100,7 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
     AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", currentSampleRate_.load());
     AES67_NOTICEF("AES67Device: receive latency %g ms", latencyMs_);
+    AES67_NOTICEF("AES67Device: name \"%s\", UID %s", GetName().c_str(), GetDeviceUID().c_str());
 
     // NOTE: Cannot call InitializeStreams() here because shared_from_this()
     // won't work until the shared_ptr is fully constructed
@@ -140,6 +165,14 @@ void AES67Device::Initialize() {
     streamManager_->setCompatibleRatesChangedCallback([this] {
         RunHalCallback("available sample rates changed", [this]() -> OSStatus {
             NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+            return kAudioHardwareNoError;
+        });
+    });
+
+    UpdateChannelNames();
+    streamManager_->setStreamsEditedCallback([this] {
+        RunHalCallback("channel names", [this]() -> OSStatus {
+            UpdateChannelNames();
             return kAudioHardwareNoError;
         });
     });
@@ -555,8 +588,92 @@ std::vector<AudioValueRange> AES67Device::GetAvailableSampleRates() const {
     return ranges;
 }
 
-std::string AES67Device::GetDeviceUID() const {
-    return "com.aes67.driver.device";
+bool AES67Device::IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const {
+    return address && objectID == GetID() && address->mSelector == kAudioObjectPropertyElementName &&
+           (address->mScope == kAudioObjectPropertyScopeInput || address->mScope == kAudioObjectPropertyScopeOutput) &&
+           address->mElement >= 1 && address->mElement <= kNumChannels;
+}
+
+Boolean AES67Device::HasProperty(AudioObjectID objectID, pid_t clientPID,
+                                 const AudioObjectPropertyAddress* address) const {
+    if (IsChannelName(objectID, address)) return true;
+    return aspl::Device::HasProperty(objectID, clientPID, address);
+}
+
+OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID,
+                                         const AudioObjectPropertyAddress* address, Boolean* outIsSettable) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::IsPropertySettable(objectID, clientPID, address, outIsSettable);
+    }
+    if (outIsSettable) *outIsSettable = false;
+    return kAudioHardwareNoError;
+}
+
+OSStatus AES67Device::GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID,
+                                          const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
+                                          const void* qualifierData, UInt32* outDataSize) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::GetPropertyDataSize(objectID, clientPID, address, qualifierDataSize, qualifierData,
+                                                 outDataSize);
+    }
+    if (outDataSize) *outDataSize = sizeof(CFStringRef);
+    return kAudioHardwareNoError;
+}
+
+OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
+                                      const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
+                                      const void* qualifierData, UInt32 inDataSize, UInt32* outDataSize,
+                                      void* outData) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::GetPropertyData(objectID, clientPID, address, qualifierDataSize, qualifierData,
+                                             inDataSize, outDataSize, outData);
+    }
+    if (inDataSize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+    if (!outDataSize || !outData) return kAudioHardwareIllegalOperationError;
+
+    return RunHalCallback("channel name", [&]() -> OSStatus {
+        const std::string number = std::to_string(address->mElement);
+        std::string name = number;
+        {
+            std::lock_guard<std::mutex> lock(channelNamesMutex_);
+            const auto& names =
+                address->mScope == kAudioObjectPropertyScopeInput ? channelNames_.input : channelNames_.output;
+            if (address->mElement <= names.size()) name = names[address->mElement - 1];
+        }
+        CFStringRef text = CopyAsCFString(name);
+        if (!text) text = CopyAsCFString(number);  // a stream name that isn't UTF-8
+        if (!text) return kAudioHardwareUnspecifiedError;
+        *static_cast<CFStringRef*>(outData) = text;  // the caller releases it
+        *outDataSize = sizeof(CFStringRef);
+        return kAudioHardwareNoError;
+    });
+}
+
+void AES67Device::UpdateChannelNames() {
+    ChannelNames now;
+    ChannelNames before;
+    {
+        std::lock_guard<std::mutex> update(channelNamesUpdateMutex_);
+        now.input = streamManager_->channelNames(StreamManager::Direction::Receive);
+        now.output = streamManager_->channelNames(StreamManager::Direction::Transmit);
+        before = now;
+        std::lock_guard<std::mutex> lock(channelNamesMutex_);
+        std::swap(before, channelNames_);
+    }
+
+    // Without the locks: the HAL may read the names from inside the call.
+    // `before` is empty the first time, when the HAL hasn't read any
+    const auto notifyChanged = [this](const std::vector<std::string>& from, const std::vector<std::string>& to,
+                                      AudioObjectPropertyScope scope) {
+        for (size_t i = 0; i < from.size() && i < to.size(); ++i) {
+            if (from[i] != to[i]) {
+                NotifyPropertyChanged(kAudioObjectPropertyElementName, scope,
+                                      static_cast<AudioObjectPropertyElement>(i + 1));
+            }
+        }
+    };
+    notifyChanged(before.input, now.input, kAudioObjectPropertyScopeInput);
+    notifyChanged(before.output, now.output, kAudioObjectPropertyScopeOutput);
 }
 
 std::vector<AudioChannelDescription> AES67Device::GetPreferredChannels() const {
