@@ -19,6 +19,10 @@ NetworkMonitor::NetworkMonitor(Config config, ChangeHandler handler, PollHandler
 }
 
 NetworkMonitor::~NetworkMonitor() {
+    stop();
+}
+
+void NetworkMonitor::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
