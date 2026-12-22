@@ -88,6 +88,18 @@ target_include_directories(TestRTPTransmitter PRIVATE
 
 target_compile_features(TestRTPTransmitter PRIVATE cxx_std_17)
 
+# Test: generated stream IDs
+add_executable(TestGeneratedStreamID
+    TestGeneratedStreamID.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestGeneratedStreamID PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestGeneratedStreamID PRIVATE cxx_std_17)
+
 # Test: L16 and L24 encoding against decoding, code by code (#136)
 add_executable(TestPcmCodes
     TestPcmCodes.cpp
@@ -676,6 +688,7 @@ add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
+add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME DoPDecoder COMMAND TestDoPDecoder)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
