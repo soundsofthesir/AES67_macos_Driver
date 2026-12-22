@@ -47,6 +47,27 @@ target_include_directories(TestUBFixes PRIVATE
 
 target_compile_features(TestUBFixes PRIVATE cxx_std_17)
 
+# Test: RTPReceiver's packet path, one packet at a time without a socket (#248)
+add_executable(TestRTPReceiverPackets
+    TestRTPReceiverPackets.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestRTPReceiverPackets PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestRTPReceiverPackets PRIVATE cxx_std_17)
+
 # Test: RTP Receiver
 add_executable(TestRTPReceiver
     TestRTPReceiver.cpp
@@ -673,6 +694,7 @@ add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME UBFixes COMMAND TestUBFixes)
+add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
