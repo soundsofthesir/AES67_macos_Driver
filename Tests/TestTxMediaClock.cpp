@@ -16,6 +16,7 @@
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <algorithm>
 #include <atomic>
@@ -1471,7 +1472,8 @@ void testReportsSendLateness() {
 
 } // namespace
 
-int main() {
+// Everything that sends or receives, in real time
+static void testOnSockets() {
     testReportsSendLateness();
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
@@ -1482,12 +1484,6 @@ int main() {
     testPtpTimelineRestartStaysOnPtpTime();
     testTimestampStepsAreMarkedAndFollowed();
     testARestartedTransmitterDoesNotMarkItsFirstPacket();
-    testTimelineKeepsTheOutageAcrossAThreadRestart();
-    testTimelineDerivesANewOffsetOnANewClockGeneration();
-    testTimelineKeepsTheOutageAcrossAClockRestart(false);
-    testTimelineKeepsTheOutageAcrossAClockRestart(true);
-    testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
-    testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testStopAndStartKeepsTheOutageInTheRtpTimeline();
     testPacketsCarryTheirMediaPositions();
     testSilenceFlowsWithoutTheIOThread();
@@ -1497,8 +1493,27 @@ int main() {
     testMulticastTtlFollowsTheSdp();
     testMarksPacketsWithDscp();
     testStreamsBindByInterfaceName();
+}
+
+int main() {
+#ifdef __APPLE__
+    constexpr bool kHasMacSockets = true;
+#else
+    constexpr bool kHasMacSockets = false;
+#endif
+    if (kHasMacSockets) {
+        testOnSockets();
+    } else {
+        TestSkip::skip("the tests that send or receive need macOS's sockets and real-time threads");
+    }
+    testTimelineKeepsTheOutageAcrossAThreadRestart();
+    testTimelineDerivesANewOffsetOnANewClockGeneration();
+    testTimelineKeepsTheOutageAcrossAClockRestart(false);
+    testTimelineKeepsTheOutageAcrossAClockRestart(true);
+    testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
+    testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testFramesPerPacketFollowsPtime();
 
     std::cout << "\nTX media clock: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

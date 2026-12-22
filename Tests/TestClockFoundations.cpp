@@ -11,7 +11,9 @@
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/TimestampedAudioBuffer.h"
 #include "TestSkip.h"
+#ifdef __APPLE__
 #include <mach/mach.h>
+#endif
 #include <pthread.h>
 #include <algorithm>
 #include <atomic>
@@ -186,6 +188,7 @@ void testMediaClockConcurrentReads() {
     CHECK(torn.load() == 0, "no reader should see a torn snapshot (got " << torn.load() << ")");
 }
 
+#ifdef __APPLE__
 // CPU time a thread has used so far. It stands still while the thread is not
 // running, which a wall clock cannot tell from a thread that is kept waiting.
 std::chrono::microseconds cpuTimeUsed(thread_act_t thread) {
@@ -197,6 +200,7 @@ std::chrono::microseconds cpuTimeUsed(thread_act_t thread) {
     return std::chrono::seconds(info.user_time.seconds + info.system_time.seconds) +
            std::chrono::microseconds(info.user_time.microseconds + info.system_time.microseconds);
 }
+#endif
 
 // The IO thread reads the clock; its writers (PTP, stream clock recovery, the
 // HAL's control thread) are not real-time. A writer stopped part-way through a
@@ -212,6 +216,9 @@ std::chrono::microseconds cpuTimeUsed(thread_act_t thread) {
 // returns, so the budget only sets how long a failure takes to show.
 void testSnapshotWithAStalledWriter() {
     std::cout << "#61: MediaClock reads never wait for a stalled writer" << std::endl;
+#ifndef __APPLE__
+    TestSkip::skip("needs thread_suspend, which only macOS has");
+#else
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
     // ThreadSanitizer's runtime takes its own locks around every atomic
@@ -312,6 +319,7 @@ void testSnapshotWithAStalledWriter() {
     CHECK(waited == 0, "no read should wait for the stopped writer (read " << stalls << " of " << kStalls << " did)");
     CHECK(torn.load() == 0, "no read should be torn (got " << torn.load() << ")");
     CHECK(stale.load() == 0, "every read should be a published state, never an older one (got " << stale.load() << ")");
+#endif  // __APPLE__
 }
 
 // ---------------------------------------------------------------------------

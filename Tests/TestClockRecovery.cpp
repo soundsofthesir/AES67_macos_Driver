@@ -14,6 +14,7 @@
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <algorithm>
 #include <atomic>
@@ -483,6 +484,10 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
 
 void testLoopbackDriftingSender() {
     std::cout << "Loopback: a 1500 ppm fast sender through a real receiver" << std::endl;
+#ifndef __APPLE__
+    TestSkip::skip("needs macOS's sockets and real-time threads");
+    return;
+#endif
     constexpr double kPpm = 1500.0;
 
     const LoopbackRun control = receiveDriftingSender("239.69.96.30", testPort(22060), kPpm, 8.0, false);
@@ -521,5 +526,5 @@ int main() {
     testLoopbackDriftingSender();
 
     std::cout << "\nClock recovery: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }
