@@ -341,6 +341,27 @@ void testGrandmasterWatch() {
     CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 60 * kSecond).has_value(), "only after it");
     CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 120 * kSecond).has_value(),
           "and one that comes back after a minute of silence is logged again");
+
+    std::cout << "Several ignored at the same time are each logged once" << std::endl;
+    constexpr int kSenders = static_cast<int>(GrandmasterWatch::kMaxIgnored) + 4;
+    GrandmasterWatch several;
+    int lines = 0;
+    const auto announceFor = [&](int senders, uint64_t seconds) {
+        lines = 0;
+        for (uint64_t i = 0; i < seconds; ++i, now += kSecond) {
+            for (int id = 1; id <= senders; ++id) {
+                if (several.ignored(candidate(static_cast<uint8_t>(id)).announce, "192.168.1.66", now)) ++lines;
+            }
+        }
+    };
+    announceFor(2, 600);
+    CHECK(lines == 2, "two that keep announcing for 10 minutes: two lines (" << lines << ")");
+    announceFor(kSenders, 60 * 60);
+    CHECK(lines == static_cast<int>(GrandmasterWatch::kMaxIgnored) - 2,
+          "no more than " << GrandmasterWatch::kMaxIgnored << " are logged at a time (" << lines << " more)");
+    now += 60 * kSecond;
+    CHECK(several.ignored(candidate(kSenders).announce, "192.168.1.66", now).has_value(),
+          "another is logged once those have been silent for a minute");
 }
 
 } // namespace

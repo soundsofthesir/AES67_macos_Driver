@@ -7,6 +7,7 @@
 #include "StreamConfig.h"
 #include "LogText.h"
 #include "NetworkUtils.h"
+#include "ReadFile.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <sys/stat.h>
@@ -19,6 +20,7 @@
 #include <limits>
 #include <map>
 #include <pwd.h>
+#include <random>
 #include <unistd.h>
 #include <utility>
 
@@ -123,21 +125,15 @@ std::optional<JsonValue> parseDocument(std::string_view text, std::string* error
     return JsonValue::parse(text, error);
 }
 
-/// Reads the file into `contents`. False, with the reason in errno, if it
-/// can't be opened or a read fails part way.
+/// Reads the streams file into `contents`. False, with the reason in errno, if
+/// it can't be opened, a read fails part way or it is over kMaxFileBytes.
 bool readWholeFile(const std::string& path, std::string& contents) {
-    contents.clear();
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char buffer[4096];
-    ssize_t n = 0;
-    while ((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) contents.append(buffer, static_cast<size_t>(n));
-    }
-    const int readError = n < 0 ? errno : 0;
-    close(fd);
-    errno = readError;
-    return readError == 0;
+    errno = readFileUpTo(path, StreamConfigManager::kMaxFileBytes, contents);
+    return errno == 0;
+}
+
+std::string whyNotRead(int error) {
+    return readErrorText(error, StreamConfigManager::kMaxFileBytes);
 }
 
 /// The version toJSON() writes, and the only one there has been.
@@ -212,6 +208,23 @@ ClockSourceSetting StreamConfigManager::loadClockSource() {
     return *setting;
 }
 
+bool StreamConfigManager::loadRtcpEnabled() {
+    // As in loadLatencyMs(), a file that can't be used is reported elsewhere
+    const std::string path = findExistingConfig();
+    std::string contents;
+    if (path.empty() || !readWholeFile(path, contents)) return false;
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return false;
+    const JsonValue* value = document->find("rtcp");
+    if (!value) return false;
+    const auto enabled = value->asBool();
+    if (!enabled) {
+        AES67_NOTICEF("WARNING: \"rtcp\" in %s must be true or false; RTCP stays off", path.c_str());
+        return false;
+    }
+    return *enabled;
+}
+
 StreamConfigManager::~StreamConfigManager() = default;
 
 std::string StreamConfigManager::getConfigPath() const {
@@ -256,60 +269,123 @@ bool StreamConfigManager::ensureConfigDirectoryExists() {
 
 namespace {
 
+/// A file descriptor that closes itself.
+class Descriptor {
+public:
+    explicit Descriptor(int fd) : fd_(fd) {}
+    ~Descriptor() { close(); }
+    Descriptor(const Descriptor&) = delete;
+    Descriptor& operator=(const Descriptor&) = delete;
+    int get() const { return fd_; }
+    /// close()'s result, with its errno.
+    int close() {
+        const int fd = std::exchange(fd_, -1);
+        return fd < 0 ? 0 : ::close(fd);
+    }
+
+private:
+    int fd_;
+};
+
+bool isTrustedOwner(uid_t owner) {
+    return owner == 0 || owner == geteuid();
+}
+
+/// Why the driver must not write in `dir`, open as `fd`, or "": another user
+/// could then choose which file a save replaces (#160). A symlink on the way
+/// there is fine if root or this user made it: /tmp and /var are symlinks on
+/// macOS. Write permission for the directory's group is fine too, as its
+/// owner chose that group.
+std::string whyUnsafeDirectory(int fd, const std::string& dir) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) return "can't check " + dir + ": " + strerror(errno);
+    if (!isTrustedOwner(st.st_uid)) return dir + " belongs to another user (uid " + std::to_string(st.st_uid) + ")";
+    if ((st.st_mode & S_IWOTH) && !(st.st_mode & S_ISVTX)) return dir + " can be written by every user";
+    for (size_t end = dir.find('/', 1);; end = dir.find('/', end + 1)) {
+        const std::string part = dir.substr(0, end);
+        if (lstat(part.c_str(), &st) == 0 && S_ISLNK(st.st_mode) && !isTrustedOwner(st.st_uid)) {
+            return part + " is a symlink that another user made (uid " + std::to_string(st.st_uid) + ")";
+        }
+        if (end == std::string::npos) return "";
+    }
+}
+
+/// Creates a new file in the directory `dirFd`, with a name made from `name`.
+/// @return its descriptor and name, or -1 with the reason in errno.
+std::pair<int, std::string> createTempFile(int dirFd, const std::string& name) {
+    constexpr int kAttempts = 100;
+    std::random_device random;
+    for (int i = 0; i < kAttempts; ++i) {
+        const std::string temp = name + "." + std::to_string(random());
+        const int fd = openat(dirFd, temp.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) return {fd, temp};
+    }
+    return {-1, ""};
+}
+
+struct ReplaceOptions {
+    mode_t addedMode{0};             ///< permissions to add to the old file's
+    std::optional<mode_t> mode;      ///< the new file's permissions, whatever the old one's
+    bool checkDirectory{false};      ///< refuse if whyUnsafeDirectory()
+};
+
 /// Write `contents` to a temporary file next to `path`, flush it to disk and
 /// rename it over `path`. rename() is atomic, so a reader sees either the old
 /// file or the whole new one; on any failure the old file is untouched. The
-/// new file keeps the old one's mode, plus the bits in `addedMode`.
-bool replaceFileAtomically(const std::string& path, const std::string& contents, mode_t addedMode = 0) {
-    std::string tempPath = path + ".XXXXXX";
-    const int fd = mkostemp(tempPath.data(), O_CLOEXEC);
-    if (fd < 0) {
-        AES67_LOGF("StreamConfigManager: Failed to create temp file for %s: %s", path.c_str(), strerror(errno));
-        return false;
+/// new file keeps the old one's mode unless `options` says otherwise. A
+/// symlink at `path` is refused (#160). Every step after opening the directory
+/// is relative to it, so nobody can swap the path for another in between.
+/// @return "", or why it failed.
+std::string replaceFileAtomically(const std::string& path, const std::string& contents, const ReplaceOptions& options) {
+    const auto failed = [&](const std::string& step) { return "can't " + step + ": " + strerror(errno); };
+    const size_t lastSlash = path.find_last_of('/');
+    const std::string dir = lastSlash == std::string::npos ? "." : path.substr(0, lastSlash == 0 ? 1 : lastSlash);
+    const std::string name = lastSlash == std::string::npos ? path : path.substr(lastSlash + 1);
+
+    const Descriptor dirFd(open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (dirFd.get() < 0) return failed("open " + dir);
+    if (options.checkDirectory) {
+        const std::string unsafe = whyUnsafeDirectory(dirFd.get(), dir);
+        if (!unsafe.empty()) return unsafe;
     }
 
-    const auto abandon = [&](const char* step) {
-        AES67_LOGF("StreamConfigManager: Failed to %s %s: %s", step, tempPath.c_str(), strerror(errno));
-        close(fd);
-        unlink(tempPath.c_str());
-        return false;
+    // 0644 for a new file: the manager app reads it as another user
+    mode_t mode = 0644;
+    struct stat old;
+    if (fstatat(dirFd.get(), name.c_str(), &old, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(old.st_mode)) return path + " is a symlink; replace it with a regular file or remove it";
+        mode = static_cast<mode_t>((old.st_mode & 07777) | options.addedMode);
+    }
+    if (options.mode) mode = *options.mode;
+
+    const std::pair<int, std::string> temp = createTempFile(dirFd.get(), name);
+    if (temp.first < 0) return failed("create a temporary file in " + dir);
+    Descriptor file(temp.first);
+    const auto abandon = [&](const std::string& step) {
+        const std::string why = failed(step);
+        unlinkat(dirFd.get(), temp.second.c_str(), 0);
+        return why;
     };
 
     size_t written = 0;
     while (written < contents.size()) {
-        const ssize_t n = write(fd, contents.data() + written, contents.size() - written);
+        const ssize_t n = write(file.get(), contents.data() + written, contents.size() - written);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return abandon("write");
+        if (n <= 0) return abandon("write the new file");
         written += static_cast<size_t>(n);
     }
-    // mkstemp makes the file 0600: keep the old file's mode, or 0644 for a
-    // new one (the manager app reads it as another user)
-    struct stat old;
-    const mode_t mode = stat(path.c_str(), &old) == 0 ? ((old.st_mode & 07777) | addedMode) : 0644;
-    if (fchmod(fd, mode) != 0) return abandon("set permissions on");
+    if (fchmod(file.get(), mode) != 0) return abandon("set the new file's permissions");
     // fsync alone leaves the data in the drive's cache on macOS
-    if (fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0) return abandon("flush");
-    if (close(fd) != 0) {
-        AES67_LOGF("StreamConfigManager: Failed to close %s: %s", tempPath.c_str(), strerror(errno));
-        unlink(tempPath.c_str());
-        return false;
-    }
-    if (rename(tempPath.c_str(), path.c_str()) != 0) {
-        AES67_LOGF("StreamConfigManager: Failed to replace %s: %s", path.c_str(), strerror(errno));
-        unlink(tempPath.c_str());
-        return false;
-    }
+    if (fcntl(file.get(), F_FULLFSYNC) != 0 && fsync(file.get()) != 0) return abandon("flush the new file");
+    if (file.close() != 0) return abandon("close the new file");
+    if (renameat(dirFd.get(), temp.second.c_str(), dirFd.get(), name.c_str()) != 0) return abandon("replace " + path);
     // The rename is a change to the directory entry: until the directory is
     // flushed, a crash can still roll it back. The new file is already in
     // place, so a failure here is logged rather than reported as a failed save.
-    const size_t lastSlash = path.find_last_of('/');
-    const std::string dir = lastSlash == std::string::npos ? "." : path.substr(0, lastSlash == 0 ? 1 : lastSlash);
-    const int dirFd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirFd < 0 || (fcntl(dirFd, F_FULLFSYNC) != 0 && fsync(dirFd) != 0)) {
+    if (fcntl(dirFd.get(), F_FULLFSYNC) != 0 && fsync(dirFd.get()) != 0) {
         AES67_LOGF("StreamConfigManager: Failed to flush directory %s: %s", dir.c_str(), strerror(errno));
     }
-    if (dirFd >= 0) close(dirFd);
-    return true;
+    return "";
 }
 
 } // namespace
@@ -321,29 +397,29 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         return false;
     }
 
-    // rename() would replace a symlink with a plain file: write to its target
-    std::error_code ec;
-    std::string target = configPath_;
-    if (std::filesystem::is_symlink(configPath_, ec)) {
-        const auto resolved = std::filesystem::canonical(configPath_, ec);
-        if (ec) {
-            AES67_LOGF("StreamConfigManager: %s is a broken symlink: %s", configPath_.c_str(), ec.message().c_str());
-            return false;
-        }
-        target = resolved.string();
-    }
-
     // Without reading the old file there is no telling what a save would lose
     std::string existing;
-    if (!readWholeFile(target, existing) && errno != ENOENT) {
-        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(), strerror(errno));
+    if (!readWholeFile(configPath_, existing) && errno != ENOENT) {
+        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(),
+                      whyNotRead(errno).c_str());
         return false;
     }
     if (const auto reason = whyNotReplace(existing)) {
         AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
         return false;
     }
-    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(existing)) + "\n")) {
+    const std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
+    // The next start would refuse to read it, and load no streams at all
+    if (text.size() > kMaxFileBytes) {
+        AES67_NOTICEF("WARNING: streams are not saved: %s would be %zu bytes, and the limit is %zu",
+                      configPath_.c_str(), text.size(), kMaxFileBytes);
+        return false;
+    }
+    ReplaceOptions options;
+    options.checkDirectory = true;
+    const std::string problem = replaceFileAtomically(configPath_, text, options);
+    if (!problem.empty()) {
+        AES67_NOTICEF("WARNING: streams are not saved: %s", problem.c_str());
         return false;
     }
 
@@ -370,7 +446,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         // There but unreadable (permissions, sandbox): still the user's
         // config, which must not be saved over
         AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
-                      configPath_.c_str(), strerror(errno));
+                      configPath_.c_str(), whyNotRead(errno).c_str());
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
@@ -398,14 +474,19 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
     // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
     // replace it (#157).
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is copied to .bak. Restart Core Audio after "
-                  "fixing it", configPath_.c_str(), whyNotReplace(json).value_or("can't be used").c_str());
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded. Restart Core Audio after fixing it", configPath_.c_str(),
+                  whyNotReplace(json).value_or("can't be used").c_str());
 
-    std::error_code ec;
-    std::filesystem::copy_file(configPath_, configPath_ + ".bak",
-                               std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
-        AES67_LOGF("StreamConfigManager: Failed to create backup: %s", ec.message().c_str());
+    ReplaceOptions options;
+    options.checkDirectory = true;
+    // The copy must not be open to more users than the file is
+    struct stat st;
+    options.mode = static_cast<mode_t>(stat(configPath_.c_str(), &st) == 0 ? (st.st_mode & 0777) : 0600);
+    const std::string problem = replaceFileAtomically(configPath_ + ".bak", json, options);
+    if (problem.empty()) {
+        AES67_NOTICEF("%s is copied to .bak", configPath_.c_str());
+    } else {
+        AES67_NOTICEF("WARNING: %s is not copied to .bak: %s", configPath_.c_str(), problem.c_str());
     }
     return result;
 }
@@ -801,11 +882,15 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
 // Helper Functions
 // ============================================================================
 
-bool StreamConfigManager::writeFileAtomically(const std::string& path, const std::string& contents) {
+bool StreamConfigManager::writeFileAtomically(const std::string& path, const std::string& contents,
+                                              std::string* error) {
     // aes67ctl writes as root what the driver and the keepalive service read as
     // other users (#347). Read only: this must not let anyone else write.
-    constexpr mode_t kEveryoneReads = 0444;
-    return replaceFileAtomically(path, contents, kEveryoneReads);
+    ReplaceOptions options;
+    options.addedMode = 0444;
+    const std::string problem = replaceFileAtomically(path, contents, options);
+    if (error) *error = problem;
+    return problem.empty();
 }
 
 PersistedStreamConfig StreamConfigManager::createConfig(

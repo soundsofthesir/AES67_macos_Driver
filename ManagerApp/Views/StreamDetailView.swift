@@ -69,13 +69,17 @@ struct StreamDetailView: View {
                 if let mapping = stream.mapping {
                     GroupBox("Channel Mapping") {
                         InfoRow(label: "Device Channels",
-                               value: channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
-                        InfoRow(label: "Stream Channels", value: channelRangeText(start: 0, count: mapping.streamChannelCount))
+                               value: channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount),
+                               spokenValue: spokenChannelRange(start: mapping.deviceChannelStart,
+                                                               count: mapping.deviceChannelCount))
+                        InfoRow(label: "Stream Channels", value: channelRangeText(start: 0, count: mapping.streamChannelCount),
+                               spokenValue: spokenChannelRange(start: 0, count: mapping.streamChannelCount))
 
                         // Visual channel map (controlled by Settings toggle)
                         if showChannelViz {
                             ChannelMapVisualization(mapping: mapping)
                                 .padding(.top, 8)
+                                .accessibilityHidden(true)  // the Device Channels row says the same
                         }
                     }
                 }
@@ -154,6 +158,9 @@ struct StatusBadge: View {
             RoundedRectangle(cornerRadius: 12)
                 .fill(isConnected ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Status")
+        .accessibilityValue(isConnected ? "Connected" : "Waiting")
     }
 }
 
@@ -186,12 +193,16 @@ struct StreamSignalIndicator: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(hasSignal ? Color.green.opacity(0.1) : Color.gray.opacity(0.1))
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Signal")
+        .accessibilityValue(hasSignal ? "Present" : "None")
     }
 }
 
 struct InfoRow: View {
     let label: String
     let value: String
+    var spokenValue: String?
 
     var body: some View {
         HStack {
@@ -202,6 +213,9 @@ struct InfoRow: View {
                 .fontWeight(.medium)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(spokenValue ?? value)
     }
 }
 

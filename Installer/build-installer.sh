@@ -58,6 +58,11 @@ fi
 
 [ -d "$DRIVER_BUILD_PATH" ] || fail "driver not found at $DRIVER_BUILD_PATH (run with --build)"
 [ -x "$CTL_BUILD_PATH" ] || fail "aes67ctl not found at $CTL_BUILD_PATH (run with --build)"
+# The package name and Distribution.xml promise both architectures
+for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$CTL_BUILD_PATH"; do
+    lipo "$binary" -verify_arch arm64 x86_64 ||
+        fail "not a universal (arm64 and x86_64) binary: $binary"
+done
 for s in preinstall postinstall configure-driver; do
     [ -x "$SCRIPTS_DIR/$s" ] || fail "installer script missing or not executable: $SCRIPTS_DIR/$s"
 done

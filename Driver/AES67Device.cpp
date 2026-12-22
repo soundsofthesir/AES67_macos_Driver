@@ -12,6 +12,7 @@
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "Version.h"
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -430,6 +431,12 @@ void AES67Device::StartPtp() {
         // At notice level, as the settings below, so the log still has them later
         AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
         return;
+    }
+    if (!settings.unknownKeys.empty()) {
+        // Before the check below: the misspelled one may be "enabled"
+        std::string unknown;
+        for (const auto& key : settings.unknownKeys) unknown += (unknown.empty() ? "\"" : ", \"") + key + "\"";
+        AES67_NOTICEF("PTP: unknown settings in %s are ignored: %s", path.c_str(), forLog(unknown, 256).c_str());
     }
     if (!settings.enabled) {
         AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());

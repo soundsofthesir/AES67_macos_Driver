@@ -9,6 +9,7 @@
 #include "../NetworkEngine/Discovery/SAPListener.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "SapTestSupport.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <arpa/inet.h>
 #include <algorithm>
@@ -101,6 +102,20 @@ void testHashFollowsContent() {
           "a changed SDP gets a new hash (RFC 2974)");
 }
 
+void testOversizedSdpIsNotAnnounced() {
+    std::cout << "#160: an SDP that doesn't fit in one network packet is refused" << std::endl;
+    SAPAnnouncer::Config config;
+    config.port = kTestPort;
+    SAPAnnouncer announcer(config);
+    const StreamID id = StreamID::generate();
+    std::string largest = kSdp + "a=x-info:";
+    largest.append(SAPAnnouncer::kMaxSdpBytes - largest.size(), 'x');
+    CHECK(SAPAnnouncer::buildPacket(largest, 0, false).size() == 1472, "the largest fills a 1500-byte IPv4 packet");
+    CHECK(announcer.announce(id, largest, "127.0.0.1", 0) && announcer.sessionCount() == 1, "the largest is announced");
+    CHECK(!announcer.announce(id, largest + "x", "127.0.0.1", 0), "one byte more is refused");
+    CHECK(announcer.sessionCount() == 0, "and the session as it was before is withdrawn");
+}
+
 std::string localAddress() {
     return NetworkInterfaceDetection::getInterfaceIPAddress(NetworkInterfaceDetection::getPrimaryEthernetInterface());
 }
@@ -109,7 +124,7 @@ void testAnnounceRepeatAndWithdraw() {
     std::cout << "SAP announces at once, repeats with jitter, and withdraws" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config config;
@@ -193,7 +208,7 @@ void testDestructionWithdrawsEverything() {
     std::cout << "Destroying the announcer withdraws every session" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config config;
@@ -232,7 +247,7 @@ void testSocketsCloseWhenNoSessionUsesThem() {
     std::cout << "#72: SAP sockets close once no session uses them" << std::endl;
     const std::string address = localAddress();
     if (address.empty() || address == "127.0.0.1") {
-        std::cout << "  skipped: no second interface address" << std::endl;
+        TestSkip::skip("no second interface address");
         return;
     }
     SAPAnnouncer::Config config;
@@ -273,7 +288,7 @@ void testListenerHearsTheAnnouncer() {
     std::cout << "SAP listener lists what the announcer sends, and drops it on withdrawal" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config announcerConfig;
@@ -325,11 +340,12 @@ int main() {
     testPacketFormat();
     testDeletionPacket();
     testHashFollowsContent();
+    testOversizedSdpIsNotAnnounced();
     testAnnounceRepeatAndWithdraw();
     testDestructionWithdrawsEverything();
     testSocketsCloseWhenNoSessionUsesThem();
     testListenerHearsTheAnnouncer();
 
     std::cout << "\nSAP announcer: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

@@ -468,13 +468,7 @@ struct ChannelMappingView: View {
     // MARK: - Computed Properties
 
     private var usedChannelCount: Int {
-        var count = 0
-        for stream in driverManager.streams {
-            if let mapping = stream.mapping {
-                count += Int(mapping.deviceChannelCount)
-            }
-        }
-        return count
+        driverManager.totalChannelsUsed
     }
 
     private var availableChannelCount: Int {
@@ -526,29 +520,7 @@ struct ChannelMappingView: View {
     }
 
     private func autoAssignChannels(for stream: StreamInfo) {
-        // Find first available contiguous block
-        let neededChannels = Int(stream.numChannels)
-        guard neededChannels > 0 && neededChannels <= totalChannels else { return }
-
-        for startCh in 0...(totalChannels - neededChannels) {
-            var available = true
-            for ch in startCh..<(startCh + neededChannels) {
-                if mappingForChannel(ch) != nil {
-                    available = false
-                    break
-                }
-            }
-
-            if available {
-                // Found a spot - create mapping
-                driverManager.assignMapping(
-                    streamID: stream.id,
-                    deviceChannelStart: UInt16(startCh),
-                    deviceChannelCount: stream.numChannels
-                )
-                break
-            }
-        }
+        driverManager.autoAssignMappings(streamIDs: [stream.id])
     }
 
     private func autoMapStream(_ stream: StreamInfo) {
@@ -562,11 +534,8 @@ struct ChannelMappingView: View {
 
     private func autoMapAllStreams() {
         // Auto-map all unmapped streams in order
-        for stream in driverManager.streams {
-            if stream.mapping == nil {
-                autoAssignChannels(for: stream)
-            }
-        }
+        let unmapped = driverManager.streams.filter { $0.mapping == nil }
+        driverManager.autoAssignMappings(streamIDs: unmapped.map(\.id))
     }
 
     private func clearAllMappings() {

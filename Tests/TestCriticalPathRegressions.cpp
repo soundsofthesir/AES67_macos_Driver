@@ -17,11 +17,14 @@
 //
 
 #include "RxTestSupport.h"
+#include "TestSkip.h"
 #include "TestWait.h"
+#include "UnprivilegedUser.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "SapTestSupport.h"
 #include "TestPorts.h"
 #include "PtpTestMaster.h"
+#include "../NetworkEngine/RTP/GroupRejoin.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Discovery/SAPListener.h"
@@ -33,6 +36,7 @@
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
+#include "../NetworkEngine/RTP/RtcpPacket.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/RTP/TxContext.h"
@@ -46,6 +50,7 @@
 #include <sys/socket.h>
 #include <net/if.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -55,8 +60,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -73,12 +80,19 @@ struct TimeReceiverTestAccess {
     /// The running servo's settings. start() makes the servo, and they never
     /// change after that, so any thread may read them once it has returned
     static const Servo::Config& servoConfig(const TimeReceiver& r) { return r.servo_->config(); }
+    /// Never changes, so any thread may read it
+    static const std::vector<ClockIdentity>& expectedGrandmasters(const TimeReceiver& r) {
+        return r.config_.bestMaster.expectedGrandmasters;
+    }
 };
 }  // namespace Ptp
 struct PtpClockSourceTestAccess {
     /// Only once receiving()
     static const Ptp::Servo::Config& servoConfig(const PtpClockSource& s) {
         return Ptp::TimeReceiverTestAccess::servoConfig(s.receiver_);
+    }
+    static const std::vector<Ptp::ClockIdentity>& expectedGrandmasters(const PtpClockSource& s) {
+        return Ptp::TimeReceiverTestAccess::expectedGrandmasters(s.receiver_);
     }
 };
 }  // namespace AES67
@@ -259,28 +273,25 @@ std::string dropSummary(const RTPReceiver::PlacementStatistics& stats, const Sen
     return out.str();
 }
 
-// A send made late may arrive past its playout point and be dropped, and a
-// packet the receive thread wrote after playout had passed it is counted as
-// missedPlayout (#185): each one may cost up to one packet of tone, which
-// becomes silence inside the heard region or shortens it at either end. A
-// packet that arrives while its playout passes is heard in part, so the
-// counts need not be whole packets. With neither, every count is exact.
-void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets,
-                   const RTPReceiver::PlacementStatistics& stats, const SendPacer& pacer, const char* what) {
-    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+// `late` packets may each cost up to one packet of tone, which becomes silence
+// inside the heard region or shortens it at either end. A packet that arrives
+// while its playout passes is heard in part, so the counts need not be whole
+// packets. With none late, every count is exact.
+void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets, size_t late,
+                   const std::string& why, const char* what) {
     const size_t tone = countNear(region, 0.25f);
     const size_t silence = countNear(region, 0.0f);
     const size_t want = (tonePackets + silentPackets) * kFramesPerPacket;
     CHECK(tone <= tonePackets * kFramesPerPacket && tone + late * kFramesPerPacket >= tonePackets * kFramesPerPacket,
           "every received packet should be played (got " << tone << " of " << tonePackets * kFramesPerPacket
-                                                         << " samples; " << dropSummary(stats, pacer) << ")");
+                                                         << " samples; " << why << ")");
     CHECK(region.size() <= want && region.size() + late * kFramesPerPacket >= want,
           what << " must not add latency: the stream should keep its length (got " << region.size() << " samples, want "
-               << want << "; " << dropSummary(stats, pacer) << ")");
+               << want << "; " << why << ")");
     CHECK(region.size() == tone + silence && silence >= silentPackets * kFramesPerPacket &&
               silence <= (silentPackets + late) * kFramesPerPacket,
           what << " should be exactly its own length of silence (got " << silence << " samples, want "
-               << silentPackets * kFramesPerPacket << "; " << dropSummary(stats, pacer) << ")");
+               << silentPackets * kFramesPerPacket << "; " << why << ")");
 }
 
 // Records when each packet sent to a group reached this host, by the kernel
@@ -892,6 +903,23 @@ void testPtpServoSettingsReachTheServo() {
     noPtpSettings();
 }
 
+// #419: the same for the list of grandmasters to follow
+void testExpectedGrandmastersReachTheReceiver() {
+    std::cout << "PTP: expectedGrandmasters in ptp.json reaches the device's time receiver" << std::endl;
+    useEmptyConfig("ptp-expected-grandmasters");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0", "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"]})");
+    auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+    device->Initialize();
+    const PtpClockSource* const source = device->GetPtpClockSource();
+    CHECK(source, "PTP is on");
+    if (source) {
+        const std::vector<Ptp::ClockIdentity> expected{
+            Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56}}};
+        CHECK(PtpClockSourceTestAccess::expectedGrandmasters(*source) == expected, "it follows only the one listed");
+    }
+    noPtpSettings();
+}
+
 // HAL property reads while StartPtp publishes the PTP clock source. Before
 // #112 the assignment and these reads did not share a lock: a data race
 // (the thread-sanitizer job reports it), and with the destructor's locked
@@ -1414,6 +1442,168 @@ void testAutoStreamsRestartWhenTheirRouteChanges() {
           "the stream on that group restarts, the other does not (got " << manager.getNetworkRestartCount() << ")");
 }
 
+// Sends one RTP packet to a group on lo0
+void sendOneRtpPacket(const char* group, uint16_t port) {
+    RTP::RTPSocket sender;
+    CHECK(sender.openTransmitter(group, port, if_nametoindex("lo0"), 0), "a sender on lo0 should open");
+    uint8_t payload[6]{};
+    RTP::RTPPacket packet;
+    packet.payload = payload;
+    packet.payloadSize = sizeof(payload);
+    sender.send(packet);
+}
+
+// Whether the kernel gives the socket a packet sent to its group: it reads
+// the socket itself, past the checks RTPSocket::receive() adds
+bool kernelDelivers(const RTP::RTPSocket& socket, const char* group, uint16_t port,
+                    std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
+    sendOneRtpPacket(group, port);
+    uint8_t buffer[64];
+    return TestWait::waitUntil([&] { return recv(socket.getFd(), buffer, sizeof(buffer), 0) > 0; }, timeout);
+}
+
+// #353: the rule itself, with real sockets on lo0 in simulated time
+void testSilentGroupsAreJoinedAgain() {
+    std::cout << "#353: the streams of a silent group leave it together and join it again" << std::endl;
+    using RTP::RTPSocket;
+    constexpr uint64_t kSecond = 1'000'000'000;
+    constexpr const char* kSilent = "239.69.99.250";
+    constexpr const char* kBusy = "239.69.99.251";
+    const std::chrono::milliseconds quiet{200};
+    const unsigned lo0 = if_nametoindex("lo0");
+    const uint16_t firstPort = testPort(26920);
+    const uint16_t secondPort = testPort(26922);
+    const uint16_t busyPort = testPort(26924);
+
+    RTPSocket first;
+    RTPSocket second;
+    RTPSocket busy;
+    CHECK(first.openReceiver(kSilent, firstPort, lo0) && second.openReceiver(kSilent, secondPort, lo0) &&
+              busy.openReceiver(kBusy, busyPort, lo0),
+          "the receivers should open");
+    GroupRejoin rejoin;  // the default 10 s, 30 s and 1 s
+    uint64_t secondReceived = 0;
+    uint64_t secondUnusable = 0;
+    uint64_t busyReceived = 0;
+    bool busyStayed = true;
+    const auto at = [&](double seconds) {
+        rejoin.poll({{&first, 5, 0}, {&second, secondReceived, secondUnusable}, {&busy, ++busyReceived, 0}},
+                    1000 * kSecond + static_cast<uint64_t>(seconds * 1e9));
+        busyStayed = busyStayed && busy.inGroup();
+    };
+
+    at(0);
+    at(9.9);
+    CHECK(first.inGroup() && second.inGroup(), "both stay for 10 s");
+    at(10);
+    CHECK(!first.inGroup() && !second.inGroup(), "then both leave, or the kernel would report nothing");
+    CHECK(!kernelDelivers(first, kSilent, firstPort, quiet), "really");
+    at(10.9);
+    CHECK(!first.inGroup() && !second.inGroup() && rejoin.rejoins() == 0, "and wait a second");
+    at(11);
+    CHECK(first.inGroup() && second.inGroup() && rejoin.rejoins() == 1, "before both join");
+    CHECK(kernelDelivers(first, kSilent, firstPort) && kernelDelivers(second, kSilent, secondPort),
+          "and hear the group again");
+    at(40.9);
+    CHECK(first.inGroup(), "no other rejoin within 30 s");
+    at(41);
+    CHECK(!first.inGroup() && !second.inGroup(), "the next one");
+    at(42);
+    CHECK(first.inGroup() && second.inGroup() && rejoin.rejoins() == 2, "joins again");
+
+    // One stream of the group hears packets, or packets it can't use: the
+    // network sends the group, so the silent stream leaves it alone
+    for (int t = 72; t < 100; ++t) {
+        ++(t % 2 == 0 ? secondReceived : secondUnusable);
+        at(t);
+    }
+    CHECK(first.inGroup() && second.inGroup() && rejoin.rejoins() == 2, "no rejoin while one stream hears the group");
+    CHECK(busyStayed, "a group with packets is never left");
+
+    // Closed and opened again between two polls: the silence rule still holds
+    first.close();
+    second.close();
+    CHECK(first.openReceiver(kSilent, firstPort, lo0) && second.openReceiver(kSilent, secondPort, lo0),
+          "the receivers should open again");
+    at(109);
+    CHECK(!first.inGroup() && !second.inGroup(), "a group opened again and still silent is left");
+    // Closed and opened again while out of the group
+    first.close();
+    CHECK(first.openReceiver(kSilent, firstPort, lo0) && first.inGroup(), "opening joins");
+    at(110);
+    CHECK(first.inGroup() && second.inGroup(), "and the other joins as well");
+}
+
+// #353: a stream for one sender joins again for that sender only (#107)
+void testRejoinKeepsTheSender() {
+    std::cout << "#353: joining again keeps the stream's sender" << std::endl;
+    constexpr const char* kGroup = "239.69.99.252";
+    const unsigned lo0 = if_nametoindex("lo0");
+    const uint16_t port = testPort(26926);
+    const uint16_t otherPort = testPort(26928);
+    in_addr ours{};
+    in_addr other{};
+    inet_pton(AF_INET, "127.0.0.1", &ours);   // what a socket on lo0 sends from
+    inet_pton(AF_INET, "192.0.2.1", &other);  // TEST-NET-1: never this host
+    RTP::RTPSocket fromUs;
+    RTP::RTPSocket fromOther;
+    CHECK(fromUs.openReceiver(kGroup, port, lo0, ours) && fromOther.openReceiver(kGroup, otherPort, lo0, other),
+          "the receivers should open");
+    CHECK(fromUs.leaveGroup() && fromOther.leaveGroup() && !fromUs.inGroup() && !fromOther.inGroup(), "both leave");
+    CHECK(fromUs.joinGroup() && fromOther.joinGroup() && fromUs.inGroup() && fromOther.inGroup(), "both join again");
+    CHECK(kernelDelivers(fromUs, kGroup, port), "the stream hears its own sender");
+    CHECK(!kernelDelivers(fromOther, kGroup, otherPort, std::chrono::milliseconds(200)),
+          "and the kernel still keeps other senders from the other stream");
+}
+
+// #353: the manager runs the rule for its receive streams. Only the silent
+// stream's group is joined again, no stream restarts, and the silent stream
+// plays once its sender starts.
+void testSilentStreamRejoinsItsGroup() {
+    std::cout << "#353: a silent receive stream joins its group again" << std::endl;
+    useEmptyConfig("grouprejoin");
+    constexpr const char* kSilent = "239.69.99.253";
+    constexpr const char* kBusy = "239.69.99.254";
+    const uint16_t silentPort = testPort(26930);
+    const uint16_t busyPort = testPort(26932);
+    const StreamManager::TxOptions onLoopback{"lo0", 0};
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    GroupRejoin::Times times;
+    times.afterNs = 3'000'000'000;    // a loaded machine can hold the busy sender up for a second
+    times.everyNs = 300'000'000'000;  // so each group is left once at most in this test
+    times.gapNs = 100'000'000;
+    manager.setRejoinTimesForTesting(times);
+
+    CHECK(!manager.createTxStream("Busy TX", kBusy, busyPort, 2, makeMapping(2, 0), onLoopback).isNull(),
+          "a TX stream should be created");
+    const StreamID busy = manager.addStream(makeRxSDP(kBusy, busyPort, 2), makeMapping(2, 0), "lo0");
+    const StreamID silent = manager.addStream(makeRxSDP(kSilent, silentPort, 2), makeMapping(2, 2), "lo0");
+    CHECK(!busy.isNull() && !silent.isNull(), "the RX streams should be added");
+    manager.setIOActive(true);
+    const auto received = [&](const StreamID& id) {
+        const auto stats = manager.getStreamStatistics(id);
+        return stats ? stats->packetsReceived : 0;
+    };
+
+    CHECK(TestWait::waitUntil([&] { return manager.getGroupRejoinCount() == 1; }, std::chrono::seconds(20)),
+          "the silent group should be joined again");
+    CHECK(received(silent) == 0, "nothing was sent to it");
+    const uint64_t busyBefore = received(busy);
+    CHECK(TestWait::waitUntil([&] { return received(busy) > busyBefore + 100; }), "the other stream still receives");
+    CHECK(manager.getGroupRejoinCount() == 1, "its group was not left");
+    CHECK(manager.getNetworkRestartCount() == 0 && manager.getStartRetryCount() == 0, "no stream restarted");
+
+    CHECK(!manager.createTxStream("Late TX", kSilent, silentPort, 2, makeMapping(2, 2), onLoopback).isNull(),
+          "the silent stream's sender should start");
+    CHECK(TestWait::waitUntil([&] { return received(silent) > 100; }), "and the stream should receive it");
+    manager.setIOActive(false);
+}
+
 // ---------------------------------------------------------------------------
 // Restarting the streams on a changed interface used to hold the streams lock
 // for every stream at once, so StartIO waited out all the thread joins (#71).
@@ -1562,7 +1752,7 @@ void testTxStreamIsAnnounced() {
     useEmptyConfig("sap");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1651,7 +1841,7 @@ void testTxAnnouncesTheLiveSourceAddress() {
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     const std::string interfaceName = NetworkInterfaceDetection::getInterfaceForIPAddress(address);
     if (address.empty() || interfaceName.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     const auto savedStream = [](const std::string& name, const std::string& group, uint16_t port,
@@ -1725,7 +1915,7 @@ void testTxAnnouncesThePtpGrandmaster() {
     useEmptyConfig("sapptp");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1807,7 +1997,7 @@ void testTxWithoutAddressIsWithdrawn() {
     useEmptyConfig("sapnoaddress");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1838,7 +2028,7 @@ void testStoppedTxIsNotAnnouncedOnGrandmasterChange() {
     useEmptyConfig("sapstopped");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1865,7 +2055,7 @@ void testTxNewAddressGetsANewVersion() {
     useEmptyConfig("sapnewaddress");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty() || address == "127.0.0.1") {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1913,7 +2103,7 @@ void testTxVersionIsHigherAfterARestart() {
     useEmptyConfig("sapversion");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1956,7 +2146,7 @@ void testTxThatCannotMoveIsWithdrawn() {
     useEmptyConfig("sapmove");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -1980,6 +2170,107 @@ void testTxThatCannotMoveIsWithdrawn() {
     CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
     CHECK(deletion != since.end() && announcedSessions(std::vector<Received>(deletion, since.end()), "SAP Move").empty(),
           "and it is no longer announced");
+}
+
+// ---------------------------------------------------------------------------
+// #174: with "rtcp" on in streams.json, a send stream sends RTCP sender reports
+// on the port after its own and hears its receivers' reports.
+// ---------------------------------------------------------------------------
+void testRtcpReportsOnSendStreams() {
+    std::cout << "#174: send streams report over RTCP, only when it is turned on" << std::endl;
+    const char* group = "239.69.110.206";
+    const uint16_t port = testPort(26920);
+    const auto rtcpPort = static_cast<uint16_t>(port + 1);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+
+    useEmptyConfig("rtcpoff");
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        const StreamID id = manager.createTxStream("No RTCP", group, port, 2, makeMapping(2, 0), kHostOnly);
+        CHECK(!id.isNull() && !manager.getRtcpStatus(id), "RTCP is off by default");
+    }
+
+    std::ofstream(useEmptyConfig("rtcpon")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    RTP::RTPSocket rtp;
+    CHECK(rtp.openReceiver(group, port), "RTP capture socket should open");
+    const int rtcp = socket(AF_INET, SOCK_DGRAM, 0);
+    const int on = 1;
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+    const uint8_t hostOnly = 0;
+    setsockopt(rtcp, IPPROTO_IP, IP_MULTICAST_TTL, &hostOnly, sizeof(hostOnly));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(rtcpPort);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    CHECK(bind(rtcp, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "RTCP socket should bind");
+    ip_mreq join{};
+    join.imr_multiaddr.s_addr = inet_addr(group);
+    join.imr_interface.s_addr = htonl(INADDR_ANY);
+    CHECK(setsockopt(rtcp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0, "RTCP socket should join");
+    address.sin_addr = join.imr_multiaddr;
+
+    StreamManager manager(harness.context(), txContext, testSap());
+    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull() && manager.getRtcpStatus(id), "a send stream has an RTCP session once it is turned on");
+
+    // The stream's packets are read all the while, so the last one is recent
+    // when the report comes
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    std::optional<RTP::RTPHeader> lastRtp;
+    const auto readRtp = [&] {
+        while (rtp.receive(packet, buffer, sizeof(buffer)) > 0) lastRtp = packet.header;
+    };
+    const auto nextRtcp = [&](auto&& wanted) {
+        std::optional<Rtcp::Compound> found;
+        TestWait::waitUntil([&] {
+            uint8_t datagram[2048];
+            const ssize_t size = recv(rtcp, datagram, sizeof(datagram), MSG_DONTWAIT);
+            if (size > 0) {
+                auto compound = Rtcp::parse(datagram, static_cast<size_t>(size));
+                if (compound && wanted(*compound)) found = std::move(compound);
+            }
+            readRtp();
+            return found.has_value();
+        }, std::chrono::seconds(15));  // the first report comes after 1 to 3 s
+        return found;
+    };
+    const auto report = nextRtcp([](const Rtcp::Compound& c) { return c.reports[0].sender.has_value(); });
+    CHECK(report && lastRtp, "a sender report arrives on the next port, and the stream's packets on its own");
+    if (report && lastRtp) {
+        const Rtcp::SenderInfo& info = *report->reports[0].sender;
+        CHECK(report->reports[0].ssrc == lastRtp->ssrc, "it names the stream's SSRC");
+        // The counters are read while the stream runs, so one may be a packet ahead
+        const int64_t extra = static_cast<int64_t>(info.octets) - static_cast<int64_t>(info.packets) * 288;
+        CHECK(info.packets > 0 && std::abs(extra) <= 288,
+              "it counts packets and their payload (" << info.packets << " and " << info.octets << ")");
+        // The timestamps start at a random value, so a wrong mapping is far off
+        const auto apart = static_cast<int32_t>(info.rtpTimestamp - lastRtp->timestamp);
+        CHECK(std::abs(apart) < 48000, "its RTP time is the stream's (" << apart << " samples apart)");
+        const auto seconds = static_cast<int64_t>(info.ntpTimestamp >> 32) - 2208988800ll;
+        CHECK(std::abs(seconds - static_cast<int64_t>(time(nullptr))) < 15, "its wall clock is this Mac's");
+        CHECK(report->names.size() == 1 && report->names[0].cname.size() == 16, "it has a random CNAME");
+
+        Rtcp::Report receiver;
+        receiver.ssrc = lastRtp->ssrc + 1;
+        receiver.blocks.push_back({lastRtp->ssrc, 64, 3, lastRtp->sequenceNumber, 2, 0, 0});
+        const auto answer = Rtcp::build(receiver, "receiver");
+        sendto(rtcp, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        CHECK(TestWait::waitUntil([&] {
+            const auto status = manager.getRtcpStatus(id);
+            return status && status->receivers.size() == 1 && status->lossReports == 1;
+        }), "a receiver's report on the stream is heard");
+
+        const uint32_t ssrc = lastRtp->ssrc;
+        CHECK(manager.removeStream(id), "the stream is removed");
+        CHECK(nextRtcp([&](const Rtcp::Compound& c) { return c.byes == std::vector<uint32_t>{ssrc}; }).has_value(),
+              "and says goodbye");
+        CHECK(!manager.getRtcpStatus(id), "its session is over");
+    }
+    close(rtcp);
 }
 
 // ---------------------------------------------------------------------------
@@ -2601,15 +2892,22 @@ void testConfigWithNoLoadableStreamIsKept() {
     writeStreamsFile(path, {savedEntry(a, makeMapping(2, 0), true)});
     const std::string locked = readText(path);
     chmod(path.c_str(), 0000);
+    // The driver could replace the file, so only its own care keeps it
+    CHECK(UnprivilegedUser::give(path), "the file should change owner");
     size_t lockedCount = 0;
+    std::string whyNot;
     {
+        const UnprivilegedUser user;
+        whyNot = user.whyNotUsable(path);
         auto context = std::make_shared<aspl::Context>();
         auto device = std::make_shared<AES67Device>(context);
         device->Initialize();
         lockedCount = device->GetStreamManager()->getStreamCount();
     }
     chmod(path.c_str(), 0644);
-    if (geteuid() != 0) {
+    if (!whyNot.empty()) {
+        TestSkip::skip(whyNot);
+    } else {
         CHECK(lockedCount == 0, "an unreadable config should run no stream");
         CHECK(readText(path) == locked, "and should not be saved over");
     }
@@ -2909,6 +3207,71 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     }
     std::error_code ec;
     std::filesystem::remove(path + ".bak", ec);
+}
+
+// #120: a save used to flush the disk with the streams lock held, so the PTP
+// thread waited for the disk. A FIFO in place of the file is the slow disk
+// here: the save reads the old file first, and that read ends only when the
+// test closes its end.
+void testSlowSaveDoesNotHoldTheStreamsLock() {
+    std::cout << "#120: a slow save doesn't hold the streams lock, and the newest streams end up saved" << std::endl;
+    const std::string path = useNoConfig("slowsave");
+    CHECK(mkfifo(path.c_str(), 0644) == 0, "the FIFO should be made");
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    const auto add = [&manager](const char* name, const char* group, int port, uint16_t deviceStart) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionName = name;
+        return manager.addStream(sdp, makeMapping(2, deviceStart));
+    };
+
+    auto first = std::async(std::launch::async, [&] { return add("Slow One", "239.69.99.246", 25434, 0); });
+    // A FIFO opens for writing without waiting only once a reader has it open
+    int disk = -1;
+    const bool saving = TestWait::waitUntil([&] {
+        disk = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        return disk >= 0;
+    });
+    CHECK(saving, "the add should be saving");
+    if (!saving) return;
+
+    auto ptp = std::async(std::launch::async, [&] {
+        manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
+        return manager.getActiveStreams();
+    });
+    const bool isFree = ptp.wait_for(TestWait::kDefaultTimeout) == std::future_status::ready;
+    CHECK(isFree, "the PTP thread should not wait for the save");
+    if (!isFree) {
+        close(disk);
+        return;
+    }
+    const auto streams = ptp.get();
+    CHECK(streams.size() == 1, "the stream being saved should be there");
+    const StreamID firstID = streams.empty() ? StreamID::null() : streams[0].id;
+
+    // Two more edits, whose saves wait for the first one, and a load, which
+    // must not bring back the removed stream from the file
+    auto removed = std::async(std::launch::async, [&] {
+        const bool ok = manager.removeStream(firstID);
+        return ok && readText(path).find("Slow One") == std::string::npos;
+    });
+    CHECK(TestWait::waitUntil([&] { return !manager.hasStream(firstID); }), "the stream should be removed meanwhile");
+    auto second = std::async(std::launch::async, [&] { return add("Slow Two", "239.69.99.247", 25435, 0); });
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 1; }), "another should be added meanwhile");
+    auto loaded = std::async(std::launch::async, [&] { manager.loadSavedStreams(); });
+    CHECK(std::filesystem::is_fifo(path), "nothing should be saved yet");
+
+    close(disk);
+    CHECK(!first.get().isNull(), "the first add should succeed");
+    CHECK(removed.get(), "a removal should be in the file when removeStream() returns");
+    const StreamID secondID = second.get();
+    loaded.get();
+    CHECK(manager.getStreamCount() == 1 && manager.hasStream(secondID), "only the second stream should run");
+    const auto saved = savedEntries(path);
+    CHECK(saved.size() == 1 && saved[0].config && saved[0].config->mapping.streamID == secondID,
+          "only the second stream should be in the file (" << saved.size() << " entries)");
 }
 
 void testStreamThatFailsToLoadIsKeptEnabled() {
@@ -3672,7 +4035,7 @@ void testUnicastTxUsesItsTtlAndInterface() {
     useEmptyConfig("unicastsap");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
-        std::cout << "  SAP check skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SapCapture capture("239.255.255.255", testSapPort(), address);
@@ -4200,11 +4563,20 @@ void testLostPacketKeepsTimeline() {
     constexpr uint16_t kPackets = 30;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.4", testPort(25014));
     const auto region = heardRegion(receiveAndListen("239.69.99.4", testPort(25014), [&pacer](LoopbackSender& sender) {
         sendRun(sender, pacer, 2000, 0, kPackets, 0.25f, 0x12345678, [](uint16_t i) { return i == 15; });
     }, &stats));
 
-    checkHeardRun(region, kPackets - 1, 1, stats, pacer, "the lost packet");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 2000, kPackets);
+
+    // Only a packet that reached the host too late to be heard in full, or one
+    // counted as missedPlayout, may cost tone (#395). The lost packet was never
+    // sent, so the log must hold all the others and it can't count as late.
+    CHECK(arrivals.seen == kPackets - 1,
+          "every packet but the lost one should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, kPackets - 1, 1, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the lost packet");
 }
 
 void testLatePacketIsIgnored() {
@@ -4311,13 +4683,20 @@ void testOutageKeepsTimeline() {
     constexpr uint16_t kOutagePackets = 40;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.9", testPort(25024));
     const auto region = heardRegion(receiveAndListen("239.69.99.9", testPort(25024), [&pacer](LoopbackSender& sender) {
         // Packets 30..69 are lost in a 40 ms outage
         sendRun(sender, pacer, 7000, 0, 100, 0.25f, 0x12345678,
                 [](uint16_t i) { return i >= 30 && i < 30 + kOutagePackets; });
     }, &stats));
 
-    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, stats, pacer, "the outage");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 7000, 100);
+
+    // Judged by arrival, as the lost packet above (#395)
+    CHECK(arrivals.seen == 100 - kOutagePackets,
+          "every packet outside the outage should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the outage");
 }
 
 // ---------------------------------------------------------------------------
@@ -4798,6 +5177,7 @@ int main() {
     testClockSourceSettingLimitsTheClock();
     testPtpIsOffByDefault();
     testPtpServoSettingsReachTheServo();
+    testExpectedGrandmastersReachTheReceiver();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
     testTxLagIsJudgedOverRuns();
@@ -4808,6 +5188,9 @@ int main() {
     testFractionalPtimeSurvivesReload();
     testStreamsRestartWhenTheirInterfaceChanges();
     testAutoStreamsRestartWhenTheirRouteChanges();
+    testSilentGroupsAreJoinedAgain();
+    testRejoinKeepsTheSender();
+    testSilentStreamRejoinsItsGroup();
     testInterfaceRestartLetsOthersIn();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
@@ -4833,6 +5216,7 @@ int main() {
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
     testTxThatCannotMoveIsWithdrawn();
+    testRtcpReportsOnSendStreams();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();
@@ -4842,6 +5226,7 @@ int main() {
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
+    testSlowSaveDoesNotHoldTheStreamsLock();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();
@@ -4876,5 +5261,5 @@ int main() {
 
     std::cout << "\nCritical path regressions: " << checksPassed << " passed, "
               << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

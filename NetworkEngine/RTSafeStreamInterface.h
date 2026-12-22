@@ -50,9 +50,6 @@ namespace AES67 {
 // AES67Device owns the underlying storage and guarantees this.
 //
 struct RTSafeStreamInterface {
-    static constexpr size_t kNumChannels = 128;
-
-
     // -----------------------------------------------------------------------
     // Construction
     // -----------------------------------------------------------------------

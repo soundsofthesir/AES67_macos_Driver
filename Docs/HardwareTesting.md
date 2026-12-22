@@ -13,7 +13,7 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
    aes67ctl help | grep "aes67ctl browse"
    ```
 
-   If that prints a line, you have them. If it prints nothing, as with 0.1.0-alpha.5, you can still do every test. The steps marked **newer version** say what to do instead. The version number doesn't tell you, because it can be the same for both.
+   If that prints a line, you have them. If it prints nothing, as with 0.1.0-alpha.5, you can still do every test. The parts marked **Newer version:** say what to do instead. The version number doesn't tell you, because it can be the same for both.
 3. Find the name of the network interface: run `networksetup -listallhardwareports` in Terminal and look for the `Device:` line under your Ethernet adapter. This guide uses `en7`. Put your own name in its place.
 4. On macOS 15 or later, allow Terminal to use the network: System Settings > Privacy & Security > Local Network.
 5. Run the checks, and fix anything marked `FAIL`:
@@ -89,7 +89,7 @@ It changes no settings and uploads nothing. It asks for your password only if yo
 | `early` | Packets that arrived much too soon to play, so they were dropped. |
 | `from another sender` | Another device sends to the same address. |
 | `malformed` | Packets that the driver couldn't read or that didn't fit the stream. |
-| `out of order` | Packets that arrived after a later one. This alone is not a fault. |
+| `out of order` | Packets that arrived after a later one, or twice. This alone is not a fault. |
 | `input had audio missing in N IO cycles` | N times, the app got a buffer with a gap. This one counts from when the driver started. |
 
 A few hours is even more useful than 10 minutes ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)). So are 8 channels.
@@ -102,7 +102,7 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
    sudo aes67ctl setup --interface en7 --send 239.69.1.2 --no-default-output
    ```
 
-   `setup` writes the PTP settings again each time. If you used `--ptp-domain` or `--ptp-hybrid` before, add them here too, or they go back to domain 0 and no hybrid.
+   Add `--port` if the port isn't 5004, and `--ptp-domain` if the PTP domain isn't 0. `setup` writes the PTP settings again each time. If you used `--ptp-hybrid` before, add it here too, or hybrid mode is turned off.
 
 2. Choose "AES67 Device" as the output in your audio app, play to outputs 1 and 2, and select the Mac's stream on the device. In Dante Controller it appears among the transmitters.
 3. Listen for 10 minutes. Note whether it plays, and any clicks or dropouts.
@@ -141,7 +141,7 @@ It asks for your password, because macOS lets only an administrator record packe
 
 - `ptp-sap.pcap`: 60 seconds of PTP (UDP ports 319 and 320) and stream announcements (SAP, UDP port 9875)
 - `rtp-headers.pcap`: 60 more seconds, with only the packet headers of the stream on the `--group` address. Add `--port` if it isn't 5004. For a stream you receive, keep your recording app running, or the switch may not send it.
-- `browse.txt` (**newer version**): the streams `aes67ctl browse` found meanwhile. Without `browse`, a switch with IGMP snooping may not send the Mac any stream announcements, so `ptp-sap.pcap` can lack them.
+- **Newer version:** `browse.txt`, the streams `aes67ctl browse` found meanwhile. Without `browse`, a switch with IGMP snooping may not send the Mac any stream announcements, so `ptp-sap.pcap` can lack them.
 
 Ctrl-C stops the script. The folder then has only what was saved so far.
 
@@ -181,6 +181,8 @@ This one is for people who are comfortable in Terminal. `kernelSendTime` is a se
 You need a wired network and a grandmaster that answers multicast Delay_Req. If yours works only with `--ptp-hybrid`, skip this part: the setting has no effect on the unicast requests that hybrid mode sends.
 
 ### Path delay with the setting off and on
+
+These steps change `ptp.json`, so run `setup` first, as in the [receive](#receive-test-device-to-mac) or [send test](#send-test-mac-to-device). It makes the file.
 
 1. Keep a copy of the file:
 

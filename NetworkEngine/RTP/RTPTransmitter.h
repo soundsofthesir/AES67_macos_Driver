@@ -9,6 +9,7 @@
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "../Dscp.h"
+#include "TimingStats.h"
 #include "TxContext.h"
 #include "TxTimeline.h"
 #include <optional>
@@ -78,6 +79,12 @@ public:
 
     StatisticsSnapshot getStatistics() const;
     TransmitStatistics getTransmitStatistics() const;
+    /// How long after their due time the thread got to its packets in the last
+    /// whole second, in ms. Packets too late to send count too: each skip is
+    /// one entry, by its oldest packet.
+    std::optional<TimingStats::Second> getLatenessLastSecond() const { return lateness_.lastSecond(); }
+    /// The lateness since the last call, for the log.
+    TimingRange takeLateness() { return lateness_.take(); }
 
     /// Frames per packet: the sample rate times ptime.
     uint32_t framesPerPacket() const { return framesPerPacket_; }
@@ -87,6 +94,14 @@ public:
 
     /// DSCP on sent packets as the kernel reports it (-1 while stopped).
     int dscp() const { return rtpSocket_.dscp(); }
+
+    /// The source identifier in every packet, the same for this object's life.
+    uint32_t ssrc() const { return ssrc_; }
+
+    /// The RTP timestamp of a sample played at `hostTime`, for RTCP sender
+    /// reports. Empty until a packet is sent on the media clock's current
+    /// timeline. Any thread.
+    std::optional<uint32_t> rtpTimestampAt(uint64_t hostTime) const;
 
     //
     // Configuration
@@ -154,9 +169,13 @@ private:
 
     // Statistics (atomic operations, no mutex needed for individual updates)
     Statistics stats_;
+    TimingStats lateness_;
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};
+    // For rtpTimestampAt(): the clock generation of the last packet in the top
+    // half, its RTP timestamp minus its media position in the lower. 0: none
+    std::atomic<uint64_t> rtpLine_{0};
 
     // RTP state (transmit thread only while running)
     uint16_t sequenceNumber_{0};

@@ -1461,6 +1461,30 @@ void testSyncTimeoutUsesTheAdvertisedInterval() {
     CHECK(slow.state() == Servo::State::Holdover, "3.5 s after it: holdover");
 }
 
+// #358: repeats 20 us apart made the average gap between Syncs a quarter of
+// the interval, and the median gap 20 us. A master at 1 Sync/s then went to
+// holdover 1 s after a Sync. The interval carried is none, the right one, or
+// 1/8 s, which is too short
+void testSyncTimeoutCountsRepeatedSyncsOnce() {
+    std::cout << "#358: the Sync timeout is the same when each Sync is sent 4 times" << std::endl;
+    for (const std::optional<int8_t> log :
+         {std::optional<int8_t>{}, std::optional<int8_t>{int8_t{0}}, std::optional<int8_t>{int8_t{-3}}}) {
+        for (const int copies : {4, 1}) {
+            RepeatingMaster m(Servo::Config{}, 1.0, log);
+            m.copies = copies;
+            const std::string name = "log interval " + (log ? std::to_string(*log) : std::string("none")) +
+                                     ", each sent " + std::to_string(copies) + " times";
+            m.run(40);
+            CHECK(m.servo.state() == Servo::State::Locked, name << ": locked");
+            const uint64_t lastNs = m.at - 1000000000;
+            m.servo.tick(lastNs + 2500000000ULL);
+            CHECK(m.servo.state() == Servo::State::Locked, name << ": 2.5 s after the last Sync: still locked");
+            m.servo.tick(lastNs + 3500000000ULL);
+            CHECK(m.servo.state() == Servo::State::Holdover, name << ": 3.5 s after it: holdover");
+        }
+    }
+}
+
 // #139: the same grandmaster by another sender. The locked line judges the
 // new path's Syncs without taking them, and changePath() keeps the line,
 // lock and generation while the old path's Delay_Req history goes
@@ -2123,7 +2147,68 @@ void testMaxRateErrorSetting() {
 
 } // namespace
 
+// `seconds` of unqueued Syncs from a master exactly in step with the host
+// clock, `aheadNs` ahead of it. hostNs: when the next one comes
+void feedSyncs(Servo& servo, uint64_t& hostNs, double hz, double seconds, uint64_t aheadNs = 0) {
+    const auto count = static_cast<int>(hz * seconds);
+    for (int i = 0; i < count; ++i, hostNs += static_cast<uint64_t>(1e9 / hz)) {
+        servo.onSync(hostNs, kTaiEpochNs + hostNs + aheadNs, 0.0);
+    }
+}
+
+// #346: the limit on the Syncs kept is above what any real master sends
+void testTheLimitOnSyncsLeavesAFullWindow() {
+    std::cout << "#346: a full window of Syncs is kept at the fastest rates" << std::endl;
+    const std::pair<double, double> cases[] = {{32.0, 16.0}, {64.0, 16.0}, {128.0, 16.0}, {32.0, 128.0}};
+    for (const auto& [window, hz] : cases) {
+        Servo::Config config;
+        config.windowSeconds = window;
+        Servo servo(config);
+        uint64_t hostNs = 1000000000;
+        feedSyncs(servo, hostNs, hz, window + 2.0);
+        const auto full = static_cast<size_t>(window * hz) + 1;
+        CHECK(servo.syncsKept() == full, hz << " Sync/s, " << window << " s window: " << servo.syncsKept()
+              << " Syncs kept, " << full << " fill it");
+        CHECK(servo.state() == Servo::State::Locked, hz << " Sync/s, " << window << " s window: Locked");
+    }
+}
+
+// #346: every pass over the Syncs is over those kept, so their number also
+// bounds the work for each Sync
+void testAFloodOfSyncsIsBounded() {
+    std::cout << "#346: a flood of Syncs is bounded, and not Locked on once little history is left" << std::endl;
+    for (const bool afterAStep : {false, true}) {
+        const std::string name = afterAStep ? "after a small step up" : "steady";
+        Servo::Config config;
+        config.windowSeconds = 32.0;
+        config.maxSyncsPerSecond = 40.0;
+        constexpr size_t kMost = 1280;
+        Servo servo(config);
+        uint64_t hostNs = 1000000000;
+        feedSyncs(servo, hostNs, 8.0, 60.0);
+        const uint64_t aheadNs = afterAStep ? 200000 : 0;
+        // Less than minSpanSeconds, so after a step the rate from before it still holds
+        feedSyncs(servo, hostNs, 8.0, 7.0, aheadNs);
+        CHECK(servo.state() == Servo::State::Locked && servo.generation() == 1, name << ": Locked before the flood");
+
+        size_t most = 0;
+        for (int i = 0; i < 2000; ++i) {
+            feedSyncs(servo, hostNs, 1000.0, 0.001, aheadNs);
+            most = std::max(most, servo.syncsKept());
+        }
+        CHECK(most == kMost, name << ": at most " << kMost << " Syncs kept (" << most << ")");
+        CHECK(servo.state() != Servo::State::Locked, name << ": not Locked on 1.3 s of Syncs");
+
+        feedSyncs(servo, hostNs, 8.0, 12.0, aheadNs);
+        CHECK(servo.syncsKept() <= kMost, name << ": still at most that many after it (" << servo.syncsKept() << ")");
+        CHECK(servo.state() == Servo::State::Locked && servo.generation() == 1,
+              name << ": Locked again 12 s after it, on the same timeline");
+    }
+}
+
 int main() {
+    testTheLimitOnSyncsLeavesAFullWindow();
+    testAFloodOfSyncsIsBounded();
     testLocksAtTheEndsOfTheSettingRanges();
     testMaxRateErrorSetting();
     testLocksAtOneSyncPerSecond();
@@ -2173,6 +2258,7 @@ int main() {
     testImplausibleRateNeverLocks();
     testSyncTimeout();
     testSyncTimeoutUsesTheAdvertisedInterval();
+    testSyncTimeoutCountsRepeatedSyncsOnce();
     testChangePathKeepsTheLine();
     testHoldoverEnds();
     testHoldoverReturnsToLockedOnFirstSync();

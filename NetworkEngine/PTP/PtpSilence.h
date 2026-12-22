@@ -16,6 +16,7 @@ namespace Ptp {
 /// bridge (Internet Sharing) does not answer the queries that ask for one.
 /// Leaving the group and joining it again makes the kernel send a new report.
 /// This class decides when, and when to log it. The TimeReceiver does it.
+/// Receive streams use the same rule (RTP/GroupRejoin.h, #353).
 ///
 /// A silence is afterNs with nothing heard, or three times the shortest
 /// Announce or Sync interval heard lately if that is longer: a master may send

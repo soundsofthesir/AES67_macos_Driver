@@ -38,7 +38,7 @@ class AES67IOHandler;
 //
 class AES67Device : public aspl::Device {
 public:
-    static constexpr size_t kNumChannels = 128;
+    static constexpr size_t kNumChannels = DeviceConfig::kMaxChannels;
 
     // Nominal rate at startup (AES67 baseline). Must be passed to libASPL via
     // DeviceParameters::SampleRate, whose own default is 44.1 kHz.

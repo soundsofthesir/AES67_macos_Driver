@@ -31,11 +31,13 @@ std::string ChannelMapping::getValidationError() const {
     }
 
     if (deviceChannelStart >= StreamChannelMapper::kMaxDeviceChannels) {
-        return "Device channel start out of range (0-127)";
+        return "Device channel start out of range (0-" +
+               std::to_string(StreamChannelMapper::kMaxDeviceChannels - 1) + ")";
     }
 
     if (deviceChannelStart + deviceChannelCount > StreamChannelMapper::kMaxDeviceChannels) {
-        return "Device channel range exceeds maximum (128 channels)";
+        return "Device channel range exceeds maximum (" +
+               std::to_string(StreamChannelMapper::kMaxDeviceChannels) + " channels)";
     }
 
     return "";  // Valid

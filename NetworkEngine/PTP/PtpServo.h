@@ -32,12 +32,13 @@ namespace Ptp {
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
 /// least-queued of the rest, so one forged reply moves it by at most that or
-/// half the isolation margin, whichever is more. A small step up that is
-/// missed is an exception: see delayLonePullNs. An exchange once used with
-/// another near it stays used after that one leaves the history, until it
-/// leaves too (#331) or, measured again, reads far lower than before. Once
-/// locked it falls only a little per second, and a new timeline of the same master
-/// keeps it as a floor until it has its own history. Delay_Resps are not
+/// half the isolation margin, whichever is more. Around a small step up it
+/// can be more: see delayLonePullNs. An exchange once used with another near
+/// it stays used after that one leaves the history, until it leaves too
+/// (#331) or, measured again, reads far lower than before or far from that
+/// other one, if that is still in the history (#362). Once locked it falls
+/// only a little per second, and a new timeline of the same master keeps it
+/// as a floor until it has its own history. Delay_Resps are not
 /// authenticated, so these bound what forged ones can do (#149); a sustained
 /// forgery still walks it down at the capped rate (#312).
 /// Until the first lock each is measured against the newest line; from then
@@ -97,6 +98,13 @@ class Servo {
 public:
     struct Config {
         double windowSeconds{64.0};      // Syncs used for the estimate
+        // At most this many Syncs are kept for each second of the window, so a
+        // flood of them can't grow memory, or the work for each Sync, without
+        // end (#346). A quarter more than the fastest Sync rate PTP profiles
+        // use, 128 per second; AES67 allows up to 16. When more come, the
+        // oldest go first and the history gets shorter than the window. The
+        // servo is not Locked while it is shorter than minSpanSeconds
+        double maxSyncsPerSecond{160.0};
         size_t minSamples{8};            // before lock can be declared
         double minSpanSeconds{8.0};
         // The hull may rise this far above the chord the slope is taken from;
@@ -138,8 +146,10 @@ public:
         // line turns out to have been wrong, keeps its confirmation unless it
         // then reads lower by more than the margin above: one forged reply
         // could otherwise be confirmed on the old line and used outright on
-        // the new one. That is all the check does: one that reads higher than
-        // before, or lower by less than the margin, stays confirmed.
+        // the new one. The other exchange may be the one that read low, on a
+        // line that was too high. So when either is measured again while both
+        // are in the history, they must still be within the margin of each
+        // other, or neither stays confirmed by the other (#362).
         //
         // What is left: the first lone exchange on such a path, or one
         // delaySamples or more exchanges after the last, still leaves the
@@ -162,11 +172,17 @@ public:
         // still in the history, walks the path delay down at the capped rate,
         // as it did before #331 (#312).
         //
-        // The exception is a small step up that is missed (upStepSyncs). Its
-        // Syncs lift the line later, and the exchanges measured since are
-        // measured again. One forged reply then moved the path delay by up to
-        // 65 us in the cases tried, on top of what the missed step moves it
-        // (#356). No bound is known.
+        // The exception is a small step up (upStepSyncs), followed or missed.
+        // Its Syncs, or early timestamps near it, can lift or tilt the line,
+        // and exchanges measured against that line read low. A forged reply
+        // near one of those is used outright until they are measured again
+        // (#362). When the step is followed, that is at once. When it is
+        // missed, it takes until the Syncs from before it have left the
+        // window (#339, #356). In simulation, with one low reply around a
+        // step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the reply moved
+        // the path delay by more than 55 us in 16 of 13,248 runs at 8 Sync/s
+        // and 200 of 13,248 at 1 Sync/s, by up to 292 us. Without early Syncs
+        // it is rare. No bound is known.
         //
         // Half the default lock threshold. It stays the same when ptp.json
         // changes the threshold: at the lowest one, 50 us, it is all of it
@@ -435,7 +451,8 @@ public:
         // Sync intervals without a Sync before Locked drops to Holdover. The
         // interval is the one the master's Syncs carry (setSyncInterval), or
         // the median of the latest gaps between them if that is longer; the
-        // average over the window when they carry none
+        // average over the window when they carry none. A Sync and its
+        // repeats count once in both (#358)
         size_t syncReceiptTimeout{3};
         double minSyncReceiptTimeoutSeconds{1.0};
         double holdoverLimitSeconds{60.0};  // then the line is dropped and a new timeline begins
@@ -490,6 +507,15 @@ public:
     std::optional<double> lockedLineDelayResidual(uint64_t hostSendNs, uint64_t masterReceiveNs,
                                                   double correctionNs) const;
 
+    /// A Sync's receive time, and its send time with the corrections added.
+    struct SyncTimes {
+        uint64_t hostReceiveNs{0};
+        uint64_t masterSendNs{0};
+    };
+    /// Whether the later Sync is the master repeating the earlier one: sent
+    /// and received within repeatGapNs of it.
+    bool repeats(const SyncTimes& later, const SyncTimes& earlier) const;
+
     /// The same grandmaster by another path (another sender): keep the line,
     /// lock and generation, but forget the Delay_Req history, which measured
     /// the old path, and the step detection, which compared the old path's
@@ -512,6 +538,7 @@ public:
     State state() const { return state_; }
     uint32_t generation() const { return generation_; }
     double pathDelayNs() const { return pathDelayNs_; }
+    size_t syncsKept() const { return samples_.size(); }
     std::optional<Estimate> estimate() const;
 
 private:
@@ -545,10 +572,12 @@ private:
         // a line too high makes the delay too low
         std::optional<double> twiceDelay;
         uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
+        uint64_t lastMeasuredAtNs{0};  // the same, or when it was last measured again (#362)
         // Used with another low exchange near it: never skipped as alone
         // while it stays in the history (#331) and does not read far lower
         // than it did then, which is kept here (#339)
         std::optional<double> confirmedTwiceDelay;
+        uint64_t confirmedByHostSend{0};  // hostSend of that other exchange, the latest if there were several
     };
     struct TwiceDelay {
         double value;
@@ -650,7 +679,10 @@ private:
     // the gap moved down to the new Syncs, or where the new line puts them higher
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
-    // Those older than the window, unless kept after a gap. That goes on for
+    size_t maxSyncs() const;  // the most samples_ may hold
+    bool cutShort() const;    // by that limit, to less than minSpanSeconds
+    // Those over maxSyncs(), the oldest first, whatever else is said here.
+    // Then those older than the window, unless kept after a gap. That goes on for
     // those since the gap when none from before it is left, until there are
     // gapKeepSyncs of them: with a slow master they take longer than a window.
     // When the last from before the gap goes: from when to measure Delay_Reqs
@@ -672,6 +704,11 @@ private:
     void judgeOutliers();  // Syncs alone above the line leave the hull, and come back with company
     // Path delays measured since then, again, against the line as it is now
     void remeasureDelays(uint64_t sinceHostNs);
+    // Two exchanges that confirmed each other may be far apart once measured
+    // again. While both are in the history, neither then stays confirmed by
+    // the other (#362). Call updatePathDelay after it
+    void dropBrokenConfirmations();
+    bool delayFarBelow(double below, double above) const;  // by more than the isolation margin
     void updateNeighbourReach();     // hullNeighbourSyncs Sync intervals, for neighbourRange and isNew
     bool isNew(size_t index) const;  // under hullNewSyncs Sync intervals old
     void markOnTheLockedLine();      // at a timeline's first lock: Syncs on the line count as arrived on it
@@ -695,7 +732,7 @@ private:
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     // Whether a Sync at hostNs came in the same burst as the last step candidate
     bool inBurstOfLastCandidate(uint64_t hostNs) const;
-    bool repeats(const Sample& later, const Sample& earlier) const;  // sent and received within repeatGapNs
+    bool repeats(const Sample& later, const Sample& earlier) const;
     double burstGapNs() const;  // Syncs closer together than this came in one burst. 0: too few Syncs to tell
     // Whether the line rests on a pile of unqueued Syncs spread over the
     // window, so that it is neither tilted nor resting on queued ones
@@ -708,7 +745,10 @@ private:
     void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
     void releaseSlope();  // once the Syncs since a small step up give a trusted line
     double syncIntervalNs() const;   // the one Syncs carry, or recentSyncGapNs if that is longer
-    double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
+    // The median of the latest gaps between accepted Syncs. withRepeats:
+    // those between a Sync and its repeats too
+    double recentSyncGapNs(bool withRepeats = true) const;
+    double averageSyncGapNs() const;  // over the window, counting a Sync and its repeats once
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up

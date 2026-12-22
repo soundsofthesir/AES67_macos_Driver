@@ -40,6 +40,20 @@ check "a group that isn't a multicast address is a usage error" '[ $? -eq 2 ]'
 "$CTL" doctor --group example.com 2>/dev/null >/dev/null
 check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 
+# doctor reads both files, and one it can't use doesn't stop the rest (#354)
+doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
+doctorRun
+check "doctor without a ptp.json says nothing about it" 'grep -q "driver installed" "$DIR/out" && [ ! -s "$DIR/err" ]'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+echo "not json" >"$AES67_CONFIG_PATH"
+doctorRun
+check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+rm "$AES67_PTP_CONFIG_PATH"
+
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
 "$CTL" remove 239.69.250.3 --no-restart 2>/dev/null >/dev/null
@@ -111,6 +125,13 @@ echo '{"version": "1.0", "streams": []}' >"$DIR/elsewhere.json"
 ln -s "$DIR/elsewhere.json" "$AES67_CONFIG_PATH"
 "$CTL" list 2>/dev/null >/dev/null
 check "a symlinked streams file is refused" '[ $? -eq 1 ]'
+rm "$AES67_CONFIG_PATH"
+"$CTL" add send 239.69.250.5 --interface lo0 --no-restart --name "$(printf 'n%.0s' $(seq 1500))" 2>"$DIR/err" >/dev/null
+check "a send name too long to announce is refused (#160)" '[ $? -eq 1 ] && grep -q "name is too long" "$DIR/err" && [ ! -e "$AES67_CONFIG_PATH" ]'
+head -c 4194305 /dev/zero >"$AES67_CONFIG_PATH"
+"$CTL" list 2>"$DIR/err" >/dev/null
+check "a streams file over 4 MiB is refused, with the limit (#160)" '[ $? -eq 1 ] && grep -q "larger than the limit" "$DIR/err"'
+rm "$AES67_CONFIG_PATH"
 
 # browse and add receive --session (#376): only the option checks, which
 # refuse before anything listens
