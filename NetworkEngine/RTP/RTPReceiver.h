@@ -63,6 +63,9 @@ public:
     /// Correct timestamp steps after which any jump is followed.
     static constexpr uint32_t kProvenSteps = TimestampContinuity::kProvenSteps;
 
+    /// A stream chosen as the clock source is gone after this long.
+    static constexpr double kClockSilenceSeconds = 5.0;
+
     /// @param sdp SDP session describing the stream to receive.
     /// @param mapping Channel mapping from stream channels to device channels.
     /// @param context Device clock, network time mapping, IO routing and link offset.
@@ -192,6 +195,10 @@ private:
     void trackLoss(const RTP::RTPPacket& packet);
     void publishPlacementStatistics();
 
+    /// Only if this stream was chosen to steer the clock: let go of the clock
+    /// once nothing usable has come for kClockSilenceSeconds, and log it once.
+    void checkClockSilence();
+
     /// The a=mediaclk:direct=<offset> value, or 0.
     static uint32_t parseMediaClockOffset(const std::string& mediaClockType);
 
@@ -217,6 +224,12 @@ private:
     int64_t linkOffsetFrames_{0};                            // fixed for this run (set by start)
     std::vector<float> decodeBuffer_;
     uint8_t receiveBuffer_[2048];
+
+    // For the stream chosen as the clock source (receive thread only)
+    uint64_t clockHeardAt_{0};   // host time of the last packet the clock could follow, or of the start
+    bool clockSilent_{false};    // logged as gone
+    uint32_t clockDomain_{0};    // its sender's; 0 until a packet after the start or a silence
+    uint32_t clockDomainSsrc_{0};
 
     // Threading
     std::thread receiveThread_;

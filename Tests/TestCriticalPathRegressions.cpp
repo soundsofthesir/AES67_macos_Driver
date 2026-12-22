@@ -688,6 +688,52 @@ void usePtpSettings(const std::string& json) {
 
 void noPtpSettings() { setenv("AES67_PTP_CONFIG_PATH", "/nonexistent/aes67-ptp.json", 1); }
 
+// #170: "clockSource" in streams.json limits what steers the device clock
+void testClockSourceSettingLimitsTheClock() {
+    std::cout << "#170: only what clockSource allows steers the device clock" << std::endl;
+    const std::string chosen = std::string(kDeviceRxGroup) + ":" + std::to_string(kDeviceRxPort);
+    const struct {
+        std::string source;
+        bool streamSteers, ptp;
+    } cases[] = {
+        {"auto", true, true}, {chosen, true, false}, {"239.69.99.2:5004", false, false},
+        {"mac", false, false}, {"ptp", false, true},
+    };
+    const double nominal = MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current());
+    for (const auto& c : cases) {
+        const std::string path = useDeviceRxConfig("clocksource");
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::ofstream(path) << "{\"clockSource\": \"" << c.source << "\", " << text.substr(1);
+        // PTP on, but with no master it never takes the clock
+        usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        CHECK((device->GetPtpClockSource() != nullptr) == c.ptp, c.source << ": PTP " << (c.ptp ? "runs" : "is off"));
+        CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+
+        // A sender 1500 ppm fast
+        LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
+        AudioThreadPriority::configureForRealTime();
+        const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / 1.0015));
+        auto next = std::chrono::steady_clock::now();
+        for (uint32_t i = 0; i < 1500; ++i) {
+            sender.sendL24(static_cast<uint16_t>(i), i * kFramesPerPacket, 8, 0.5f);
+            std::this_thread::sleep_until(next += period);
+        }
+        AudioThreadPriority::restoreNormalPriority();
+        const auto streams = device->GetStreamManager()->getActiveStreams();
+        CHECK(streams.size() == 1 && streams[0].stats.packetsReceived > 0, c.source << ": the stream is received");
+        const double rate = device->GetMediaClock().snapshot().samplesPerTick;
+        CHECK((rate != nominal) == c.streamSteers,
+              c.source << ": the stream " << (c.streamSteers ? "steers" : "doesn't steer") << " the clock ("
+                       << (rate / nominal - 1.0) * 1e6 << " ppm)");
+        CHECK(device->GetClockDomain() == 0, c.source << ": in no domain before the clock has settled");
+        device->StopIO(device->GetID(), 0);
+    }
+    noPtpSettings();
+}
+
 void testPtpIsOffByDefault() {
     std::cout << "PTP is off without ptp.json" << std::endl;
     useEmptyConfig("ptpoff");
@@ -5821,6 +5867,7 @@ int main() {
     testRealTimePriorityReportsSuccess();
     testIOStartStopLeavesStreamActivityToHAL();
     testDeviceClockFollowsReceivedStream();
+    testClockSourceSettingLimitsTheClock();
     testPtpIsOffByDefault();
     testPtpServoSettingsReachTheServo();
     testExpectedGrandmastersReachTheReceiver();

@@ -207,6 +207,9 @@ public:
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
 
+    /// Whether a receive stream with this ClockSourceSetting::streamKey() is loaded.
+    bool hasReceiveStream(const std::string& streamKey) const;
+
     /// Times receive streams left a silent multicast group and joined it
     /// again (GroupRejoin), over all groups.
     uint64_t getGroupRejoinCount() const {

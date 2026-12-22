@@ -217,6 +217,25 @@ double StreamConfigManager::loadLatencyMs() {
     return *ms;
 }
 
+ClockSourceSetting StreamConfigManager::loadClockSource() {
+    const std::string path = findExistingConfig();
+    std::string contents;
+    // As for the latency, the stream load reports a file it can't use
+    if (path.empty() || !readWholeFile(path, contents)) return {};
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return {};
+    const JsonValue* value = document->find("clockSource");
+    if (!value) return {};
+    const std::string* text = value->asString();
+    const auto setting = text ? ClockSourceSetting::parse(*text) : std::nullopt;
+    if (!setting) {
+        AES67_NOTICEF("WARNING: \"clockSource\" in %s must be \"auto\", \"ptp\", \"mac\" or a receive stream's "
+                      "address and port, such as \"239.69.1.1:5004\"; using \"auto\"", path.c_str());
+        return {};
+    }
+    return *setting;
+}
+
 bool StreamConfigManager::loadRtcpEnabled() {
     // As in loadLatencyMs(), a file that can't be used is reported elsewhere
     const std::string path = findExistingConfig();

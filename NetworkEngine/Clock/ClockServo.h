@@ -114,6 +114,10 @@ public:
         settledSeconds_ = 0.0;
     }
 
+    /// The stream was silent, so its margin may have drifted: keep the rate
+    /// and the reference, but settle again before settled() is true.
+    void unsettle() noexcept { settledSeconds_ = 0.0; }
+
     double ratio() const noexcept { return ratio_; }
     bool acquired() const noexcept { return acquired_; }
     /// The margin has held near its reference long enough that the rate
