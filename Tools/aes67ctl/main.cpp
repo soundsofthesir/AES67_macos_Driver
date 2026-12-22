@@ -243,6 +243,15 @@ bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
     return true;
 }
 
+/// False, with a message, if writing `after` over `before` would stop saved
+/// streams from playing (#515).
+bool keepsStreamsPlaying(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {
+    const std::string silenced = Setup::silencedByRate(before, after);
+    if (silenced.empty()) return true;
+    std::cerr << silenced << ". Nothing was changed; remove them first if you don't need them" << std::endl;
+    return false;
+}
+
 std::string channelRange(uint16_t first, uint16_t count) {
     return count == 1 ? std::to_string(first + 1) : std::to_string(first + 1) + "-" + std::to_string(first + count);
 }
@@ -487,8 +496,9 @@ int setup(const Args& args) {
     printFindings(findings);
     if (hasFailure(findings)) return kFailed;
 
-    auto entries = loadStreams();
-    if (!entries) return kFailed;
+    const auto saved = loadStreams();
+    if (!saved) return kFailed;
+    auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
     // group. Nothing is printed until both are added: a refused run shows no
     // stream lines, as it writes no streams
@@ -497,6 +507,7 @@ int setup(const Args& args) {
         (!sendGroup.empty() && !addSendTo(*entries, send, added))) {
         return kFailed;
     }
+    if (!keepsStreamsPlaying(*saved, *entries)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
     const bool ptpOn = !args.has("--no-ptp");
@@ -610,7 +621,7 @@ int addAnnounced(const Args& args) {
         std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;
     }
-    if (!saveStreams(*result)) return kFailed;
+    if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result)) return kFailed;
     printAdded(request);
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
@@ -651,8 +662,9 @@ int add(const Args& args) {
     request.name = args.value("--name", request.name);
     if (needsRoot()) return kFailed;
 
-    auto entries = loadStreams();
-    if (!entries) return kFailed;
+    const auto saved = loadStreams();
+    if (!saved) return kFailed;
+    auto entries = saved;
     if (args.value("--first-channel").empty()) {
         const auto free = Setup::firstFreeChannel(*entries, request);
         if (!free) {
@@ -666,7 +678,7 @@ int add(const Args& args) {
     std::vector<Setup::StreamRequest> added;
     const bool ok = direction == Setup::Direction::Send ? addSendTo(*entries, request, added)
                                                         : addTo(*entries, request, added);
-    if (!ok || !saveStreams(*entries)) return kFailed;
+    if (!ok || !keepsStreamsPlaying(*saved, *entries) || !saveStreams(*entries)) return kFailed;
     for (const auto& part : added) printAdded(part);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }

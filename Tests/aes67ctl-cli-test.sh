@@ -105,6 +105,19 @@ check "the receive stream is written before the send parts (got: $listed)" '[ "$
 "$CTL" remove 239.69.251.41 --no-restart >/dev/null
 check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
 
+# New streams are 48 kHz, and the device runs at one rate (#515)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.251.60 --interface lo0 --name 'High' --no-restart >/dev/null
+sed -i.orig -e 's/"sampleRate": 48000/"sampleRate": 96000/' -e 's/"framecount": 48,/"framecount": 96,/' "$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+check "the saved stream is 96 kHz" 'grep -q "\"sampleRate\": 96000" "$AES67_CONFIG_PATH"'
+"$CTL" add send 239.69.251.61 --interface lo0 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "add refuses to silence a saved 96 kHz stream" '[ $? -eq 1 ] && grep -q "High on 239.69.251.60:5004" "$DIR/err" && [ ! -s "$DIR/out" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+"$CTL" setup --interface lo0 --send 239.69.251.61 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "and so does setup, which leaves ptp.json alone too" '[ $? -eq 1 ] && grep -q "High on 239.69.251.60:5004" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" add receive 239.69.251.60 --interface lo0 --no-restart >/dev/null
+check "the stream itself can be replaced" '[ $? -eq 0 ] && grep -q "\"sampleRate\": 48000" "$AES67_CONFIG_PATH"'
+
 # setup rewrites ptp.json: the optional settings in it stay (#196)
 rm -f "$AES67_CONFIG_PATH"
 ptpSetupRun() { "$CTL" setup --interface lo0 --send 239.69.251.50 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }

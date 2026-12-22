@@ -7,6 +7,7 @@
 #include "PTP/PtpSettings.h"
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cstdio>
 #include <random>
 #include <string_view>
 
@@ -428,6 +429,48 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
         if (!result) return std::nullopt;
     }
     return result;
+}
+
+std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries) {
+    std::optional<uint32_t> first;
+    for (const auto& entry : entries) {
+        if (!entry.config || !entry.config->enabled) continue;
+        const uint32_t rate = entry.config->sdp.sampleRate;
+        if (rate == kSampleRate) return rate;
+        if (!first) first = rate;
+    }
+    return first;
+}
+
+bool isDeviceRate(uint32_t rate) {
+    for (const uint32_t base : {44100u, 48000u}) {
+        for (const uint32_t times : {1u, 2u, 4u, 8u}) {
+            if (rate == base * times) return true;
+        }
+    }
+    return false;
+}
+
+std::string rateText(uint32_t sampleRate) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%g kHz", sampleRate / 1000.0);
+    return text;
+}
+
+std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {
+    const auto now = startRate(before);
+    const auto then = startRate(after);
+    if (!now || !then || *now == *then || !isDeviceRate(*now)) return {};
+    std::string names;
+    for (const auto& entry : after) {
+        if (!entry.config || !entry.config->enabled || entry.config->sdp.sampleRate != *now) continue;
+        const SDPSession& sdp = entry.config->sdp;
+        names += (names.empty() ? "" : ", ") + forLog(sdp.sessionName, 128) + " on " +
+                 forLog(sdp.connectionAddress, 64) + ":" + std::to_string(sdp.port);
+    }
+    if (names.empty()) return {};
+    return "the device runs at one rate. With this change it would start at " + rateText(*then) +
+           ", and these " + rateText(*now) + " streams would no longer play: " + names;
 }
 
 std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& existing,

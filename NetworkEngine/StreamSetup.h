@@ -91,6 +91,21 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
                                                            const std::string& interfaceAddress,
                                                            std::string* error);
 
+/// The rate the driver starts the device at for these entries: 48 kHz if an
+/// enabled one has it, else the first enabled one's. nullopt without any.
+std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries);
+
+/// Whether the device can run at `rate`: AES67Device::kSupportedSampleRates.
+bool isDeviceRate(uint32_t rate);
+
+/// "48 kHz", "44.1 kHz"
+std::string rateText(uint32_t sampleRate);
+
+/// Why the driver would no longer play streams of `before` once the file holds
+/// `after`: the device would start at another rate (#515). It names those
+/// streams. Empty if all that play now still do, or are no longer in the file.
+std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after);
+
 /// The lowest device channel (0-based) from which `request.channels`
 /// channels are free in `request`'s direction, ignoring the entry `request`
 /// would replace and disabled entries. nullopt if no such run is left.

@@ -3,6 +3,7 @@
 
 #include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cstdio>
 
@@ -42,32 +43,16 @@ std::string ptpProblem(const SDPSession& sdp, const std::optional<PtpHere>& ptp)
     return "";
 }
 
-/// The rates of AES67Device::kSupportedSampleRates
-bool isDeviceRate(uint32_t rate) {
-    for (const uint32_t base : {44100u, 48000u}) {
-        for (const uint32_t times : {1u, 2u, 4u, 8u}) {
-            if (rate == base * times) return true;
-        }
-    }
-    return false;
-}
-
 /// The rate the driver starts at for `streams`, leaving out the entry `sdp`
-/// would replace: 48 kHz if one has it, else the first one's. nullopt if
-/// there are none, as then the new stream's own rate is used.
-std::optional<uint32_t> rateInUse(const std::vector<SavedStreamEntry>& streams, const SDPSession& sdp) {
-    std::optional<uint32_t> first;
-    for (const auto& entry : streams) {
-        if (!entry.config || !entry.config->enabled) continue;
-        const SDPSession& other = entry.config->sdp;
-        if (Setup::directionOf(entry) == Setup::Direction::Receive &&
-            other.connectionAddress == sdp.connectionAddress && other.port == sdp.port) {
-            continue;
-        }
-        if (other.sampleRate == 48000) return other.sampleRate;
-        if (!first) first = other.sampleRate;
-    }
-    return first;
+/// would replace. nullopt if there are none, as then the new stream's own
+/// rate is used.
+std::optional<uint32_t> rateInUse(std::vector<SavedStreamEntry> streams, const SDPSession& sdp) {
+    const auto replaced = [&sdp](const SavedStreamEntry& entry) {
+        return entry.config && Setup::directionOf(entry) == Setup::Direction::Receive &&
+               entry.config->sdp.connectionAddress == sdp.connectionAddress && entry.config->sdp.port == sdp.port;
+    };
+    streams.erase(std::remove_if(streams.begin(), streams.end(), replaced), streams.end());
+    return Setup::startRate(streams);
 }
 
 /// What stops the driver from taking the stream at all: its address, format
@@ -75,11 +60,11 @@ std::optional<uint32_t> rateInUse(const std::vector<SavedStreamEntry>& streams, 
 std::string formatProblem(const SDPSession& sdp, const ThisMac& mac) {
     std::string error;
     if (!Setup::buildAnnouncedReceive(sdp, mac.networkInterface, 0, &error)) return error;
-    if (!isDeviceRate(sdp.sampleRate)) return "the device can't run at " + rateText(sdp.sampleRate);
+    if (!Setup::isDeviceRate(sdp.sampleRate)) return "the device can't run at " + Setup::rateText(sdp.sampleRate);
     const auto rate = mac.streams ? rateInUse(*mac.streams, sdp) : std::nullopt;
     if (rate && *rate != sdp.sampleRate) {
-        return "it is " + rateText(sdp.sampleRate) + ", and the streams already set up here run the device at " +
-               rateText(*rate);
+        return "it is " + Setup::rateText(sdp.sampleRate) + ", and the streams already set up here run the device at " +
+               Setup::rateText(*rate);
     }
     return "";
 }
@@ -141,12 +126,6 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
     } else {
         std::snprintf(text, sizeof(text), "%.0f packets/s", perSecond);
     }
-    return text;
-}
-
-std::string rateText(uint32_t sampleRate) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%g kHz", sampleRate / 1000.0);
     return text;
 }
 

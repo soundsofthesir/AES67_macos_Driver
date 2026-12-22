@@ -198,6 +198,40 @@ void testFirstFreeChannel() {
     CHECK(!firstFreeChannel(full, second).has_value(), "all 128 inputs taken: none free");
 }
 
+/// `entries` with another stream, at `rate`
+std::vector<SavedStreamEntry> withStream(const std::vector<SavedStreamEntry>& entries, StreamRequest request,
+                                         uint32_t rate) {
+    request.firstDeviceChannel = firstFreeChannel(entries, request).value_or(0);
+    PersistedStreamConfig config = build(request);
+    config.sdp.sampleRate = rate;
+    return addStream(entries, config, nullptr).value_or(entries);
+}
+
+void testAddingAtAnotherRateSilencesSavedStreams() {
+    std::cout << "#515: a new 48 kHz stream takes the device from saved streams at another rate" << std::endl;
+    CHECK(!startRate({}), "no streams, no rate");
+    const auto high = withStream({}, receiveRequest(), 96000);
+    CHECK(startRate(high) == 96000u, "the first stream's rate without one at 48 kHz");
+    const auto both = withStream(high, sendRequest(), 48000);
+    CHECK(startRate(both) == 48000u, "48 kHz wins, whatever the order");
+
+    const std::string why = silencedByRate(high, both);
+    CHECK(why.find("239.69.1.1 on 239.69.1.1:5004") != std::string::npos && why.find("96 kHz") != std::string::npos &&
+              why.find("start at 48 kHz") != std::string::npos,
+          "it names the stream and both rates, got: " << why);
+    CHECK(silencedByRate({}, both).empty(), "nothing saved before: nothing to silence");
+    CHECK(silencedByRate(both, withStream(both, sendRequest("239.69.1.9"), 48000)).empty(),
+          "the 96 kHz stream is silent already");
+    CHECK(silencedByRate(high, withStream(high, receiveRequest(), 48000)).empty(), "the stream itself is replaced");
+    CHECK(silencedByRate(high, withStream(high, sendRequest(), 44100)).empty(), "the device stays at 96 kHz");
+
+    auto off = high;
+    off.front().config->enabled = false;
+    CHECK(silencedByRate(off, withStream(off, sendRequest(), 48000)).empty(), "a disabled stream doesn't play anyway");
+    const auto odd = withStream({}, receiveRequest(), 32000);
+    CHECK(silencedByRate(odd, withStream(odd, sendRequest(), 48000)).empty(), "nor does one the device can't run at");
+}
+
 void testUnreadableEntriesAreKept() {
     std::cout << "Entries this version can't read are kept as written" << std::endl;
     const std::string file = R"({"version": "1.0", "streams": [
@@ -764,6 +798,7 @@ int main() {
     testAddReplacesTheSameStream();
     testAddRefusesOverlappingChannels();
     testFirstFreeChannel();
+    testAddingAtAnotherRateSilencesSavedStreams();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
     testRemoveSplitTakesEveryPart();

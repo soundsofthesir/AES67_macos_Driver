@@ -52,8 +52,5 @@ std::string fromText(const PersistedStreamConfig& stream);
 std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result,
                           std::chrono::milliseconds duration);
 
-/// "48 kHz", "44.1 kHz"
-std::string rateText(uint32_t sampleRate);
-
 }  // namespace Ctl
 }  // namespace AES67
