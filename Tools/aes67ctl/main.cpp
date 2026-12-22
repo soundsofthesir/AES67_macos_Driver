@@ -81,11 +81,13 @@ writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
 
 browse lists the streams other devices announce (SAP) on the interface,
-until Ctrl-C or for --seconds, and under each what would stop it from
-playing here: its format, PTP, free inputs or no packets. add receive --session adds the one with
-that name as announced: its group, port, channels and format. It listens
-45 s (--seconds), to be sure no other stream has the name. With G it
-takes the first stream of that name on G, so it is done sooner.
+until Ctrl-C or for --seconds. Under each it says what would stop it from
+playing here: its format, PTP, no free inputs or no packets.
+
+add receive --session adds the stream with that name as announced: its
+group, port, channels and format. It listens 45 s (--seconds), to be sure
+no other stream has the name. With G it takes the first stream of that
+name on G, so it is done sooner. It then makes the same check as browse.
 )";
 
 struct Args {
