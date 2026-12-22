@@ -680,6 +680,8 @@ target_compile_features(TestPtpClockSource PRIVATE cxx_std_17)
 # AES67_PTP_EVENT_PORT, which the test sets (Ptp::Settings::eventPortOverride).
 target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_PTP_TEST_EVENT_PORT=31319)
 target_compile_definitions(TestPtpClockSource PRIVATE AES67_PTP_TEST_EVENT_PORT=31329)
+# Lanes of its own, so two copies can run beside two of TestPtpClockSource
+target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_TEST_LANE_LOCK_PORT=32763)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EVENT_PORT=31339)
 
 # SAP test ports, one per binary that announces (Tests/SapTestSupport.h)
@@ -773,8 +775,8 @@ endif()
 #
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
-# UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
-# strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
+# UDP 127.0.0.1:32760-32762 (32763-32765 for TestPtpTimeReceiver), and lane k
+# moves the binary's ports up by k strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
 # 27000-30999), RTP 300 for the other rows (lanes 1 and 2 of 24000-24299,
 # say, are 24300-24899, below the next row), PTP 30, SAP 20. Lane 0 is the
 # table above.
