@@ -189,6 +189,7 @@ struct NetworkCheckStep: View {
     let onNext: () -> Void
     let onBack: () -> Void
 
+    @EnvironmentObject var driverManager: DriverManager
     @State private var interfaceStatus = CheckStatus.checking
     @State private var multicastStatus = CheckStatus.checking
     @State private var driverStatus = CheckStatus.checking
@@ -237,7 +238,7 @@ struct NetworkCheckStep: View {
 
                 StatusCheckRow(
                     title: "Audio Driver",
-                    subtitle: driverStatus.subtitle(ok: "AES67 driver installed", failed: "Driver not found"),
+                    subtitle: driverStatus.subtitle(ok: "AES67 driver loaded", failed: "Driver not loaded"),
                     status: driverStatus
                 )
 
@@ -274,7 +275,9 @@ struct NetworkCheckStep: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
-                    Text("Install the AES67 driver package to continue.")
+                    Text(driverManager.isDriverInstalled
+                         ? "Restart Core Audio in Settings to load the driver."
+                         : "Install the AES67 driver package to continue.")
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -328,9 +331,8 @@ struct NetworkCheckStep: View {
                 let multicast: CheckStatus = checkMulticastSupport() ? .ok : .warning
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    // Check driver installation
-                    let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-                    let driver: CheckStatus = FileManager.default.fileExists(atPath: driverPath) ? .ok : .error
+                    driverManager.refreshStatus()
+                    let driver: CheckStatus = driverManager.isDriverLoaded ? .ok : .error
 
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         // Assume firewall is OK for now (would need more complex check)
