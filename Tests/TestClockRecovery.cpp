@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <iostream>
 #include <random>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -377,12 +379,29 @@ void testConcurrentObservers() {
 // ---------------------------------------------------------------------------
 struct LoopbackRun {
     RTPReceiver::PlacementStatistics stats;
+    StatisticsSnapshot packets;
     double meanRatio{1.0};  // rate the clock actually ran at over the last 3 s
     size_t heard{0};
     size_t gaps{0};
+    size_t gapRuns{0};  // separate stretches those silent samples form
+    uint32_t sent{0};
     uint32_t lateSends{0};
     double maxBehindMs{0.0};
 };
+
+// Where the silence came from (#364). A late drop reached this host too late,
+// by the kernel's arrival time. A missed playout arrived in time but the
+// receive thread wrote it after playout had read some or all of it. A lost
+// packet never reached the receiver.
+std::string lossSummary(const LoopbackRun& run) {
+    std::ostringstream out;
+    out << run.gaps << " silent samples of " << run.heard << " in " << run.gapRuns << " stretches; "
+        << run.packets.packetsReceived << " of " << run.sent << " packets received, " << run.packets.packetsLost
+        << " lost, " << run.packets.malformedPackets << " refused, " << run.stats.lateDrops << " late, "
+        << run.stats.earlyDrops << " early, " << run.stats.foreignDrops << " foreign, " << run.stats.missedPlayout
+        << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind";
+    return out.str();
+}
 
 LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double senderPpm, double seconds, bool recover) {
     RxHarness harness;
@@ -446,10 +465,16 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     const auto region = heardRegion(reader.stop());
     LoopbackRun run;
     run.stats = receiver.getPlacementStatistics();
+    run.packets = receiver.getStatistics();
     receiver.stop();
     run.meanRatio = (positionNow(endHost) - measurePosition) / (kSampleRate * elapsedSeconds);
     run.heard = region.size();
     run.gaps = region.size() - countNonSilent(region);
+    // The region starts and ends with sound, so every stretch has a sample before it
+    for (size_t i = 1; i < region.size(); ++i) {
+        if (region[i] == 0.0f && region[i - 1] != 0.0f) ++run.gapRuns;
+    }
+    run.sent = packets;
     run.lateSends = pacer.lateSends();
     run.maxBehindMs = pacer.maxBehindMs();
     CHECK(recovery.reference() == nullptr, "a stopped receiver should release the reference");
@@ -466,19 +491,17 @@ void testLoopbackDriftingSender() {
           "control: without recovery the drift should force a re-anchor (got " << control.stats.reanchors << ")");
 
     const LoopbackRun recovered = receiveDriftingSender("239.69.96.31", testPort(22062), kPpm, 8.0, true);
-    std::cout << recovered.stats.reanchors << " re-anchors, " << recovered.gaps << " silent samples, mean rate "
-              << (recovered.meanRatio - 1.0) * 1e6 << " ppm, " << recovered.stats.lateDrops << " late, "
-              << recovered.stats.earlyDrops << " early, " << recovered.lateSends << " sent late (worst "
-              << recovered.maxBehindMs << " ms behind)" << std::endl;
+    const std::string why = lossSummary(recovered);
+    std::cout << recovered.stats.reanchors << " re-anchors, mean rate " << (recovered.meanRatio - 1.0) * 1e6 << " ppm, "
+              << why << std::endl;
     CHECK(recovered.stats.reanchors == 0, "recovered: no re-anchors (got " << recovered.stats.reanchors << ")");
     // A loaded machine can stall the sender: what it sent late may miss the window
     const uint64_t outsideLimit = 2 + recovered.lateSends;
     const size_t gapLimit = outsideLimit * kFramesPerPacket;
     CHECK(recovered.stats.lateDrops + recovered.stats.earlyDrops <= outsideLimit,
-          "recovered: no packets outside the window (late " << recovered.stats.lateDrops << ", early "
-                                                            << recovered.stats.earlyDrops << ")");
+          "recovered: no packets outside the window (" << why << ")");
     CHECK(recovered.gaps <= gapLimit && recovered.heard > 6 * 48000,
-          "recovered: continuous audio (" << recovered.gaps << " silent samples in " << recovered.heard << ")");
+          "recovered: continuous audio (" << why << "; limit " << gapLimit << " silent samples)");
     CHECK(std::fabs((recovered.meanRatio - 1.0) * 1e6 - kPpm) < 100.0,
           "recovered: device clock runs at the sender's rate (" << (recovered.meanRatio - 1.0) * 1e6 << " ppm)");
 }
