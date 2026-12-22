@@ -46,6 +46,26 @@ expect "text pushed to main" push true "$text" M README.md
 expect "code pushed to main runs everything" push true "" M ManagerApp/Views/ContentView.swift
 expect "an empty diff runs everything" pull_request true ""
 
+# A list that stops in the middle of an entry runs everything
+for rest in M 'M\0' 'M\0Docs/Roadm'; do
+    # shellcheck disable=SC2059 # the \0 has to become a null byte
+    got="$(printf "M\\0LICENSE\\0$rest" | .github/scripts/ci-jobs.sh pull_request true 2>/dev/null)"
+    if [ -z "$got" ]; then
+        echo "ok: a list cut off after $rest"
+    else
+        printf 'FAIL: a list cut off after %s\n  got %s\n' "$rest" "$got"
+        failures=$((failures + 1))
+    fi
+done
+
+got="$(printf 'A\0x\n::error::y\0' | .github/scripts/ci-jobs.sh pull_request true 2>&1 >/dev/null)"
+if [ "$(printf '%s\n' "$got" | wc -l)" -eq 1 ]; then
+    echo "ok: a line break in a name stays on one line of the log"
+else
+    printf 'FAIL: a line break in a name\n%s\n' "$got"
+    failures=$((failures + 1))
+fi
+
 pr "a deleted README" "$all" true D README.md
 pr "a deleted LICENSE" "$all" true D LICENSE
 pr "a LICENSE that is now a symbolic link" "$all" true T LICENSE

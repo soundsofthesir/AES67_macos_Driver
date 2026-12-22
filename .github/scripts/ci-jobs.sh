@@ -50,7 +50,8 @@ threads=false
 tidy=false
 
 while IFS= read -r -d '' status && IFS= read -r -d '' path; do
-    echo "$status $path" >&2
+    # %q: a line break in a name must not start a line of its own in the log
+    printf '%q %q\n' "$status" "$path" >&2
     changed=true
 
     # Text that no build or test reads for its content. The installer shows
@@ -122,6 +123,8 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
     esac
 done
 
+# An entry without its end was cut off, so the list can miss more
+[ -z "$status" ] || exit 0
 [ "$changed" = true ] || exit 0
 # A run on main tests everything, except when only text changed
 if [ "$event" = push ] && [ "$text_only" = false ]; then exit 0; fi
