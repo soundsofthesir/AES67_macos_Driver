@@ -28,8 +28,8 @@ struct ObjectText {
 
 using Value = std::variant<std::string, long long, bool, ObjectText, std::vector<std::string>>;
 
-/// A flat JSON object of strings, integers, booleans and arrays of strings,
-/// and the "servo" object: all ptp.json holds.
+/// A flat JSON object of strings, integers and booleans, the "servo" object
+/// and the "expectedGrandmasters" array of strings: all ptp.json holds.
 class FlatObjectParser {
 public:
     explicit FlatObjectParser(const std::string& text) : text_(text) {}
@@ -49,7 +49,8 @@ public:
             skipSpace();
             Value value;
             const bool isServo = key == "servo" && pos_ < text_.size() && text_[pos_] == '{';
-            const bool read = isServo ? readObjectText(value) : readValue(value);
+            const bool isList = key == "expectedGrandmasters" && pos_ < text_.size() && text_[pos_] == '[';
+            const bool read = isServo ? readObjectText(value) : isList ? readStrings(value) : readValue(value);
             if (!read) return fail(error, "unsupported value for \"" + key + "\"");
             fields[key] = value;
             skipSpace();
@@ -144,7 +145,6 @@ private:
 
     bool readValue(Value& out) {
         if (pos_ >= text_.size()) return false;
-        if (text_[pos_] == '[') return readStrings(out);
         if (text_[pos_] == '"') {
             std::string s;
             if (!readString(s)) return false;
