@@ -100,7 +100,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.sourceAddress` | Optional. A send stream announces its interface's current address whatever this says. |
 | `sdp.ptpMasterMAC`, `sdp.ptpDomain` | The PTP grandmaster and domain a receive stream is timed to, from its SDP's first `a=ts-refclk` line. With PTP on, the driver logs a warning if they aren't the ones it follows. |
 | `sdp.ptpVersion`, `sdp.otherRefClocks` | Optional, written only when set. `ptpVersion` is `IEEE1588-2008` or `IEEE1588-2019`. `otherRefClocks` lists the stream's further `a=ts-refclk` values, at most 16, such as a second grandmaster. `aes67ctl add receive --session` writes them from the announcement. |
-| `sdp.customAttributes` | Optional, written only when set. The `a=` lines of the stream's SDP that have no field of their own, by name: `{ "mid": "primary" }`. A send stream announces them. The rest of the SDP, such as `transport` or `timeStart`, is also written only when it isn't the usual value. |
+| `sdp.customAttributes` | Optional, written only when set. The `a=` lines of the stream's SDP that have no field of their own, by name: `{ "mid": "primary" }`. Of lines with the same name, such as two `a=extmap` lines, only the last is kept. A send stream announces them. The rest of the SDP, such as `transport` or `timeStart`, is also written only when it isn't the usual value. |
 | `mapping.streamID` | A UUID that is unique per stream (`uuidgen` makes one). |
 | `mapping.deviceChannelStart` | The first device channel, counted from 0. Inputs and outputs are numbered separately, so a receive stream and a send stream can both start at 0. |
 
@@ -124,9 +124,11 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 `aes67ctl remove` on any part's address removes every part of the split. Parts are told apart from streams that are only named like them by their session IDs: setup gives each part after the first the first part's session ID plus its number, and the driver keeps session IDs when it saves the file. So "Bus 1-8" and "Bus 9-16" written by hand on neighbouring addresses stay separate. If the first part is missing, `remove` still finds the other parts from the ones left. An entry `aes67ctl` can't read counts as a part only if its name, address, port, direction and session ID can still be read; otherwise it is removed only by its own address.
 
-When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. If the file isn't valid JSON, the driver copies it to `streams.json.bak` and leaves it in place. `aes67ctl` refuses to change a file that isn't valid JSON.
+When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. It drops three fields that older versions wrote and nothing uses: `jitterBufferDepth`, `mapping.streamChannelOffset` and `mapping.channelMap`.
 
-`version` is `"1.0"`, and a file without it is read as that. If it is anything else, a newer driver wrote the file. This driver then loads no streams from it, never saves over it, and logs a warning that names the version. `aes67ctl` refuses to change it.
+If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file or remove it. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+
+`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 

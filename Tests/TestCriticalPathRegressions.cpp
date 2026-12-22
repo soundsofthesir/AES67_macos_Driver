@@ -2752,6 +2752,13 @@ void testFileOfUnknownVersionIsLeftAlone() {
           "a stream can still be added");
     CHECK(!manager.saveAllStreams(), "a save should fail");
     CHECK(readText(path) == newer, "the file should be as it was");
+
+    // Broken as well, so its version can't be read
+    const std::string broken = newer.substr(0, newer.size() - 2);
+    std::ofstream(path) << broken;
+    CHECK(!manager.addStream(makeRxSDP("239.69.99.67", testPort(25097), 2), makeMapping(2, 2)).isNull(),
+          "another stream can be added");
+    CHECK(readText(path) == broken, "the autosave should leave the broken file as it was");
 }
 
 void testStreamThatFailsToLoadIsKeptEnabled() {

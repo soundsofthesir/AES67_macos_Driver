@@ -8,8 +8,6 @@
 #include "LogText.h"
 #include "NetworkUtils.h"
 #include "../Driver/DebugLog.h"
-#include <fstream>
-#include <sstream>
 #include <algorithm>
 #include <sys/stat.h>
 #include <ctime>
@@ -125,12 +123,21 @@ std::optional<JsonValue> parseDocument(std::string_view text, std::string* error
     return JsonValue::parse(text, error);
 }
 
-/// The file's contents, or "" if it can't be read.
-std::string readWholeFile(const std::string& path) {
-    std::ifstream file(path);
-    std::stringstream buffer;
-    if (file) buffer << file.rdbuf();
-    return buffer.str();
+/// Reads the file into `contents`. False, with the reason in errno, if it
+/// can't be opened or a read fails part way.
+bool readWholeFile(const std::string& path, std::string& contents) {
+    contents.clear();
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buffer[4096];
+    ssize_t n = 0;
+    while ((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
+        if (n > 0) contents.append(buffer, static_cast<size_t>(n));
+    }
+    const int readError = n < 0 ? errno : 0;
+    close(fd);
+    errno = readError;
+    return readError == 0;
 }
 
 /// The version toJSON() writes, and the only one there has been.
@@ -153,12 +160,29 @@ std::optional<std::string> StreamConfigManager::unknownVersion(const std::string
     return document ? unknownVersionOf(*document) : std::nullopt;
 }
 
+std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+    if (contents.empty()) return std::nullopt;
+    std::string error;
+    const auto document = parseDocument(contents, &error);
+    if (!document) return "isn't valid JSON (" + error + ")";
+    if (const auto version = unknownVersionOf(*document)) {
+        return "has version \"" + *version + "\", which this version doesn't know";
+    }
+    const JsonValue* streams = document->find("streams");
+    if (!streams || !streams->asArray()) return "has no \"streams\" array";
+    return std::nullopt;
+}
+
 double StreamConfigManager::loadLatencyMs() {
     const std::string path = findExistingConfig();
     if (path.empty()) return kDefaultLatencyMs;
-    // A file that isn't JSON is reported when the streams are loaded
-    const auto document = parseDocument(readWholeFile(path));
-    const JsonValue* value = document ? document->find("latencyMs") : nullptr;
+    // A file that can't be read, isn't JSON or has an unknown version is
+    // reported when the streams are loaded
+    std::string contents;
+    if (!readWholeFile(path, contents)) return kDefaultLatencyMs;
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return kDefaultLatencyMs;
+    const JsonValue* value = document->find("latencyMs");
     if (!value) return kDefaultLatencyMs;
     const auto ms = value->asDouble();
     if (!ms || *ms < kMinLatencyMs || *ms > kMaxLatencyMs) {
@@ -291,14 +315,13 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
     }
 
     // Without reading the old file there is no telling what a save would lose
-    if (access(target.c_str(), R_OK) != 0 && errno != ENOENT) {
+    std::string existing;
+    if (!readWholeFile(target, existing) && errno != ENOENT) {
         AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(), strerror(errno));
         return false;
     }
-    const std::string existing = readWholeFile(target);
-    if (const auto version = unknownVersion(existing)) {
-        AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: streams are not saved",
-                      configPath_.c_str(), version->c_str());
+    if (const auto reason = whyNotReplace(existing)) {
+        AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
         return false;
     }
     if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(existing)) + "\n")) {
@@ -313,10 +336,9 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
-    std::ifstream file(configPath_);
-    if (!file.is_open()) {
-        struct stat st;
-        if (stat(configPath_.c_str(), &st) != 0) {
+    std::string json;
+    if (!readWholeFile(configPath_, json)) {
+        if (errno == ENOENT || errno == ENOTDIR) {
             AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
             return result;
         }
@@ -327,11 +349,6 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string json = buffer.str();
-    file.close();
 
     if (const auto version = unknownVersion(json)) {
         AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
@@ -348,8 +365,8 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         return result;
     }
 
-    // Corrupt: keep a copy. The file itself stays until something is saved
-    // over it, so nothing more is lost if the copy fails.
+    // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
+    // replace it (#157).
     result.status = LoadedStreamConfig::Status::Corrupt;
     AES67_LOGF("WARNING: StreamConfigManager: Config file is corrupt, backing up to %s.bak",
                configPath_.c_str());

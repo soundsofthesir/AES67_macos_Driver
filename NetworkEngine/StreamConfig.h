@@ -118,7 +118,7 @@ public:
     static std::string findExistingConfig();
 
     /// "latencyMs" from the first config file found. The default if there is
-    /// no file or no value, and, with a log line, if it isn't a number in range.
+    /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
 
     //
@@ -128,8 +128,9 @@ public:
     /// Write all stream configurations, followed by `kept` (entries from the
     /// file that weren't loaded, written back unchanged). The file's own
     /// settings, such as "latencyMs", stay as they are in it now. The file is
-    /// replaced atomically: on any error the old file is left as it was. A
-    /// file of a version this driver doesn't know is an error too (#157).
+    /// replaced atomically: on any error the old file is left as it was. It
+    /// is an error too if the old file can't be read or whyNotReplace() names
+    /// a reason to keep it.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {});
 
@@ -165,6 +166,12 @@ public:
     /// fields are kept. When 1.0 is no longer the only version, fromJSON() is
     /// where to convert an older file.
     static std::optional<std::string> unknownVersion(const std::string& json);
+
+    /// Why a file holding `contents` must not be saved over, worded to follow
+    /// its path: it isn't JSON, its version is unknown, or it has no "streams"
+    /// array. A save can't tell what it would lose then (#157). nullopt if it
+    /// can be saved over; an empty file can.
+    static std::optional<std::string> whyNotReplace(const std::string& contents);
 
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"
     /// array, or its version is unknown; a bad entry only makes that entry

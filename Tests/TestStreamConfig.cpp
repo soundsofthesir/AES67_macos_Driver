@@ -569,6 +569,8 @@ void testLatencySetting() {
         {R"({"latencyMs": null, "streams": []})", 8.0},
         {R"({"latencyMs": 4, "streams": [)", 8.0},
         {R"([4])", 8.0},
+        {R"({"version": 1, "latencyMs": 4, "streams": []})", 4.0},
+        {R"({"version": "2.0", "latencyMs": 4, "streams": []})", 8.0},  // #157
     };
     for (const auto& c : cases) {
         writeFile(path, c.text);
@@ -655,17 +657,43 @@ void testAtomicSaveFlushesCurrentDirectoryForRelativePath() {
     std::filesystem::remove(path);
 }
 
-void testSaveAfterCorruptLoadKeepsTheBackup() {
-    std::cout << "Saving over a corrupt file leaves the copy in .bak" << std::endl;
+void testBrokenFileIsNotSavedOver() {
+    std::cout << "#157: a file that can't be understood is not saved over; an empty or missing one is" << std::endl;
     const std::string path = testDir() + "/streams.json";
-    const std::string corrupt = "{\"streams\": [{\"enabled\": tru";
-    writeFile(path, corrupt);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "the file is corrupt");
-    CHECK(manager.saveConfig({makeConfig("Fresh")}), "a save should replace it");
-    CHECK(manager.loadConfig().entries.size() == 1, "the new file should load");
-    CHECK(readFile(path + ".bak") == corrupt, "the corrupt original should still be in .bak");
+    const std::string broken[] = {
+        "{\"streams\": [{\"enabled\": tru",
+        "{\"version\": \"2.0\", \"streams\": [{\"enabled\": true},",
+        "not json",
+        "\n",
+        "[]",
+        "\"streams\"",
+        "{}",
+        "{\"version\": \"1.0\", \"latencyMs\": 4}",
+        "{\"version\": \"1.0\", \"streams\": {\"a\": 1}}",
+    };
+    for (const auto& text : broken) {
+        writeFile(path, text);
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "a save over <" << text << "> should fail");
+        CHECK(readFile(path) == text, "<" << text << "> should stay as it was without a load first");
+        CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "<" << text << "> is corrupt");
+        CHECK(!manager.saveConfig({makeConfig("Over")}), "a save after loading <" << text << "> should fail too");
+        CHECK(readFile(path) == text && readFile(path + ".bak") == text, "<" << text << "> should stay, with its copy in .bak");
+    }
+
+    writeFile(path, "");
+    CHECK(manager.saveConfig({makeConfig("Fresh")}), "an empty file should be saved over");
+    CHECK(manager.loadConfig().entries.size() == 1, "and load then");
+    std::filesystem::remove(path);
+    CHECK(manager.saveConfig({makeConfig("Fresh")}), "a missing file should be saved");
+    CHECK(manager.loadConfig().entries.size() == 1, "and load then");
+
+    // open() works on a directory and read() fails, as on a failing disk
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "a failed read is not a missing file");
+    CHECK(!manager.saveConfig({makeConfig("Over")}), "nor something to save over");
 }
 
 void testSaveWritesThroughSymlink() {
@@ -761,7 +789,7 @@ int main() {
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
-    testSaveAfterCorruptLoadKeepsTheBackup();
+    testBrokenFileIsNotSavedOver();
     testSaveWritesThroughSymlink();
     testByteOrderMarkIsIgnored();
     testUnreadableFileIsNotMissing();
