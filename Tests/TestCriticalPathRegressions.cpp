@@ -2396,6 +2396,62 @@ void testRtcpReportsOnSendStreams() {
     close(rtcp);
 }
 
+// #174: receive streams report on their sender, over multicast and unicast, and
+// the send stream on the same Mac hears it.
+void testRtcpReportsOnReceiveStreams() {
+    std::cout << "#174: receive streams report over RTCP" << std::endl;
+    std::ofstream(useEmptyConfig("rtcprx")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    constexpr const char* group = "239.69.99.246";
+    constexpr const char* unicast = "127.0.0.1";
+    const uint16_t groupPort = testPort(26960);
+    const uint16_t unicastPort = testPort(26962);
+    const StreamManager::TxOptions onLoopback{"lo0", 0};
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    manager.setIOActive(true);
+
+    struct Pair {
+        const char* what;
+        StreamID tx;
+        StreamID rx;
+    };
+    const Pair pairs[] = {
+        {"multicast", manager.createTxStream("RTCP group TX", group, groupPort, 2, makeMapping(2, 0), onLoopback),
+         manager.addStream(makeRxSDP(group, groupPort, 2), makeMapping(2, 0), "lo0")},
+        {"unicast", manager.createTxStream("RTCP unicast TX", unicast, unicastPort, 2, makeMapping(2, 2), onLoopback),
+         manager.addStream(makeRxSDP(unicast, unicastPort, 2), makeMapping(2, 2), "lo0")},
+    };
+    for (const Pair& pair : pairs) {
+        CHECK(!pair.tx.isNull() && !pair.rx.isNull(), pair.what << ": the streams should be created");
+        // The receiver's report after the sender's first: each comes within 7 s
+        CHECK(TestWait::waitUntil([&] {
+                  const auto status = manager.getRtcpStatus(pair.tx);
+                  return status && status->receivers.size() == 1 && status->receivers[0].report.lastSenderReport != 0;
+              }, std::chrono::seconds(30)),
+              pair.what << ": the sender hears its receiver, which has heard the sender's report");
+        const auto sent = manager.getRtcpStatus(pair.tx);
+        const auto received = manager.getRtcpStatus(pair.rx);
+        CHECK(sent && received && received->sender && received->sender->packets > 0 && !sent->receivers.empty() &&
+                  sent->receivers[0].report.ssrc == received->sender->ssrc,
+              pair.what << ": the receiver knows its sender");
+    }
+
+    // Another unicast stream on the port after the first one's
+    CHECK(!manager.addStream(makeRxSDP(unicast, static_cast<uint16_t>(unicastPort + 1), 2), makeMapping(2, 4), "lo0")
+               .isNull(),
+          "a stream on the RTCP port of another should be added");
+    CHECK(!manager.getRtcpStatus(pairs[1].rx), "which gives up its reports for it");
+
+    manager.setIOActive(false);
+    CHECK(!manager.getRtcpStatus(pairs[0].rx), "a stopped receive stream has no session");
+    CHECK(TestWait::waitUntil([&] {
+              const auto status = manager.getRtcpStatus(pairs[0].tx);
+              return status && status->receivers.empty() && status->receiversLeft == 1;
+          }),
+          "and has said goodbye");
+}
+
 // ---------------------------------------------------------------------------
 // An RX stream's ts-refclk:ptp is compared with the grandmaster the device
 // follows (#49). A 6-byte MAC is the same grandmaster as its EUI-64, case is
@@ -5552,6 +5608,7 @@ int main() {
     testTxVersionIsHigherAfterARestart();
     testTxThatCannotMoveIsWithdrawn();
     testRtcpReportsOnSendStreams();
+    testRtcpReportsOnReceiveStreams();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();
