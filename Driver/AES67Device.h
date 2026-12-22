@@ -259,9 +259,8 @@ private:
     // the HAL has the device or inside a rate change.
     void UpdateOutputLatency();
 
-    // Statistics
+    // IO cycles in which a receive stream had no audio for part of the buffer
     std::atomic<uint64_t> inputUnderruns_{0};
-    std::atomic<uint64_t> outputUnderruns_{0};
 
     // Set (StartPtp) and cleared (destructor) under clockWriteMutex_, and read
     // under it everywhere but on PTP's own thread, which runs only between the two

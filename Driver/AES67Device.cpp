@@ -107,8 +107,7 @@ void AES67Device::Initialize() {
         mediaClock_,
         linkOffsetFrames_,
         txRouting_,
-        inputUnderruns_,
-        outputUnderruns_
+        inputUnderruns_
     );
     AES67_LOG("AES67Device: RTSafeStreamInterface created successfully");
 

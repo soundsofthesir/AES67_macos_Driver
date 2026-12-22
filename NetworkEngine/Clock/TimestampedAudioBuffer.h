@@ -61,6 +61,11 @@ public:
     /// except while a read and a write of the same positions overlap.
     int64_t readEnd() const noexcept { return readEnd_.load(std::memory_order_relaxed); }
 
+    /// The earliest position written so far (INT64_MAX before any write). A
+    /// read that starts before it is from before the stream began, not a gap
+    /// in it. Relaxed: a diagnostic, like readEnd().
+    int64_t writeStart() const noexcept { return writeStart_.load(std::memory_order_relaxed); }
+
 private:
     static constexpr int64_t kEmpty = INT64_MIN;
 
@@ -73,6 +78,8 @@ private:
     const uint64_t mask_;
     std::unique_ptr<std::atomic<float>[]> samples_;  // capacity_ * channels_, slot-major
     std::unique_ptr<std::atomic<int64_t>[]> tags_;   // position held by each slot
+
+    std::atomic<int64_t> writeStart_{INT64_MAX};     // stored once per timeline, as a rule
 
     // Written by readers, read by the writer. On its own cache line so a
     // reader's store does not invalidate the fields above for the writer.

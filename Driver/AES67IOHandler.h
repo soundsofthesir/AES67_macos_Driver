@@ -88,6 +88,11 @@ private:
     // Uses batch processing for optimal performance
     void processOutput(const float* inputData, UInt32 frameCount, UInt32 channelCount, Float64 sampleTime) noexcept;
 
+    // Whether a read of [start, end) that found audio missing is a new
+    // underrun. Every client reads the same positions, so only the first one
+    // to find them missing counts. RT-SAFE.
+    bool isNewUnderrun(uint32_t clockGeneration, int64_t start, int64_t end) noexcept;
+
     // RT-safe interface (compile-time boundary)
     // Provides lock-free access to ring buffers and atomic counters.
     // This is the ONLY path through which the IO handler accesses audio data.
@@ -98,6 +103,10 @@ private:
     const UInt32 cachedChannelCount_;
     const UInt32 cachedBytesPerSample_;
     const UInt32 cachedBytesPerFrame_;   // cachedChannelCount_ * cachedBytesPerSample_
+
+    // How far underruns have been counted, on which timeline of the clock
+    std::atomic<uint32_t> underrunGeneration_{0};
+    std::atomic<int64_t> underrunsCountedTo_{INT64_MIN};
 
     // Constants
     static constexpr size_t kNumChannels = 128;
