@@ -18,6 +18,7 @@
 #include "RTP/RTPTransmitter.h"
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <set>
 #include <optional>
@@ -133,7 +134,8 @@ public:
     /// Remove a stream, running or only saved (see getStreamsNotLoaded()).
     bool removeStream(const StreamID& id);
 
-    // Remove all streams
+    /// Remove all running streams, from the saved file too (with auto-save).
+    /// Saved streams that aren't running stay (see getStreamsNotLoaded()).
     void removeAllStreams();
 
     //
@@ -312,15 +314,35 @@ public:
     //
     // Callbacks
     //
+    // The added, removed and status callbacks run without the streams lock,
+    // one at a time and in the order of the changes. Each gets a copy of the
+    // stream's info from when it changed; the manager may have moved on since.
+    //
+    // A callback may call any method here, also to change streams or to set
+    // callbacks. Changes it makes are reported after it returns.
+    //
+    // It runs before the call that made the change returns, on that thread
+    // (Core Audio StartIO and the network monitor's thread are two of them),
+    // so it must not take long. If another callback is running at that time,
+    // it runs after that one instead, on that one's thread, and the call may
+    // return first. A callback must not wait for another callback, or
+    // destroy the manager. An exception it throws is logged and dropped.
+    //
+    // Callbacks may be set or cleared (nullptr) from any thread at any time.
+    // The old one isn't started again after that, but one already running on
+    // another thread may still be finishing: what it uses must live until
+    // then. The destructor waits only for one on the network monitor's thread:
+    // as with any method, no other thread may still be in a call that runs a
+    // callback. It reports nothing itself.
 
-    // Register callback for stream added
+    /// Set the callback for a stream added, or loaded from the saved ones.
     void setStreamAddedCallback(StreamCallback callback) {
-        streamAddedCallback_ = callback;
+        setStreamCallback(streamAddedCallback_, std::move(callback));
     }
 
-    // Register callback for stream removed
+    /// Set the callback for a running stream removed.
     void setStreamRemovedCallback(StreamCallback callback) {
-        streamRemovedCallback_ = callback;
+        setStreamCallback(streamRemovedCallback_, std::move(callback));
     }
 
     /// Register a callback for when the rates isSampleRateCompatible() allows
@@ -332,11 +354,10 @@ public:
         compatibleRatesChangedCallback_ = std::move(callback);
     }
 
-    // Register callback for stream status changed. It runs with the streams
-    // lock held, on the thread that changed the status (Core Audio StartIO,
-    // or the network monitor): it must not call back into StreamManager
+    /// Set the callback for a stream that started, failed to start or moved to
+    /// other channels.
     void setStreamStatusCallback(StreamCallback callback) {
-        streamStatusCallback_ = callback;
+        setStreamCallback(streamStatusCallback_, std::move(callback));
     }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -390,6 +411,8 @@ private:
     // calls compatibleRatesChangedCallback_ if the edit changed the rates.
     class StreamsEditLock {
     public:
+        // updateMapping() uses it too. Last of all, after unlocking, the
+        // destructor delivers the queued stream events.
         explicit StreamsEditLock(StreamManager& manager);
         StreamsEditLock(StreamManager& manager, std::unique_lock<std::mutex> held);  // streamsMutex_, locked
         ~StreamsEditLock();
@@ -426,7 +449,20 @@ private:
         uint8_t dscp
     );
 
-    // Callback invocation
+    // A change to report, and which callback to report it to
+    struct StreamEvent {
+        StreamCallback StreamManager::*callback;
+        StreamInfo info;
+    };
+    void setStreamCallback(StreamCallback& current, StreamCallback callback) {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        current.swap(callback);  // the old one is destroyed after unlocking
+    }
+    void queueStreamEvent(StreamCallback StreamManager::*callback, const StreamInfo& info);  // caller holds streamsMutex_
+    void deliverStreamEvents();  // caller must not hold streamsMutex_
+
+    // Queue an event for its callback (all: caller holds streamsMutex_, and
+    // calls deliverStreamEvents() after unlocking; StreamsEditLock does)
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
@@ -537,10 +573,13 @@ private:
     std::atomic<double> currentDeviceSampleRate_{48000.0};
     std::optional<PtpGrandmaster> ptpGrandmaster_;  // guarded by streamsMutex_
 
-    // Callbacks
+    // Callbacks (the stream ones and their events: guarded by streamsMutex_)
     StreamCallback streamAddedCallback_;
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
+    std::deque<StreamEvent> streamEvents_;  // not delivered yet, oldest first
+    bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
+    std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered
     std::function<void()> compatibleRatesChangedCallback_;
 };
 
