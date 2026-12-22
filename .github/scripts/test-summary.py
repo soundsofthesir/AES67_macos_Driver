@@ -40,15 +40,19 @@ def summarize(path):
     skipped = [case for case in cases if case.find("skipped") is not None]
     total_seconds = sum(float(case.get("time") or 0) for case in cases)
 
+    skipped_lines = []
+    if skipped:
+        names = ", ".join(cell(case.get("name")) for case in skipped)
+        skipped_lines = ["", f"{len(skipped)} skipped, or passed with checks skipped (SKIPPED in the log): {names}"]
+
     if failed:
         lines = [f"**{len(failed)} of {len(cases)} failed** ({total_seconds:.1f}s)", "",
                  "| Test | Failure |", "|---|---|"]
         for case in failed:
             lines.append(f"| {cell(case.get('name'))} | {cell(failure_text(case)[:300])} |")
-        return "\n".join(lines) + "\n"
+        return "\n".join(lines + skipped_lines) + "\n"
 
-    note = f", {len(skipped)} skipped" if skipped else ""
-    lines = [f"{len(cases)} passed{note} in {total_seconds:.1f}s"]
+    lines = [f"{len(cases) - len(skipped)} passed in {total_seconds:.1f}s"] + skipped_lines
 
     slowest = sorted(cases, key=lambda case: float(case.get("time") or 0), reverse=True)[:5]
     if slowest and float(slowest[0].get("time") or 0) >= 1.0:
