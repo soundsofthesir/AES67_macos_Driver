@@ -998,16 +998,16 @@ void testManagerExport() {
     std::cout << "Test: an SDP exported by the Manager app... ";
 
     const auto session = SDPParser::parseString(
-        "v=0\n"
-        "o=- 1729346400 1 IN IP4 127.0.0.1\n"
-        "s=Studio A\n"
-        "i=Main mix\n"
-        "c=IN IP4 239.69.83.171/15\n"
-        "t=0 0\n"
-        "a=clock-domain:PTPv2 3\n"
-        "m=audio 5006 RTP/AVP 98\n"
-        "a=rtpmap:98 L16/96000/6\n"
-        "a=ptime:0.25\n");
+        "v=0\r\n"
+        "o=- 1729346400 1 IN IP4 127.0.0.1\r\n"
+        "s=Studio A\r\n"
+        "i=Main mix\r\n"
+        "c=IN IP4 239.69.83.171/15\r\n"
+        "t=0 0\r\n"
+        "a=clock-domain:PTPv2 3\r\n"
+        "m=audio 5006 RTP/AVP 98\r\n"
+        "a=rtpmap:98 L16/96000/6\r\n"
+        "a=ptime:0.25\r\n");
     assert(session.has_value());
     assert(session->sessionName == "Studio A");
     assert(session->sessionInfo == "Main mix");

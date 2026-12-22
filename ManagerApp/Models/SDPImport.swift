@@ -201,7 +201,7 @@ func sdpText(for stream: StreamInfo, sessionID: Int = Int(Date().timeIntervalSin
         "a=rtpmap:\(stream.payloadType) \(stream.encoding)/\(stream.sampleRate)/\(stream.numChannels)",
         "a=ptime:\(packetTime)"
     ]
-    return lines.map { $0 + "\n" }.joined()
+    return lines.map { $0 + "\r\n" }.joined()  // CRLF, as RFC 4566 asks
 }
 
 /// A line break in a name would start a new SDP line, and the driver refuses NUL
