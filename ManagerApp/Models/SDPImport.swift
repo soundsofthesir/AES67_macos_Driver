@@ -136,9 +136,7 @@ private func parseConnection(_ line: String?) throws -> (address: String, ttl: U
     guard fields.count > 2, fields[1] == "IP4" else { throw SDPProblem.address(line) }
 
     let parts = fields[2].components(separatedBy: "/")
-    var address = in_addr()
-    guard inet_pton(AF_INET, parts[0], &address) == 1,
-          (1...239).contains(UInt32(bigEndian: address.s_addr) >> 24) else {
+    guard streamAddressProblem(parts[0], direction: .receive) == nil else {
         throw SDPProblem.address(parts[0])
     }
     guard parts.count > 1 else { return (parts[0], 32) }

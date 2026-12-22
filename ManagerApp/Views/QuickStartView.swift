@@ -490,15 +490,15 @@ struct AddStreamStep: View {
     }
 
     private func addManualStream() {
-        guard let portNum = UInt16(port), portNum > 0 else {
-            addError = localized("Invalid port")
+        guard let portNum = portNumber(port) else {
+            addError = streamPortProblem(nil, direction: .send)
             return
         }
 
         let stream = StreamInfo(
             id: UUID(),
             name: streamName,
-            multicastIP: multicastIP,
+            multicastIP: multicastIP.trimmingCharacters(in: .whitespacesAndNewlines),
             port: portNum,
             ttl: AppSettings().defaultTTL,
             encoding: "L24",

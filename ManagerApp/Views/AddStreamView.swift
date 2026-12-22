@@ -315,34 +315,27 @@ struct AddStreamView: View {
 
     // MARK: - Validation
 
+    /// The typed address, without the spaces that a paste can add
+    private var address: String {
+        multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isPortEmpty: Bool {
+        port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var multicastIPError: String? {
-        let trimmed = multicastIP.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.components(separatedBy: ".")
-        guard parts.count == 4 else { return localized("Must be a valid IPv4 address (e.g. 239.0.0.1)") }
-        for part in parts {
-            guard let octet = Int(part), octet >= 0, octet <= 255 else {
-                return localized("Each octet must be 0-255")
-            }
-        }
-        guard let first = Int(parts[0]), first >= 224, first <= 239 else {
-            return localized("Multicast range is 224.0.0.0 - 239.255.255.255")
-        }
-        return nil
+        address.isEmpty ? nil : streamAddressProblem(address, direction: .send)
     }
 
     private var portError: String? {
-        let trimmed = port.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        guard let portNum = Int(trimmed) else { return localized("Port must be a number") }
-        guard portNum >= 1024, portNum <= 65535 else { return localized("Port must be 1024-65535") }
-        return nil
+        isPortEmpty ? nil : streamPortProblem(portNumber(port), direction: .send)
     }
 
     private var isValid: Bool {
         !streamName.isEmpty &&
-        !multicastIP.isEmpty &&
-        !port.isEmpty &&
+        !address.isEmpty &&
+        !isPortEmpty &&
         multicastIPError == nil &&
         portError == nil &&
         packetError == nil &&
@@ -360,8 +353,8 @@ struct AddStreamView: View {
 
     private var validationFailureReason: String? {
         if streamName.isEmpty { return localized("Stream name is required") }
-        if multicastIP.isEmpty { return localized("Multicast IP is required") }
-        if port.isEmpty { return localized("Port is required") }
+        if address.isEmpty { return localized("Multicast IP is required") }
+        if isPortEmpty { return localized("Port is required") }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
         if let err = packetError { return err }
@@ -369,7 +362,7 @@ struct AddStreamView: View {
     }
 
     private func addStream() {
-        guard let portNum = UInt16(port) else { return }
+        guard let portNum = portNumber(port) else { return }
 
         // Check for sample rate mismatch before adding
         if sampleRate != Int(driverManager.currentDeviceSampleRate) {
@@ -382,7 +375,7 @@ struct AddStreamView: View {
     }
 
     private func handleChangeDeviceSampleRate() {
-        guard let portNum = UInt16(port) else { return }
+        guard let portNum = portNumber(port) else { return }
 
         // Change device sample rate
         if driverManager.changeDeviceSampleRate(to: Double(sampleRate)) {
@@ -397,7 +390,7 @@ struct AddStreamView: View {
             id: UUID(),
             name: streamName,
             description: streamDescription.isEmpty ? nil : streamDescription,
-            multicastIP: multicastIP,
+            multicastIP: address,
             port: portNum,
             ttl: UInt8(ttl),
             encoding: encoding,

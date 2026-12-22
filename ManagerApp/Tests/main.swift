@@ -674,6 +674,48 @@ func testAddStreamProblem() throws {
     }
 }
 
+// #505: every way to add a stream checks its address and port
+func testAddressAndPort() throws {
+    for address in ["224.0.0.0", "239.0.0.1", "239.255.255.255"] {
+        expectTrue(streamAddressProblem(address, direction: .send) == nil, "send to \(address)")
+        expectTrue(streamAddressProblem(address, direction: .receive) == nil, "receive \(address)")
+    }
+    for address in ["hello", "", "239.0.0", "239.0.0.256", "239.0.0.1 ", "+239.0.0.1", "239.0.0.1/32"] {
+        for direction in [StreamDirection.send, .receive] {
+            expectEqual(streamAddressProblem(address, direction: direction) ?? "nil", "Invalid address: \(address)",
+                        "\(direction) \"\(address)\"")
+        }
+    }
+    // The driver receives unicast streams. The app sends to multicast groups only.
+    expectTrue(streamAddressProblem("192.168.1.20", direction: .receive) == nil, "receive unicast")
+    expectEqual(streamAddressProblem("192.168.1.20", direction: .send) ?? "nil",
+                "Multicast range is 224.0.0.0 - 239.255.255.255", "send unicast")
+    expectEqual(streamAddressProblem("240.0.0.1", direction: .receive) ?? "nil", "Invalid address: 240.0.0.1",
+                "receive above the multicast range")
+
+    expectTrue(portNumber("5004 ") == 5004, "port with a space")
+    expectTrue(portNumber("x") == nil && portNumber("65536") == nil && portNumber("") == nil, "not a port")
+    for port in [1024, 5004, 65535] as [UInt16] {
+        expectTrue(streamPortProblem(port, direction: .send) == nil, "send to port \(port)")
+    }
+    for port in [nil, 0, 1023] as [UInt16?] {
+        expectEqual(streamPortProblem(port, direction: .send) ?? "nil", "Port must be 1024-65535",
+                    "send to a port out of range")
+    }
+    expectTrue(streamPortProblem(1023, direction: .receive) == nil, "receive on the sender's port")
+    expectEqual(streamPortProblem(0, direction: .receive) ?? "nil", "Invalid port: 0", "receive on port 0")
+
+    // Before the rate, so that the app doesn't change it for nothing
+    var stream = try parseSDP(riedelSDP, fallbackName: "file")
+    stream.multicastIP = "hello"
+    expectTrue(addStreamProblem(stream, direction: .send, mappings: [], deviceRate: 48000)
+        == .refused("Invalid address: hello"), "stream with a wrong address")
+    stream.multicastIP = "239.0.0.1"
+    stream.port = 80
+    expectTrue(addStreamProblem(stream, direction: .send, mappings: [], deviceRate: 48000)
+        == .refused("Port must be 1024-65535"), "stream with a wrong port")
+}
+
 // #505: Add Stream, Settings and the SDP import say it when the rate can't be changed
 expectEqual(rateChangeProblem(96000), "The device can't be changed to 96 kHz", "refused rate")
 expectEqual(rateChangeProblem(44100), "The device can't be changed to 44.1 kHz", "refused rate with a fraction")
@@ -740,6 +782,7 @@ do {
     try testSDPVariants()
     try testSessionLevelLines()
     try testAddStreamProblem()
+    try testAddressAndPort()
     try testSDPExport()
 } catch {
     expectTrue(false, "SDP import: \(error)")
