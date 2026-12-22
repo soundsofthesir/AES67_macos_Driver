@@ -25,6 +25,7 @@
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
@@ -366,21 +367,40 @@ int version() {
     return kOk;
 }
 
+/// ptp.json's settings. nullopt if there is no file, or, with the reason
+/// printed, if it can't be used.
+std::optional<Ptp::Settings> loadPtpSettings() {
+    std::optional<std::string> text;
+    if (!readConfigFile(ptpPath(), text) || !text) return std::nullopt;
+    std::string error;
+    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
+    if (error.empty()) return settings;
+    std::cerr << ptpPath() << ": " << error << "; the driver leaves PTP off. Fix or remove it" << std::endl;
+    return std::nullopt;
+}
+
+/// The interface the driver would use now for a setting in its files.
+std::string interfaceFor(const std::string& setting, const std::string& destination) {
+    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
+    return state ? state->name : "";
+}
+
 int doctor(const Args& args) {
     const std::string name = args.value("--interface");
     if (!name.empty() && !checkInterface(name)) return kUsage;
     std::vector<std::string> groups = args.all("--group");
     if (!checkGroups(groups)) return kUsage;
+    // A file that can't be read is reported, and the rest still checked
+    const auto entries = loadStreams().value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) {
-        if (const auto entries = loadStreams()) {
-            for (const auto& entry : *entries) {
-                if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                    groups.push_back(entry.config->sdp.connectionAddress);
-                }
+        for (const auto& entry : entries) {
+            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
+                groups.push_back(entry.config->sdp.connectionAddress);
             }
         }
     }
-    const auto findings = diagnose(gatherFacts(name, groups));
+    const auto configured = configuredInterfaces(loadPtpSettings(), entries, interfaceFor);
+    const auto findings = diagnose(gatherFacts(name, groups, configured));
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }

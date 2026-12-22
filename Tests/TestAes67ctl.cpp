@@ -146,6 +146,72 @@ void testProblems() {
     CHECK(mentions(diagnose(rootOwned), Finding::Level::Warn, "_coreaudiod"), "a root-owned config directory warns");
 }
 
+// #354: plain `doctor` checks the interfaces the driver's files use
+void testConfiguredInterfaces() {
+    std::cout << "#354: interfaces used by ptp.json and streams.json are checked for a bridge" << std::endl;
+    const auto ptpOn = [](const std::string& setting, bool enabled = true) {
+        Ptp::Settings settings;
+        settings.enabled = enabled;
+        settings.networkInterface = setting;
+        return std::optional<Ptp::Settings>(settings);
+    };
+    const auto stream = [](const std::string& setting, bool enabled = true) {
+        PersistedStreamConfig config;
+        config.networkInterface = setting;
+        config.enabled = enabled;
+        config.sdp.connectionAddress = "239.69.1.2";
+        return SavedStreamEntry{config, {}};
+    };
+    // This Mac: en9 holds 192.0.2.10, PTP's group routes via en19, the stream's via en9
+    const auto resolve = [](const std::string& setting, const std::string& destination) -> std::string {
+        if (setting.empty() || setting == "auto") return destination == "224.0.1.129" ? "en19" : "en9";
+        if (setting == "192.0.2.10") return "en9";
+        return setting == "gone0" ? "" : setting;
+    };
+    // doctor's findings about bridges, with or without --interface
+    const auto bridged = [&](const std::optional<Ptp::Settings>& ptp, const std::vector<SavedStreamEntry>& streams,
+                             const std::string& interfaceName = "") {
+        Facts facts = healthy();
+        facts.interfaceName = interfaceName;
+        facts.bridge = bridgeOf(kBridgedIfconfig, interfaceName);
+        facts.configured = configuredInterfaces(ptp, streams, resolve);
+        for (auto& used : facts.configured) used.bridge = bridgeOf(kBridgedIfconfig, used.name);
+        std::string text;
+        for (const auto& f : diagnose(facts)) {
+            const size_t at = f.text.find(" is a member of bridge100");
+            if (f.level == Finding::Level::Fail && at != std::string::npos) text += f.text.substr(0, at) + ";";
+        }
+        return text;
+    };
+    const auto check = [](const std::string& got, const std::string& expected, const std::string& what) {
+        CHECK(got == expected, what << " (got: " << got << ")");
+    };
+    check(bridged(ptpOn("en9"), {}), "en9 (ptp.json);", "one only in ptp.json");
+    check(bridged(std::nullopt, {stream("en9")}), "en9 (streams.json);", "one only in streams.json");
+    check(bridged(ptpOn("en9"), {stream("en9"), stream("en9")}), "en9 (ptp.json, streams.json);",
+          "one in both files is reported once");
+    check(bridged(ptpOn("en9"), {stream("en19")}), "en9 (ptp.json);en19 (streams.json);", "two are both reported");
+    check(bridged(ptpOn("en9"), {stream("en9")}, "en9"), "en9;", "one also given with --interface is reported once");
+    check(bridged(ptpOn("en9"), {}, "en1"), "en9 (ptp.json);", "one other than --interface is reported");
+    check(bridged(ptpOn("en1"), {stream("gone0")}), "", "one in no bridge, or not present, is not");
+    check(bridged(ptpOn("en9"), {stream("192.0.2.10")}), "en9 (ptp.json, streams.json);",
+          "an address is the interface that holds it");
+    check(bridged(ptpOn(""), {stream("auto")}), "en19 (ptp.json);en9 (streams.json);",
+          "auto is the interface that routes the group");
+    check(bridged(ptpOn("", false), {stream("auto", false)}), "", "auto that is off uses no interface");
+    check(bridged(ptpOn("en9", false), {stream("en19", false)}), "en9 (ptp.json);en19 (streams.json);",
+          "a named interface counts even if off");
+    check(bridged(std::nullopt, {SavedStreamEntry{std::nullopt, {}}, stream("en9")}), "en9 (streams.json);",
+          "an entry that can't be read doesn't hide the next");
+
+    Facts sharing = healthy();
+    sharing.interfaceName.clear();
+    sharing.internetSharing = true;
+    sharing.configured = {{"en9", "ptp.json", ""}};
+    CHECK(mentions(diagnose(sharing), Finding::Level::Warn, "if it shares en9 (ptp.json)"),
+          "sharing alone warns, as with --interface");
+}
+
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
     std::vector<uint8_t> packet = {firstByte, 97, 0, 1, 0, 0, 0, 48, 1, 2, 3, 4};
     packet.insert(packet.end(), payload.begin(), payload.end());
@@ -939,6 +1005,7 @@ int main() {
     testParsers();
     testHealthyMac();
     testProblems();
+    testConfiguredInterfaces();
     testPacketParsing();
     testPtpLog();
     testBrowseLines();
