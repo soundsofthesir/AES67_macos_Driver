@@ -8,6 +8,8 @@ import SwiftUI
 
 struct StreamDetailView: View {
     let stream: StreamInfo
+    /// Passed on its own, as in StreamMappingRow
+    let mapping: ChannelMappingInfo?
     @State private var showExpandedMeters = false
     @AppStorage("showDetailedStats") private var showDetailedStats = true
     @AppStorage("showChannelViz") private var showChannelViz = true
@@ -66,7 +68,7 @@ struct StreamDetailView: View {
                 }
 
                 // Channel Mapping
-                if let mapping = stream.mapping {
+                if let mapping {
                     GroupBox("Channel Mapping") {
                         InfoRow(label: "Device Channels",
                                value: channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount),
@@ -253,6 +255,6 @@ struct ChannelMapVisualization: View {
 
 #if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
 #Preview {
-    StreamDetailView(stream: StreamInfo.example)
+    StreamDetailView(stream: StreamInfo.example, mapping: StreamInfo.example.mapping)
 }
 #endif
