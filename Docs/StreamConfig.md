@@ -149,7 +149,7 @@ PTP is off unless `ptp.json` turns it on:
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
 
 ### When there is no grandmaster
 
@@ -181,7 +181,7 @@ To follow only the grandmasters you know, list the clock identity of each, also 
 }
 ```
 
-`aes67ctl status` shows the identity of the one the driver is locked to. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
+`aes67ctl status` shows the identity of the one the driver is locked to. While there is no lock, its `ignored` row shows the last grandmaster the driver ignored because it isn't in the list, and when that was logged. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
 
 - Among the grandmasters in the list, the best one wins and failover works as without the list. A replacement that isn't in the list is ignored until you add it and restart Core Audio.
 - If a boundary clock the driver follows starts to forward another grandmaster, the driver stops following it at once. It then holds its time, as when a master goes away.
@@ -196,7 +196,7 @@ The driver logs these lines, with or without the list for the first:
 | `PTP: grandmaster changed from A, which is no longer announced, to B via M` | A went away and B took its place, as in a failover. |
 | `PTP: ignoring grandmaster B announced from ADDRESS` | B isn't in the list. Add it if it should be. Otherwise find the device at that address. |
 
-M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. A grandmaster that is ignored is logged once while it keeps announcing, and another one at least a minute later. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
+M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. Each grandmaster that is ignored is logged once while it keeps announcing, with at least a minute between two lines. At most 16 are logged at a time. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
 
 The network can stop what the driver can't:
 
@@ -228,7 +228,7 @@ The defaults are what the driver is tested with. Change these only when the log 
 
 `lockThresholdNs` isn't the only test for lock. The driver's last 16 estimates must also agree within 50 µs, and no setting changes that, so a higher threshold may not be enough on a very noisy network. The driver also uses the threshold when the same grandmaster starts arriving through another device: it starts a new timeline unless the new path agrees with the old one to within the threshold and the path delay is no more than the threshold. At 50000, any path delay over 50 µs starts a new one.
 
-When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. If it refuses the file, it logs `PTP: off` with the reason. A setting whose name is misspelled is ignored, so check after a change:
+When PTP is on, the driver logs the four values it uses, on the line that starts `PTP: servo window`. If it refuses the file, it logs `PTP: off` with the reason. It ignores a setting whose name is misspelled and logs its name, so check after a change:
 
 ```bash
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
