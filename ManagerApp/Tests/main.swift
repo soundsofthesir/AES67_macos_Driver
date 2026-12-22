@@ -35,6 +35,43 @@ expectEqual(spokenActiveChannels(active: 1, total: 1), "1 of 1 channel active", 
 expectEqual(spokenChannelRange(start: 8, count: 8), "8 to 15", "spoken range")
 expectEqual(spokenChannelRange(start: 8, count: 0), "None", "spoken empty range")
 
+// #178: what VoiceOver reads for rows and cells that show a state by colour or symbol
+func testSpokenRows() {
+    var stream = StreamInfo(id: UUID(), name: "Stage", multicastIP: "239.0.0.1", port: 5004,
+                            encoding: "L24", sampleRate: 44100, numChannels: 8)
+    expectEqual(spokenStreamStatus(stream, hasSignal: true), "Waiting, 8 channels, 44.1 kilohertz, L24",
+                "a waiting stream shows no signal state")
+    stream.isConnected = true
+    expectEqual(spokenStreamStatus(stream, hasSignal: false),
+                "Connected, No signal, 8 channels, 44.1 kilohertz, L24", "connected without a signal")
+
+    let mapping = ChannelMappingInfo(streamID: stream.id, streamName: stream.name, streamChannelCount: 8,
+                                     deviceChannelStart: 8, deviceChannelCount: 8)
+    stream.mapping = mapping
+    expectEqual(spokenStreamStatus(stream, hasSignal: true),
+                "Connected, Signal present, 8 channels, 44.1 kilohertz, L24, Device channels 8 to 15",
+                "connected, with a signal and a mapping")
+
+    expectEqual(spokenMappingRow(channels: 8, mapping: mapping), "8 channels, Device channels 8 to 15", "mapped row")
+    expectEqual(spokenMappingRow(channels: 1, mapping: nil), "1 channel, Not mapped", "row without a mapping")
+
+    expectEqual(spokenDeviceChannel(streamName: nil, isInSelectedStream: false), "Available", "free channel")
+    expectEqual(spokenDeviceChannel(streamName: "Stage", isInSelectedStream: false), "Stage", "assigned channel")
+    expectEqual(spokenDeviceChannel(streamName: "Stage", isInSelectedStream: true), "Stage, selected stream",
+                "channel of the selected stream")
+    expectEqual(spokenStreamDirection("Stage", isInput: true), "Stage, input stream", "input stream")
+    expectEqual(spokenStreamDirection("Stage", isInput: false), "Stage, output stream", "output stream")
+}
+testSpokenRows()
+
+expectEqual(spokenCheck(.checking), "Checking...", "check that is running")
+expectEqual(spokenCheck(CheckResult(status: .ok, text: "Off")), "OK, Off", "check that passed")
+expectEqual(spokenCheck(CheckResult(status: .warning, text: "On")), "Warning, On", "check with a warning")
+expectEqual(spokenCheck(CheckResult(status: .error, text: "Driver not loaded")), "Error, Driver not loaded",
+            "check that failed")
+expectEqual(spokenSeconds(0.5), "0.5 seconds", "half a second")
+expectEqual(spokenSeconds(1), "1 second", "one second")
+
 func expectTrue(_ condition: Bool, _ name: String) {
     if !condition {
         print("FAIL \(name)")
