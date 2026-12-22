@@ -160,11 +160,16 @@ std::string freshState(AudioObjectID device) {
 
 int runState(AudioObjectID device) {
     // The driver's checks at load take up to 5 seconds
+    uint64_t start = nowNs();
     std::string state = freshState(device);
     for (int i = 0; i < 16 && stateValue(state, "service").empty(); ++i) {
         sleepMs(500);
+        start = nowNs();
         state = freshState(device);
     }
+    // Without working writes, Core Audio could answer with a state it kept.
+    // The driver reads the same clock.
+    print("fresh", strtoull(stateValue(state, "madeat").c_str(), nullptr, 10) >= start ? "yes" : "no");
     fputs(state.c_str(), stdout);
     return 0;
 }
@@ -217,18 +222,17 @@ int runAccount(AudioObjectID device) {
 int runRepeat(AudioObjectID device, bool write, uint64_t count) {
     // 4 KB, so that a leak of every value would come to about 40 MB, which
     // stands out and does no harm
-    const std::string texts[2] = {makeText(4096, 1), makeText(4096, 2)};
-    if (!write && writeAndReadBack(device, texts[0]) != "ok") {
-        print("note", "the driver holds no text to read");
-    }
+    const std::string texts[2] = {makeText(kRepeatText.bytes, 1), makeText(kRepeatText.bytes, 2)};
+    // The driver has this text from the start, so reading doesn't need a write
+    const std::string fixedText = makeText(kRepeatText.bytes, kRepeatText.selector);
     const uint64_t start = nowNs();
     uint64_t done = 0;
     uint64_t errors = 0;
     std::string text;
     for (; done < count && nowNs() - start < kRepeatLimitNs; ++done) {
-        const OSStatus status =
-            write ? writeText(device, kText, texts[done % 2]) : readText(device, kText, text);
-        if (status != noErr) ++errors;
+        const bool good = write ? writeText(device, kText, texts[done % 2]) == noErr
+                                : readText(device, kRepeatText.selector, text) == noErr && text == fixedText;
+        if (!good) ++errors;
     }
     print("done", done);
     print("errors", errors);

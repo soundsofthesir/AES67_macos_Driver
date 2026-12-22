@@ -47,6 +47,8 @@ struct FixedText {
 };
 // Read only, so reading is tested even if writing doesn't work
 constexpr std::array<FixedText, 3> kFixedTexts{{{'pb1k', 1024}, {'pb64', 64 * 1024}, {'pb1m', 1024 * 1024}}};
+// For the 10,000 reads of item 5, as long as the text that item writes
+constexpr FixedText kRepeatText{'pb4k', 4096};
 
 // Requests that kRequest acts on. Any other text is counted, and notified.
 constexpr const char* kRefuseRequest = "refuse";   // SetPropertyData returns kRefusedError

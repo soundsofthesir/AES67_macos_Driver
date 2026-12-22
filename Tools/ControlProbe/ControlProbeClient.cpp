@@ -286,21 +286,24 @@ Item memory(const Accounts& accounts) {
     run(accounts.admin, 150, {"repeat", "write", "500"});
     run(accounts.admin, 150, {"repeat", "read", "500"});
 
-    bool measured = true;
-    bool passed = true;
+    Parts all;
     for (const char* name : {"read", "write"}) {
         const std::string kind = name;
-        const double host = run(accounts.admin, 60, {"state"}).number("memory");
+        const Values stateBefore = run(accounts.admin, 60, {"state"});
         const double daemon = coreAudioMemory();
         const Values values = run(accounts.admin, 150, {"repeat", kind, std::to_string(kRepeats)});
-        const double hostAfter = run(accounts.admin, 60, {"state"}).number("memory");
+        const Values stateAfter = run(accounts.admin, 60, {"state"});
         const double daemonAfter = coreAudioMemory();
 
+        const double host = stateBefore.number("memory");
+        const double hostAfter = stateAfter.number("memory");
+        const bool fresh = stateBefore["fresh"] == "yes" && stateAfter["fresh"] == "yes";
         const double done = values.number("done");
         const double growth = (hostAfter - host) / 1048576.0;
-        measured = measured && host > 0.0 && hostAfter > 0.0 && done >= static_cast<double>(kRepeats);
-        passed = passed && values["errors"] == "0" && growth < kMemoryLimitMB &&
-                 (kind == "read" || values.ok("last"));
+        Parts part;
+        part.add(fresh && host > 0.0 && hostAfter > 0.0 && done >= static_cast<double>(kRepeats),
+                 values["errors"] == "0" && growth < kMemoryLimitMB && (kind == "read" || values.ok("last")));
+        if (part.verdict() != Verdict::pass) all.add(part.verdict() == Verdict::fail, false);
         item.add(values["done"] + " " + kind + "s in " + fixed(values.number("ms") / 1000.0, 1) + " s, " +
                  values["errors"] + " errors" + (kind == "write" ? ", last text: " + values["last"] : ""));
         item.add("  Driver host: " + fixed(host / 1048576.0, 1) + " MB before, " +
@@ -310,9 +313,11 @@ Item memory(const Accounts& accounts) {
                      ? "  coreaudiod: " + fixed(daemon / 1048576.0, 1) + " MB before, " +
                            fixed(daemonAfter / 1048576.0, 1) + " MB after (not judged, other apps use it too)"
                      : "  coreaudiod: not measured");
+        if (!fresh) item.add("  The driver's memory wasn't read fresh, so it isn't judged");
+        item.add("  This part alone: " + std::string(verdictName(part.verdict())));
     }
     item.add("Passes if the driver host grows by less than " + fixed(kMemoryLimitMB, 0) + " MB each time");
-    if (measured) item.check(passed);
+    item.verdict = all.verdict();
     return item;
 }
 

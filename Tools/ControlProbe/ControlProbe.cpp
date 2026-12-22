@@ -81,11 +81,8 @@ class ProbeDevice : public aspl::Device {
 public:
     ProbeDevice(std::shared_ptr<aspl::Context> context, const aspl::DeviceParameters& params)
         : aspl::Device(std::move(context), params) {
-        for (const FixedText& fixed : kFixedTexts) {
-            RegisterCustomProperty(fixed.selector, [text = makeText(fixed.bytes, fixed.selector)]() -> CFStringRef {
-                return toCFString(text);
-            });
-        }
+        for (const FixedText& fixed : kFixedTexts) registerFixedText(fixed);
+        registerFixedText(kRepeatText);
         RegisterCustomProperty(kText, *this, &ProbeDevice::readText, &ProbeDevice::writeText);
         RegisterCustomProperty(kRequest, *this, &ProbeDevice::readRequests, &ProbeDevice::writeRequest);
         RegisterCustomProperty(kState, [this]() -> CFStringRef { return toCFString(state()); });
@@ -152,6 +149,12 @@ protected:
     OSStatus StartIOImpl(UInt32, UInt32) override { return kAudioHardwareIllegalOperationError; }
 
 private:
+    void registerFixedText(const FixedText& fixed) {
+        RegisterCustomProperty(fixed.selector, [text = makeText(fixed.bytes, fixed.selector)]() -> CFStringRef {
+            return toCFString(text);
+        });
+    }
+
     CFStringRef readText() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return toCFString(text_);
@@ -195,6 +198,7 @@ private:
         add("pid", std::to_string(getpid()));
         add("uid", std::to_string(geteuid()));
         add("memory", std::to_string(memoryFootprint()));
+        add("madeat", std::to_string(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)));
         add("nonce", nonce_);
         add("writerpid", std::to_string(writerPID_.load()));
         add("readerpid", std::to_string(readerPID_.load()));

@@ -67,7 +67,7 @@ The numbers follow the plan. The test program runs as root, but starts a new pro
 | 2 | The administrator and `nobody` can both read and write |
 | 3 | The driver sees the writer's own process ID, and the driver's error code reaches the writer |
 | 4 | A listener in another process is notified, and then reads the new value |
-| 5 | The driver host grows by less than 4 MB in 10,000 reads, and again in 10,000 writes, of 4 KB each. A leak of every value would be 40 MB |
+| 5 | The driver host grows by less than 4 MB in 10,000 reads, and again in 10,000 writes, of 4 KB each. A leak of every value would be 40 MB. The reads are of a text that the driver always has, so they count even if writing doesn't work. The result also gives each part alone |
 | 6 | The driver writes both key files. Only root reads the one with mode 0600, administrators also read the one with mode 0640, and `nobody` reads neither. That the driver's own account can read them is tested when it writes them |
 | 7 | While one read takes 2 seconds, no other process waits more than half a second for a call about another device, and silence plays to the default output without a gap. The whole slow read must be inside the 5 seconds in which this is watched, and the result gives the times |
 | 8 | In 12 seconds of reads, none gives an old value, and there are at least 10 different ones |
