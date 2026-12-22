@@ -21,9 +21,11 @@
 #include "Checks.h"
 #include "KeepAlive.h"
 #include "PacketProbe.h"
+#include "PlayCheck.h"
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -79,10 +81,13 @@ writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
 
 browse lists the streams other devices announce (SAP) on the interface,
-until Ctrl-C or for --seconds. add receive --session adds the one with
-that name as announced: its group, port, channels and format. It listens
-45 s (--seconds), to be sure no other stream has the name. With G it
-takes the first stream of that name on G, so it is done sooner.
+until Ctrl-C or for --seconds. Under each it says what would stop it from
+playing here: its format, PTP, no free inputs or no packets.
+
+add receive --session adds the stream with that name as announced: its
+group, port, channels and format. It listens 45 s (--seconds), to be sure
+no other stream has the name. With G it takes the first stream of that
+name on G, so it is done sooner. It then makes the same check as browse.
 )";
 
 struct Args {
@@ -514,6 +519,20 @@ int setup(const Args& args) {
     return statusAfterRestart(ptpOn);
 }
 
+/// This Mac's side of the check browse and add receive --session make (#383)
+ThisMac lookAtThisMac(const std::string& interfaceName) {
+    ThisMac mac;
+    mac.networkInterface = interfaceName;
+    mac.streams = loadStreams();
+    std::optional<std::string> text;
+    if (!readConfigFile(ptpPath(), text)) return mac;
+    // No file, or one the driver refuses: PTP is off
+    const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
+    mac.ptp = PtpHere{settings.enabled, settings.domain, ""};
+    if (settings.enabled) mac.ptp->grandmaster = lockedGrandmaster(lastPtpLog(coreAudioStartTime()).lock);
+    return mac;
+}
+
 /// add receive [G] --session NAME: the stream as its sender announces it (#376)
 int addAnnounced(const Args& args) {
     if (args.positional.empty() || args.positional[0] != "receive" || args.positional.size() > 2) {
@@ -554,6 +573,9 @@ int addAnnounced(const Args& args) {
         std::cerr << error << std::endl;
         return kFailed;
     }
+    // Said once it is added, not a reason to refuse: the sender or PTP may
+    // only be off for now. Before the file is read, as the check takes a while
+    const auto problems = playProblems(found->sdp, lookAtThisMac(name), countOn(address));
     // Again after the wait: another change may have been saved meanwhile
     auto entries = loadStreams();
     if (!entries) return kFailed;
@@ -578,6 +600,7 @@ int addAnnounced(const Args& args) {
     }
     if (!saveStreams(*result)) return kFailed;
     printAdded(request);
+    std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 
@@ -592,7 +615,7 @@ int browseCommand(const Args& args) {
         return kFailed;
     }
     std::cout << "listening on " << name << std::endl;
-    return browse(address, std::chrono::seconds(seconds));
+    return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); });
 }
 
 int add(const Args& args) {
