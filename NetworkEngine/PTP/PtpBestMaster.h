@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <vector>
 
 namespace AES67 {
 namespace Ptp {
@@ -26,6 +27,11 @@ struct Candidate {
 /// for announceReceiptTimeout of its own announce intervals. Announces with
 /// an interval outside 1/8 s to 16 s are ignored.
 ///
+/// With Config::expectedGrandmasters set, a master that names any other
+/// grandmaster is not tracked. One that was, such as a boundary clock that now
+/// forwards another grandmaster, is dropped at its first such Announce: its
+/// Syncs already carry the other one's time.
+///
 /// Time is passed in, in seconds, so it is deterministic. Not thread-safe.
 class BestMaster {
 public:
@@ -36,6 +42,7 @@ public:
         int foreignMasterThreshold{2};      // announces needed within the window to qualify
         int foreignMasterWindow{4};         // the window, in the master's announce intervals
         std::size_t maxForeignMasters{16};  // masters tracked at once: more are ignored, not evicted
+        std::vector<ClockIdentity> expectedGrandmasters;  // the only ones to follow (#150); empty: any
     };
 
     BestMaster() : BestMaster(Config{}) {}
@@ -54,6 +61,12 @@ public:
     bool tick(double now);
 
     std::optional<Candidate> selected() const;
+
+    /// Whether a grandmaster may be followed: any, unless Config::expectedGrandmasters names some.
+    bool expects(const ClockIdentity& grandmaster) const;
+
+    /// Whether a master being tracked, and not silent, names this grandmaster.
+    bool announced(const ClockIdentity& grandmaster, double now) const;
 
     /// How many masters are being tracked (at most maxForeignMasters).
     std::size_t masterCount() const { return masters_.size(); }

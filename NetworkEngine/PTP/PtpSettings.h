@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../Dscp.h"
+#include "PtpMessages.h"
 #include "PtpServo.h"
 #include <cstdint>
 #include <optional>
@@ -25,6 +26,9 @@ namespace Ptp {
 /// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which
 /// is not yet measured on hardware (#122, #143); "grandmaster" (optional,
 /// default false) lets the Mac be the grandmaster when its domain has none (#380).
+/// "expectedGrandmasters" (optional) names the only grandmasters to follow
+/// (#150). Left out, the driver follows any:
+///   "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"]
 /// "servo" (optional) changes the servo's tuning. Each setting in it is
 /// optional, and one left out keeps its Servo::Config default:
 ///   "servo": { "windowSeconds": 64, "lockThresholdNs": 100000,
@@ -39,6 +43,7 @@ struct Settings {
     uint8_t dscp{kDscpPtp};
     bool kernelSendTime{false};
     bool grandmaster{false};
+    std::vector<ClockIdentity> expectedGrandmasters;  // empty: any
     Servo::Config servo;
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
