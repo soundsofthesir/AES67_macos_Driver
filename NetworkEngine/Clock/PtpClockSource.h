@@ -100,6 +100,7 @@ private:
 
     void run();
     void step();
+    void steer(const MediaClock::Snapshot& clock, const PtpReference& reference);
     bool interfaceExists() const;
     std::string interfaceName() const;  // for logs
     void restartReceiver();
