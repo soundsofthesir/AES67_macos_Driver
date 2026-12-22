@@ -34,7 +34,7 @@ uses_threads() {
                 [ -f "$dir/$name" ] || continue
                 # Each file once: headers can include each other
                 header="$(cd "$(dirname "$dir/$name")" && pwd -P)/$(basename "$name")"
-                printf '%s\n' "${files[@]}" | grep -qxF -- "$header" || files+=("$header")
+                printf '%s\n' "${files[@]}" | grep -xF -- "$header" >/dev/null || files+=("$header")
                 break
             done
         done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*"([^"]+)".*/\2/p' "$file")
