@@ -188,11 +188,15 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         } else {
             if (ptpRunPackets_ == 0) {
                 ptpRunFrames_ = 0;
+                ptpRunFirstTimestamp_ = networkTimestamp;
                 ptpRunFirstMargin_ = margin;
             }
             ++ptpRunPackets_;
             ptpRunFrames_ += frames;
-            if (lastsLongEnough(ptpRunPackets_, ptpRunFrames_)) {
+            // A burst sent all at once can't cover the time: its timestamps
+            // would soon leave PTP's window (#455)
+            if (lastsLongEnough(ptpRunPackets_, ptpRunFrames_,
+                                coveredFrames(ptpRunFirstTimestamp_, networkTimestamp, frames))) {
                 candidateCount_ = 0;
                 return rejoinPtp(reanchorOf(ptpRunFirstMargin_, ptpRunPackets_, ptpMargin), shared, onPtp);
             }
@@ -227,8 +231,8 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // packet each, so this is the sum of its frames and costs it no time. In
     // a burst sent all at once they can hardly advance, or its margins would
     // not agree (#429)
-    const int64_t covered = static_cast<int64_t>(networkTimestamp - candidateFirstTimestamp_) + frames;
-    if (!lastsLongEnough(candidateCount_, std::min(candidateFrames_, covered))) {
+    const int64_t covered = coveredFrames(candidateFirstTimestamp_, networkTimestamp, frames);
+    if (!lastsLongEnough(candidateCount_, candidateFrames_, covered)) {
         if (ssrc != ssrc_) {
             ++foreignDrops_;
             return {Verdict::Foreign, position, false};
@@ -284,9 +288,14 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     return {Verdict::Accepted, arrivalAnchor, true};
 }
 
-bool RtpPlacement::lastsLongEnough(int packets, int64_t frames) const noexcept {
+int64_t RtpPlacement::coveredFrames(uint32_t firstTimestamp, uint32_t timestamp, uint32_t frames) noexcept {
+    // Signed, as a packet out of order can be from before the first
+    return static_cast<int64_t>(static_cast<int32_t>(timestamp - firstTimestamp)) + frames;
+}
+
+bool RtpPlacement::lastsLongEnough(int packets, int64_t received, int64_t covered) const noexcept {
     return packets >= kSourceSwitchPackets &&
-           frames >= std::max(config_.sourceSwitchFrames, config_.linkOffsetFrames / 2);
+           std::min(received, covered) >= std::max(config_.sourceSwitchFrames, config_.linkOffsetFrames / 2);
 }
 
 RtpPlacement::Result RtpPlacement::rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept {

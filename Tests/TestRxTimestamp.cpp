@@ -53,6 +53,28 @@ RtpPlacement::Config config(uint32_t mediaClockOffset = 0) {
     return c;
 }
 
+// Packet times and rates that real senders use, all with 8 ms latency
+struct Format {
+    const char* name;
+    uint32_t frames;
+    int64_t linkOffset;
+    int64_t switchFrames;  // 50 ms
+
+    int runPackets() const { return static_cast<int>(switchFrames / frames); }
+    RtpPlacement::Config config() const {
+        RtpPlacement::Config c;
+        c.linkOffsetFrames = linkOffset;
+        c.sourceSwitchFrames = switchFrames;
+        return c;
+    }
+};
+constexpr Format kFormats[] = {
+    {"48 kHz, 1 ms", 48, 384, 2400},
+    {"48 kHz, 125 us", 6, 384, 2400},
+    {"96 kHz, 1 ms", 96, 768, 4800},
+    {"96 kHz, 125 us", 12, 768, 4800},
+};
+
 // A packet's margin: how far its end lands ahead of the read point on arrival
 int64_t marginOf(const RtpPlacement::Result& r, int64_t localNow) {
     return r.position + kFrames - (localNow - kLinkOffset);
@@ -299,6 +321,40 @@ void testNewSenderIsFollowedAfter50ms() {
             if (stream.place(newTs, kSsrcB, kFrames, now + jitter).verdict == RtpPlacement::Verdict::Accepted) break;
         }
         CHECK(dropped == kSwitchPackets - 1, where << ": packets dropped before the switch: " << dropped);
+    }
+}
+
+// #455: the same at other packet times and rates, and with a packet lost
+void testNewSenderIsFollowedInEveryFormat() {
+    std::cout << "A new sender is followed after 50 ms at 125 us packets, at 96 kHz and with a lost packet" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const bool sameTimeline : {true, false}) {
+            for (const bool losesOne : {false, true}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                // The timestamps wrap around halfway through the new sender's run
+                uint32_t ts = 0u - static_cast<uint32_t>(20 + runPackets / 2) * format.frames;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                uint32_t newTs = sameTimeline ? ts : 2000000000u;
+                int followedAt = -1;
+                for (int i = 0; i < 2 * runPackets && followedAt < 0; ++i, newTs += format.frames, now += format.frames) {
+                    if (losesOne && i == 10) continue;
+                    if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                        followedAt = i;
+                    }
+                }
+                // 50 ms of audio must arrive, so a lost packet costs one more
+                CHECK(followedAt == runPackets - 1 + (losesOne ? 1 : 0),
+                      format.name << (sameTimeline ? ", same timeline" : ", unrelated timestamps")
+                                  << (losesOne ? ", one lost" : "") << ": followed at packet " << followedAt);
+            }
+        }
     }
 }
 
@@ -822,6 +878,97 @@ void testPtpMappingIsRejoinedWhenBothFit() {
     CHECK(mapping.offset() == k && mapping.fixed(), "PTP's mapping is never moved");
 }
 
+// #455: a burst whose timestamps hardly advance, or go backwards, can fit
+// PTP's window, though all of it arrives between two packets of a stream that
+// is off PTP time. It must not move the stream
+void testForgedBurstDoesNotRejoinPtp() {
+    std::cout << "PTP mapping: a burst with nearly equal timestamps does not take a stream back" << std::endl;
+    for (const int step : {1, 0, -1}) {
+        NetworkTimeMapping mapping;
+        const int64_t k = 3000000;
+        mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+        RtpPlacement stream(config(), mapping);
+        const int64_t transit = 50;
+        const int64_t late = 2 * kLinkOffset + transit;
+        int64_t p = 700000;  // PTP time of the stream's next packet, in samples
+        const auto arrival = [&] { return p + kFrames + k + late; };
+        for (int i = 0; i < 2 * kSwitchPackets; ++i, p += kFrames) {
+            stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival());
+        }
+        CHECK(stream.reanchors() == 1, "step " << step << ": the stream is off PTP time, on its own anchor");
+
+        const int64_t burstArrival = arrival() - kFrames / 2;
+        const int64_t forged = burstArrival - transit - kFrames - k;  // on time by PTP
+        for (int i = 0; i < 4 * kSwitchPackets; ++i) {
+            stream.place(static_cast<uint32_t>(forged + i * step), kSsrcA, kFrames, burstArrival);
+        }
+        CHECK(stream.reanchors() == 1, "step " << step << ": the burst should move nothing (re-anchors "
+                                               << stream.reanchors() << ")");
+
+        int accepted = 0;
+        for (int i = 0; i < 20; ++i, p += kFrames) {
+            const auto r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival());
+            accepted += r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k + late;
+        }
+        CHECK(accepted == 20, "step " << step << ": the stream should play on where it was (accepted " << accepted << ")");
+    }
+}
+
+// #455: a real stream still goes back after 50 ms, whatever the network does
+// to its packets. Its timestamps wrap around halfway through the run
+void testPtpMappingIsRejoinedInEveryFormat() {
+    std::cout << "PTP mapping: a real stream goes back after 50 ms with loss, jitter, repeats and a wraparound"
+              << std::endl;
+    struct Network {
+        const char* name;
+        bool losesOne;
+        bool jitters;
+        bool repeats;
+    };
+    constexpr Network kNetworks[] = {
+        {"clean", false, false, false},
+        {"one lost", true, false, false},
+        {"jitter", false, true, false},
+        {"every packet twice", false, false, true},
+    };
+    for (const Format& format : kFormats) {
+        for (const Network& network : kNetworks) {
+            const int runPackets = format.runPackets();
+            const int64_t frames = format.frames;
+            NetworkTimeMapping mapping;
+            const int64_t k = 3000000;
+            mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+            RtpPlacement stream(format.config(), mapping);
+            const int64_t transit = 50;
+            const int64_t late = 2 * format.linkOffset + transit;
+            int64_t p = (int64_t{1} << 32) - (20 + 2 * runPackets + runPackets / 2) * frames;
+            const auto placeNext = [&](int64_t arrivesAfterItsEnd) {
+                const auto r = stream.place(static_cast<uint32_t>(p), kSsrcA, format.frames,
+                                            p + frames + k + arrivesAfterItsEnd);
+                return r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k;
+            };
+            for (int i = 0; i < 20; ++i, p += frames) placeNext(transit);
+            for (int i = 0; i < 2 * runPackets; ++i, p += frames) placeNext(late);
+            CHECK(stream.reanchors() == 1, format.name << ", " << network.name << ": late packets take it off PTP time");
+
+            int backAt = -1;
+            bool staysBack = true;
+            for (int i = 0; i < 2 * runPackets; ++i, p += frames) {
+                if (network.losesOne && i == 10) continue;
+                const int64_t jitter = network.jitters ? (i % 4) * format.linkOffset / 16 : 0;
+                const bool onPtp = placeNext(transit + jitter);
+                if (onPtp && backAt < 0) backAt = i;
+                staysBack = staysBack && (backAt < 0 || onPtp);
+                if (network.repeats) placeNext(transit + jitter);
+            }
+            // 50 ms of audio must arrive, so a lost packet costs one more
+            CHECK(backAt == runPackets - 1 + (network.losesOne ? 1 : 0),
+                  format.name << ", " << network.name << ": back at packet " << backAt);
+            CHECK(staysBack && stream.reanchors() == 2, format.name << ", " << network.name << ": and stays there");
+        }
+    }
+}
+
 void testFixReplacesAnArrivalAnchor() {
     std::cout << "PTP fixing the mapping replaces an arrival anchor; a timeline restart clears it" << std::endl;
     NetworkTimeMapping mapping;
@@ -1037,6 +1184,8 @@ int main() {
     testPtpMappingIgnoresStragglers();
     testPtpMappingIsRejoinedAfterALateRun();
     testPtpMappingIsRejoinedWhenBothFit();
+    testForgedBurstDoesNotRejoinPtp();
+    testPtpMappingIsRejoinedInEveryFormat();
     testFixReplacesAnArrivalAnchor();
     testReanchorLosesToFix();
     testConcurrentReanchorsDoNotDoubleCorrect();
@@ -1055,6 +1204,7 @@ int main() {
     testInterleavedSecondSource();
     testForgedBurstDoesNotReplaceTheSender();
     testNewSenderIsFollowedAfter50ms();
+    testNewSenderIsFollowedInEveryFormat();
     testRestartWithNewTimestampsReanchors();
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();
