@@ -596,12 +596,12 @@ bool testEncodingRoundTrip() {
         L16Codec::encode(original.data(), numSamples, encoded.data());
         L16Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Verify L16 precision (~0.01 tolerance)
+        // At most one step, which only the sine's +1.0 reaches: it has no code
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
             maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
-        TEST_ASSERT(maxError < 0.01, "L16 round-trip error should be < 0.01");
+        TEST_ASSERT(maxError <= 1.0 / 32768.0, "L16 round-trip error should be at most one step");
     }
 
     // L24 round-trip via codec
@@ -612,12 +612,12 @@ bool testEncodingRoundTrip() {
         L24Codec::encode(original.data(), numSamples, encoded.data());
         L24Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Verify L24 precision (~0.001 tolerance)
+        // At most one step, as for L16
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
             maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
-        TEST_ASSERT(maxError < 0.001, "L24 round-trip error should be < 0.001");
+        TEST_ASSERT(maxError <= 1.0 / 8388608.0, "L24 round-trip error should be at most one step");
     }
 
     std::cout << "PASS" << std::endl;
