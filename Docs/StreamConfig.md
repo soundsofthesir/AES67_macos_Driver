@@ -234,10 +234,11 @@ PTP is off unless `ptp.json` turns it on:
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
+- `peerDelay` is optional, `false` by default. When `true`, the driver measures the network delay peer to peer instead of end to end. See [below](#peer-to-peer-delay). It can't be `true` together with `hybrid`.
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network, or one Pdelay_Req with `peerDelay`.
 
 ### When there is no grandmaster
 
@@ -294,6 +295,32 @@ The network can stop what the driver can't:
 - Use port security or 802.1X, and turn off ports that aren't used.
 - Give the grandmasters a lower priority1 than any other device. That stops accidents, not an attacker.
 
+### Peer-to-peer delay
+
+By default the driver measures the delay all the way to the master, with Delay_Req. On a network of switches that use peer-to-peer delay, nothing may answer that. Each device there measures only the link to its neighbour, with Pdelay_Req, and the switches add up the delays on the way in the Syncs' correction field:
+
+```json
+{ "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "peerDelay": true }
+```
+
+This has been tested in simulation and on the Mac's loopback interface only, not with a real switch ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). Turn it on only if every switch between the Mac and the master uses peer-to-peer delay. If one doesn't, its delay is missing and the Mac's time is late by that much.
+
+- The driver sends one Pdelay_Req a second to 224.0.0.107, and no Delay_Req. It answers the neighbour's Pdelay_Req, about 160 a second at most, and as many from all other ports together. It ignores peer delay messages that are not sent to that group.
+- The first port to answer is the neighbour. Answers from another port or address are ignored until the neighbour has left at least four in a row unanswered.
+- A delay over 0.5 ms is too long for one link and isn't used. The log then has a line `PTP: ignored N Pdelay_Resp`, at most every 10 seconds.
+- The path delay on the `PTP: locked` line is that of the link to the neighbour.
+- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
+- When the same grandmaster starts arriving through another device, the driver always starts a new timeline, which can interrupt streams.
+
+The driver logs these lines instead of the [path delay messages](#path-delay-messages). `aes67ctl status` doesn't show them.
+
+| The line says | What it means |
+|---|---|
+| `PTP: peer delay: being measured, N at ADDRESS answers Pdelay_Req` | It works. N is the neighbour's clock identity. |
+| `PTP: peer delay: no usable answer to Pdelay_Req` | Nothing has answered for 4 seconds or more, or only with times that can't be right or a delay over 0.5 ms. The switch port may not have peer-to-peer delay turned on. The driver carries on with the last delay it measured, or without one. |
+| `PTP: peer delay: cannot send Pdelay_Req` | macOS refused to send them, with the reason. |
+| `PTP: peer delay: more than one port answers Pdelay_Req` | A switch in between passes the messages on, so it doesn't use peer-to-peer delay, or an answer is forged. |
+
 ### Servo settings
 
 The defaults are what the driver is tested with. Change these only when the log shows PTP failing to lock or losing lock on your network, and one at a time. Each is optional, and one that is left out keeps its default, except that a short window also shortens the holdover limit (see below):
@@ -329,7 +356,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | The line says | What it means | What to check |
 |---|---|---|
 | `being measured` | The master answers and the driver uses the answers. The delay itself is on the `PTP: locked` line. | Nothing. |
-| `M has not answered any of N Delay_Req` | Syncs arrive, but master M has not answered one Delay_Req since the driver started on it. | That `hybrid` matches what the master supports. That the master uses end-to-end delay: the driver doesn't do peer-to-peer ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). That nothing on the way blocks UDP port 319 from the Mac or port 320 to it. |
+| `M has not answered any of N Delay_Req` | Syncs arrive, but master M has not answered one Delay_Req since the driver started on it. | That `hybrid` matches what the master supports. That the master uses end-to-end delay: for peer-to-peer, see [`peerDelay`](#peer-to-peer-delay). That nothing on the way blocks UDP port 319 from the Mac or port 320 to it. |
 | `no answer in time from M to the last N Delay_Req` | Master M has answered before, and Syncs still arrive, but these requests had no answer by the time the next was due. | Whether the master, a switch or a firewall changed at that time. Whether the master limits how many devices it answers. Packet loss. |
 | `answers refused` ... `not from the master's address` | The answers name the master but come from another IP address than its Announces. | A master with two addresses, or another device using the master's identity. |
 | `answers refused` ... `late, or the wrong sequence number` | The answers don't match the latest Delay_Req. | An overloaded master or network that answers after the next Delay_Req has gone. Another PTP program on this Mac that uses the same clock identity also causes these. |
