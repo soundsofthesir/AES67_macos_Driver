@@ -758,6 +758,13 @@ set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
     PROCESSORS 4
 )
 
+# These leave out checks this machine can't make (Tests/TestSkip.h). ctest then
+# lists the whole binary as skipped, though its other checks ran and passed.
+set_tests_properties(
+    ClockFoundations CriticalPathRegressions NetworkMonitor PtpTimeReceiver SAPAnnouncer StreamConfig
+    PROPERTIES SKIP_RETURN_CODE 77
+)
+
 message(STATUS "Tests configured:")
 message(STATUS "  - TestSDPParser")
 message(STATUS "  - TestChannelMapper")

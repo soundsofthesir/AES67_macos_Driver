@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/PTP/PtpTimeReceiver.h"
 #include "PtpTestMaster.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
@@ -1456,7 +1457,7 @@ void testRejoinsOnTheRoutedInterface() {
         Access::rejoinAfterSilence(receiver, start + 42 * kOneSecond);
         CHECK(isMemberOn(event.fd(), lo0), "joins by the socket's index, not by the route");
     } else {
-        std::cout << "  no route to the group on this machine: not checked" << std::endl;
+        TestSkip::skip("no route to the group");
     }
 }
 
@@ -1807,5 +1808,5 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "\nPTP time receiver: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

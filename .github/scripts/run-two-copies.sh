@@ -24,9 +24,16 @@ first=$!
 "./$TEST" >"$logs/b.log" 2>&1 &
 second=$!
 
+# 77 is a pass with checks skipped (Tests/TestSkip.h)
+passed() {
+    local code=0
+    wait "$1" || code=$?
+    [[ $code -eq 0 || $code -eq 77 ]]
+}
+
 status=0
-wait "$first" || { echo "First copy failed:"; cat "$logs/a.log"; status=1; }
-wait "$second" || { echo "Second copy failed:"; cat "$logs/b.log"; status=1; }
+passed "$first" || { echo "First copy failed:"; cat "$logs/a.log"; status=1; }
+passed "$second" || { echo "Second copy failed:"; cat "$logs/b.log"; status=1; }
 if [[ $status -eq 0 ]]; then
     echo "Both copies of $TEST passed"
     tail -n 3 "$logs/a.log" "$logs/b.log"

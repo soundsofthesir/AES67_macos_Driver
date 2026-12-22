@@ -9,6 +9,7 @@
 #include "../NetworkEngine/Discovery/SAPListener.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "SapTestSupport.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <arpa/inet.h>
 #include <algorithm>
@@ -109,7 +110,7 @@ void testAnnounceRepeatAndWithdraw() {
     std::cout << "SAP announces at once, repeats with jitter, and withdraws" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config config;
@@ -193,7 +194,7 @@ void testDestructionWithdrawsEverything() {
     std::cout << "Destroying the announcer withdraws every session" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config config;
@@ -232,7 +233,7 @@ void testSocketsCloseWhenNoSessionUsesThem() {
     std::cout << "#72: SAP sockets close once no session uses them" << std::endl;
     const std::string address = localAddress();
     if (address.empty() || address == "127.0.0.1") {
-        std::cout << "  skipped: no second interface address" << std::endl;
+        TestSkip::skip("no second interface address");
         return;
     }
     SAPAnnouncer::Config config;
@@ -273,7 +274,7 @@ void testListenerHearsTheAnnouncer() {
     std::cout << "SAP listener lists what the announcer sends, and drops it on withdrawal" << std::endl;
     const std::string address = localAddress();
     if (address.empty()) {
-        std::cout << "  skipped: no network interface" << std::endl;
+        TestSkip::skip("no network interface");
         return;
     }
     SAPAnnouncer::Config announcerConfig;
@@ -331,5 +332,5 @@ int main() {
     testListenerHearsTheAnnouncer();
 
     std::cout << "\nSAP announcer: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

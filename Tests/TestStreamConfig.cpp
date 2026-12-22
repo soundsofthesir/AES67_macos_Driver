@@ -4,6 +4,8 @@
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
+#include "UnprivilegedUser.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -615,10 +617,18 @@ void testUnreadableFileIsNotMissing() {
     chmod(path.c_str(), 0000);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    const auto status = manager.loadConfig().status;
+    LoadedStreamConfig::Status status{};
+    bool canTell = false;
+    {
+        const TestSupport::UnprivilegedUser user;
+        struct stat st{};
+        // Another user may not see into root's temporary directory
+        canTell = user.active() && stat(path.c_str(), &st) == 0;
+        status = manager.loadConfig().status;
+    }
     chmod(path.c_str(), 0644);
-    if (geteuid() == 0) {
-        std::cout << "  (skipped: root can read any file)" << std::endl;
+    if (!canTell) {
+        TestSkip::skip("root can read any file");
         return;
     }
     CHECK(status == LoadedStreamConfig::Status::Corrupt, "an unreadable file should not count as missing");
@@ -676,5 +686,5 @@ int main() {
 
     std::filesystem::remove_all(testDir());
     std::cout << "\nStream config: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }
