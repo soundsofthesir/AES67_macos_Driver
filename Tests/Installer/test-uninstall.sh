@@ -92,7 +92,8 @@ install_docs()      { mkdir -p "$WORK/doc/AES67Driver/examples"; }
 USER_CONFIG="home/Library/Application Support/AES67Driver"
 install_settings() {
     mkdir -p "$WORK/$USER_CONFIG" "$WORK/home/Library/Preferences"
-    touch "$WORK/$USER_CONFIG/config.json" "$WORK/home/Library/Preferences/com.aes67driver.manager.plist"
+    touch "$WORK/$USER_CONFIG/config.json" "$WORK/$USER_CONFIG/config.json.bak" \
+        "$WORK/$USER_CONFIG/config.json.unreadable-1" "$WORK/home/Library/Preferences/com.aes67driver.manager.plist"
 }
 
 # Runs the copy and answers "y" to each of its prompts. $AS is the user who

@@ -19,6 +19,8 @@ struct PendingStreamInfo {
     let encoding: String
     let direction: StreamDirection
     let packetTimeMs: Double
+    let ttl: UInt8
+    let ptpDomain: Int
 }
 
 // MARK: - PTP Diagnostics
@@ -76,8 +78,10 @@ class DriverManager: ObservableObject {
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
 
-    private let configURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/AES67Driver/config.json")
+    private var configStore = ConfigurationStore(
+        url: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AES67Driver/config.json"))
+    private var isConfigurationAlertPending = false
 
     private var refreshTimer: Timer?
     private var currentRefreshInterval: Double = 1.0
@@ -166,7 +170,9 @@ class DriverManager: ObservableObject {
                 sampleRate: sampleRate,
                 encoding: encoding,
                 direction: direction,
-                packetTimeMs: packetTimeMs
+                packetTimeMs: packetTimeMs,
+                ttl: ttl,
+                ptpDomain: ptpDomain
             )
             showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
@@ -224,6 +230,8 @@ class DriverManager: ObservableObject {
             encoding: pending.encoding,
             direction: pending.direction,
             packetTimeMs: pending.packetTimeMs,
+            ttl: pending.ttl,
+            ptpDomain: pending.ptpDomain,
             bypassSampleRateCheck: true
         )
 
@@ -421,37 +429,15 @@ class DriverManager: ObservableObject {
     // MARK: - Configuration Persistence
 
     private func loadConfiguration() {
-        guard FileManager.default.fileExists(atPath: configURL.path) else { return }
-
         do {
-            let data = try Data(contentsOf: configURL)
-            let decoded = try JSONDecoder().decode(DriverConfiguration.self, from: data)
-            let config = validateConfiguration(decoded)
+            guard let saved = try configStore.load() else { return }
+            let config = validateConfiguration(saved)
             if !config.problems.isEmpty {
                 showAlert(title: "Configuration Entries Skipped",
                           message: config.problems.joined(separator: "\n"))
             }
 
-            // Convert config to streams
-            streams = config.streams.map { streamConfig in
-                let id = UUID(uuidString: streamConfig.id) ?? UUID()
-                let mapping = config.mappings.first { $0.streamID == id }
-
-                return StreamInfo(
-                    id: id,
-                    name: streamConfig.name,
-                    description: streamConfig.description,
-                    multicastIP: streamConfig.multicastIP,
-                    port: streamConfig.port,
-                    encoding: streamConfig.encoding,
-                    sampleRate: streamConfig.sampleRate,
-                    numChannels: streamConfig.numChannels,
-                    payloadType: streamConfig.payloadType,
-                    ptpDomain: streamConfig.ptpDomain,
-                    mapping: mapping
-                )
-            }
-
+            streams = config.streams.map { StreamInfo($0, mappings: config.mappings) }
             updateTotalChannels()
 
             // Write the cleaned list back so the skipped-entries warning
@@ -460,40 +446,64 @@ class DriverManager: ObservableObject {
                 saveConfiguration()
             }
         } catch {
-            print("Failed to load configuration: \(error)")
+            showConfigurationAlert(for: error)
         }
     }
 
     private func saveConfiguration() {
-        // Create config directory if needed
-        let configDir = configURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
-
-        let config = DriverConfiguration(
-            streams: streams.map { stream in
-                StreamConfig(
-                    id: stream.id.uuidString,
-                    name: stream.name,
-                    description: stream.description,
-                    multicastIP: stream.multicastIP,
-                    port: stream.port,
-                    encoding: stream.encoding,
-                    sampleRate: stream.sampleRate,
-                    numChannels: stream.numChannels,
-                    payloadType: stream.payloadType,
-                    ptpDomain: stream.ptpDomain
-                )
-            },
-            mappings: streams.compactMap { $0.mapping }
-        )
-
+        let config = DriverConfiguration(streams: streams.map { StreamConfig($0) },
+                                         mappings: streams.compactMap { $0.mapping })
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .prettyPrinted
-            let data = try encoder.encode(config)
-            try data.write(to: configURL, options: .atomic)
+            try configStore.save(config)
         } catch {
-            print("Failed to save configuration: \(error)")
+            showConfigurationAlert(for: error)
+        }
+    }
+
+    /// Says why the streams were not loaded or saved. For a file that can't be
+    /// read, the user may start a new one; until then every save is refused.
+    private func showConfigurationAlert(for error: Error) {
+        NSLog("AES67 Manager configuration: %@", "\(error)")
+        // Clearing all mappings saves once per stream: ask once
+        guard !isConfigurationAlertPending else { return }
+        isConfigurationAlertPending = true
+
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            var canStartOver = false
+
+            switch error {
+            case ConfigurationProblem.unreadable:
+                canStartOver = true
+                alert.messageText = "Saved Streams Can't Be Read"
+                alert.informativeText = "Changes won't be saved. You can repair this file and reopen the app:\n" +
+                    "\(self.configStore.url.path)\n\n" +
+                    "Start Over renames the file and saves the streams now in the app to a new one."
+                alert.addButton(withTitle: "Keep File")
+                alert.addButton(withTitle: "Start Over")
+            case ConfigurationProblem.newerVersion:
+                alert.messageText = "Saved Streams Are From a Newer Version"
+                alert.informativeText = "Changes won't be saved. Install the latest AES67 Manager to use these streams."
+            default:
+                alert.messageText = "Streams Not Saved"
+                alert.informativeText = error.localizedDescription
+            }
+
+            let response = alert.runModal()
+            self.isConfigurationAlertPending = false
+            if canStartOver && response == .alertSecondButtonReturn {
+                self.startNewConfiguration()
+            }
+        }
+    }
+
+    private func startNewConfiguration() {
+        do {
+            try configStore.setAside()
+            saveConfiguration()
+        } catch {
+            showConfigurationAlert(for: error)
         }
     }
 

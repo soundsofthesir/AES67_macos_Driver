@@ -116,14 +116,14 @@ private:
 };
 
 /// Waits until the receiver has judged `count` datagrams: each one it reads is
-/// counted as received or as malformed. Returns whether it got that far.
+/// counted as received, as malformed or as another sender's. Returns whether it got that far.
 template <typename Receiver>
 bool waitForDatagrams(Receiver& receiver, uint64_t count,
                       std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
     return TestWait::waitUntil(
         [&] {
             const auto stats = receiver.getStatistics();
-            return stats.packetsReceived + stats.malformedPackets >= count;
+            return stats.packetsReceived + stats.malformedPackets + receiver.getPlacementStatistics().foreignDrops >= count;
         },
         timeout);
 }
