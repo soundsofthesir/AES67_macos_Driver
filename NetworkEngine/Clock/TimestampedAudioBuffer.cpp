@@ -29,6 +29,9 @@ TimestampedAudioBuffer::TimestampedAudioBuffer(size_t channels, size_t capacityF
 
 void TimestampedAudioBuffer::write(int64_t position, size_t frames, const float* src, size_t srcStride,
                                    size_t srcFirstColumn) noexcept {
+    if (position < writeStart_.load(std::memory_order_relaxed)) {
+        writeStart_.store(position, std::memory_order_relaxed);
+    }
     for (size_t f = 0; f < frames; ++f) {
         const int64_t framePosition = position + static_cast<int64_t>(f);
         const size_t slot = slotOf(framePosition);

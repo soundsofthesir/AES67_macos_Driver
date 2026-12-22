@@ -12,6 +12,7 @@
 #include "RTP/TxContext.h"
 #include "Discovery/SAPAnnouncer.h"
 #include "NetworkMonitor.h"
+#include "TroubleLog.h"
 #include "RTP/RTPTransmitter.h"
 #include <chrono>
 #include <cstddef>
@@ -357,6 +358,9 @@ private:
         // that try (zero while the stream runs)
         std::chrono::steady_clock::time_point retryAt{};
         std::chrono::milliseconds retryDelay{0};
+        // RX: lost, malformed, late, early, foreign, missed playout.
+        // TX: send errors, skipped
+        TroubleLog<6> troubleLog;
     };
 
     // Holds streamsMutex_ while streams are added or removed. After unlocking
@@ -420,6 +424,9 @@ private:
     // Start again the streams whose retry is due (on the network monitor's thread)
     void retryFailedStarts();
 
+    // Log the counters of each stream in trouble (on the network monitor's
+    // thread; see TroubleLog for how often)
+    void logTroubledStreams();
 
     // A saved entry not loaded, and whether its channels are held in its
     // direction's mapper (under its saved ID)
@@ -455,6 +462,7 @@ private:
         return mapperFor(managed.isTransmit ? Direction::Transmit : Direction::Receive);
     }
     std::map<StreamID, ManagedStream> streams_;
+    TroubleLog<1> inputUnderrunLog_;  // guarded by streamsMutex_
     mutable std::mutex streamsMutex_;
 
     // Configuration management

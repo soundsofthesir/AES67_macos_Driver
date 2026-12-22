@@ -17,7 +17,12 @@ namespace AES67 {
 ///
 /// A jump of kMaxDropout or more forward, or more than kMaxMisorder back, is
 /// not loss: two packets in sequence after it (a restarted sender) restart
-/// tracking there, as RFC 3550 A.1 does. No allocation; receive thread only.
+/// tracking there, as RFC 3550 A.1 does.
+///
+/// Sequence numbers belong to one source (SSRC). Packets from another do not
+/// touch the count until two come with none of the tracked source's between
+/// them (a sender that restarted or was replaced): tracking then restarts
+/// there. No allocation; receive thread only.
 class RtpSequenceTracker {
 public:
     struct Update {
@@ -25,7 +30,17 @@ public:
         bool outOfOrder{false};   // at or behind the highest sequence number
     };
 
-    Update onPacket(uint16_t sequence) noexcept {
+    Update onPacket(uint32_t ssrc, uint16_t sequence) noexcept {
+        if (started_ && ssrc != ssrc_) {
+            if (!otherSource_ || ssrc != otherSsrc_) {
+                otherSource_ = true;
+                otherSsrc_ = ssrc;
+                return {};
+            }
+            started_ = false;
+        }
+        ssrc_ = ssrc;
+        otherSource_ = false;
         if (!started_ || (resyncPending_ && sequence == resyncSequence_)) {
             restartAt(sequence);
             return {};
@@ -74,6 +89,9 @@ private:
     }
 
     bool started_{false};
+    uint32_t ssrc_{0};         // the source tracked
+    bool otherSource_{false};  // the last packet came from otherSsrc_ instead
+    uint32_t otherSsrc_{0};
     bool resyncPending_{false};
     uint16_t resyncSequence_{0};
     uint16_t highest_{0};

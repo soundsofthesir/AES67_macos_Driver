@@ -117,16 +117,27 @@ void AES67IOHandler::processInput(float* outputData, UInt32 frameCount, UInt32 c
 
     bool missing = false;
     rtInterface_.rxRouting().read([&](const RxRouting::Route& route) {
-        // Each stream fills its own device channels; unrouted channels stay silent
+        // Each stream fills its own device channels; unrouted channels stay
+        // silent. Silence from before a stream's first packet is not a gap
         if (route.buffer->read(readPosition, frameCount, outputData, channelCount, route.deviceChannelStart) <
-            frameCount) {
+                frameCount &&
+            readPosition >= route.buffer->writeStart()) {
             missing = true;
         }
     });
 
-    if (missing) {
+    if (missing && isNewUnderrun(clock.generation, readPosition, readPosition + frameCount)) {
         rtInterface_.recordInputUnderrun();
     }
+}
+
+bool AES67IOHandler::isNewUnderrun(uint32_t clockGeneration, int64_t start, int64_t end) noexcept {
+    if (underrunGeneration_.exchange(clockGeneration, std::memory_order_relaxed) != clockGeneration) {
+        underrunsCountedTo_.store(INT64_MIN, std::memory_order_relaxed);  // positions may have gone back
+    }
+    int64_t countedTo = underrunsCountedTo_.load(std::memory_order_relaxed);
+    return start >= countedTo &&
+           underrunsCountedTo_.compare_exchange_strong(countedTo, end, std::memory_order_relaxed);
 }
 
 void AES67IOHandler::processOutput(const float* inputData, UInt32 frameCount, UInt32 channelCount,

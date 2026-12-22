@@ -728,9 +728,8 @@ Result run(const Options& options) {
     TestSupport::RxHarness harness;
     TxRouting txRouting;
     std::atomic<uint64_t> inputUnderruns{0};
-    std::atomic<uint64_t> outputUnderruns{0};
     RTSafeStreamInterface rtInterface(harness.routing, harness.clock, harness.linkOffsetFrames, txRouting,
-                                      inputUnderruns, outputUnderruns);
+                                      inputUnderruns);
     AES67IOHandler handler(rtInterface);
 
     std::vector<std::unique_ptr<RTPTransmitter>> transmitters;

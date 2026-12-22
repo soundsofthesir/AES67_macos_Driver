@@ -107,8 +107,7 @@ void AES67Device::Initialize() {
         mediaClock_,
         linkOffsetFrames_,
         txRouting_,
-        inputUnderruns_,
-        outputUnderruns_
+        inputUnderruns_
     );
     AES67_LOG("AES67Device: RTSafeStreamInterface created successfully");
 
@@ -119,7 +118,7 @@ void AES67Device::Initialize() {
     // Initialize Stream Manager (manages all AES67 network streams)
     AES67_LOG("AES67Device: Creating StreamManager");
     streamManager_ = std::make_unique<StreamManager>(
-        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_, &clockRecovery_},
+        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_, &clockRecovery_, &inputUnderruns_},
         TxContext{mediaClock_, txRouting_, &networkTime_});
     AES67_LOG("AES67Device: StreamManager created successfully");
 

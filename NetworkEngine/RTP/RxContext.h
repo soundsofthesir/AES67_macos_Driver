@@ -20,6 +20,7 @@ struct RxContext {
     RxRouting& routing;                           // where the IO thread finds receive buffers
     const std::atomic<int64_t>& linkOffsetFrames; // read point = now - link offset
     RecoveredClockSource* clockRecovery{nullptr}; // steers `clock` to a received stream (phase 3)
+    const std::atomic<uint64_t>* inputUnderruns{nullptr};  // counted by the IO thread, logged by StreamManager
 };
 
 } // namespace AES67
