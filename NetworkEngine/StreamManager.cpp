@@ -241,6 +241,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     managed.mapping = completeMapping;
     managed.isTransmit = false;
     managed.networkInterface = networkInterface;
+    managed.saved = StreamConfigManager::createConfig(sdp, completeMapping, sdp.sessionInfo);
 
     // Create RTP receiver
     managed.receiver = createReceiver(sdp, completeMapping, networkInterface);
@@ -468,6 +469,7 @@ StreamID StreamManager::createTxStream(
     managed.isTransmit = true;
     managed.networkInterface = options.networkInterface;
     managed.dscp = options.dscp;
+    managed.saved = StreamConfigManager::createConfig(sdp, completeMapping);
 
     // Create RTP transmitter
     managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp);
@@ -565,6 +567,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
+    managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
     if (managed.transmitter) {
         announceTx(id, managed);  // withdrawn if it did not restart
     }
@@ -1473,9 +1476,14 @@ bool StreamManager::loadSavedStreams() {
         releaseKeptChannels(kept);
     }
     keptEntries_.clear();
-    if (saved.status != LoadedStreamConfig::Status::Loaded) {
+    const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
+    savedFileNotLoaded_ = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
+    if (noFile) {
         AES67_LOG("StreamManager: No saved stream configurations found");
         return false;
+    }
+    if (savedFileNotLoaded_) {
+        return false;  // loadConfig() logged why
     }
 
     AES67_LOGF("StreamManager: Loading %zu saved stream configurations", saved.entries.size());
@@ -1657,6 +1665,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.isTransmit = (config.sdp.direction == "sendonly" || config.sdp.direction == "sendrecv");
     managed.networkInterface = config.networkInterface;
     managed.dscp = config.dscp;
+    managed.saved = config;
 
     // Transmitters start now; receivers start only if IO is active. A
     // transmitter that can't start (its interface isn't up yet) is kept
@@ -1733,6 +1742,12 @@ bool StreamManager::saveAllStreams() {
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold streamsMutex_ lock
 
+    if (savedFileNotLoaded_ && !configManager_->isFileMissingOrEmpty()) {
+        AES67_NOTICEF("WARNING: streams are not saved, because %s could not be loaded and may hold others. Fix or "
+                      "remove it, then restart Core Audio", configManager_->getConfigPath().c_str());
+        return false;
+    }
+
     std::vector<PersistedStreamConfig> configs;
     configs.reserve(streams_.size());
 
@@ -1740,11 +1755,9 @@ bool StreamManager::saveAllStreamsInternal() {
     for (const auto& pair : streams_) {
         const auto& managed = pair.second;
 
-        PersistedStreamConfig config = StreamConfigManager::createConfig(
-            managed.sdp,
-            managed.mapping,
-            managed.info.description
-        );
+        PersistedStreamConfig config = managed.saved;
+        config.sdp = managed.sdp;
+        config.mapping = managed.mapping;
         config.networkInterface = managed.networkInterface;
         config.dscp = managed.dscp;
 
@@ -1761,6 +1774,7 @@ bool StreamManager::saveAllStreamsInternal() {
     bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
+        savedFileNotLoaded_ = false;  // the file is ours now
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
     } else {
         AES67_LOG("StreamManager: Failed to save stream configurations");

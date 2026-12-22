@@ -154,6 +154,8 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
+    ../Tools/aes67ctl/HttpGet.cpp
+    ../Tools/aes67ctl/Nmos.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp
     ../Tools/aes67ctl/Ravenna.cpp
@@ -174,6 +176,8 @@ target_include_directories(TestAes67ctl PRIVATE
 )
 
 target_compile_features(TestAes67ctl PRIVATE cxx_std_17)
+
+target_link_libraries(TestAes67ctl PRIVATE curl)
 
 # Test: the test tools' option checks, packet sizing and pacing (#134, #168)
 add_executable(TestToolChecks

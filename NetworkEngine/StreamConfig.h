@@ -42,6 +42,12 @@ struct PersistedStreamConfig {
     // the default.
     uint8_t dscp{kDscpRtp};
 
+    // Fields of the entry and its "sdp" and "mapping" objects that this
+    // version doesn't know, written back as they were (#157)
+    JsonValue::Object otherFields;
+    JsonValue::Object otherSdpFields;
+    JsonValue::Object otherMappingFields;
+
     // Validation
     bool isValid() const;
 };
@@ -57,8 +63,9 @@ struct SavedStreamEntry {
 
 struct LoadedStreamConfig {
     enum class Status {
-        Missing,  ///< no config file
-        Corrupt,  ///< not JSON, or not shaped like streams.json (copied to .bak)
+        Missing,  ///< no config file, or an empty one
+        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the last two copied to .bak)
+        UnknownVersion,  ///< of a version this driver doesn't know (see unknownVersion())
         Loaded,
     };
     Status status{Status::Missing};
@@ -111,7 +118,7 @@ public:
     static std::string findExistingConfig();
 
     /// "latencyMs" from the first config file found. The default if there is
-    /// no file or no value, and, with a log line, if it isn't a number in range.
+    /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
 
     //
@@ -121,12 +128,17 @@ public:
     /// Write all stream configurations, followed by `kept` (entries from the
     /// file that weren't loaded, written back unchanged). The file's own
     /// settings, such as "latencyMs", stay as they are in it now. The file is
-    /// replaced atomically: on any error the old file is left as it was.
+    /// replaced atomically: on any error the old file is left as it was. It
+    /// is an error too if the old file can't be read or whyNotReplace() names
+    /// a reason to keep it.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {});
 
     /// Read the config file. A corrupt file is copied to <path>.bak.
     LoadedStreamConfig loadConfig();
+
+    /// Whether there is nothing in the file that a save could lose.
+    bool isFileMissingOrEmpty() const;
 
     // Save a single stream configuration (append or update)
     bool saveStream(const PersistedStreamConfig& config);
@@ -148,8 +160,25 @@ public:
     /// back with toJSON(). Empty if it isn't a JSON object.
     static JsonValue::Object fileSettings(const std::string& json);
 
+    /// The file's "version" if this driver doesn't know it, fit for a log
+    /// line. Such a file is neither loaded nor saved over: a newer driver
+    /// wrote it, and its fields may mean something else. nullopt for a file
+    /// to go on with: version 1.0, no version, or not a JSON object.
+    ///
+    /// Fields that a driver may ignore don't need a new version, as unknown
+    /// fields are kept. When 1.0 is no longer the only version, fromJSON() is
+    /// where to convert an older file.
+    static std::optional<std::string> unknownVersion(const std::string& json);
+
+    /// Why a file holding `contents` must not be saved over, worded to follow
+    /// its path: it isn't JSON, its version is unknown, or it has no "streams"
+    /// array. A save can't tell what it would lose then (#157). nullopt if it
+    /// can be saved over; an empty file can.
+    static std::optional<std::string> whyNotReplace(const std::string& contents);
+
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"
-    /// array; a bad entry only makes that entry unreadable.
+    /// array, or its version is unknown; a bad entry only makes that entry
+    /// unreadable.
     static std::optional<std::vector<SavedStreamEntry>> fromJSON(const std::string& json);
 
     static JsonValue configToJSON(const PersistedStreamConfig& config);

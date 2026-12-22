@@ -5,10 +5,9 @@
 //
 
 #include "StreamConfig.h"
+#include "LogText.h"
 #include "NetworkUtils.h"
 #include "../Driver/DebugLog.h"
-#include <fstream>
-#include <sstream>
 #include <algorithm>
 #include <sys/stat.h>
 #include <ctime>
@@ -18,8 +17,10 @@
 #include <fcntl.h>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <pwd.h>
 #include <unistd.h>
+#include <utility>
 
 namespace AES67 {
 
@@ -122,22 +123,66 @@ std::optional<JsonValue> parseDocument(std::string_view text, std::string* error
     return JsonValue::parse(text, error);
 }
 
-/// The file's contents, or "" if it can't be read.
-std::string readWholeFile(const std::string& path) {
-    std::ifstream file(path);
-    std::stringstream buffer;
-    if (file) buffer << file.rdbuf();
-    return buffer.str();
+/// Reads the file into `contents`. False, with the reason in errno, if it
+/// can't be opened or a read fails part way.
+bool readWholeFile(const std::string& path, std::string& contents) {
+    contents.clear();
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buffer[4096];
+    ssize_t n = 0;
+    while ((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
+        if (n > 0) contents.append(buffer, static_cast<size_t>(n));
+    }
+    const int readError = n < 0 ? errno : 0;
+    close(fd);
+    errno = readError;
+    return readError == 0;
+}
+
+/// The version toJSON() writes, and the only one there has been.
+constexpr const char* kFileVersion = "1.0";
+
+/// See StreamConfigManager::unknownVersion().
+std::optional<std::string> unknownVersionOf(const JsonValue& document) {
+    const JsonValue* version = document.find("version");
+    if (!version) return std::nullopt;
+    // Edited by hand it can be a number: 1.0 or 1
+    const std::string text = version->asString() ? *version->asString() : version->dump();
+    if (text == kFileVersion || text == "1") return std::nullopt;
+    return forLog(text, 32);
 }
 
 } // namespace
 
+std::optional<std::string> StreamConfigManager::unknownVersion(const std::string& json) {
+    const auto document = parseDocument(json);
+    return document ? unknownVersionOf(*document) : std::nullopt;
+}
+
+std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+    if (contents.empty()) return std::nullopt;
+    std::string error;
+    const auto document = parseDocument(contents, &error);
+    if (!document) return "isn't valid JSON (" + error + ")";
+    if (const auto version = unknownVersionOf(*document)) {
+        return "has version \"" + *version + "\", which this version doesn't know";
+    }
+    const JsonValue* streams = document->find("streams");
+    if (!streams || !streams->asArray()) return "has no \"streams\" array";
+    return std::nullopt;
+}
+
 double StreamConfigManager::loadLatencyMs() {
     const std::string path = findExistingConfig();
     if (path.empty()) return kDefaultLatencyMs;
-    // A file that isn't JSON is reported when the streams are loaded
-    const auto document = parseDocument(readWholeFile(path));
-    const JsonValue* value = document ? document->find("latencyMs") : nullptr;
+    // A file that can't be read, isn't JSON or has an unknown version is
+    // reported when the streams are loaded
+    std::string contents;
+    if (!readWholeFile(path, contents)) return kDefaultLatencyMs;
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return kDefaultLatencyMs;
+    const JsonValue* value = document->find("latencyMs");
     if (!value) return kDefaultLatencyMs;
     const auto ms = value->asDouble();
     if (!ms || *ms < kMinLatencyMs || *ms > kMaxLatencyMs) {
@@ -269,7 +314,17 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         target = resolved.string();
     }
 
-    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(readWholeFile(target))) + "\n")) {
+    // Without reading the old file there is no telling what a save would lose
+    std::string existing;
+    if (!readWholeFile(target, existing) && errno != ENOENT) {
+        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(), strerror(errno));
+        return false;
+    }
+    if (const auto reason = whyNotReplace(existing)) {
+        AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
+        return false;
+    }
+    if (!replaceFileAtomically(target, toJSON(configs, kept, fileSettings(existing)) + "\n")) {
         return false;
     }
 
@@ -278,28 +333,40 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
     return true;
 }
 
+bool StreamConfigManager::isFileMissingOrEmpty() const {
+    std::string contents;
+    if (!readWholeFile(configPath_, contents)) return errno == ENOENT || errno == ENOTDIR;
+    return contents.empty();
+}
+
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
-    std::ifstream file(configPath_);
-    if (!file.is_open()) {
-        struct stat st;
-        if (stat(configPath_.c_str(), &st) != 0) {
+    std::string json;
+    if (!readWholeFile(configPath_, json)) {
+        if (errno == ENOENT || errno == ENOTDIR) {
             AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
             return result;
         }
         // There but unreadable (permissions, sandbox): still the user's
         // config, which must not be saved over
-        AES67_LOGF("WARNING: StreamConfigManager: Cannot read config file %s: %s",
-                   configPath_.c_str(), strerror(errno));
+        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
+                      configPath_.c_str(), strerror(errno));
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
+    if (json.empty()) {
+        AES67_LOGF("StreamConfigManager: Config file is empty: %s", configPath_.c_str());
+        return result;
+    }
 
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string json = buffer.str();
-    file.close();
+    if (const auto version = unknownVersion(json)) {
+        AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
+                      "the file is left as it is. Restart Core Audio after replacing it",
+                      configPath_.c_str(), version->c_str());
+        result.status = LoadedStreamConfig::Status::UnknownVersion;
+        return result;
+    }
 
     auto entries = fromJSON(json);
     if (entries) {
@@ -309,11 +376,11 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         return result;
     }
 
-    // Corrupt: keep a copy. The file itself stays until something is saved
-    // over it, so nothing more is lost if the copy fails.
+    // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
+    // replace it (#157).
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_LOGF("WARNING: StreamConfigManager: Config file is corrupt, backing up to %s.bak",
-               configPath_.c_str());
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is copied to .bak. Restart Core Audio after "
+                  "fixing it", configPath_.c_str(), whyNotReplace(json).value_or("can't be used").c_str());
 
     std::error_code ec;
     std::filesystem::copy_file(configPath_, configPath_ + ".bak",
@@ -340,7 +407,7 @@ std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>
     }
 
     JsonValue document = JsonValue::object();
-    document.add("version", JsonValue::string("1.0"));
+    document.add("version", JsonValue::string(kFileVersion));
     for (const auto& setting : settings) {
         document.add(setting.key, setting.value);
     }
@@ -357,6 +424,25 @@ JsonValue::Object StreamConfigManager::fileSettings(const std::string& json) {
     return settings;
 }
 
+namespace {
+
+void addAll(JsonValue& json, const JsonValue::Object& members) {
+    for (const auto& member : members) json.add(member.key, member.value);
+}
+
+/// SDP text that is the same for nearly every stream: written only when it
+/// isn't, and read back if it is there.
+constexpr std::pair<const char*, std::string SDPSession::*> kRarelySetSdpText[] = {
+    {"originNetworkType", &SDPSession::originNetworkType},
+    {"originAddressType", &SDPSession::originAddressType},
+    {"connectionType", &SDPSession::connectionType},
+    {"connectionNetwork", &SDPSession::connectionNetwork},
+    {"mediaType", &SDPSession::mediaType},
+    {"transport", &SDPSession::transport},
+};
+
+} // namespace
+
 JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config) {
     JsonValue json = JsonValue::object();
     json.add("enabled", JsonValue::boolean(config.enabled))
@@ -367,7 +453,12 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
     if (config.dscp != kDscpRtp) {
         json.add("dscp", JsonValue::number(static_cast<uint64_t>(config.dscp)));
     }
-    json.add("sdp", sdpToJSON(config.sdp)).add("mapping", mappingToJSON(config.mapping));
+    JsonValue sdp = sdpToJSON(config.sdp);
+    addAll(sdp, config.otherSdpFields);
+    JsonValue mapping = mappingToJSON(config.mapping);
+    addAll(mapping, config.otherMappingFields);
+    json.add("sdp", std::move(sdp)).add("mapping", std::move(mapping));
+    addAll(json, config.otherFields);
     return json;
 }
 
@@ -404,6 +495,17 @@ JsonValue StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
         for (const auto& value : sdp.otherRefClocks) references.push(JsonValue::string(value));
         json.add("otherRefClocks", std::move(references));
     }
+    const SDPSession usual;
+    for (const auto& [key, field] : kRarelySetSdpText) {
+        if (sdp.*field != usual.*field) json.add(key, JsonValue::string(sdp.*field));
+    }
+    if (sdp.timeStart != 0) json.add("timeStart", JsonValue::number(sdp.timeStart));
+    if (sdp.timeStop != 0) json.add("timeStop", JsonValue::number(sdp.timeStop));
+    if (!sdp.customAttributes.empty()) {
+        JsonValue attributes = JsonValue::object();
+        for (const auto& [name, value] : sdp.customAttributes) attributes.add(name, JsonValue::string(value));
+        json.add("customAttributes", std::move(attributes));
+    }
     return json;
 }
 
@@ -433,7 +535,7 @@ public:
 
     template <typename T>
     void unsignedInt(const char* key, T& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asUInt64();
         if (!n || *n > std::numeric_limits<T>::max()) return fail(key);
@@ -442,7 +544,7 @@ public:
 
     /// An integer from 0 to `max`; anything else is logged with the range.
     void unsignedInt(const char* key, uint8_t& out, uint8_t max) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asUInt64();
         if (!n || *n > max) {
@@ -454,7 +556,7 @@ public:
     }
 
     void signedInt(const char* key, int& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asInt64();
         if (!n || *n < std::numeric_limits<int>::min() || *n > std::numeric_limits<int>::max()) return fail(key);
@@ -462,7 +564,7 @@ public:
     }
 
     void number(const char* key, double& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto n = value->asDouble();
         if (!n) return fail(key);
@@ -470,7 +572,7 @@ public:
     }
 
     void text(const char* key, std::string& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const std::string* s = value->asString();
         if (!s) return fail(key);
@@ -487,7 +589,7 @@ public:
 
     /// An array of at most `max` strings.
     void texts(const char* key, std::vector<std::string>& out, size_t max) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const JsonValue::Array* items = value->asArray();
         if (!items || items->size() > max) return fail(key);
@@ -500,8 +602,21 @@ public:
         out = std::move(result);
     }
 
+    /// An object whose members are all strings.
+    void texts(const char* key, std::map<std::string, std::string>& out) {
+        const JsonValue* members = object(key);
+        if (!members) return;
+        std::map<std::string, std::string> result;
+        for (const auto& item : *members->asObject()) {
+            const std::string* s = item.value.asString();
+            if (!s) return fail(key);
+            result[item.key] = *s;
+        }
+        out = std::move(result);
+    }
+
     void flag(const char* key, bool& out) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return;
         const auto b = value->asBool();
         if (!b) return fail(key);
@@ -510,13 +625,30 @@ public:
 
     /// A nested object, or nullptr (and unreadable) if it is something else.
     const JsonValue* object(const char* key) {
-        const JsonValue* value = object_.find(key);
+        const JsonValue* value = member(key);
         if (!value) return nullptr;
         if (!value->asObject()) fail(key);
         return value->asObject() ? value : nullptr;
     }
 
+    /// A field older versions wrote and nothing uses now: not in others().
+    void retired(const char* key) { member(key); }
+
+    /// The members nothing above has asked for.
+    JsonValue::Object others() const {
+        JsonValue::Object result;
+        for (const auto& item : *object_.asObject()) {
+            if (std::find(known_.begin(), known_.end(), item.key) == known_.end()) result.push_back(item);
+        }
+        return result;
+    }
+
 private:
+    const JsonValue* member(const char* key) {
+        known_.emplace_back(key);
+        return object_.find(key);
+    }
+
     void fail(const char* key) {
         if (ok_) AES67_LOGF("StreamConfigManager: Unreadable %s field \"%s\"", what_, key);
         ok_ = false;
@@ -524,10 +656,11 @@ private:
 
     const JsonValue& object_;
     const char* what_;
+    std::vector<std::string> known_;
     bool ok_{true};
 };
 
-bool readSdp(const JsonValue& json, SDPSession& sdp) {
+bool readSdp(const JsonValue& json, SDPSession& sdp, JsonValue::Object& others) {
     FieldReader r(json, "sdp");
     r.text("sessionName", sdp.sessionName);
     r.text("sessionInfo", sdp.sessionInfo);
@@ -551,10 +684,15 @@ bool readSdp(const JsonValue& json, SDPSession& sdp) {
     r.texts("otherRefClocks", sdp.otherRefClocks, kMaxOtherRefClocks);
     r.text("mediaClockType", sdp.mediaClockType);
     r.text("direction", sdp.direction);
+    for (const auto& [key, field] : kRarelySetSdpText) r.text(key, sdp.*field);
+    r.unsignedInt("timeStart", sdp.timeStart);
+    r.unsignedInt("timeStop", sdp.timeStop);
+    r.texts("customAttributes", sdp.customAttributes);
+    others = r.others();
     return r.ok();
 }
 
-bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
+bool readMapping(const JsonValue& json, ChannelMapping& mapping, JsonValue::Object& others) {
     FieldReader r(json, "mapping");
     std::string streamID;
     r.text("streamID", streamID);
@@ -563,6 +701,9 @@ bool readMapping(const JsonValue& json, ChannelMapping& mapping) {
     r.unsignedInt("streamChannelCount", mapping.streamChannelCount);
     r.unsignedInt("deviceChannelStart", mapping.deviceChannelStart);
     r.unsignedInt("deviceChannelCount", mapping.deviceChannelCount);
+    r.retired("streamChannelOffset");  // #265
+    r.retired("channelMap");
+    others = r.others();
     return r.ok();
 }
 
@@ -573,6 +714,11 @@ std::optional<std::vector<SavedStreamEntry>> StreamConfigManager::fromJSON(const
     auto document = parseDocument(json, &error);
     if (!document) {
         AES67_LOGF("StreamConfigManager: Config is not valid JSON (%s)", error.c_str());
+        return std::nullopt;
+    }
+
+    if (const auto version = unknownVersionOf(*document)) {
+        AES67_LOGF("StreamConfigManager: Config has unknown version \"%s\"", version->c_str());
         return std::nullopt;
     }
 
@@ -611,13 +757,15 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
 
     const JsonValue* sdp = r.object("sdp");
     const JsonValue* mapping = r.object("mapping");
+    r.retired("jitterBufferDepth");  // #41
+    config.otherFields = r.others();
     if (!r.ok()) return std::nullopt;
 
-    if (sdp && !readSdp(*sdp, config.sdp)) {
+    if (sdp && !readSdp(*sdp, config.sdp, config.otherSdpFields)) {
         AES67_LOG("StreamConfigManager: Failed to parse SDP from JSON");
         return std::nullopt;
     }
-    if (mapping && !readMapping(*mapping, config.mapping)) {
+    if (mapping && !readMapping(*mapping, config.mapping, config.otherMappingFields)) {
         AES67_LOG("StreamConfigManager: Failed to parse mapping from JSON");
         return std::nullopt;
     }

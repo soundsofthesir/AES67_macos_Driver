@@ -230,8 +230,9 @@ jobs:
           persist-credentials: false
 
       # Shared/Types.h includes <uuid/uuid.h> for uuid_t; macOS has it in the SDK
-      - name: Install libuuid headers
-        run: sudo apt-get update && sudo apt-get install -y uuid-dev
+      # aes67ctl reads NMOS over HTTP with libcurl, also in the macOS SDK
+      - name: Install libuuid and libcurl headers
+        run: sudo apt-get update && sudo apt-get install -y uuid-dev libcurl4-openssl-dev
 
       - name: Build and run
         env:
@@ -258,10 +259,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install libuuid and LLVM
+      - name: Install libuuid, libcurl and LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y uuid-dev clang llvm
+          sudo apt-get install -y uuid-dev libcurl4-openssl-dev clang llvm
 
       - name: Build, run and instrument
         env:

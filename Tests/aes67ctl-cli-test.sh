@@ -138,6 +138,24 @@ echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null
 check "add keeps latencyMs" '[ $? -eq 0 ] && grep -q "\"latencyMs\": 4.5" "$AES67_CONFIG_PATH" && grep -q "239.69.252.2" "$AES67_CONFIG_PATH"'
 
+# An empty file has nothing to lose; one without a stream list may (#157)
+: >"$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.4 --interface lo0 --no-restart >/dev/null
+check "add writes to an empty streams file" '[ $? -eq 0 ] && grep -q "239.69.252.4" "$AES67_CONFIG_PATH"'
+echo '{"version": "2.0", "streams": [' >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/newer.json"
+"$CTL" add receive 239.69.252.4 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
+check "add refuses a broken file of a newer version" '[ $? -eq 1 ] && grep -q "valid JSON" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/newer.json"'
+echo '{"latencyMs": 4, "streams": {}}' >"$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.4 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
+check "add refuses a file whose streams aren't a list" '[ $? -eq 1 ] && grep -q "has no \"streams\" array" "$DIR/err" && grep -q "{}}" "$AES67_CONFIG_PATH"'
+
+# A file from a newer version isn't changed, or called broken (#157)
+echo '{"version": "2.0", "streams": []}' >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/newer.json"
+"$CTL" add receive 239.69.252.3 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
+check "add refuses a streams file of a newer version" '[ $? -eq 1 ] && grep -q "has version \"2.0\"" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/newer.json"'
+
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
 check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'

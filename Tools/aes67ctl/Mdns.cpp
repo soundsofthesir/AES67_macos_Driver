@@ -1,7 +1,8 @@
 /// @file Mdns.cpp
-/// @brief danteOn() and ravennaOn(): services found with macOS's mDNS (dns_sd.h).
+/// @brief danteOn(), ravennaOn() and nmosOn(): services found with macOS's mDNS (dns_sd.h).
 
 #include "Dante.h"
+#include "Nmos.h"
 #include "Ravenna.h"
 
 #include <arpa/inet.h>
@@ -32,6 +33,12 @@ constexpr const char* kDanteService = "_netaudio-arc._udp";
 /// the session ("RAVENNA Operating Principles" section 3.5.2.1). dns_sd.h
 /// writes _ravenna_session._sub._rtsp._tcp this way.
 constexpr const char* kRavennaService = "_rtsp._tcp,_ravenna_session";
+/// A registry's Query API and a device's Node API (IS-04 v1.3, "Discovery").
+/// _nmos-register._tcp is only for devices to register with.
+constexpr const char* kNmosQueryService = "_nmos-query._tcp";
+constexpr const char* kNmosNodeService = "_nmos-node._tcp";
+/// The TXT records that say how to ask them
+constexpr const char* kTxtKeys[] = {"api_proto", "api_ver", "api_auth"};
 /// So a flood of made-up services can't grow memory
 constexpr size_t kMaxServices = 256;
 constexpr size_t kMaxAddresses = 8;
@@ -67,7 +74,9 @@ public:
         stopOnError();
         std::vector<MdnsService> found;
         for (const auto& [name, instance] : instances_) {
-            if (!instance.addresses.empty()) found.push_back({name, instance.addresses, instance.port});
+            if (!instance.addresses.empty()) {
+                found.push_back({name, instance.addresses, instance.port, instance.txt});
+            }
         }
         return found;
     }
@@ -78,6 +87,7 @@ private:
         DNSServiceRef request{nullptr};  ///< the resolve, then the address query
         std::vector<std::string> addresses;
         uint16_t port{0};
+        std::map<std::string, std::string> txt;
     };
 
     bool hasReply() const {
@@ -123,12 +133,17 @@ private:
     }
 
     static void DNSSD_API onHost(DNSServiceRef, DNSServiceFlags, uint32_t index, DNSServiceErrorType error,
-                                 const char*, const char* host, uint16_t port, uint16_t,
-                                 const unsigned char*, void* context) {
+                                 const char*, const char* host, uint16_t port, uint16_t txtLength,
+                                 const unsigned char* txt, void* context) {
         if (error != kDNSServiceErr_NoError) return;
         auto* instance = static_cast<Instance*>(context);
         const std::string target = host;
         instance->port = ntohs(port);
+        for (const char* key : kTxtKeys) {
+            uint8_t length = 0;
+            const void* value = TXTRecordGetValuePtr(txtLength, txt, key, &length);
+            if (value) instance->txt[key] = std::string(static_cast<const char*>(value), length);
+        }
         DNSServiceRefDeallocate(instance->request);
         instance->request = instance->connection;
         if (DNSServiceGetAddrInfo(&instance->request, kDNSServiceFlagsShareConnection, index,
@@ -166,6 +181,11 @@ MdnsFinder danteOn(const std::string& interfaceName) { return find(interfaceName
 
 MdnsFinder ravennaOn(const std::string& interfaceName) {
     return find(interfaceName, kRavennaService, "RAVENNA streams");
+}
+
+NmosFinders nmosOn(const std::string& interfaceName) {
+    return {find(interfaceName, kNmosQueryService, "NMOS registries"),
+            find(interfaceName, kNmosNodeService, "NMOS devices")};
 }
 
 }  // namespace Ctl
