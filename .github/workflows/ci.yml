@@ -20,15 +20,22 @@ concurrency:
 
 jobs:
   changes:
-    # A PR that changes only Markdown skips the build and test jobs. Their
-    # checks report skipped, or success from docs-only-skip, and branch
-    # protection accepts both. Pushes, schedules and any other file run all.
+    # A PR that changes only Markdown skips the build and test jobs. A PR that
+    # changes only the Manager app's Swift code (and Markdown) skips the two
+    # macOS sanitizer jobs: they build no Swift code with a sanitizer, and the
+    # Manager app's tests also run in macOS (release). Skipped checks report
+    # skipped, or success from skipped-checks, and branch protection accepts
+    # both. Pushes and any other file run all.
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       no_cpp: ${{ steps.diff.outputs.no_cpp }}
+      # JSON lists, empty when everything runs: the macOS jobs to run, and the
+      # checks for skipped-checks to report
+      macos_jobs: ${{ steps.diff.outputs.macos_jobs }}
+      skipped_checks: ${{ steps.diff.outputs.skipped_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,45 +53,51 @@ jobs:
         run: |
           changed=0
           docs_only=true
+          manager_only=true
           no_cpp=true
           while IFS= read -r -d '' status && IFS= read -r -d '' path; do
             echo "$status $path"
             changed=1
-            [ "$status" = D ] && docs_only=false
-            case "$path" in
+            case "$status $path" in
+              "D "*.md) docs_only=false; manager_only=false ;;
               *.md) ;;
-              *) docs_only=false ;;
+              ?" ManagerApp/"*.swift) docs_only=false ;;
+              *) docs_only=false; manager_only=false ;;
             esac
             case "$path" in
               *.cpp|*.cc|.github/workflows/ci.yml|.github/scripts/clang-tidy-changed.py) no_cpp=false ;;
             esac
           done < <(git diff --no-renames --name-status -z HEAD^1 HEAD)
           if [ "$changed" = 1 ] && [ "$docs_only" = true ]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            {
+              echo 'docs_only=true'
+              echo 'skipped_checks=["macOS (release)", "macOS (sanitizers)", "macOS (thread-sanitizer)", "Linux portable tests (g++)", "Linux portable tests (clang++)"]'
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$changed" = 1 ] && [ "$manager_only" = true ]; then
+            {
+              echo 'macos_jobs=["release"]'
+              echo 'skipped_checks=["macOS (sanitizers)", "macOS (thread-sanitizer)"]'
+            } >> "$GITHUB_OUTPUT"
           fi
           if [ "$changed" = 1 ] && [ "$no_cpp" = true ]; then
             echo "no_cpp=true" >> "$GITHUB_OUTPUT"
           fi
 
-  docs-only-skip:
+  skipped-checks:
     # A skipped matrix job reports its name with the matrix unexpanded, so the
-    # required macOS and Linux checks would never arrive. This job reports
-    # them instead on docs-only PRs. Keep the names in step with those jobs.
+    # required macOS and Linux checks would never arrive. This job reports the
+    # ones that the changes job left out. Keep the names there in step with
+    # the jobs below.
     name: ${{ matrix.check }}
     needs: changes
-    if: needs.changes.outputs.docs_only == 'true'
+    if: needs.changes.outputs.skipped_checks != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       matrix:
-        check:
-          - macOS (release)
-          - macOS (sanitizers)
-          - macOS (thread-sanitizer)
-          - Linux portable tests (g++)
-          - Linux portable tests (clang++)
+        check: ${{ fromJSON(needs.changes.outputs.skipped_checks) }}
     steps:
-      - run: echo "Only Markdown changed"
+      - run: echo "This PR changes nothing that this check tests"
 
   macos:
     name: macOS (${{ matrix.name }})
@@ -96,20 +109,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The configuration the README tells people to build: universal, Release
-          - name: release
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
-          # ASan + UBSan over the whole suite, arm64 only to keep it quick
-          - name: sanitizers
-            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64
-          # Data races between the network, audio and clock threads
-          - name: thread-sanitizer
-            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE_THREAD=ON -DCMAKE_OSX_ARCHITECTURES=arm64
+        name: ${{ fromJSON(needs.changes.outputs.macos_jobs || '["release", "sanitizers", "thread-sanitizer"]') }}
+    env:
+      CCACHE_VERSION: 4.14.4
+      CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The sanitizer jobs leave out the Manager app: swiftc gets no sanitizer
+      # flags, so they would build the same app as the release job.
+      - name: Choose the configuration
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          case "$NAME" in
+            # The configuration the README tells people to build: universal, Release
+            release) args="-DCMAKE_BUILD_TYPE=Release" ;;
+            # ASan + UBSan over the whole suite, arm64 only to keep it quick
+            sanitizers) args="-DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_MANAGER_APP=OFF" ;;
+            # Data races between the network, audio and clock threads
+            thread-sanitizer) args="-DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE_THREAD=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_MANAGER_APP=OFF" ;;
+            *) echo "Unknown configuration: $NAME" >&2; exit 1 ;;
+          esac
+          echo "CMAKE_ARGS=$args" >> "$GITHUB_ENV"
 
       # libASPL isn't in Homebrew. Build the pinned release universal and for
       # the same deployment target as the driver, so the linker does not warn
@@ -131,17 +155,67 @@ jobs:
           cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
           cmake --install aspl-build
 
+      # ccache reuses an object file only when the compiler, the flags, the
+      # source and every header it includes are the same. It keeps nothing
+      # from a compile that failed, and prints stored warnings again. Most of
+      # the sources are compiled for several test programs, so it helps
+      # without a stored cache too.
+      # Only a push to main saves a cache, and it starts from an empty one, so
+      # main compiles everything itself. PRs only read. GitHub also keeps what
+      # a PR's run saves, from a fork or not, out of reach of main and other PRs.
+      - name: Install ccache
+        id: ccache
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ccache.tar.gz" \
+            "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/ccache-$CCACHE_VERSION-darwin.tar.gz"
+          echo "$CCACHE_SHA256  $RUNNER_TEMP/ccache.tar.gz" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/ccache-bin"
+          tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP/ccache-bin" --strip-components=1
+          # CMake calls /usr/bin/c++, which only starts the selected Xcode's
+          # compiler and stays the same when that one changes. So ccache is
+          # given the hash of the real compiler instead of checking c++ itself.
+          compiler="$(shasum -a 256 < "$(xcrun -f clang++)" | cut -d' ' -f1)"
+          {
+            echo "CCACHE=$RUNNER_TEMP/ccache-bin/ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+            echo "CCACHE_MAXSIZE=400M"
+          } >> "$GITHUB_ENV"
+          # The compiler, the flags with the sanitizer, and libASPL
+          id="$({ echo "$compiler $ASPL_VERSION $CCACHE_VERSION $CMAKE_ARGS"; cat CMakeLists.txt; } | shasum -a 256 | cut -c1-16)"
+          echo "key=ccache-macos-15-$NAME-$id" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the compiler cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}-${{ github.sha }}
+          restore-keys: ${{ steps.ccache.outputs.key }}-
+
       # CMAKE_PREFIX_PATH rather than a sudo install into /usr/local: the
       # prefix is all find_path/find_library need, and nothing is left behind
       - name: Configure
         run: >
           cmake -S . -B build
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_CXX_COMPILER_LAUNCHER="$CCACHE"
           -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
-          ${{ matrix.cmake_args }}
+          ${{ env.CMAKE_ARGS }}
 
       - name: Build
-        run: cmake --build build -j "$(sysctl -n hw.ncpu)"
+        run: |
+          cmake --build build -j "$(sysctl -n hw.ncpu)"
+          "$CCACHE" --show-stats --verbose
+
+      - name: Save the compiler cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}-${{ github.sha }}
 
       # Network tests share multicast groups and ports, so Tests/CMakeLists.txt
       # gives them a resource lock and -j runs the rest in parallel.
