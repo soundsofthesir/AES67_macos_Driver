@@ -188,10 +188,9 @@ extension StreamInfo {
 
 struct DriverConfiguration: Codable {
     /// Raise this when an older app would lose or misread something in the
-    /// file. Files from before the field count as 1; 2 added it and `ttl`, and
-    /// 3 added `packetTimeMs`. `direction` came later without a new version: an
-    /// older app ignores it, and a stream without it has no known direction.
-    static let currentSchemaVersion = 3
+    /// file. Files from before the field count as 1; 2 added it, `ttl`,
+    /// `packetTimeMs` and `direction`.
+    static let currentSchemaVersion = 2
 
     var schemaVersion: Int? = DriverConfiguration.currentSchemaVersion
     var version: String = "1.0.7"
@@ -212,12 +211,12 @@ struct StreamConfig: Codable {
     var multicastIP: String
     var port: UInt16
     var ttl: UInt8?  // not in schema 1
-    var direction: String?  // "send" or "receive"; optional, see currentSchemaVersion
+    var direction: String?  // "send" or "receive"; not in schema 1
     var encoding: String
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8
-    var packetTimeMs: Double?  // not in schemas 1 and 2
+    var packetTimeMs: Double?  // not in schema 1
     var ptpDomain: Int
 }
 
