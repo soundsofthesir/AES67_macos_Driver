@@ -70,6 +70,7 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
                         Tools/aes67ctl/Dante.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
+                        Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
