@@ -198,6 +198,17 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     return log;
 }
 
+std::string ptpOffText(const ClockSourceSetting& clockSource) {
+    if (clockSource.usesPtp()) return "";
+    return "off: \"clockSource\" in streams.json is \"" + (clockSource.stream.empty() ? "mac" : clockSource.stream) + "\"";
+}
+
+std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource) {
+    if (!log.lock.empty()) return log.lock;
+    const std::string off = ptpOffText(clockSource);
+    return off.empty() ? "no lock since coreaudiod started" : off;
+}
+
 std::string lockedGrandmaster(const std::string& lock) {
     static const std::string kLocked = "locked to grandmaster ";
     if (lock.rfind(kLocked, 0) != 0) return "";

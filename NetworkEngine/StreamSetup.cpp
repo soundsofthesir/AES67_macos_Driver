@@ -431,6 +431,16 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     return result;
 }
 
+ClockSourceSetting clockSourceOf(const std::string& fileText) {
+    if (StreamConfigManager::unknownVersion(fileText)) return {};
+    for (const auto& member : StreamConfigManager::fileSettings(fileText)) {
+        if (member.key != "clockSource") continue;
+        const std::string* text = member.value.asString();
+        return text ? ClockSourceSetting::parse(*text).value_or(ClockSourceSetting{}) : ClockSourceSetting{};
+    }
+    return {};
+}
+
 std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries) {
     std::optional<uint32_t> first;
     for (const auto& entry : entries) {

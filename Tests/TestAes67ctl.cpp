@@ -355,6 +355,19 @@ void testPtpLog() {
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
+void testLockText() {
+    std::cout << "#515: status says why there is no PTP lock" << std::endl;
+    const ClockSourceSetting stream{ClockSourceSetting::Kind::Stream, "239.69.1.1:5004"};
+    const ClockSourceSetting mac{ClockSourceSetting::Kind::Mac, {}};
+    PtpLog log;
+    CHECK(lockText(log, {}) == "no lock since coreaudiod started", "none logged, and PTP can run");
+    CHECK(lockText(log, mac) == "off: \"clockSource\" in streams.json is \"mac\"", "got: " << lockText(log, mac));
+    CHECK(lockText(log, stream) == "off: \"clockSource\" in streams.json is \"239.69.1.1:5004\"",
+          "got: " << lockText(log, stream));
+    log.lock = "locked to grandmaster G via M";
+    CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
+}
+
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
     DiscoveredSession session;
     session.sdp.sessionName = name;
@@ -465,6 +478,10 @@ void testPlayCheckPtp() {
     check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
     mac.ptp->enabled = false;
     check(onOurClock(), mac, follows + "0, and PTP is off here");
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Mac, {}};
+    check(onOurClock(), mac, follows + "0, and PTP here is off: \"clockSource\" in streams.json is \"mac\"");
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Stream, "239.69.12.1:5004"};
+    check(onOurClock(), mac, "");  // the device follows this stream
     mac.ptp.reset();
     check(onOurClock(), mac, "PTP: not checked, ptp.json can't be read");
 
@@ -1144,6 +1161,7 @@ int main() {
     testConfiguredInterfaces();
     testPacketParsing();
     testPtpLog();
+    testLockText();
     testBrowseLines();
     testPlayCheckPtp();
     testPlayCheckFormat();

@@ -182,12 +182,15 @@ bool canReplace(const std::string& path, const std::string& contents, std::ostre
 /// and as root in a directory _coreaudiod can write, a planted .bak symlink
 /// would aim that copy anywhere. Symlinks are refused.
 /// nullopt, with the reason written to `out`, if the file can't be used.
-std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr) {
+/// `clockSource` is set to the file's.
+std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr,
+                                                         ClockSourceSetting* clockSource = nullptr) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
     if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
     if (!canReplace(path, *text, out)) return std::nullopt;
+    if (clockSource) *clockSource = Setup::clockSourceOf(*text);
     return StreamConfigManager::fromJSON(*text);
 }
 
@@ -243,13 +246,14 @@ bool restartAndWait() {
 // ---------------------------------------------------------------------------
 
 int status() {
+    ClockSourceSetting clockSource;
+    const auto entries = loadStreams(std::cerr, &clockSource);
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
-    std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    std::cout << "ptp      " << lockText(ptp, clockSource) << std::endl;
     if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
-    const auto entries = loadStreams();
     if (!entries) return kFailed;
     std::vector<const PersistedStreamConfig*> streams;
     for (const auto& entry : *entries) {
@@ -289,7 +293,7 @@ int status() {
     return allSending ? kOk : kFailed;
 }
 
-/// After a restart: wait for PTP to lock (if it is on), then report.
+/// After a restart: wait for PTP to lock (if the driver runs it), then report.
 int statusAfterRestart(bool ptpOn) {
     if (ptpOn) {
         std::cout << "waiting for PTP lock" << std::endl;
@@ -462,7 +466,8 @@ int setup(const Args& args) {
     printFindings(findings);
     if (hasFailure(findings)) return kFailed;
 
-    const auto saved = loadStreams();
+    ClockSourceSetting clockSource;
+    const auto saved = loadStreams(std::cerr, &clockSource);
     if (!saved) return kFailed;
     auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
@@ -505,20 +510,21 @@ int setup(const Args& args) {
             return kFailed;
         }
     }
-    return statusAfterRestart(ptpOn);
+    return statusAfterRestart(ptpOn && clockSource.usesPtp());
 }
 
 /// This Mac's side of the check browse and add receive --session make (#383)
 ThisMac lookAtThisMac(const std::string& interfaceName) {
     ThisMac mac;
     mac.networkInterface = interfaceName;
-    mac.streams = loadStreams();
+    ClockSourceSetting clockSource;
+    mac.streams = loadStreams(std::cerr, &clockSource);
     std::optional<std::string> text;
     if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text)) return mac;
     // No file, or one the driver refuses: PTP is off
     const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
-    mac.ptp = PtpHere{settings.enabled, settings.domain, ""};
-    if (settings.enabled) mac.ptp->grandmaster = lockedGrandmaster(lastPtpLog(coreAudioStartTime()).lock);
+    mac.ptp = PtpHere{settings.enabled, settings.domain, "", clockSource};
+    if (settings.enabled && clockSource.usesPtp()) mac.ptp->grandmaster = lockedGrandmaster(lastPtpLog(coreAudioStartTime()).lock);
     return mac;
 }
 

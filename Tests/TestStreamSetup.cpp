@@ -232,6 +232,19 @@ void testAddingAtAnotherRateSilencesSavedStreams() {
     CHECK(silencedByRate(odd, withStream(odd, sendRequest(), 48000)).empty(), "nor does one the device can't run at");
 }
 
+void testClockSourceOf() {
+    std::cout << "#515: clockSource is read from the file text as the driver reads it" << std::endl;
+    const auto of = [](const std::string& value, const std::string& version = "1.0") {
+        return clockSourceOf("{\"version\": \"" + version + "\", \"clockSource\": " + value + ", \"streams\": []}");
+    };
+    using Kind = ClockSourceSetting::Kind;
+    CHECK(of("\"mac\"").kind == Kind::Mac && of("\"ptp\"").kind == Kind::Ptp, "mac and ptp");
+    CHECK(of("\"239.69.1.1:5004\"").stream == "239.69.1.1:5004", "a stream");
+    CHECK(of("\"MAC\"").kind == Kind::Automatic && of("1").kind == Kind::Automatic, "a value the driver ignores");
+    CHECK(of("\"mac\"", "2.0").kind == Kind::Automatic, "a version the driver doesn't load");
+    CHECK(clockSourceOf("").kind == Kind::Automatic && clockSourceOf("{\"streams\": []}").kind == Kind::Automatic, "none");
+}
+
 void testUnreadableEntriesAreKept() {
     std::cout << "Entries this version can't read are kept as written" << std::endl;
     const std::string file = R"({"version": "1.0", "streams": [
@@ -799,6 +812,7 @@ int main() {
     testAddRefusesOverlappingChannels();
     testFirstFreeChannel();
     testAddingAtAnotherRateSilencesSavedStreams();
+    testClockSourceOf();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
     testRemoveSplitTakesEveryPart();

@@ -19,6 +19,7 @@ struct PtpHere {
     bool enabled{false};      ///< ptp.json turns it on
     int domain{0};
     std::string grandmaster;  ///< the one the driver is locked to, or ""
+    ClockSourceSetting clockSource{};  ///< from streams.json; it can keep PTP off
 };
 
 /// What a stream is checked against. No value: the file can't be read.

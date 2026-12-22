@@ -74,6 +74,14 @@ struct PtpLog {
 /// and a "no master on domain" message from before the log shows there is one.
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
+/// Why the driver doesn't run PTP with this "clockSource", whatever ptp.json
+/// says: `off: "clockSource" in streams.json is "mac"`. "" if it can.
+std::string ptpOffText(const ClockSourceSetting& clockSource);
+
+/// What status says of the PTP lock. A lock in the log counts more than
+/// `clockSource`: the driver hasn't read a file changed since it started.
+std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource);
+
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
 std::string lockedGrandmaster(const std::string& lock);
 

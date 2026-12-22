@@ -2,6 +2,7 @@
 /// @brief What would stop an announced stream from playing on this Mac.
 
 #include "PlayCheck.h"
+#include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -27,6 +28,11 @@ std::string ptpProblem(const SDPSession& sdp, const std::optional<PtpHere>& ptp)
     }
     if (!ptp) return "PTP: not checked, ptp.json can't be read";
     const std::string theirs = "PTP: it follows " + clockText(named->identity, named->domain);
+    if (const std::string off = ptpOffText(ptp->clockSource); !off.empty()) {
+        // The device follows the chosen stream itself, so it needs no PTP
+        const std::string key = ClockSourceSetting::streamKey(sdp.connectionAddress, sdp.port);
+        return ptp->clockSource.stream == key ? "" : theirs + ", and PTP here is " + off;
+    }
     if (!ptp->enabled) return theirs + ", and PTP is off here";
     if (ptp->grandmaster.empty()) {
         return theirs + ", and this Mac has no PTP lock on domain " + std::to_string(ptp->domain);

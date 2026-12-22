@@ -91,6 +91,11 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
                                                            const std::string& interfaceAddress,
                                                            std::string* error);
 
+/// "clockSource" in the text of a streams.json, as
+/// StreamConfigManager::loadClockSource() reads it: automatic if there is
+/// none, or one the driver ignores.
+ClockSourceSetting clockSourceOf(const std::string& fileText);
+
 /// The rate the driver starts the device at for these entries: 48 kHz if an
 /// enabled one has it, else the first enabled one's. nullopt without any.
 std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries);
