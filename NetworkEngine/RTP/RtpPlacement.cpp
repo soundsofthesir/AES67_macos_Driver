@@ -81,7 +81,15 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
                 rivalSsrc_ = ssrc;
                 rivalRun_ = {};
             }
-            if (!rivalRun_.add(networkTimestamp, frames)) {
+            const bool advanced = rivalRun_.add(networkTimestamp, frames);
+            if (rivalRun_.packets == 1) {
+                rivalSince_ = localArrival;
+            }
+            // After a reset the confirmed sender may still be sending: a few
+            // packets that arrive before its next one don't replace it (#107).
+            // Its next packet ends this, so the run also measures its silence
+            const bool replaces = !confirmed_ || localArrival - rivalSince_ >= config_.sourceSwitchFrames;
+            if (!advanced || !replaces) {
                 ++foreignDrops_;
                 return {Verdict::Foreign, arrivalAnchor, false};
             }

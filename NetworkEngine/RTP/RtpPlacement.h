@@ -47,7 +47,8 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// kSourceSwitchPackets of its packets have advanced plausibly. Until then
 /// another sender that manages that first takes its place, so a stray packet
 /// costs the real sender a few packets, not the anchor. A confirmed sender
-/// stays the stream's sender across reset() (#107).
+/// stays the stream's sender across reset(): another one takes over then only
+/// if nothing comes from it for Config::sourceSwitchFrames (#107).
 ///
 /// Under PTP's fixed mapping such an anchor is the stream's own. The stream
 /// goes back to PTP's mapping after a run of its packets, as long as any run
@@ -108,6 +109,9 @@ public:
     /// never confirmed, so margins may have jumped.
     bool tookOver() const noexcept { return tookOver_; }
 
+    /// `ssrc` is not the stream's confirmed sender.
+    bool isForeign(uint32_t ssrc) const noexcept { return confirmed_ && ssrc != ssrc_; }
+
     uint64_t lateDrops() const noexcept { return lateDrops_; }
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
     uint64_t foreignDrops() const noexcept { return foreignDrops_; }
@@ -148,6 +152,7 @@ private:
     SenderRun senderRun_;     // of ssrc_, until it is confirmed
     uint32_t rivalSsrc_{0};
     SenderRun rivalRun_;      // of another sender, while ssrc_ is unconfirmed or not placed
+    int64_t rivalSince_{0};   // local position the rival run's first packet arrived at
     bool tookOver_{false};
     // The anchor an unconfirmed stream is placed by while the shared mapping
     // has none. It becomes the shared one once the sender is confirmed.

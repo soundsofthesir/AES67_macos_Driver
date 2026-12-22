@@ -139,12 +139,33 @@ void testResetKeepsTheConfirmedSender() {
     CHECK(stream.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted, "the stream's own should play");
     CHECK(mapping.offset() == now - kFrames - static_cast<int64_t>(ts), "and anchor the mapping");
 
+    // Enough packets to confirm a new stream's sender, all between two of the
+    // confirmed one's
+    ts += kFrames;
+    now += kFrames;
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);
+    stream.reset();
+    for (int i = 0; i < 2 * RtpPlacement::kSourceSwitchPackets; ++i) {
+        CHECK(stream.place(3000000000u + i * kFrames, kSsrcB, kFrames, now + i).verdict == RtpPlacement::Verdict::Foreign,
+              "packet " << i << " of a burst from another sender should be dropped");
+    }
+    CHECK(!mapping.anchored(), "and anchor nothing");
+    int accepted = 0;
+    for (int i = 0; i < 100; ++i, ts += kFrames, now += kFrames) {
+        accepted += stream.place(ts, kSsrcA, kFrames, now + 10).verdict == RtpPlacement::Verdict::Accepted;
+        stream.place(3000000000u + (8 + i) * kFrames, kSsrcB, kFrames, now + 20);
+    }
+    CHECK(accepted == 100, "the confirmed sender plays on while the other keeps sending (accepted " << accepted << ")");
+    CHECK(stream.isForeign(kSsrcB) && !stream.isForeign(kSsrcA), "and stays the stream's sender");
+
     // A sender that restarted with a new SSRC meanwhile is followed
     stream.reset();
-    uint32_t newTs = 900000;
-    CHECK(confirmSender(stream, kSsrcB, newTs, now).verdict == RtpPlacement::Verdict::Accepted && stream.tookOver(),
-          "a new sender is followed once confirmed");
-    CHECK(stream.place(newTs, kSsrcB, kFrames, now).verdict == RtpPlacement::Verdict::Accepted, "and plays on");
+    int dropped = 0;
+    for (uint32_t newTs = 900000; dropped <= 2 * kSwitchPackets; ++dropped, newTs += kFrames, now += kFrames) {
+        if (stream.place(newTs, kSsrcB, kFrames, now).verdict == RtpPlacement::Verdict::Accepted) break;
+    }
+    CHECK(dropped == kSwitchPackets && stream.tookOver(),
+          "a new sender is followed once the old one has been silent for 50 ms (dropped " << dropped << ")");
 }
 
 void testContiguousStreamAndWraparound() {
@@ -314,6 +335,34 @@ void testUnrelatedClockGetsOwnAnchor() {
     const auto second = b.place(1500000000u + kFrames, kSsrcB, kFrames, now + 2 * kFrames);
     CHECK(second.verdict == RtpPlacement::Verdict::Accepted && second.position == first.position + kFrames,
           "the unrelated stream should continue contiguously");
+}
+
+// #107: an unconfirmed stream plays by an anchor of its own until another
+// stream anchors the shared mapping, and is then placed again
+void testUnconfirmedStreamIsPlacedAgain() {
+    std::cout << "An unconfirmed stream on an unrelated timeline plays on when another stream anchors" << std::endl;
+
+    NetworkTimeMapping mapping;
+    RtpPlacement a(config(), mapping);
+    RtpPlacement b(config(), mapping);
+    int64_t now = 120000;
+    uint32_t tsA = 1000;
+    uint32_t tsB = 1500000000u;
+    const auto first = b.place(tsB, kSsrcB, kFrames, now);
+    CHECK(first.verdict == RtpPlacement::Verdict::Accepted && !mapping.anchored(), "its first packet plays, anchoring nothing");
+
+    const int64_t start = now;
+    confirmSender(a, kSsrcA, tsA, now);
+    const int64_t shared = mapping.offset();
+    CHECK(shared == start - kFrames - 1000, "the other stream anchors the mapping by its own timestamps (" << shared << ")");
+    tsB += static_cast<uint32_t>(now - start);
+    for (int i = 0; i < 10; ++i, tsB += kFrames, now += kFrames) {
+        const auto r = b.place(tsB, kSsrcB, kFrames, now);
+        CHECK(r.verdict == RtpPlacement::Verdict::Accepted && r.position == first.position + (now - start),
+              "packet " << i << " should play where it did before");
+    }
+    CHECK(mapping.offset() == shared, "and the shared mapping stays");
+    CHECK(b.reanchors() == 0 && b.foreignDrops() == 0, "with no re-anchor or foreign packet");
 }
 
 // ---------------------------------------------------------------------------
@@ -954,6 +1003,7 @@ int main() {
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();
     testUnrelatedClockGetsOwnAnchor();
+    testUnconfirmedStreamIsPlacedAgain();
     testDriftIsBounded();
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();

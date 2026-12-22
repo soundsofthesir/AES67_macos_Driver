@@ -393,7 +393,9 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         clock = context_.clock.snapshot();
     }
     if (!clock.valid() || !context_.networkTime.belongsTo(clock.generation)) {
-        updateStats(packet);
+        if (!placement_->isForeign(packet.header.ssrc)) {
+            updateStats(packet);
+        }
         return;  // placing by another timeline's mapping would anchor it wrongly
     }
     bool marginsJumped = false;
