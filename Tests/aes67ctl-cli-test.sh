@@ -79,6 +79,10 @@ echo '{"enabled": false, "dscp": 10, "kernelSendTime": true, "servo": {"windowSe
 ptpSetupRun --ptp-domain 7
 check "setup keeps the servo settings" '[ $? -eq 0 ] && grep -q "\"windowSeconds\": 40.5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 7" "$AES67_PTP_CONFIG_PATH"'
 check "setup keeps dscp and kernelSendTime" 'grep -q "\"dscp\": 10" "$AES67_PTP_CONFIG_PATH" && grep -q "\"kernelSendTime\": true" "$AES67_PTP_CONFIG_PATH"'
+# The driver reads both files as another user than the one who ran setup (#347)
+chmod 600 "$AES67_PTP_CONFIG_PATH" "$AES67_CONFIG_PATH"
+ptpSetupRun
+check "setup lets every user read files only their owner could, and adds no write permission" '[ $? -eq 0 ] && [ "$(stat -f %Lp "$AES67_PTP_CONFIG_PATH")" = 644 ] && [ "$(stat -f %Lp "$AES67_CONFIG_PATH")" = 644 ]'
 : >"$AES67_PTP_CONFIG_PATH"
 rm -f "$AES67_CONFIG_PATH"
 ptpSetupRun
