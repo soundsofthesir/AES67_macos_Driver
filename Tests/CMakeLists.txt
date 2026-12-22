@@ -69,6 +69,17 @@ target_include_directories(TestRTPReceiver PRIVATE
 
 target_compile_features(TestRTPReceiver PRIVATE cxx_std_17)
 
+# Test: the receiver's RTP timestamp check, rule by rule (#243)
+add_executable(TestTimestampContinuity
+    TestTimestampContinuity.cpp
+)
+
+target_include_directories(TestTimestampContinuity PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestTimestampContinuity PRIVATE cxx_std_17)
+
 # Test: RTP Transmitter
 add_executable(TestRTPTransmitter
     TestRTPTransmitter.cpp
@@ -681,6 +692,7 @@ add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME UBFixes COMMAND TestUBFixes)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
+add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
 add_test(NAME StreamManager COMMAND TestStreamManager)
