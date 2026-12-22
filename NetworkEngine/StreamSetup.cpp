@@ -347,12 +347,14 @@ std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedSt
             entry.config->sdp.port == stream.sdp.port) {
             continue;  // replaced
         }
-        if (entry.config && entry.config->enabled && directionOf(entry) == direction) {
+        // A disabled stream holds its channels too: the driver reserves them
+        if (entry.config && directionOf(entry) == direction) {
             const uint16_t otherFirst = entry.config->mapping.deviceChannelStart;
             const uint16_t otherEnd = otherFirst + entry.config->sdp.numChannels;
             if (first < otherEnd && otherFirst < end) {
                 fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
-                                " are used by " + entry.config->sdp.sessionName);
+                                (entry.config->enabled ? " are used by " : " are held by the disabled stream ") +
+                                entry.config->sdp.sessionName);
                 return std::nullopt;
             }
         }
@@ -435,7 +437,7 @@ std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& ex
     const bool send = request.direction == Direction::Send;
     std::vector<bool> used(StreamChannelMapper::kMaxDeviceChannels, false);
     for (const auto& entry : existing) {
-        if (!entry.config || !entry.config->enabled) continue;
+        if (!entry.config) continue;
         if ((directionOf(entry) == Direction::Send) != send) continue;
         if (entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
             continue;  // the entry this request replaces

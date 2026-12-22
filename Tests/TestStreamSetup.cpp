@@ -163,6 +163,28 @@ void testAddRefusesOverlappingChannels() {
     CHECK(addStream(*entries, build(receiveRequest()), nullptr).has_value(), "inputs are separate from outputs");
 }
 
+// #517: the driver reserves a disabled stream's channels
+void testDisabledStreamHoldsItsChannels() {
+    std::cout << "#517: a disabled stream's channels are refused, and adding it again replaces it" << std::endl;
+    StreamRequest parked = receiveRequest("239.69.2.20");
+    parked.name = "Parked";
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+    disabled.raw = StreamConfigManager::configToJSON(*disabled.config);
+
+    std::string error;
+    CHECK(!addStream({disabled}, build(receiveRequest("239.69.2.21")), &error), "inputs 1-2 are held");
+    CHECK(error.find("1-2") != std::string::npos && error.find("disabled stream Parked") != std::string::npos,
+          "the error names the channels and the disabled stream (got '" << error << "')");
+    CHECK(addStream({disabled}, build(sendRequest()), nullptr).has_value(), "outputs 1-2 are free");
+
+    const auto replaced = addStream({disabled}, build(parked), &error);
+    CHECK(replaced.has_value(), "the same group and port replaces the disabled stream: " << error);
+    if (!replaced) return;
+    const auto read = reread(*replaced);
+    CHECK(read.size() == 1 && read[0].config && read[0].config->enabled, "with one that is enabled");
+}
+
 void testFirstFreeChannel() {
     std::cout << "The first free device channels are found per direction" << std::endl;
     StreamRequest mono = receiveRequest("239.69.2.10");
@@ -186,7 +208,8 @@ void testFirstFreeChannel() {
 
     SavedStreamEntry disabled{build(mono), {}};
     disabled.config->enabled = false;
-    CHECK(firstFreeChannel({disabled}, second) == 0, "a disabled stream holds no channels");
+    CHECK(firstFreeChannel({disabled}, second) == 1, "a disabled stream holds its channels");
+    CHECK(firstFreeChannel({disabled}, mono) == 0, "unless it is the stream being replaced");
 
     std::vector<SavedStreamEntry> full;
     for (int i = 0; i < 16; ++i) {
@@ -763,6 +786,7 @@ int main() {
     testInvalidRequests();
     testAddReplacesTheSameStream();
     testAddRefusesOverlappingChannels();
+    testDisabledStreamHoldsItsChannels();
     testFirstFreeChannel();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
