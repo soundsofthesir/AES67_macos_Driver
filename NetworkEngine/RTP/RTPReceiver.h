@@ -195,7 +195,6 @@ private:
 
     // Connection state
     std::atomic<bool> connected_{false};
-    std::atomic<int64_t> lastPacketTimeNs_{0};
 
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)

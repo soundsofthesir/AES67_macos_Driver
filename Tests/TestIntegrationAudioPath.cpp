@@ -827,6 +827,37 @@ bool testTransmitterContinuousFlow() {
 }
 
 // ============================================================================
+// Test 11: A failed send is not counted as sent (#115)
+// ============================================================================
+
+bool testTransmitterCountsFailedSends() {
+    std::cout << "Test: Failed sends count as errors, not as packets sent... ";
+
+    MediaClock clock;
+    resetClock(clock);
+    TxRouting routing;
+
+    // 128 channels of L24 is 18432 bytes a packet, more than macOS sends in
+    // one datagram (net.inet.udp.maxdgram, 9216), so every send fails
+    SDPSession sdp = createTestSDP("Failing TX", "239.69.69.12", testPort(15026), 128, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Failing TX", 128, 0);
+    RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing});
+    TEST_ASSERT(transmitter.start(), "Transmitter should start");
+    TEST_ASSERT(TestWait::waitUntil([&] { return transmitter.getStatistics().sendErrors >= 10; }),
+                "Each failed send should count as an error");
+    transmitter.stop();
+
+    const StatisticsSnapshot stats = transmitter.getStatistics();
+    TEST_ASSERT(stats.packetsSent == 0 && stats.bytesSent == 0,
+                "Nothing was sent (got " << stats.packetsSent << " packets, " << stats.bytesSent << " bytes)");
+    TEST_ASSERT(transmitter.getTransmitStatistics().packetsSent == 0, "Nor by the transmit statistics");
+    TEST_ASSERT(stats.malformedPackets == 0, "A failed send is not a malformed packet");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Main Test Runner
 // ============================================================================
 
@@ -885,6 +916,7 @@ int main() {
     std::cout << "Continuous Flow Tests:" << std::endl;
     std::cout << "---------------------" << std::endl;
     testTransmitterContinuousFlow();
+    testTransmitterCountsFailedSends();
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;

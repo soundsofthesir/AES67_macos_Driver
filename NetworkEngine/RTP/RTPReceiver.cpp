@@ -228,16 +228,7 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
 }
 
 void RTPReceiver::resetStatistics() {
-    stats_.packetsReceived.store(0, std::memory_order_relaxed);
-    stats_.packetsLost.store(0, std::memory_order_relaxed);
-    stats_.malformedPackets.store(0, std::memory_order_relaxed);
-    stats_.outOfOrderPackets.store(0, std::memory_order_relaxed);
-    stats_.underruns.store(0, std::memory_order_relaxed);
-    stats_.overruns.store(0, std::memory_order_relaxed);
-    stats_.jitterNs.store(0, std::memory_order_relaxed);
-    stats_.latencyNs.store(0, std::memory_order_relaxed);
-    stats_.bytesReceived.store(0, std::memory_order_relaxed);
-    stats_.bytesSent.store(0, std::memory_order_relaxed);
+    stats_.reset();
 }
 
 bool RTPReceiver::isConnected() const {
@@ -246,7 +237,7 @@ bool RTPReceiver::isConnected() const {
     }
 
     // Consider disconnected if no packet in last 1 second
-    int64_t lastNs = lastPacketTimeNs_.load(std::memory_order_acquire);
+    int64_t lastNs = stats_.lastPacketTimeNs.load(std::memory_order_acquire);
     if (lastNs == 0) return false;
     auto now = std::chrono::steady_clock::now();
     int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -260,7 +251,7 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
         return -1;
     }
 
-    int64_t lastNs = lastPacketTimeNs_.load(std::memory_order_acquire);
+    int64_t lastNs = stats_.lastPacketTimeNs.load(std::memory_order_acquire);
     if (lastNs == 0) return -1;
     auto now = std::chrono::steady_clock::now();
     int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -382,7 +373,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
 
     connected_ = true;
     auto now = std::chrono::steady_clock::now();
-    lastPacketTimeNs_.store(
+    stats_.lastPacketTimeNs.store(
         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
         std::memory_order_release);
     updateStats(packet.header.sequenceNumber, packet.payloadSize);

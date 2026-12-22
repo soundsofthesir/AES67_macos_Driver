@@ -2804,11 +2804,11 @@ void testStreamInfoReportsLiveConnectionAndStatistics() {
     manager.setIOActive(true);
     CHECK(TestWait::waitUntil([&] {
               const auto info = manager.getStreamInfo(rx);
-              return info && info->isConnected && info->stats.packetsReceived.load() > 0;
+              return info && info->isConnected && info->stats.packetsReceived > 0;
           }),
           "the receiver hearing the TX is connected and counts its packets");
     const auto txInfo = manager.getStreamInfo(tx);
-    CHECK(txInfo && txInfo->isConnected && txInfo->stats.bytesSent.load() > 0,
+    CHECK(txInfo && txInfo->isConnected && txInfo->stats.packetsSent > 0 && txInfo->stats.bytesSent > 0,
           "the running transmitter is connected and counts what it sent");
     manager.setIOActive(false);
 }

@@ -1366,22 +1366,6 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
 namespace {
 constexpr std::chrono::milliseconds kFirstStartRetry{1000};
 constexpr std::chrono::milliseconds kMaxStartRetry{30000};
-
-Statistics statisticsFrom(const StatisticsSnapshot& snapshot) {
-    Statistics stats;
-    stats.packetsReceived = snapshot.packetsReceived;
-    stats.packetsLost = snapshot.packetsLost;
-    stats.malformedPackets = snapshot.malformedPackets;
-    stats.outOfOrderPackets = snapshot.outOfOrderPackets;
-    stats.underruns = snapshot.underruns;
-    stats.overruns = snapshot.overruns;
-    stats.lastPacketTimeNs = snapshot.lastPacketTimeNs;
-    stats.jitterNs = snapshot.jitterNs;
-    stats.latencyNs = snapshot.latencyNs;
-    stats.bytesReceived = snapshot.bytesReceived;
-    stats.bytesSent = snapshot.bytesSent;
-    return stats;
-}
 } // namespace
 
 void StreamManager::scheduleStartRetry(ManagedStream& managed) {
@@ -1398,10 +1382,10 @@ StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
     StreamInfo info = managed.info;
     if (managed.receiver) {
         info.isConnected = managed.receiver->isConnected();
-        info.stats = statisticsFrom(managed.receiver->getStatistics());
+        info.stats = managed.receiver->getStatistics();
     } else if (managed.transmitter) {
         info.isConnected = managed.transmitter->isRunning();
-        info.stats = statisticsFrom(managed.transmitter->getStatistics());
+        info.stats = managed.transmitter->getStatistics();
     }
     return info;
 }
