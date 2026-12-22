@@ -3134,6 +3134,72 @@ void testSavedStreamsAtAnotherRateLoad() {
                                             << manager.getStreamsNotLoaded().size() << " not loaded)");
 }
 
+// #169: latencyMs in streams.json sets the receive latency, at any rate, and
+// Core Audio is told it. The output reports the longest send packet.
+void testDeviceLatencySetting() {
+    std::cout << "#169: the device's latency comes from streams.json and is reported" << std::endl;
+    const auto writeWithLatency = [](const std::string& path, const std::string& ms,
+                                     const std::vector<std::string>& entries) {
+        writeStreamsFile(path, entries);
+        const std::string text = readText(path);
+        std::ofstream(path) << "{\"latencyMs\": " << ms << ", " << text.substr(1);
+    };
+    const auto makeDevice = [] {
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        return device;
+    };
+    const struct {
+        const char* ms;
+        UInt32 at48, at96;
+    } cases[] = {{"2", 96, 192}, {"4.5", 216, 432}, {"20", 960, 1920}, {"0.5", 384, 768}, {"500", 384, 768}};
+    for (const auto& c : cases) {
+        writeWithLatency(useEmptyConfig("latency"), c.ms, {});
+        const auto device = makeDevice();
+        CHECK(device->GetInputStream()->GetLatency() == c.at48 &&
+                  device->GetRTInterface()->linkOffsetFrames() == c.at48,
+              c.ms << " ms should be " << c.at48 << " frames at 48 kHz (reports "
+                   << device->GetInputStream()->GetLatency() << ", plays "
+                   << device->GetRTInterface()->linkOffsetFrames() << " behind)");
+        CHECK(device->GetOutputStream()->GetLatency() == 0, "with no send stream the output has no latency");
+        device->SetNominalSampleRateAsync(96000.0);
+        CHECK(device->GetInputStream()->GetLatency() == c.at96 &&
+                  device->GetRTInterface()->linkOffsetFrames() == c.at96,
+              c.ms << " ms should be " << c.at96 << " frames at 96 kHz");
+    }
+
+    // Send streams with 1 ms and 0.125 ms packets at 48 kHz, and one at 96 kHz
+    const auto txEntry = [](const char* group, uint16_t port, uint32_t rate, double ptime, const ChannelMapping& map) {
+        SDPSession sdp = txSdpAt(rate, 2);
+        sdp.sessionName = group;
+        sdp.connectionAddress = group;
+        sdp.port = port;
+        sdp.ptime = ptime;
+        sdp.framecount = framesPerPacket(sdp);
+        return savedEntry(sdp, map, true);
+    };
+    const ChannelMapping longPackets = makeMapping(2, 0);
+    const ChannelMapping shortPackets = makeMapping(2, 2);
+    writeWithLatency(useEmptyConfig("latencytx"), "4",
+                     {txEntry("239.69.99.165", testPort(25328), 48000, 1.0, longPackets),
+                      txEntry("239.69.99.166", testPort(25330), 48000, 0.125, shortPackets),
+                      txEntry("239.69.99.167", testPort(25332), 96000, 1.0, makeMapping(2, 4))});
+    const auto device = makeDevice();
+    CHECK(device->GetStreamManager()->getStreamCount() == 2, "the two 48 kHz streams load");
+    CHECK(device->GetOutputStream()->GetLatency() == 48,
+          "output latency should be the longest packet, 48 frames (got " << device->GetOutputStream()->GetLatency()
+                                                                         << ")");
+    CHECK(device->GetInputStream()->GetLatency() == 192, "4 ms of input latency");
+    CHECK(device->GetStreamManager()->removeStream(longPackets.streamID) &&
+              device->GetStreamManager()->removeStream(shortPackets.streamID),
+          "the 48 kHz streams are removed");
+    device->SetNominalSampleRateAsync(96000.0);
+    CHECK(device->GetStreamManager()->getStreamCount() == 1 && device->GetOutputStream()->GetLatency() == 96,
+          "after the change to 96 kHz, the packet of the stream loaded there (got "
+              << device->GetOutputStream()->GetLatency() << ")");
+    CHECK(device->GetInputStream()->GetLatency() == 384, "and still 4 ms of input latency, also after two saves");
+}
+
 void testSendStreamsCarryAtMostEightChannels() {
     std::cout << "#171: a send stream over 8 channels is refused; a receive stream may be wider" << std::endl;
     const std::string path = useEmptyConfig("eightchannels");
@@ -4374,6 +4440,7 @@ int main() {
     testMixedOutputReachesTxBuffers();
     testInputReadsByDeviceTime();
     testDeviceSampleRate();
+    testDeviceLatencySetting();
     testVolumeAndMuteControls();
     testDeviceClockFromMediaClock();
     testRealTimePriorityReportsSuccess();

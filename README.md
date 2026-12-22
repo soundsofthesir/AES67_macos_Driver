@@ -18,7 +18,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 
 **Works today (tested in Core Audio with test streams):**
 
-- Receives AES67 streams at a fixed 8 ms latency. Streams from senders on the same clock stay sample-aligned, and several apps can record at once.
+- Receives AES67 streams at a fixed latency, 8 ms unless [`latencyMs`](Docs/StreamConfig.md#latency) sets it from 2 to 20. Streams from senders on the same clock stay sample-aligned, and several apps can record at once.
 - Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts.
 - Rides out short network stalls without losing sync.
 - Sends AES67 streams continuously, on the device clock or PTP time, and announces them over SAP.
@@ -60,7 +60,7 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 - With more than 8 streams each way, packets can arrive late and play as silence ([#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309)). The nightly CI load test runs at 8 and at 16 streams each way, with nothing in between. From 12 to 16 December 2026, under 0.5% of packets were late at 8, and 8 to 29% at 16. It hasn't been measured on a real Mac.
 - PTP can report lock while its time is more than 100 µs off. In simulation this still happens in some runs after a small step up in the master's time, for 20 seconds to about 2 minutes ([#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339)). After a step down of 0.2 to 0.3 ms it happens in nearly every run, for about 30 to 75 seconds on average and 103 at worst ([#367](https://github.com/soundsofthesir/AES67_macos_Driver/issues/367)). It also happens when some Syncs are timestamped early ([#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337)) and after gaps in the Syncs ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
 - PTP measures the network delay end to end, with Delay_Req. It doesn't support peer-to-peer delay ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)).
-- Received packets that arrive more than 8 ms late play as silence. So do packets that arrive on time but that the receive thread writes after Core Audio has read past them, which happens when the thread is held off the CPU. The driver counts these per stream but doesn't report the count anywhere yet.
+- Received packets that arrive later than the receive latency (8 ms by default) play as silence. So do packets that arrive on time but that the receive thread writes after Core Audio has read past them, which happens when the thread is held off the CPU. The driver counts these per stream but doesn't report the count anywhere yet.
 - The Manager app doesn't control the driver yet.
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
 - Dante's default AES67 multicast range is 239.69.x.x. The driver logs a warning for multicast send streams outside it, including ones loaded from `streams.json`.

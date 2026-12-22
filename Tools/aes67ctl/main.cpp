@@ -220,7 +220,10 @@ std::optional<std::vector<SavedStreamEntry>> loadStreams() {
 
 bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
     std::string error;
-    if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), Setup::toFileText(entries), &error)) {
+    std::optional<std::string> existing;
+    if (!readConfigFile(streamsPath(), existing)) return false;
+    const std::string text = Setup::toFileText(entries, existing.value_or(""));
+    if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;
         return false;
     }

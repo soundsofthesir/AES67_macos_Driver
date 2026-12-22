@@ -47,11 +47,6 @@ public:
     // Frames between zero timestamps (HAL minimum 10923). See Docs/Spikes/S2-HAL-Clock.md.
     static constexpr UInt32 kZeroTimeStampPeriod = 16384;
 
-    // Receive latency: playout reads this far behind now. 8 x the AES67 default
-    // 1 ms packet time, matching the target network's receive buffer
-    // (Docs/Step2-Clocking-Plan.md, decision 1).
-    static constexpr double kLinkOffsetSeconds = 0.008;
-
     // Supported sample rates
     static constexpr std::array<Float64, 8> kSupportedSampleRates = {
         44100.0, 48000.0, 88200.0, 96000.0,
@@ -252,7 +247,17 @@ private:
     void ApplyPtpOffset(uint32_t clockGeneration, int64_t offset);
     void OnPtpChanged();
 
-    static int64_t LinkOffsetFramesFor(Float64 sampleRate);
+    // Receive latency: playout reads this far behind now. "latencyMs" in
+    // streams.json, read once when the device is made.
+    const double latencyMs_{StreamConfigManager::loadLatencyMs()};
+    int64_t LinkOffsetFramesFor(Float64 sampleRate) const;
+
+    // Tell the HAL how long output waits before it is sent: a sample goes out
+    // when its packet is full, one packet time after the packet's first
+    // sample. The longest packet counts. What the network and the receiver
+    // add isn't known here. Called once the saved streams are loaded, before
+    // the HAL has the device or inside a rate change.
+    void UpdateOutputLatency();
 
     // Statistics
     std::atomic<uint64_t> inputUnderruns_{0};

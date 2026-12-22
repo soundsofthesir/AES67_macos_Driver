@@ -151,6 +151,12 @@ bool RTPReceiver::startStreaming() {
                sdp_.connectionAddress.c_str(), sdp_.port,
                interfaceDescription_.c_str(),
                static_cast<long long>(linkOffset), capacity, sdp_.sessionName.c_str());
+    if (const uint32_t frames = framesPerPacket(sdp_); static_cast<int64_t>(frames) >= linkOffset) {
+        AES67_NOTICEF("WARNING: RTPReceiver: '%s' has %u frames in each packet, and the device plays %lld frames behind "
+                      "now: part of every packet comes too late. Raise \"latencyMs\" in streams.json",
+                      sdp_.sessionName.c_str(), static_cast<unsigned>(frames),
+                      static_cast<long long>(linkOffset));
+    }
 
     running_ = true;
     // Wakes per packet, and at least every 1 ms (the select timeout)
