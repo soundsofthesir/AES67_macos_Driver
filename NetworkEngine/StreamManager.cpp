@@ -218,7 +218,6 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     , txContext_(txContext)
     , announcer_(std::move(sapConfig))
     , rtcp_(StreamConfigManager::loadRtcpEnabled() ? std::make_unique<RtcpReporter>() : nullptr)
-    , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
         std::move(networkConfig),
@@ -1782,16 +1781,15 @@ bool StreamManager::loadSavedStreams() {
     std::unique_lock<std::mutex> file(fileMutex_);
     std::unique_lock<std::mutex> streams(streamsMutex_, std::defer_lock);
     LoadedStreamConfig saved;
+    const bool wasOurs = streamsFile_.isOurs();
     do {
         if (streams.owns_lock()) streams.unlock();
-        if (savedFileIsOurs_) savePendingEdits();
-        saved = configManager_->loadConfig();
+        if (wasOurs) savePendingEdits();
+        saved = streamsFile_.load();
         streams.lock();
-    } while (savedFileIsOurs_ && savePending_);
+    } while (wasOurs && savePending_);
     const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
     const bool notLoaded = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
-    savedFileNotLoaded_ = notLoaded;
-    savedFileIsOurs_ = !notLoaded;
 
     // Unlocked only now that we hold the streams lock: a save that waited for
     // the file then copies the streams after this load
@@ -2153,42 +2151,24 @@ PersistedStreamConfig StreamManager::persistedConfig(const ManagedStream& manage
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold fileMutex_ and not streamsMutex_
 
-    if (savedFileNotLoaded_ && !configManager_->isFileMissingOrEmpty()) {
-        AES67_NOTICEF("WARNING: streams are not saved, because %s could not be loaded and may hold others. Fix or "
-                      "remove it, then restart Core Audio", configManager_->getConfigPath().c_str());
-        return false;
-    }
+    return streamsFile_.save([this] {
+        // Copy what to save. The file is written without the streams lock
+        StreamsFile::Contents contents;
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        savePending_ = false;
 
-    // Copy what to save, then write it without the streams lock
-    std::vector<PersistedStreamConfig> configs;
-    std::vector<JsonValue> kept;
-    std::unique_lock<std::mutex> lock(streamsMutex_);
-    savePending_ = false;
+        // Convert all streams to persisted configs
+        contents.streams.reserve(streams_.size());
+        for (const auto& pair : streams_) {
+            contents.streams.push_back(persistedConfig(pair.second));
+        }
 
-    // Convert all streams to persisted configs
-    configs.reserve(streams_.size());
-    for (const auto& pair : streams_) {
-        configs.push_back(persistedConfig(pair.second));
-    }
-
-    kept.reserve(keptEntries_.size());
-    for (const auto& entry : keptEntries_) {
-        kept.push_back(entry.entry.raw);
-    }
-    lock.unlock();
-
-    // Save to disk
-    bool success = configManager_->saveConfig(configs, kept);
-
-    if (success) {
-        savedFileNotLoaded_ = false;
-        savedFileIsOurs_ = true;
-        AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
-    } else {
-        AES67_LOG("StreamManager: Failed to save stream configurations");
-    }
-
-    return success;
+        contents.notLoaded.reserve(keptEntries_.size());
+        for (const auto& entry : keptEntries_) {
+            contents.notLoaded.push_back(entry.entry.raw);
+        }
+        return contents;
+    });
 }
 
 void StreamManager::autoSaveIfEnabled() {

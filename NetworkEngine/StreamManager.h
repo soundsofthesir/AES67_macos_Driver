@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "StreamsFile.h"
 #include "Control/ControlMessages.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
@@ -572,18 +573,11 @@ private:
     // streamsMutex_, never while holding that. A save copies the streams only
     // once it has this lock, so the last of several saves writes the newest.
     std::mutex fileMutex_;
-    std::unique_ptr<StreamConfigManager> configManager_;  // guarded by fileMutex_
+    StreamsFile streamsFile_;              // guarded by fileMutex_
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
     bool savePending_{false};             // an edit no save has copied yet; guarded by streamsMutex_
-    // The last load found a file it couldn't use, so we don't hold what is in
-    // it: no save may replace it, even once it is repaired (#157). Guarded by
-    // fileMutex_
-    bool savedFileNotLoaded_{false};
-    // We loaded or wrote the file, so we hold every stream in it. False until
-    // the first load or save. Guarded by fileMutex_
-    bool savedFileIsOurs_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};
