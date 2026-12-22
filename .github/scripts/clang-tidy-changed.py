@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 DIAGNOSTIC = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): (?P<severity>warning|error): (?P<message>.*)$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
@@ -95,27 +96,37 @@ def main():
     root = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
     sources = compile_database(args.build_dir)
     findings = []
-    checked = 0
+    targets = []
 
     for path, lines in sorted(added_lines(args.base).items()):
         absolute = os.path.realpath(os.path.join(root, path))
         if absolute not in sources:
             print(f"skip {path}: no compile command in {args.build_dir}/compile_commands.json")
             continue
-        checked += 1
-        compiled = subprocess.run(
+        targets.append((path, absolute, lines))
+
+    def tidy(target):
+        return subprocess.run(
             [
                 args.binary,
                 "-p", args.build_dir,
                 "--quiet",
                 "--checks=" + CHECKS,
                 "--header-filter=^$",
-                absolute,
+                target[1],
             ],
             capture_output=True,
             text=True,
         )
-        for entry in compiled.stderr.splitlines():
+
+    # One clang-tidy per core; map() gives the results in the order of targets
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        results = list(pool.map(tidy, targets))
+
+    checked = len(targets)
+    for (path, absolute, lines), compiled in zip(targets, results):
+        # clang-tidy writes its findings to stdout, and only counts to stderr
+        for entry in compiled.stdout.splitlines():
             match = DIAGNOSTIC.match(entry)
             if not match:
                 continue
