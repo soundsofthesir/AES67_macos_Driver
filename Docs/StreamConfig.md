@@ -332,8 +332,6 @@ With `interface` empty, the driver looks up which interface the Mac's routing ta
 
 Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
 
-Receive streams don't do this. They join their group again only when IO starts or the interface changes ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
-
 ### What `aes67ctl setup` does with the file
 
 `aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
