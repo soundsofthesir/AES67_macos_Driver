@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "ClientRoutes.h"
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -135,6 +136,17 @@ public:
     const StreamManager* GetStreamManager() const { return streamManager_.get(); }
 
     //
+    // Per-app routing (#142)
+    //
+
+    // Send each app's output to its own channels, by bundle ID, in place of
+    // the routes before. Not for the IO thread, and one call at a time.
+    // The first route and the removal of the last restart IO, as the HAL asks
+    // only at the start of IO whether to hand over each app's audio.
+    // @return false, with nothing changed, if a route is not valid
+    bool SetAppRoutes(ClientRoutes::Routes routes);
+
+    //
     // Clock
     //
 
@@ -178,6 +190,14 @@ protected:
     // Zero timestamps from the media clock (Raw algorithm: the HAL uses them as-is)
     OSStatus GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,
                                   UInt64* outSeed) override;
+
+    // Adds the HAL's step for one client's output before the mix, only while
+    // an app has a route (#142)
+    OSStatus WillDoIOOperationImpl(UInt32 clientID, UInt32 operationID, Boolean* outWillDo,
+                                   Boolean* outWillDoInPlace) override;
+    OSStatus DoIOOperationImpl(AudioObjectID streamID, UInt32 clientID, UInt32 operationID, UInt32 ioFrameCount,
+                               const AudioServerPlugInIOCycleInfo* ioCycleInfo, void* ioMainBuffer,
+                               void* ioSecondaryBuffer) override;
 
 private:
     static bool IsSupportedSampleRate(Float64 sampleRate);
@@ -225,6 +245,9 @@ private:
 
     // IO Handler
     std::shared_ptr<AES67IOHandler> ioHandler_;
+
+    // Makes the device's clients and holds the apps' routes
+    const std::shared_ptr<ClientRoutes> clientRoutes_{std::make_shared<ClientRoutes>()};
 
     // Stream Manager (manages all AES67 network streams)
     std::unique_ptr<StreamManager> streamManager_;

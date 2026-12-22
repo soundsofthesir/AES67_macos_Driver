@@ -302,6 +302,7 @@ void AES67Device::InitializeIOHandler() {
     // Register IO handler with device
     AES67_LOG("InitializeIOHandler: Registering IOHandler with device");
     SetIOHandler(ioHandler_);
+    SetControlHandler(clientRoutes_);
     AES67_LOG("InitializeIOHandler: Complete");
 }
 
@@ -605,6 +606,52 @@ OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTi
     *outSeed = zts.seed;
     (void)clientID;
     return kAudioHardwareNoError;
+}
+
+bool AES67Device::SetAppRoutes(ClientRoutes::Routes routes) {
+    const bool hadRoutes = clientRoutes_->any();
+    if (!clientRoutes_->set(std::move(routes))) {
+        return false;
+    }
+    if (clientRoutes_->any() != hadRoutes) {
+        // Nothing left to change: this is for the HAL to stop and start IO,
+        // and so ask WillDoIOOperation again
+        RequestConfigurationChange([] {});
+    }
+    return true;
+}
+
+// libASPL calls OnProcessClientOutput only with EnableMixing off, and then the
+// driver would have to do the mixing. The HAL has a step of its own for one
+// client's output before the mix, which libASPL leaves out: these two add it.
+
+OSStatus AES67Device::WillDoIOOperationImpl(UInt32 clientID, UInt32 operationID, Boolean* outWillDo,
+                                            Boolean* outWillDoInPlace) {
+    if (operationID == kAudioServerPlugInIOOperationProcessOutput) {
+        // Without routes the HAL leaves the step out of the IO cycle
+        *outWillDo = *outWillDoInPlace = clientRoutes_->any();
+        return kAudioHardwareNoError;
+    }
+    return aspl::Device::WillDoIOOperationImpl(clientID, operationID, outWillDo, outWillDoInPlace);
+}
+
+OSStatus AES67Device::DoIOOperationImpl(AudioObjectID streamID, UInt32 clientID, UInt32 operationID,
+                                        UInt32 ioFrameCount, const AudioServerPlugInIOCycleInfo* ioCycleInfo,
+                                        void* ioMainBuffer, void* ioSecondaryBuffer) {
+    // RT-SAFE: libASPL's own lookups, as for every other step
+    if (operationID == kAudioServerPlugInIOOperationProcessOutput) {
+        const auto stream = GetStreamByID(streamID);
+        if (!stream) {
+            return kAudioHardwareIllegalOperationError;
+        }
+        const Float64 timestamp = ioCycleInfo->mOutputTime.mSampleTime;
+        GetIOHandler()->OnProcessClientOutput(GetClientByID(clientID), stream, timestamp, timestamp,
+                                              static_cast<Float32*>(ioMainBuffer), ioFrameCount,
+                                              stream->GetChannelCount());
+        return kAudioHardwareNoError;
+    }
+    return aspl::Device::DoIOOperationImpl(streamID, clientID, operationID, ioFrameCount, ioCycleInfo, ioMainBuffer,
+                                           ioSecondaryBuffer);
 }
 
 void AES67Device::ApplyStreamSampleRate(aspl::Stream& stream, Float64 sampleRate) {
