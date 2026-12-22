@@ -38,6 +38,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 - It joins the PTP group again when nothing has come from the network for 10 seconds or more.
 - The log and `aes67ctl status` say when the only master is on another PTP domain, and when the master doesn't answer Delay_Req.
 - `ptp.json` takes optional servo settings.
+- With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. No other device has been tried with it yet.
 
 [Docs/StreamConfig.md](Docs/StreamConfig.md#ptpjson) has the details.
 
@@ -51,7 +52,7 @@ The clocking design is in the [clocking plan](Docs/Step2-Clocking-Plan.md).
 
 ## Roadmap
 
-The work is in phases that match the issue labels. Multichannel transmit (phase 2) and PTP accuracy (phase 3) are done apart from [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309) and [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28), which need real hardware. Phase 4 is next: listing the streams announced on the network, testing with Dante, the Mac as PTP grandmaster when the network has none, and the pre-release fixes. After that come shared networks (phase 5), which now includes the PTP faults left in [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337), [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339), [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342) and [#367](https://github.com/soundsofthesir/AES67_macos_Driver/issues/367), a Manager app that controls the driver (phase 6) and per-app routing (phase 7). Hardware testing with Dante and RAVENNA devices runs alongside. See the [roadmap](Docs/Roadmap.md) for the issues in each phase and how to help.
+The work is in phases that match the issue labels. Multichannel transmit (phase 2) and PTP accuracy (phase 3) are done apart from [#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309) and [#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28), which need real hardware. Phase 4 is next: listing the streams announced on the network, testing with Dante, and the pre-release fixes. After that come shared networks (phase 5), which now includes the PTP faults left in [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337), [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339), [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342) and [#367](https://github.com/soundsofthesir/AES67_macos_Driver/issues/367), a Manager app that controls the driver (phase 6) and per-app routing (phase 7). Hardware testing with Dante and RAVENNA devices runs alongside. See the [roadmap](Docs/Roadmap.md) for the issues in each phase and how to help.
 
 ## Known limitations
 

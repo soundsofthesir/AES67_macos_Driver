@@ -122,9 +122,27 @@ PTP is off unless `ptp.json` turns it on:
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
+- `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
 A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+
+### When there is no grandmaster
+
+With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else does, so that two computers can share a clock with no other hardware:
+
+```json
+{ "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "grandmaster": true }
+```
+
+- It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
+- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req. The Mac's own streams use its time and name it as their grandmaster.
+- Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
+- Streams get a new time when that happens, and also when the Mac takes over. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
+- If two Macs have it on, the one with the lower clock identity stays the grandmaster and the other follows it.
+- The time starts at the Mac's system clock and then runs at the rate of its own hardware clock. It isn't traceable to UTC or TAI.
+
+macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
 
 ### Servo settings
 
