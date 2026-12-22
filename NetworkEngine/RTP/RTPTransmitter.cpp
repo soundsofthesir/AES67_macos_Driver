@@ -55,6 +55,7 @@ RTPTransmitter::RTPTransmitter(
     std::random_device rd;
     ssrc_ = rd();
     nextTimestamp_ = rd();  // RFC 3550: start the RTP timeline at a random value
+    sequenceNumber_ = static_cast<uint16_t>(rd());  // and the packet numbers (#124)
 
     const size_t channels = std::max<size_t>(sdp_.numChannels, 1);
     buffer_ = std::make_unique<TimestampedAudioBuffer>(
@@ -375,8 +376,8 @@ bool RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
         uint64_t count = stats_.sendErrors.fetch_add(1, std::memory_order_relaxed) + 1;
         // Log first occurrence and then every 100th to avoid flooding
         if (count == 1 || count % 100 == 0) {
-            AES67_LOGF("RTPTransmitter::sendPacket: send failed #%llu (seq=%u, errno=%d: %s) stream=%s",
-                       (unsigned long long)count, sequenceNumber_ - 1,
+            AES67_LOGF("RTPTransmitter::sendPacket: send failed #%llu (seq=%d, errno=%d: %s) stream=%s",
+                       (unsigned long long)count, packet.header.sequenceNumber,
                        errno, strerror(errno), sdp_.sessionName.c_str());
         }
         return false;
