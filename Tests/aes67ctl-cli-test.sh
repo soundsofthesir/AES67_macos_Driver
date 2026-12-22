@@ -40,6 +40,20 @@ check "a group that isn't a multicast address is a usage error" '[ $? -eq 2 ]'
 "$CTL" doctor --group example.com 2>/dev/null >/dev/null
 check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 
+# An option or argument the command doesn't have changes nothing (#515)
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+for extra in "--send-channels 8" "--channels=1" "239.69.250.6" "--seconds 5" "--channels"; do
+    # shellcheck disable=SC2086  # an option and its value are two words
+    "$CTL" add send 239.69.250.5 --interface lo0 --no-restart $extra >/dev/null 2>"$DIR/err"
+    check "add with $extra is a usage error" '[ $? -eq 2 ] && [ -s "$DIR/err" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+done
+"$CTL" setup --interface lo0 --send 239.69.250.5 --no-restart --ptp-domian 5 >/dev/null 2>"$DIR/err"
+check "a misspelled setup option is a usage error" '[ $? -eq 2 ] && grep -q "unknown option: --ptp-domian" "$DIR/err" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" list extra >/dev/null 2>&1
+check "list takes no arguments" '[ $? -eq 2 ]'
+"$CTL" lsit >/dev/null 2>"$DIR/err"
+check "an unknown command is a usage error" '[ $? -eq 2 ] && grep -q "unknown command: lsit" "$DIR/err"'
+
 # doctor reads both files, and one it can't use doesn't stop the rest (#354)
 doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
 doctorRun

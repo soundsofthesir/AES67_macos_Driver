@@ -17,6 +17,7 @@
 /// so commands that change them restart coreaudiod once at the end
 /// (--no-restart batches several changes).
 
+#include "Args.h"
 #include "Browse.h"
 #include "Checks.h"
 #include "KeepAlive.h"
@@ -35,8 +36,6 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
-#include <map>
-#include <set>
 #include <thread>
 
 using namespace AES67;
@@ -96,42 +95,6 @@ SAP. It listens 45 s (--seconds), to be sure no other stream has the name.
 With G it takes the first stream of that name on G, so it is done sooner.
 It then makes the same check as browse.
 )";
-
-struct Args {
-    std::vector<std::string> positional;
-    std::map<std::string, std::vector<std::string>> values;
-    std::set<std::string> flags;
-
-    bool has(const std::string& flag) const { return flags.count(flag) > 0; }
-    std::string value(const std::string& key, const std::string& fallback = "") const {
-        const auto it = values.find(key);
-        return it == values.end() ? fallback : it->second.back();
-    }
-    std::vector<std::string> all(const std::string& key) const {
-        const auto it = values.find(key);
-        return it == values.end() ? std::vector<std::string>{} : it->second;
-    }
-};
-
-const std::set<std::string> kFlags = {"--ptp-hybrid", "--no-ptp", "--no-default-output", "--no-restart"};
-
-std::optional<Args> parseArgs(int argc, char** argv, std::string* error) {
-    Args args;
-    for (int i = 2; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg.rfind("--", 0) != 0) {
-            args.positional.push_back(arg);
-        } else if (kFlags.count(arg)) {
-            args.flags.insert(arg);
-        } else if (i + 1 < argc) {
-            args.values[arg].push_back(argv[++i]);
-        } else {
-            *error = arg + " needs a value";
-            return std::nullopt;
-        }
-    }
-    return args;
-}
 
 std::optional<unsigned long> number(const std::string& text, unsigned long max) {
     if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 6) return std::nullopt;
@@ -648,6 +611,10 @@ int add(const Args& args) {
         std::cerr << "usage: aes67ctl add send|receive GROUP --interface IF" << std::endl;
         return kUsage;
     }
+    if (!args.value("--seconds").empty()) {
+        std::cerr << "--seconds is only for --session" << std::endl;
+        return kUsage;
+    }
     const std::string name = args.value("--interface");
     if (!checkInterface(name) || !checkGroups({args.positional[1]})) return kUsage;
     const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
@@ -733,9 +700,14 @@ int main(int argc, char** argv) {
     }
     const std::string command = argv[1];
     std::string error;
-    const auto args = parseArgs(argc, argv, &error);
+    const auto options = optionsOf(command);
+    if (!options) {
+        std::cerr << "unknown command: " << command << "\n" << kUsageText;
+        return kUsage;
+    }
+    const auto args = parseArgs(*options, std::vector<std::string>(argv + 2, argv + argc), &error);
     if (!args) {
-        std::cerr << error << std::endl;
+        std::cerr << error << "; see: aes67ctl help" << std::endl;
         return kUsage;
     }
     if (command == "doctor") return doctor(*args);
@@ -753,13 +725,10 @@ int main(int argc, char** argv) {
             return Setup::hasEnabledSend(*entries);
         });
     }
-    if (command == "restart") {
-        if (geteuid() != 0) {
-            std::cerr << "run with sudo" << std::endl;
-            return kFailed;
-        }
-        return restartAndWait() ? kOk : kFailed;
+    // Only "restart" is left
+    if (geteuid() != 0) {
+        std::cerr << "run with sudo" << std::endl;
+        return kFailed;
     }
-    std::cerr << "unknown command: " << command << "\n" << kUsageText;
-    return kUsage;
+    return restartAndWait() ? kOk : kFailed;
 }

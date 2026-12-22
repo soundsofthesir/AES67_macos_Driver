@@ -1,6 +1,7 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../Tools/aes67ctl/Args.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/Dante.h"
@@ -82,6 +83,40 @@ bool mentions(const std::vector<Finding>& findings, Finding::Level level, const 
         if (f.level == level && f.text.find(text) != std::string::npos) return true;
     }
     return false;
+}
+
+void testArgs() {
+    std::cout << "#515: an option or argument the command doesn't have is an error" << std::endl;
+    const auto parse = [](const std::string& command, const std::vector<std::string>& words, std::string* error) {
+        const auto options = optionsOf(command);
+        return options ? parseArgs(*options, words, error) : std::nullopt;
+    };
+    const auto refused = [&parse](const std::string& command, const std::vector<std::string>& words,
+                                  const std::string& expected) {
+        std::string error;
+        const bool parsed = parse(command, words, &error).has_value();
+        CHECK(!parsed && error == expected, command << ": expected <" << expected << ">, got <" << error << ">");
+    };
+    std::string error;
+    const auto add = parse("add", {"send", "239.69.1.2", "--interface", "en0", "--channels", "8", "--no-restart"}, &error);
+    CHECK(add && add->positional.size() == 2 && add->value("--interface") == "en0" && add->value("--channels") == "8" &&
+              add->has("--no-restart"),
+          "arguments, values and flags are read: " << error);
+    const auto doctor = parse("doctor", {"--group", "239.69.1.1", "--group", "239.69.1.2"}, &error);
+    CHECK(doctor && doctor->all("--group").size() == 2, "an option can be repeated: " << error);
+    const auto dashes = parse("add", {"receive", "--session", "-- Desk --"}, &error);
+    CHECK(dashes && dashes->value("--session") == "-- Desk --", "a name can start with dashes: " << error);
+
+    refused("add", {"send", "239.69.1.2", "--send-channels", "8"}, "unknown option: --send-channels");
+    refused("setup", {"--ptp-domian", "5"}, "unknown option: --ptp-domian");
+    refused("add", {"--channels=8", "--no-restart"}, "put a space, not =, between --channels and its value");
+    refused("add", {"--channels", "--no-restart"}, "--channels needs a value");
+    refused("add", {"send", "239.69.1.2", "--channels"}, "--channels needs a value");
+    refused("add", {"send", "239.69.1.2", "239.69.1.3"}, "unexpected argument: 239.69.1.3");
+    refused("setup", {"en0"}, "unexpected argument: en0");
+    refused("status", {"--no-restart"}, "unknown option: --no-restart");
+    refused("list", {"-v"}, "unexpected argument: -v");
+    CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
 }
 
 void testParsers() {
@@ -1064,6 +1099,7 @@ void testListedOnce() {
 
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
+    testArgs();
     testParsers();
     testHealthyMac();
     testProblems();
