@@ -7,53 +7,58 @@
 
 set -e  # Exit on any error
 
-# Logging
+# Only root can write to /var/log. If the log can't be written, tee still
+# prints, and the checks below still decide whether to install (#127).
 LOG_FILE="/var/log/aes67driver_install.log"
-echo "=== AES67 Driver Pre-Installation Check ===" | tee "$LOG_FILE"
-echo "Date: $(date)" | tee -a "$LOG_FILE"
+log() { echo "$1" | tee -a "$LOG_FILE" || true; }
+
+echo "=== AES67 Driver Pre-Installation Check ===" | tee "$LOG_FILE" || true  # starts a new log
+log "Date: $(date)"
 
 # Check macOS version
-echo "Checking macOS version..." | tee -a "$LOG_FILE"
-OS_VERSION=$(sw_vers -productVersion)
+log "Checking macOS version..."
+# "! -ge" and not "-lt", so a version or size that can't be read stops the install
+OS_VERSION=$(sw_vers -productVersion || true)
 OS_MAJOR=$(echo "$OS_VERSION" | cut -d. -f1)
 
-echo "Detected macOS version: $OS_VERSION" | tee -a "$LOG_FILE"
+log "Detected macOS version: $OS_VERSION"
 
-if [ "$OS_MAJOR" -lt 13 ]; then
-    echo "ERROR: This driver requires macOS 13.0 (Ventura) or later" | tee -a "$LOG_FILE"
-    echo "Your system is running macOS $OS_VERSION" | tee -a "$LOG_FILE"
+if ! [ "$OS_MAJOR" -ge 13 ]; then
+    log "ERROR: This driver requires macOS 13.0 (Ventura) or later"
+    log "Your system is running macOS $OS_VERSION"
     exit 1
 fi
 
-echo "✓ macOS version check passed" | tee -a "$LOG_FILE"
+log "✓ macOS version check passed"
 
 # Check architecture
-echo "Checking system architecture..." | tee -a "$LOG_FILE"
+log "Checking system architecture..."
 ARCH=$(uname -m)
-echo "Detected architecture: $ARCH" | tee -a "$LOG_FILE"
+log "Detected architecture: $ARCH"
 
 if [ "$ARCH" != "arm64" ]; then
-    echo "WARNING: This driver is optimized for Apple Silicon (arm64)" | tee -a "$LOG_FILE"
-    echo "Your system architecture is: $ARCH" | tee -a "$LOG_FILE"
-    echo "The driver may not work on Intel Macs" | tee -a "$LOG_FILE"
+    log "WARNING: This driver is optimized for Apple Silicon (arm64)"
+    log "Your system architecture is: $ARCH"
+    log "The driver may not work on Intel Macs"
 fi
 
 # Check for sufficient disk space (at least 50MB)
-echo "Checking available disk space..." | tee -a "$LOG_FILE"
+log "Checking available disk space..."
 AVAILABLE_KB=$(df -k /Library | tail -1 | awk '{print $4}')
 REQUIRED_KB=51200  # 50MB in KB
 
-if [ "$AVAILABLE_KB" -lt "$REQUIRED_KB" ]; then
-    echo "ERROR: Insufficient disk space" | tee -a "$LOG_FILE"
-    echo "Required: 50MB, Available: $((AVAILABLE_KB / 1024))MB" | tee -a "$LOG_FILE"
+if ! [ "$AVAILABLE_KB" -ge "$REQUIRED_KB" ]; then
+    log "ERROR: Insufficient disk space"
+    log "Required: 50MB, Available: $((AVAILABLE_KB / 1024))MB"
     exit 1
 fi
 
-echo "✓ Disk space check passed" | tee -a "$LOG_FILE"
+log "✓ Disk space check passed"
 
 # Check if we're running as root (installer should handle this)
-if [ "$EUID" -ne 0 ]; then
-    echo "WARNING: Installer must run with administrator privileges" | tee -a "$LOG_FILE"
+if [ "$(id -u)" -ne 0 ]; then
+    log "ERROR: Installer must run with administrator privileges"
+    exit 1
 fi
 
 # Warn about existing installation
@@ -61,24 +66,24 @@ INSTALL_DIR="/Library/Audio/Plug-Ins/HAL"
 DRIVER_PATH="${INSTALL_DIR}/AES67Driver.driver"
 
 if [ -d "$DRIVER_PATH" ]; then
-    echo "Found existing AES67 Driver installation" | tee -a "$LOG_FILE"
-    echo "Previous version will be replaced" | tee -a "$LOG_FILE"
+    log "Found existing AES67 Driver installation"
+    log "Previous version will be replaced"
 fi
 
 # Display warnings
-echo "" | tee -a "$LOG_FILE"
-echo "=== IMPORTANT WARNINGS ===" | tee -a "$LOG_FILE"
-echo "" | tee -a "$LOG_FILE"
-echo "This is EXPERIMENTAL software:" | tee -a "$LOG_FILE"
-echo "  - Tested with only a few AES67 devices so far" | tee -a "$LOG_FILE"
-echo "  - May NOT work with production audio equipment" | tee -a "$LOG_FILE"
-echo "  - Could cause system instability" | tee -a "$LOG_FILE"
-echo "  - NOT recommended for production use" | tee -a "$LOG_FILE"
-echo "" | tee -a "$LOG_FILE"
-echo "Core Audio will be restarted after installation." | tee -a "$LOG_FILE"
-echo "All audio applications will be briefly interrupted." | tee -a "$LOG_FILE"
-echo "" | tee -a "$LOG_FILE"
+log ""
+log "=== IMPORTANT WARNINGS ==="
+log ""
+log "This is EXPERIMENTAL software:"
+log "  - Tested with only a few AES67 devices so far"
+log "  - May NOT work with production audio equipment"
+log "  - Could cause system instability"
+log "  - NOT recommended for production use"
+log ""
+log "Core Audio will be restarted after installation."
+log "All audio applications will be briefly interrupted."
+log ""
 
-echo "Pre-installation checks complete" | tee -a "$LOG_FILE"
+log "Pre-installation checks complete"
 
 exit 0
