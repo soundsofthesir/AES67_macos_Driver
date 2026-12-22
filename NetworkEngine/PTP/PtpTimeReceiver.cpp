@@ -561,6 +561,13 @@ void TimeReceiver::checkPath(const SyncSample& sample) {
         return;
     }
     PathCheck& check = *pathCheck_;
+    // The master repeating a Sync says nothing new: counted, one Sync sent 4
+    // times would do for the check, and the repeats would use up the Syncs it
+    // may wait for the exchanges (#358)
+    const Servo::SyncTimes times{
+        sample.hostReceiveNs, sample.preciseOriginNs + static_cast<uint64_t>(std::llround(sample.correctionNs))};
+    if (check.syncs > 0 && servo_->repeats(times, check.lastSync)) return;
+    check.lastSync = times;
     check.onSync(*error);
     if (check.syncs >= kPathCheckSyncs && check.delays >= kPathCheckDelays) {
         // Copied first: decidePath() resets pathCheck_

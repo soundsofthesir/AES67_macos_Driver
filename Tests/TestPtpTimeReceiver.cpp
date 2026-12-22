@@ -698,23 +698,33 @@ struct SyncFeed {
         uint64_t syncQueueNs{0};   // every Sync held this long on top
         uint64_t delayQueueNs{0};  // every Delay_Req held this long on top
         bool answers{true};        // the master answers Delay_Req
+        int copies{1};             // how often the master sends each Sync, kRepeatNs apart
+        int exchanges{1};          // after a Sync, kRepeatNs apart
+        uint64_t exchangeEvery{1}; // only after every so many Syncs
     };
+    static constexpr uint64_t kRepeatNs = 20000;
     // Syncs and exchanges for `seconds`
     void syncs(const PortIdentity& from, double seconds, int64_t offsetNs, const Path& path) {
         const uint64_t end = hostNs + static_cast<uint64_t>(seconds * 1e9);
         const uint64_t master = kEpochNs + static_cast<uint64_t>(offsetNs);
         for (; hostNs < end; hostNs += kIntervalNs) {
-            const uint64_t t1 = master + hostNs - path.delayNs - path.syncQueueNs;
-            TimeReceiverTestAccess::receive(receiver, buildSync(from, 0, sequence++, -3, false, timestampOf(t1)),
-                                            HostTimebase::current().nanosToTicks(hostNs), 0);
-            if (!path.answers) continue;
-            // Sent as the Sync arrives; the master's time when it gets there
-            const uint64_t t3 = hostNs;
-            const uint64_t t4 = master + t3 + path.delayNs + path.delayQueueNs;
-            TimeReceiverTestAccess::sent(receiver, delaySequence, t3, t3);
-            TimeReceiverTestAccess::receive(
-                receiver, buildDelayResp(from, 0, delaySequence, -3, timestampOf(t4), self), 0, addressOf(from));
-            ++delaySequence;
+            uint64_t t2 = hostNs;
+            for (int copy = 0; copy < path.copies; ++copy) {
+                t2 = hostNs + static_cast<uint64_t>(copy) * kRepeatNs;
+                const uint64_t t1 = master + t2 - path.delayNs - path.syncQueueNs;
+                TimeReceiverTestAccess::receive(receiver, buildSync(from, 0, sequence++, -3, false, timestampOf(t1)),
+                                                HostTimebase::current().nanosToTicks(t2), 0);
+            }
+            if (!path.answers || hostNs / kIntervalNs % path.exchangeEvery != 0) continue;
+            for (int exchange = 0; exchange < path.exchanges; ++exchange) {
+                // Sent as the Sync arrives; the master's time when it gets there
+                const uint64_t t3 = t2 + static_cast<uint64_t>(exchange) * kRepeatNs;
+                const uint64_t t4 = master + t3 + path.delayNs + path.delayQueueNs;
+                TimeReceiverTestAccess::sent(receiver, delaySequence, t3, t3);
+                TimeReceiverTestAccess::receive(
+                    receiver, buildDelayResp(from, 0, delaySequence, -3, timestampOf(t4), self), 0, addressOf(from));
+                ++delaySequence;
+            }
         }
     }
     const Servo& servo() const { return TimeReceiverTestAccess::servo(receiver); }
@@ -769,7 +779,7 @@ void testGrandmasterChangeBehindTheSameSender() {
 // exchanges show, whatever their queueing, that its time is within the lock
 // threshold of the line's and its path delay within it of the held one
 struct SameGrandmasterCase {
-    const char* name;
+    std::string name;
     SyncFeed::Path first;
     SyncFeed::Path second;
     int64_t offsetNs;  // the second's time less the first's
@@ -823,7 +833,13 @@ void testSameGrandmasterByAnotherSender() {
         // exchanges, which queueing only raises, show it
         {"300 us ahead, every Sync queued 250 us", {50000}, {50000, 250000}, 300000, false},
     };
-    for (const auto& c : cases) runSameGrandmasterCase(c);
+    for (const auto& c : cases) {
+        runSameGrandmasterCase(c);
+        SameGrandmasterCase repeated = c;
+        repeated.name += ", each Sync sent 4 times";
+        repeated.first.copies = repeated.second.copies = 4;
+        runSameGrandmasterCase(repeated);
+    }
 
     // The second never answers Delay_Req: there is no judging the line
     SyncFeed feed;
@@ -842,6 +858,52 @@ void testSameGrandmasterByAnotherSender() {
     CHECK(feed.servo().generation() == generation + 1,
           "and a new timeline after " << TimeReceiver::kPathCheckMaxSyncs << " (generation "
                                       << feed.servo().generation() << ")");
+}
+
+// #358: the check counted each repeat of a Sync. One Sync sent 4 times was
+// enough for it, and 16 used up the 64 it waits for the exchanges
+void testRepeatedSyncsCountOnceInThePathCheck() {
+    std::cout << "#358: the check of another sender counts a Sync sent 4 times once" << std::endl;
+    const PortIdentity first = SyncFeed::sender(0x01), second = SyncFeed::sender(0x02);
+    SyncFeed::Path path{50000};
+    path.copies = 4;
+    const auto changeSender = [&](SyncFeed& feed) {
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+        feed.syncs(first, 12, 0, path);
+        CHECK(feed.servo().state() == Servo::State::Locked, "locked via the first");
+        feed.announce(second, SyncFeed::grandmaster(1), 1);
+        feed.announce(second, SyncFeed::grandmaster(1), 1);
+        CHECK(TimeReceiverTestAccess::checkingPath(feed.receiver), "the second sender is being checked");
+        return feed.servo().generation();
+    };
+    constexpr double kOneSync = 0.125;  // seconds
+
+    // The network holds the first Sync and its repeats. The exchanges come
+    // faster than the Syncs, so the check waits for the Syncs alone
+    SyncFeed fast;
+    uint32_t generation = changeSender(fast);
+    SyncFeed::Path onTime = path;
+    onTime.exchanges = 4;
+    SyncFeed::Path held = onTime;
+    held.syncQueueNs = 250000;
+    fast.syncs(second, kOneSync, 0, held);
+    fast.syncs(second, 2 * kOneSync, 0, onTime);
+    CHECK(TimeReceiverTestAccess::checkingPath(fast.receiver), "3 Syncs: still checking");
+    fast.syncs(second, kOneSync, 0, onTime);
+    CHECK(!TimeReceiverTestAccess::checkingPath(fast.receiver), "the fourth Sync decides");
+    CHECK(fast.servo().generation() == generation && fast.servo().state() == Servo::State::Locked,
+          "one held Sync does not lose the line (generation " << fast.servo().generation() << ")");
+
+    // One exchange a second: the fourth comes within 32 Syncs
+    SyncFeed slow;
+    generation = changeSender(slow);
+    SyncFeed::Path rare = path;
+    rare.exchangeEvery = 8;
+    slow.syncs(second, 32 * kOneSync, 0, rare);
+    CHECK(!TimeReceiverTestAccess::checkingPath(slow.receiver), "the fourth exchange decides");
+    CHECK(slow.servo().generation() == generation && slow.servo().state() == Servo::State::Locked,
+          "the line is kept (generation " << slow.servo().generation() << ")");
 }
 
 // The decision itself, on the bounds the measurements give
@@ -1872,6 +1934,7 @@ int main(int argc, char** argv) {
         {"announceFlood", testAnnounceFloodKeepsMasterAddressesBounded},
         {"grandmasterChange", testGrandmasterChangeBehindTheSameSender},
         {"sameGrandmaster", testSameGrandmasterByAnotherSender},
+        {"repeatedSyncsPathCheck", testRepeatedSyncsCountOnceInThePathCheck},
         {"keptPathDelay", testKeptPathDelay},
         {"syncTimeout", testSyncTimeoutFromTheSyncs},
         {"delayReqRoute", testDelayReqRoute},
