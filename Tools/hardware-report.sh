@@ -10,7 +10,7 @@
 #
 # It only reads: no setting changes and nothing is uploaded. Only --capture
 # needs an administrator password, because tcpdump does. It then also runs
-# aes67ctl browse, which sends mDNS queries and asks RAVENNA devices for
+# aes67ctl browse, which sends mDNS queries and asks the devices it finds for
 # their streams. Every run makes its own folder.
 set -u
 
