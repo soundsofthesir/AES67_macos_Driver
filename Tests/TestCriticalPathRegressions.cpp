@@ -4352,6 +4352,69 @@ void testTimestampStepResyncsAfterOnePacket() {
     }
 }
 
+// #457: another sender's packets reset what the stream's own had proven, so a
+// jump it made soon after them was dropped.
+void testStrayPacketsDoNotUnproveTheStream() {
+    std::cout << "#457: another sender's packets take nothing from the stream's own" << std::endl;
+
+    constexpr uint32_t kSender = 0x12345678;
+    constexpr uint32_t kStray = 0x0BAD0001;
+    {
+        RxHarness harness;
+        RTPReceiver receiver(makeRxSDP("239.69.99.218", testPort(25340), 2), makeMapping(2, 0), harness.context());
+        CHECK(receiver.start(), "receiver should start");
+        LoopbackSender sender("239.69.99.218", testPort(25340));
+        SendPacer pacer;
+        uint16_t straySeq = 7;
+        // Three packets in sequence whose timestamps step by two packets
+        const auto sendStrays = [&] {
+            for (int i = 0; i < 3; ++i, ++straySeq) {
+                sender.sendL24(straySeq, 700000u + straySeq * 2u * kFramesPerPacket, 2, 0.9f, kStray);
+            }
+        };
+
+        sendRun(sender, pacer, 2000, 0, 10, 0.25f, kSender);
+        sendStrays();
+        sendRun(sender, pacer, 2010, 10 * kFramesPerPacket, 2, 0.25f, kSender);
+        // The sender moves its timestamps by 1000 frames
+        sendRun(sender, pacer, 2012, 12 * kFramesPerPacket + 1000, 5, 0.25f, kSender);
+        sendStrays();
+        // 2017 is lost
+        sendRun(sender, pacer, 2018, 18 * kFramesPerPacket + 1000, 5, 0.25f, kSender);
+
+        CHECK(waitForDatagrams(receiver, 28), "the receiver should read all 28 packets");
+        receiver.stop();
+        const auto stats = receiver.getStatistics();
+        const auto placement = receiver.getPlacementStatistics();
+        CHECK(stats.packetsReceived == 22, "the sender's 22 packets count (got " << stats.packetsReceived << ")");
+        CHECK(placement.timestampResyncs == 1, "its jump is followed (got " << placement.timestampResyncs << ")");
+        CHECK(placement.foreignDrops == 1 && placement.timestampStepDrops == 5,
+              "the other's first packet is refused as foreign and its wrong steps as such (got "
+                  << placement.foreignDrops << " and " << placement.timestampStepDrops << ")");
+        CHECK(stats.packetsLost == 1, "and they don't hide the lost packet (got " << stats.packetsLost << ")");
+    }
+    {
+        // A sender that replaces the first is then the one that keeps its record
+        constexpr uint32_t kNewSender = 0x0BADF00D;
+        RxHarness harness;
+        RTPReceiver receiver(makeRxSDP("239.69.99.219", testPort(25342), 2), makeMapping(2, 0), harness.context());
+        CHECK(receiver.start(), "receiver should start");
+        LoopbackSender sender("239.69.99.219", testPort(25342));
+        SendPacer pacer = restartPacer();
+        sendRun(sender, pacer, 2000, 0, 10, 0.25f, kSender);
+        pacer.clearCounts();
+        const uint16_t sent = sendRestartRun(sender, pacer, 40000, 10 * kFramesPerPacket, 100, 0.5f, kNewSender);
+        sender.sendL24(7, 700000, 2, 0.9f, kStray);
+        sendRun(sender, pacer, static_cast<uint16_t>(40000 + sent), (10u + sent) * kFramesPerPacket + 1000, 5, 0.5f,
+                kNewSender);
+
+        CHECK(waitForDatagrams(receiver, 16u + sent), "the receiver should read all " << 16 + sent << " packets");
+        receiver.stop();
+        const auto resyncs = receiver.getPlacementStatistics().timestampResyncs;
+        CHECK(resyncs == 1, "the new sender's jump is followed (got " << resyncs << ", " << stallSummary(pacer) << ")");
+    }
+}
+
 void testReceiverFollowsSenderRestart() {
     std::cout << "RX follows a sender restart" << std::endl;
 
@@ -5052,6 +5115,7 @@ int main() {
     testPacketsMustMatchTheStream();
     testRejectedPacketDoesNotDropTheNext();
     testTimestampStepResyncsAfterOnePacket();
+    testStrayPacketsDoNotUnproveTheStream();
     testReceiverFollowsSenderRestart();
     testLostPacketKeepsTimeline();
     testLatePacketIsIgnored();
