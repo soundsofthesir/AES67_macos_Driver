@@ -59,6 +59,10 @@ HAS_LOGS=false; { [ -f "$KEEPALIVE_LOG" ] || [ -f "$INSTALL_LOG" ]; } && HAS_LOG
 HAS_SETTINGS=false
 if [ -n "$USER_HOME" ]; then
     as_user test -f "$USER_CONFIG_DIR/config.json" && HAS_SETTINGS=true
+    # The backups that ConfigurationStore.swift writes can be all that is left
+    # (#449). find does not follow a link.
+    [ -n "$(as_user find "$USER_CONFIG_DIR" -maxdepth 1 -type f \
+        \( -name config.json.bak -o -name 'config.json.unreadable-*' \) 2>/dev/null)" ] && HAS_SETTINGS=true
     as_user test -f "$USER_PREFS" && HAS_SETTINGS=true
 fi
 HAS_RECEIPT=false; pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && HAS_RECEIPT=true
@@ -82,7 +86,7 @@ echo "This will remove:"
 [ "$HAS_LOGS" = true ] && echo "  - Logs: $KEEPALIVE_LOG, $INSTALL_LOG"
 [ "$HAS_CONFIG" = true ] && echo "  - Configuration (asks first): $CONFIG_DIR"
 [ "$HAS_MANAGER" = true ] && echo "  - Manager App (asks first): $MANAGER_APP"
-[ "$HAS_SETTINGS" = true ] && echo "  - Manager App settings of $SUDO_USER (asks first)"
+[ "$HAS_SETTINGS" = true ] && echo "  - Manager App settings and config backups of $SUDO_USER (asks first)"
 [ "$HAS_RECEIPT" = true ] && echo "  - Installer receipt: $PKG_ID"
 
 echo ""
@@ -164,7 +168,7 @@ fi
 # folder goes only if that leaves it empty.
 if [ "$HAS_SETTINGS" = true ]; then
     echo ""
-    read -p "Remove the AES67 Manager settings of $SUDO_USER? (y/N): " -n 1 -r
+    read -p "Remove the AES67 Manager settings and config backups of $SUDO_USER? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         if as_user rm -f "$USER_CONFIG_DIR/config.json" "$USER_CONFIG_DIR/config.json.bak" \
