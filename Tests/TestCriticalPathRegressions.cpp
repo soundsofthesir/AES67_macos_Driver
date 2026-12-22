@@ -4403,24 +4403,32 @@ void testStrayPacketsDoNotUnproveTheStream() {
         CHECK(stats.packetsLost == 1, "and they don't hide the lost packet (got " << stats.packetsLost << ")");
     }
     {
-        // A sender that replaces the first is then the one that keeps its record
+        // A sender that replaces the first is then the one that keeps its
+        // record. The first stops one packet before it is confirmed, so the
+        // number of packets settles the change, not when they arrive: a busy
+        // machine may never send the 50 ms of steady packets that replacing a
+        // confirmed sender takes
         constexpr uint32_t kNewSender = 0x0BADF00D;
+        constexpr uint16_t kUnconfirmed = RtpPlacement::kSourceSwitchPackets - 1;
         RxHarness harness;
         RTPReceiver receiver(makeRxSDP("239.69.99.219", testPort(25342), 2), makeMapping(2, 0), harness.context());
         CHECK(receiver.start(), "receiver should start");
         LoopbackSender sender("239.69.99.219", testPort(25342));
-        SendPacer pacer = restartPacer();
-        sendRun(sender, pacer, 2000, 0, 10, 0.25f, kSender);
-        pacer.clearCounts();
-        const uint16_t sent = sendRestartRun(sender, pacer, 40000, 10 * kFramesPerPacket, 100, 0.5f, kNewSender);
+        SendPacer pacer;
+        sendRun(sender, pacer, 2000, 0, kUnconfirmed, 0.25f, kSender);
+        sendRun(sender, pacer, 40000, kUnconfirmed * kFramesPerPacket, 10, 0.5f, kNewSender);
         sender.sendL24(7, 700000, 2, 0.9f, kStray);
-        sendRun(sender, pacer, static_cast<uint16_t>(40000 + sent), (10u + sent) * kFramesPerPacket + 1000, 5, 0.5f,
-                kNewSender);
+        sendRun(sender, pacer, 40010, (kUnconfirmed + 10) * kFramesPerPacket + 1000, 5, 0.5f, kNewSender);
 
-        CHECK(waitForDatagrams(receiver, 16u + sent), "the receiver should read all " << 16 + sent << " packets");
+        CHECK(waitForDatagrams(receiver, kUnconfirmed + 16), "the receiver should read all " << kUnconfirmed + 16
+                                                                                             << " packets");
         receiver.stop();
-        const auto resyncs = receiver.getPlacementStatistics().timestampResyncs;
-        CHECK(resyncs == 1, "the new sender's jump is followed (got " << resyncs << ", " << stallSummary(pacer) << ")");
+        const auto placement = receiver.getPlacementStatistics();
+        CHECK(placement.foreignDrops == RtpPlacement::kSourceSwitchPackets,
+              "the new sender takes over with its fourth packet, and the stray one is refused (got "
+                  << placement.foreignDrops << " refused)");
+        CHECK(placement.timestampResyncs == 1,
+              "the new sender's jump is followed (got " << placement.timestampResyncs << ")");
     }
 }
 
