@@ -11,6 +11,7 @@
 #include "StreamChannelMapper.h"
 #include "Json.h"
 #include "Dscp.h"
+#include "Clock/ClockSourceSetting.h"
 #include <string>
 #include <vector>
 #include <optional>
@@ -120,6 +121,10 @@ public:
     /// "latencyMs" from the first config file found. The default if there is
     /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
+
+    /// "clockSource" from the same file: what may steer the device clock.
+    /// Automatic without one and, with a log line, if it isn't one of the values allowed.
+    static ClockSourceSetting loadClockSource();
 
     //
     // Save/Load Operations
