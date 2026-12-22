@@ -167,10 +167,14 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
 StreamManager::~StreamManager() {
     // A callback still running on the monitor's thread may use the manager
     // until it returns, so wait for it while everything is in place
-    setStreamAddedCallback(nullptr);
-    setStreamRemovedCallback(nullptr);
-    setStreamStatusCallback(nullptr);
+    const auto clearStreamCallbacks = [this] {
+        setStreamAddedCallback(nullptr);
+        setStreamRemovedCallback(nullptr);
+        setStreamStatusCallback(nullptr);
+    };
+    clearStreamCallbacks();
     networkMonitor_->stop();
+    clearStreamCallbacks();  // that callback may have set one again
     networkMonitor_.reset();  // no interface change may be handled from here on
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     removeAllStreams();

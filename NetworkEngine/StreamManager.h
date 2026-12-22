@@ -313,7 +313,9 @@ public:
     // Callbacks may be set or cleared (nullptr) from any thread at any time.
     // The old one isn't started again after that, but one already running on
     // another thread may still be finishing: what it uses must live until
-    // then. The destructor waits for it, and reports nothing itself.
+    // then. The destructor waits only for one on the network monitor's thread:
+    // as with any method, no other thread may still be in a call that runs a
+    // callback. It reports nothing itself.
 
     /// Set the callback for a stream added, or loaded from the saved ones.
     void setStreamAddedCallback(StreamCallback callback) {
@@ -386,6 +388,8 @@ private:
     // it calls compatibleRatesChangedCallback_ if the edit changed the rates.
     class StreamsEditLock {
     public:
+        // updateMapping() uses it too. Last of all, after unlocking, the
+        // destructor delivers the queued stream events.
         explicit StreamsEditLock(StreamManager& manager);
         ~StreamsEditLock();
         StreamsEditLock(const StreamsEditLock&) = delete;
