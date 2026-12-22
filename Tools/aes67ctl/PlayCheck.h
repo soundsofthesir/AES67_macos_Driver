@@ -47,6 +47,20 @@ std::string onlySender(const SDPSession& sdp);
 /// stream in list and status; "" without one.
 std::string fromText(const PersistedStreamConfig& stream);
 
+/// Whether status can count a saved stream's packets: it names an interface
+/// ("auto" too) and goes to a multicast group. A second socket on a unicast
+/// stream's port could take the driver's packets.
+bool canProbe(const PersistedStreamConfig& stream);
+
+/// The end of a saved stream's line in status: its interface, its source
+/// address and, if it canProbe(), what describeProbe() says.
+std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
+                       std::chrono::milliseconds duration);
+
+/// Whether status fails for a saved stream: a send stream that canProbe() and
+/// sent nothing.
+bool isSilentSend(const PersistedStreamConfig& stream, const ProbeResult& result);
+
 /// What status says of a saved stream, from probe() over `duration` with its
 /// onlySender() if it is a receive stream.
 std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result,

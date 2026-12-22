@@ -129,6 +129,21 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
     return text;
 }
 
+bool canProbe(const PersistedStreamConfig& stream) {
+    return !stream.networkInterface.empty() && Setup::isMulticastIPv4(stream.sdp.connectionAddress);
+}
+
+std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
+                       std::chrono::milliseconds duration) {
+    if (stream.networkInterface.empty()) return "default interface" + fromText(stream) + ", not probed";
+    const std::string start = forLog(stream.networkInterface, 64) + fromText(stream);
+    return canProbe(stream) ? start + "  " + describeProbe(stream, result, duration) : start + "  unicast, not probed";
+}
+
+bool isSilentSend(const PersistedStreamConfig& stream, const ProbeResult& result) {
+    return Setup::directionOf({stream, {}}) == Setup::Direction::Send && canProbe(stream) && result.packets == 0;
+}
+
 PacketCounter countOn(const std::string& interfaceAddress) {
     return [interfaceAddress](const SDPSession& sdp) {
         return probe(sdp.connectionAddress, sdp.port, interfaceAddress, kCountTime, onlySender(sdp));

@@ -260,8 +260,11 @@ int status() {
     for (size_t i = 0; i < streams.size(); ++i) {
         probes.emplace_back([&, i] {
             const PersistedStreamConfig& s = *streams[i];
-            const std::string address = interfaceInfo(s.networkInterface).ipv4;
-            if (!address.empty() && Setup::isMulticastIPv4(s.sdp.connectionAddress)) {
+            if (!canProbe(s)) return;
+            // A name, an address or "auto", as the driver resolves it
+            const std::string address =
+                NetworkInterfaceDetection::resolveIPv4Address(s.networkInterface, s.sdp.connectionAddress);
+            if (!address.empty()) {
                 const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
                 results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime,
                                    send ? std::string{} : onlySender(s.sdp));
@@ -274,14 +277,11 @@ int status() {
     for (size_t i = 0; i < streams.size(); ++i) {
         const PersistedStreamConfig& s = *streams[i];
         const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-        const bool probed = !s.networkInterface.empty();
-        allSending = allSending && (!send || !probed || results[i].packets > 0);
+        allSending = allSending && !isSilentSend(s, results[i]);
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << (probed ? forLog(s.networkInterface, 64) + fromText(s) + "  " + describeProbe(s, results[i], kProbeTime)
-                             : "default interface" + fromText(s) + ", not probed")
-                  << std::endl;
+                  << statusText(s, results[i], kProbeTime) << std::endl;
     }
     if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     std::cout << "output   " << (isDefaultOutput() ? "AES67 Device is the default output" : "AES67 Device is not the default output")

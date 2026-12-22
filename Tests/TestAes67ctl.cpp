@@ -580,6 +580,33 @@ void testOtherSender() {
           "and that is shown: " << fromText(stream));
 }
 
+void testStatusText() {
+    std::cout << "#515: status doesn't call a stream it can't probe broken" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    const ProbeResult heard{true, 1000, std::nullopt, ""};
+    PersistedStreamConfig send = *savedReceive("239.69.12.1", 2, 0).config;
+    send.sdp.direction = "sendonly";
+    for (const char* setting : {"en9", "192.0.2.10", "auto"}) {
+        send.networkInterface = setting;
+        CHECK(canProbe(send) && isSilentSend(send, {}) && !isSilentSend(send, heard), setting << " is probed");
+        CHECK(statusText(send, heard, duration) == std::string(setting) + "  1000 packets/s, silent",
+              "got: " << statusText(send, heard, duration));
+    }
+    CHECK(statusText(send, {}, duration) == "auto  can't listen on the group", "a failed join is still said");
+
+    PersistedStreamConfig other = send;
+    other.sdp.connectionAddress = "10.0.0.9";
+    CHECK(!canProbe(other) && !isSilentSend(other, {}), "a unicast stream is not probed, and doesn't fail status");
+    CHECK(statusText(other, {}, duration) == "auto  unicast, not probed", "got: " << statusText(other, {}, duration));
+    other = send;
+    other.networkInterface.clear();
+    CHECK(!isSilentSend(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
+          "nor is one without an interface: " << statusText(other, {}, duration));
+    other = *savedReceive("239.69.12.1", 2, 0).config;
+    other.networkInterface = "en9";
+    CHECK(!isSilentSend(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
+}
+
 void testSilentDante() {
     std::cout << "#385: Dante devices that announce no AES67 stream" << std::endl;
     using std::chrono::seconds;
@@ -1122,6 +1149,7 @@ int main() {
     testPlayCheckFormat();
     testPlayCheckInputsAndPackets();
     testOtherSender();
+    testStatusText();
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();
