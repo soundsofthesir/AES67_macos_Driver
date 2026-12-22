@@ -331,6 +331,7 @@ void RTPReceiver::receiveLoop() {
 }
 
 void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
+    arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
     const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
@@ -555,6 +556,7 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
         sequence_.reset();
     }
     const RtpSequenceTracker::Update update = sequence_.onPacket(packet.header.ssrc, packet.header.sequenceNumber);
+    reception_.onPacket(update, packet.header, HostTimebase::current().ticksToNanos(arrivalHostTime_), sdp_.sampleRate);
     if (update.lostDelta > 0) {
         stats_.packetsLost.fetch_add(static_cast<uint64_t>(update.lostDelta), std::memory_order_relaxed);
     } else if (update.lostDelta < 0 && stats_.packetsLost.load(std::memory_order_relaxed) > 0) {
