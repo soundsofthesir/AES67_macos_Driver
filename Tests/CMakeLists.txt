@@ -813,6 +813,7 @@ if(APPLE)
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
@@ -824,6 +825,7 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
         COMMENT "Building ManagerApp helper tests"
         VERBATIM
     )
