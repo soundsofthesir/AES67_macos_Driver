@@ -111,6 +111,33 @@ void testExpectedGrandmasters() {
     CHECK(error.find("\"here\" is not a clock identity") != std::string::npos, "a bad one is named (" << error << ")");
 }
 
+// #419: a misspelled setting must not go unnoticed, but a newer file still works
+void testUnknownKeysAreReported() {
+    std::cout << "#419: keys this version doesn't know are listed, and change nothing" << std::endl;
+    std::string error;
+    const Settings s = Settings::parse(
+        R"({"enabled": true, "expectedGrandmaster": "00-1D-C1-FF-FE-12-34-56", "domain": 2,
+            "servo": {"windowSecond": 40, "lockThresholdNs": 150000}})",
+        &error);
+    CHECK(s.enabled && error.empty() && s.domain == 2 && s.expectedGrandmasters.empty() &&
+              s.servo.lockThresholdNs == 150000.0 && s.servo.windowSeconds == Servo::Config{}.windowSeconds,
+          "PTP is on with the settings it knows (" << error << ")");
+    CHECK(s.unknownKeys == (std::vector<std::string>{"expectedGrandmaster", "servo.windowSecond"}),
+          "both misspelled ones are listed (" << s.unknownKeys.size() << ")");
+    CHECK(Settings::parse(R"({"enabeld": true})").unknownKeys == std::vector<std::string>{"enabeld"},
+          "also when PTP is off");
+    const Settings known = Settings::parse(
+        R"({"enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46, "kernelSendTime": false,
+            "grandmaster": false, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
+            "servo": {"windowSeconds": 64, "lockThresholdNs": 100000, "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500}})",
+        &error);
+    CHECK(known.enabled && known.unknownKeys.empty(), "none in a file with every setting (" << error << ")");
+    // A list under any other name has always left PTP off
+    CHECK(!Settings::parse(R"({"enabled": true, "expectedGrandmaster": ["00-1D-C1-FF-FE-12-34-56"]})", &error).enabled &&
+              error.find("\"expectedGrandmaster\"") != std::string::npos,
+          "a misspelled list leaves PTP off, and the reason names it (" << error << ")");
+}
+
 // The four settings ptp.json can change, in the order it lists them
 struct Tuning {
     double window, lock, holdover, rate;
@@ -342,6 +369,7 @@ int main() {
     testDefaults();
     testRejectsBadFiles();
     testExpectedGrandmasters();
+    testUnknownKeysAreReported();
     testServoSettingsAreRead();
     testHoldoverLimitStaysBelowTheWindow();
     testBadServoSettingsLeavePtpOff();

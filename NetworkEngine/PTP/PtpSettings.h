@@ -45,6 +45,10 @@ struct Settings {
     bool grandmaster{false};
     std::vector<ClockIdentity> expectedGrandmasters;  // empty: any
     Servo::Config servo;
+    /// Keys in the file that this version doesn't know, one in "servo" as
+    /// "servo.key". They change nothing, but one may be a misspelled setting,
+    /// so the driver logs them (#419)
+    std::vector<std::string> unknownKeys;
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);
