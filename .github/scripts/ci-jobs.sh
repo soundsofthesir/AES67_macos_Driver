@@ -103,7 +103,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
 done
 
 [ "$changed" = true ] || exit 0
-# Every merge gets a full result, except when it changes only text
+# A run on main tests everything, except when only text changed
 if [ "$event" = push ] && [ "$text_only" = false ]; then exit 0; fi
 
 # Keep these names in step with the jobs in ci.yml
