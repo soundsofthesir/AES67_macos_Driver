@@ -366,7 +366,9 @@ void testSenderClockDomain() {
     CHECK(source.clockDomain() == 0 && notifications == 4 && source.stable() && source.ratio() == ratio,
           "silent: in no domain, stable, at the rate it had");
     run(1000, second);
-    CHECK(source.clockDomain() == second && notifications == 5, "back in its domain when the sender is");
+    CHECK(source.clockDomain() == 0 && !source.stable(), "back: in no domain and not stable until settled again");
+    run(15000, second);
+    CHECK(source.clockDomain() == second && notifications == 5, "then in its sender's domain again");
     source.streamStopped(&stream);
     CHECK(source.clockDomain() == 0 && notifications == 6, "stopped: in no domain");
 
@@ -378,6 +380,37 @@ void testSenderClockDomain() {
 
     run(15000, 0);
     CHECK(source.stable() && source.clockDomain() == 0, "no domain without a chosen stream, as before");
+}
+
+// #170: a chosen stream back from a silence at another place in the timeline
+// reports the jump while nothing is the reference
+void testReturnAtAnotherMarginKeepsTheRate() {
+    std::cout << "#170: a stream back from a silence at another margin doesn't step the rate" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1});
+    int stream = 0;
+    uint64_t ms = 0;
+    double worst = 0.0;
+    double held = 1.0;
+    const auto run = [&](int packets, double margin) {
+        for (int i = 0; i < packets; ++i) {
+            source.observe(&stream, ++ms * 1000000, margin, 7);
+            worst = std::max(worst, std::fabs(source.ratio() - held));
+        }
+    };
+    run(15000, 384.0);
+    CHECK(source.stable() && source.clockDomain() == 7, "settled, in the sender's domain");
+
+    source.streamSilent(&stream);
+    held = source.ratio();
+    worst = 0.0;
+    ms += 6000;
+    source.streamReanchored(&stream);
+    run(5000, 0.0);
+    CHECK(worst < 1e-9, "the rate must not step (moved " << worst * 1e6 << " ppm)");
+    CHECK(source.reference() == &stream && !source.stable() && source.clockDomain() == 0,
+          "followed, but not stable and in no domain until settled");
+    run(10000, 0.0);
+    CHECK(worst < 1e-9 && source.stable() && source.clockDomain() == 7, "then settled at the new margin");
 }
 
 void testOutageDoesNotKickTheRate() {
@@ -625,6 +658,7 @@ int main() {
     testReanchorReacquires();
     testStableOnlyOnceSettled();
     testSenderClockDomain();
+    testReturnAtAnotherMarginKeepsTheRate();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
     testChosenStream();

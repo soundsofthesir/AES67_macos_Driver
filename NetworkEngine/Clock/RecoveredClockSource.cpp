@@ -96,7 +96,10 @@ void RecoveredClockSource::streamReanchored(const void* stream) {
     Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stream == reference_) {
+        // With no reference too: a stream back from a silence reports the jump
+        // before its first margin makes it the reference again. After reset()
+        // or streamStopped() there is nothing left to forget
+        if (reference_ == nullptr || stream == reference_) {
             servo_.reacquire();
         }
         changed = publish();
@@ -125,6 +128,7 @@ void RecoveredClockSource::streamSilent(const void* stream) {
         if (stream == reference_) {
             reference_ = nullptr;
             domain_ = 0;
+            servo_.unsettle();
         }
         changed = publish();
     }

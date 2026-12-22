@@ -403,7 +403,7 @@ void AES67Device::LogClockSource() const {
         case ClockSourceSetting::Kind::Automatic:
             break;
         case ClockSourceSetting::Kind::Ptp:
-            AES67_NOTICEF("Clock source: %s", "PTP only; the device runs on the Mac's own clock until PTP locks");
+            AES67_NOTICEF("Clock source: %s", "PTP only");
             break;
         case ClockSourceSetting::Kind::Mac:
             AES67_NOTICEF("Clock source: %s", "the Mac's own clock");
@@ -421,6 +421,11 @@ void AES67Device::StartPtp() {
     std::string path;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::load(&path, &error);
+    if (clockSource_.kind == ClockSourceSetting::Kind::Ptp && !settings.enabled) {
+        // Also for a file that isn't valid, which leaves PTP off
+        AES67_NOTICEF("WARNING: \"clockSource\" is \"ptp\", but PTP is off (%s): the device runs on the Mac's "
+                      "own clock", path.empty() ? "no ptp.json" : path.c_str());
+    }
     if (!error.empty()) {
         // At notice level, as the settings below, so the log still has them later
         AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
@@ -428,10 +433,6 @@ void AES67Device::StartPtp() {
     }
     if (!settings.enabled) {
         AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
-        if (clockSource_.kind == ClockSourceSetting::Kind::Ptp) {
-            AES67_NOTICEF("WARNING: \"clockSource\" is \"ptp\", but PTP is off (%s): the device runs on the Mac's "
-                          "own clock", path.empty() ? "no ptp.json" : path.c_str());
-        }
         return;
     }
     if (!clockSource_.usesPtp()) {

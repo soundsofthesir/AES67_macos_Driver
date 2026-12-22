@@ -51,14 +51,16 @@ public:
 
     /// `stream`'s margins jumped (its placement re-anchored, the shared
     /// network mapping moved, or the local timeline restarted): re-learn the
-    /// reference margin without changing the rate.
+    /// reference margin without changing the rate. Counts if `stream` is the
+    /// reference, or if there is none and it may be about to become it.
     void streamReanchored(const void* stream);
 
     /// `stream` stopped: release the reference if it held it (rate is held).
     void streamStopped(const void* stream);
 
     /// `stream` runs, but its packets stopped coming: as streamStopped(), but
-    /// what the servo has learned stays, so the stream can carry on.
+    /// the servo keeps the margin it holds, so the stream can carry on. It
+    /// has to settle again before stable() and clockDomain() say so.
     void streamSilent(const void* stream);
 
     /// The device timeline restarted at the nominal rate: start over.
