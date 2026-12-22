@@ -172,7 +172,7 @@ Only needed for streams not on the device's clock: a different PTP domain, or se
 - **libsamplerate** (BSD-2): smooth ratio changes, no allocation after setup.
 - **soxr** (LGPL): lower latency.
 
-The repo is GPL-3.0, so GPL options such as zita-resampler are also acceptable. Run the ASRC on the receive thread, never the IO thread, and drive its ratio from the playout buffer's position error.
+The repo is MIT, so GPL libraries such as zita-resampler can't be used. Run the ASRC on the receive thread, never the IO thread, and drive its ratio from the playout buffer's position error.
 
 ## What this replaces
 
