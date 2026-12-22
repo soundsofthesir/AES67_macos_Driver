@@ -36,6 +36,11 @@ namespace AES67 {
 /// threads run on, so a stream whose packets return goes on as after any
 /// silence.
 ///
+/// A stream restarted because its interface changed joins at once, which the
+/// kernel often doesn't report: another socket was still in the group, or the
+/// join came too soon after the leave. So interfaceChanged() has a group that
+/// isn't heard after the change left and joined again without the long wait.
+///
 /// A silence is logged once, and only if a stream of the group had received
 /// packets since the last such line. A sender that is off is not logged.
 ///
@@ -46,6 +51,7 @@ public:
         uint64_t afterNs{10'000'000'000};  // nothing heard for this long: leave the group
         uint64_t everyNs{30'000'000'000};  // at least this long from joining again to the next leave
         uint64_t gapNs{1'000'000'000};     // from leaving to joining: a join too soon can cancel both reports
+        uint64_t afterChangeNs{2'000'000'000};  // as afterNs, once after a change of the interface
     };
 
     /// One running receive stream
@@ -94,6 +100,14 @@ public:
         }
     }
 
+    /// The interface of this stream's group changed, and the stream was started
+    /// again on it. The next poll() starts the short wait.
+    void interfaceChanged(const RTP::RTPSocket& socket) {
+        if (!socket.canRejoin()) return;
+        const Key key{socket.interfaceIndex(), socket.group().s_addr};
+        groups_.try_emplace(key, times_).first->second.interfaceChanged = true;
+    }
+
     /// Times a group was left by all its sockets and joined again
     uint64_t rejoins() const { return rejoins_; }
 
@@ -112,6 +126,8 @@ private:
         uint64_t received{0};  // at the last poll
         uint64_t unusable{0};
         std::optional<uint64_t> joinDueNs;  // out of the group until then
+        bool interfaceChanged{false};       // since the last poll
+        std::optional<uint64_t> changeCheckNs;  // leave then, if nothing is heard before
         bool allLeft{false};
         bool logSilence{false};     // packets came since the last silence logged
         bool failureLogged{false};  // since the last rejoin that worked
@@ -130,14 +146,22 @@ private:
     void update(const Key& key, Group& group, const Heard& heard, uint64_t nowNs, OtherSockets* others) {
         // A counter that went down belongs to a stream that was opened again or
         // removed: the silence starts again then too
-        if (heard.received != group.received || heard.unusable != group.unusable) group.silence.heard(nowNs);
+        const bool isHeard = heard.received != group.received || heard.unusable != group.unusable;
+        if (isHeard || group.interfaceChanged) group.silence.heard(nowNs);
+        if (group.interfaceChanged) {
+            // The restart changed the counters: what comes from now on counts
+            group.changeCheckNs = nowNs + times_.afterChangeNs;
+            group.interfaceChanged = false;
+        } else if (isHeard) {
+            group.changeCheckNs.reset();
+        }
         if (heard.received > group.received) group.logSilence = true;
         group.received = heard.received;
         group.unusable = heard.unusable;
 
         if (group.joinDueNs) {
             if (nowNs >= *group.joinDueNs) join(key, group, heard.sockets, nowNs, others);
-        } else if (group.silence.rejoinDue(nowNs)) {
+        } else if (group.silence.rejoinDue(nowNs) || (group.changeCheckNs && nowNs >= *group.changeCheckNs)) {
             leave(key, group, heard.sockets, nowNs, others);
         }
     }
@@ -153,6 +177,7 @@ private:
             group.logSilence = false;
         }
         group.silence.rejoining(nowNs);
+        group.changeCheckNs.reset();
         group.joinDueNs = nowNs + times_.gapNs;
         group.allLeft = true;
         for (RTP::RTPSocket* socket : sockets) {
