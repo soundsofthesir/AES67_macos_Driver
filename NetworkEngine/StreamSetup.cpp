@@ -2,6 +2,7 @@
 /// @brief Builds and merges streams.json entries.
 
 #include "StreamSetup.h"
+#include "Discovery/SAPAnnouncer.h"
 #include "LogText.h"
 #include "PTP/PtpSettings.h"
 #include <algorithm>
@@ -17,6 +18,9 @@ namespace {
 constexpr uint32_t kSampleRate = 48000;
 constexpr double kPacketTimeMs = 1.0;
 constexpr uint8_t kPayloadType = 97;
+/// Room for what the driver adds to a send stream's SDP when it announces it:
+/// the clock reference, the media clock and a longer version number
+constexpr size_t kAnnouncedExtraBytes = 200;
 
 bool fail(std::string* error, std::string message) {
     if (error) *error = std::move(message);
@@ -256,6 +260,11 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
         sdp.sessionVersion = 1;
         sdp.originAddress = interfaceAddress;
         sdp.sourceAddress = interfaceAddress;
+        // The driver wouldn't announce it, so no other device would list it
+        if (SDPParser::generate(sdp).size() + kAnnouncedExtraBytes > SAPAnnouncer::kMaxSdpBytes) {
+            fail(error, "the name is too long: the stream's announcement must fit in one network packet");
+            return std::nullopt;
+        }
     }
 
     ChannelMapping mapping;

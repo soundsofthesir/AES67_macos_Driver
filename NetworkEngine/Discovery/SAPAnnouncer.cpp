@@ -18,6 +18,7 @@ namespace {
 constexpr uint8_t kVersion1 = 0x20;      // V=1 in the top three bits
 constexpr uint8_t kDeletionBit = 0x04;   // T: session deletion
 constexpr char kPayloadType[] = "application/sdp";
+static_assert(SAPAnnouncer::kMaxSdpBytes + sizeof(kPayloadType) + 8 + 8 + 20 == 1500);
 
 } // namespace
 
@@ -71,8 +72,12 @@ std::vector<uint8_t> SAPAnnouncer::buildPacket(const std::string& sdp, uint32_t 
     return packet;
 }
 
-void SAPAnnouncer::announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress,
+bool SAPAnnouncer::announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress,
                             uint8_t ttl) {
+    if (sdp.size() > kMaxSdpBytes) {
+        withdraw(id);  // it describes the stream as it was
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto existing = sessions_.find(id);
@@ -85,6 +90,7 @@ void SAPAnnouncer::announce(const StreamID& id, const std::string& sdp, const st
         closeUnusedSockets();  // the session's old address, if it moved
     }
     wake_.notify_all();
+    return true;
 }
 
 void SAPAnnouncer::withdraw(const StreamID& id) {
