@@ -405,7 +405,9 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         timestampResyncs_.fetch_add(1, std::memory_order_relaxed);
     } else if (step == TimestampContinuity::Verdict::Drop) {
         timestampStepDrops_.fetch_add(1, std::memory_order_relaxed);
-        trackLoss(packet);  // refused, but not lost
+        if (!placement_->isForeign(packet.header.ssrc)) {
+            trackLoss(packet);  // refused, but not lost
+        }
         rejectMalformed(packet, MalformedReason::TimestampStep);
         return;
     }
@@ -451,6 +453,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // Another sender's packets don't make this stream connected (#107)
     if (placed.verdict != RtpPlacement::Verdict::Foreign) {
         updateStats(packet);
+        continuity_.follow(packet.header.ssrc);
     }
     marginsJumped = marginsJumped || placement_->tookOver();
     if (context_.clock.snapshot().generation != clock.generation) {

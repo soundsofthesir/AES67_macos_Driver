@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 
 namespace AES67 {
 
@@ -24,6 +25,12 @@ namespace AES67 {
 /// | GoodStep    | (as FirstPacket) | Accept, count + 1, Proven at 8    | Accept           |
 /// | Jump        | (as FirstPacket) | Drop, count 0                     | Follow           |
 /// | MarkedJump  | (as FirstPacket) | count 0: Drop. Else Follow, kept  | Follow           |
+///
+/// Anyone can send to the group, and this check runs before placement knows
+/// whether a packet's sender is the one in use. So the sender in use has its
+/// own record, and every other sender shares a second one: their packets take
+/// nothing from the first (#457). NewSource happens only in the second.
+/// follow() makes the sender placement chose the one in use.
 ///
 /// No allocation, locks or logging; receive thread only.
 class TimestampContinuity {
@@ -103,31 +110,46 @@ public:
         bool marked{false};
     };
 
-    /// Judge a structurally valid packet and make it the reference for the
-    /// next one, even when it is dropped: a real sender restart or timestamp
-    /// jump then costs one packet, not the rest of the stream (#144).
+    /// Judge a structurally valid packet and make it the reference for its
+    /// source's next one, even when it is dropped: a real sender restart or
+    /// timestamp jump then costs one packet, not the rest of the stream (#144).
     Verdict onPacket(const Packet& packet) noexcept {
-        const Transition transition = next(progress_, classify(packet));
-        last_ = packet;
-        progress_ = transition.progress;
+        // The first packet's source is the one in use until follow() is called
+        const bool isInUse = inUse_.progress.state == State::NoReference || packet.ssrc == inUse_.last.ssrc;
+        Source& source = isInUse ? inUse_ : other_;
+        const Transition transition = next(source.progress, classify(source, packet));
+        source = {packet, transition.progress};
         return transition.verdict;
+    }
+
+    /// Placement took the packet just judged as the stream's own. If its source
+    /// was not the one in use, it is now, with what it has proven so far.
+    void follow(uint32_t ssrc) noexcept {
+        if (ssrc != inUse_.last.ssrc) std::swap(inUse_, other_);
     }
 
     void reset() noexcept { *this = TimestampContinuity{}; }
 
-    Progress progress() const noexcept { return progress_; }
+    /// Of the source in use.
+    Progress progress() const noexcept { return inUse_.progress; }
 
 private:
-    Event classify(const Packet& packet) const noexcept {
-        if (progress_.state == State::NoReference) return Event::FirstPacket;
-        if (packet.ssrc != last_.ssrc) return Event::NewSource;
-        if (packet.sequence != static_cast<uint16_t>(last_.sequence + 1)) return Event::Gap;
-        if (packet.timestamp - last_.timestamp == last_.frames) return Event::GoodStep;
+    struct Source {
+        Packet last;  // the reference; unused in NoReference
+        Progress progress;
+    };
+
+    static Event classify(const Source& source, const Packet& packet) noexcept {
+        const Packet& last = source.last;
+        if (source.progress.state == State::NoReference) return Event::FirstPacket;
+        if (packet.ssrc != last.ssrc) return Event::NewSource;
+        if (packet.sequence != static_cast<uint16_t>(last.sequence + 1)) return Event::Gap;
+        if (packet.timestamp - last.timestamp == last.frames) return Event::GoodStep;
         return packet.marked ? Event::MarkedJump : Event::Jump;
     }
 
-    Packet last_;  // the reference; unused in NoReference
-    Progress progress_;
+    Source inUse_;
+    Source other_;  // the last other source heard
 };
 
 } // namespace AES67
