@@ -328,7 +328,12 @@ struct ChannelMapDiagnosticView: View {
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                try? data.write(to: url, options: .atomic)
+                do {
+                    try data.write(to: url, options: .atomic)
+                } catch {
+                    driverManager.showAlert(title: localized("Channel Map Not Exported"),
+                                            message: error.localizedDescription)
+                }
             }
         }
     }

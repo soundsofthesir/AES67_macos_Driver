@@ -98,6 +98,7 @@
 "Total Channels" = "Total Channels";
 "This channel is unassigned" = "This channel is unassigned";
 "Export channel mapping" = "Export channel mapping";
+"Channel Map Not Exported" = "Channel Map Not Exported";
 
 // ChannelMappingView.swift
 "Simple" = "Simple";

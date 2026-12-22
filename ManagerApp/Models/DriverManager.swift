@@ -460,7 +460,7 @@ class DriverManager: ObservableObject {
         startAutoRefresh()
     }
 
-    private func showAlert(title: String, message: String) {
+    func showAlert(title: String, message: String) {
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = title
