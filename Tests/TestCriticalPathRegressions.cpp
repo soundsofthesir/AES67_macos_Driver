@@ -4354,6 +4354,136 @@ void testDeviceLatencySetting() {
     CHECK(device->GetInputStream()->GetLatency() == 384, "and still 4 ms of input latency, also after two saves");
 }
 
+// A channel's name as the HAL reads it ("" if the device has none).
+std::string channelName(const AES67Device& device, AudioObjectPropertyScope scope, UInt32 channel) {
+    const AudioObjectPropertyAddress address{kAudioObjectPropertyElementName, scope, channel};
+    if (!device.HasProperty(device.GetID(), 0, &address)) return "";
+    CFStringRef text = nullptr;
+    UInt32 size = 0;
+    if (device.GetPropertyData(device.GetID(), 0, &address, 0, nullptr, sizeof(text), &size, &text) != noErr || !text) {
+        return "";
+    }
+    char buffer[256] = {};
+    CFStringGetCString(text, buffer, sizeof(buffer), kCFStringEncodingUTF8);
+    CFRelease(text);
+    return buffer;
+}
+
+// Stands in for the HAL: reads each channel name it is told of, from inside
+// the notification, which deadlocks if a lock is still held.
+struct NamesHost {
+    static inline const AES67Device* device = nullptr;
+    static inline std::vector<std::string> told;
+
+    static OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID object, UInt32 count,
+                                      const AudioObjectPropertyAddress* addresses) {
+        for (UInt32 i = 0; i < count; ++i) {
+            const auto& address = addresses[i];
+            if (object != device->GetID() || address.mSelector != kAudioObjectPropertyElementName) continue;
+            told.push_back((address.mScope == kAudioObjectPropertyScopeInput ? "in " : "out ") +
+                           std::to_string(address.mElement) + "=" + channelName(*device, address.mScope, address.mElement));
+        }
+        return kAudioHardwareNoError;
+    }
+};
+
+// #172: channels are named after the streams that use them, and Core Audio is
+// told of each name that changes, and only of those.
+void testChannelNames() {
+    std::cout << "#172: channels are named after their streams" << std::endl;
+    const std::string path = useEmptyConfig("channelnames");
+    const auto rxNamed = [](const char* name, const char* group, int port, uint16_t channels) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), channels);
+        sdp.sessionName = name;
+        return sdp;
+    };
+    const ChannelMapping saved = makeMapping(2, 0);
+    writeStreamsFile(path, {savedEntry(rxNamed("Stage box", "239.69.99.248", 25436, 2), saved, true)});
+
+    AudioServerPlugInHostInterface host{};
+    host.PropertiesChanged = &NamesHost::propertiesChanged;
+    auto context = std::make_shared<aspl::Context>();
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    NamesHost::device = device.get();
+    NamesHost::told.clear();
+    context->Host = &host;
+
+    constexpr auto kIn = kAudioObjectPropertyScopeInput;
+    constexpr auto kOut = kAudioObjectPropertyScopeOutput;
+    CHECK(channelName(*device, kIn, 1) == "Stage box 1" && channelName(*device, kIn, 2) == "Stage box 2",
+          "a saved stream names its channels (got " << channelName(*device, kIn, 1) << ")");
+    CHECK(channelName(*device, kIn, 3) == "3" && channelName(*device, kIn, 128) == "128" &&
+              channelName(*device, kOut, 1) == "1",
+          "free channels have their number");
+    CHECK(channelName(*device, kIn, 0).empty() && channelName(*device, kIn, 129).empty() &&
+              channelName(*device, kAudioObjectPropertyScopeGlobal, 1).empty(),
+          "nothing else has a channel name");
+    const AudioObjectPropertyAddress first{kAudioObjectPropertyElementName, kIn, 1};
+    Boolean settable = true;
+    UInt32 size = 0;
+    CHECK(device->IsPropertySettable(device->GetID(), 0, &first, &settable) == noErr && !settable,
+          "a channel name can't be set");
+    CHECK(device->GetPropertyDataSize(device->GetID(), 0, &first, 0, nullptr, &size) == noErr &&
+              size == sizeof(CFStringRef),
+          "a channel name is a CFString");
+
+    const auto expect = [](const std::vector<std::string>& expected, const char* what) {
+        std::string got;
+        for (const auto& name : NamesHost::told) got += "<" + name + ">";
+        CHECK(NamesHost::told == expected, what << " (told " << got << ")");
+        NamesHost::told.clear();
+    };
+    StreamManager& manager = *device->GetStreamManager();
+    const StreamID mono = manager.addStream(rxNamed("Talkback", "239.69.99.249", 25437, 1), makeMapping(1, 4));
+    CHECK(!mono.isNull(), "a 1-channel stream is added");
+    expect({"in 5=Talkback"}, "a 1-channel stream's channel has its name alone");
+    CHECK(manager.updateMapping(mono, makeMapping(1, 5)), "it is moved");
+    expect({"in 5=5", "in 6=Talkback"}, "both channels are told when a stream moves");
+    CHECK(!manager.createTxStream("Main", "239.69.99.250", testPort(25438), 2, makeMapping(2, 0), kHostOnly).isNull(),
+          "a send stream is added");
+    expect({"out 1=Main 1", "out 2=Main 2"}, "a send stream names outputs");
+    CHECK(manager.removeStream(mono), "the 1-channel stream is removed");
+    expect({"in 6=6"}, "its channel has its number again");
+
+    // Names come from the network: none, and one that isn't UTF-8
+    const StreamID unnamed = manager.addStream(rxNamed("-", "239.69.99.251", 25439, 1), makeMapping(1, 6));
+    CHECK(!unnamed.isNull(), "a stream without a name is added");
+    expect({}, "it leaves its channel's number");
+    CHECK(!manager.addStream(rxNamed("B\xFChne", "239.69.99.252", 25440, 1), makeMapping(1, 7)).isNull(),
+          "a stream with a Latin-1 name is added");
+    CHECK(channelName(*device, kIn, 8) == "8", "a name that isn't UTF-8 leaves the number");
+
+    NamesHost::told.clear();
+    device.reset();
+    expect({}, "nothing is told while the device is destroyed");
+    context->Host = nullptr;
+}
+
+// #172: "deviceName" gives the device a name and a UID of its own; without it
+// both stay what apps already know.
+void testDeviceNameAndUID() {
+    std::cout << "#172: the device's name and UID" << std::endl;
+    const std::string path = useEmptyConfig("devicename");
+    const struct {
+        const char* text;
+        const char* name;
+        const char* uid;
+    } cases[] = {
+        {"{\"streams\": []}", "AES67 Device", "com.aes67.driver.device"},
+        {"{\"deviceName\": \"Stage left Mac\", \"streams\": []}", "Stage left Mac",
+         "com.aes67.driver.device.Stage left Mac"},
+        {"{\"deviceName\": \"B\xFChne\", \"streams\": []}", "AES67 Device", "com.aes67.driver.device"},
+    };
+    for (const auto& c : cases) {
+        std::ofstream(path) << c.text;
+        const auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        CHECK(device->GetName() == c.name && device->GetDeviceUID() == c.uid,
+              c.text << " should give " << c.name << " and " << c.uid << " (got " << device->GetName() << " and "
+                     << device->GetDeviceUID() << ")");
+    }
+}
+
 void testSendStreamsCarryAtMostEightChannels() {
     std::cout << "#171: a send stream over 8 channels is refused; a receive stream may be wider" << std::endl;
     const std::string path = useEmptyConfig("eightchannels");
@@ -5684,6 +5814,8 @@ int main() {
     testInputReadsByDeviceTime();
     testDeviceSampleRate();
     testDeviceLatencySetting();
+    testChannelNames();
+    testDeviceNameAndUID();
     testVolumeAndMuteControls();
     testDeviceClockFromMediaClock();
     testRealTimePriorityReportsSuccess();

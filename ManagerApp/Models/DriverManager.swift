@@ -534,30 +534,59 @@ class DriverManager: ObservableObject {
         }
     }
 
-    /// Finds the driver's device by its UID, DeviceUID in Driver/AES67Device.cpp
+    /// Finds the driver's device by its UID, with or without a name after it
     private func findAES67DeviceID() -> AudioDeviceID? {
         var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        let deviceUID = "com.aes67.driver.device" as CFString
-        var deviceID = AudioDeviceID(kAudioObjectUnknown)
-        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
 
-        let status = withUnsafePointer(to: deviceUID) { uidPointer in
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &propertyAddress,
-                UInt32(MemoryLayout<CFString>.size),
-                uidPointer,
-                &dataSize,
-                &deviceID
+        var dataSize: UInt32 = 0
+        var status = AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &propertyAddress,
+            0,
+            nil,
+            &dataSize
+        )
+
+        guard status == noErr else { return nil }
+
+        let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var devices = [AudioDeviceID](repeating: 0, count: deviceCount)
+
+        status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &propertyAddress,
+            0,
+            nil,
+            &dataSize,
+            &devices
+        )
+
+        guard status == noErr else { return nil }
+
+        // By UID, as streams.json can rename the device: see Shared/DeviceIdentity.h
+        // Compared as UTF-8: hasPrefix fails if the name starts with a combining mark
+        let driverUID = "com.aes67.driver.device"
+        for device in devices {
+            var uidAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceUID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
             )
+            var value: Unmanaged<CFString>?
+            var valueSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            status = AudioObjectGetPropertyData(device, &uidAddress, 0, nil, &valueSize, &value)
+            guard status == noErr, let uid = value?.takeRetainedValue() as String? else { continue }
+
+            if uid == driverUID || uid.utf8.starts(with: (driverUID + ".").utf8) {
+                return device
+            }
         }
 
-        // An unknown UID is no error: the device is then kAudioObjectUnknown
-        return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
+        return nil
     }
 
     /// Returns a formatted string for the sample rate

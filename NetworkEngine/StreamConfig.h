@@ -90,6 +90,9 @@ public:
     static constexpr double kMinLatencyMs = 2.0;
     static constexpr double kMaxLatencyMs = 20.0;
 
+    /// Longest "deviceName", in bytes of UTF-8.
+    static constexpr size_t kMaxDeviceNameBytes = 64;
+
     /// Largest streams.json that is read or written (#160). An entry with a
     /// full SDP is about 3 KB, and the device's 128 channels each way are at
     /// most 256 streams, which is under 1 MB.
@@ -125,6 +128,11 @@ public:
     /// "latencyMs" from the first config file found. The default if there is
     /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
+
+    /// "deviceName" from the first config file found: the device's name in
+    /// Core Audio (#172). Empty if there is no file, no value or an unknown
+    /// version, and, with a log line, if it isn't a name the device can have.
+    static std::string loadDeviceName();
 
     /// "rtcp" from the first config file found: whether streams send
     /// RTCP reports. False without it, and, with a log line, if it isn't true

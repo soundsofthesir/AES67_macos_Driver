@@ -120,6 +120,20 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
 
+### Device and channel names
+
+`deviceName`, next to `streams`, names the device in Core Audio, so that two Macs can be told apart:
+
+```json
+{ "version": "1.0", "deviceName": "Stage left Mac", "streams": [] }
+```
+
+It is optional: at most 64 bytes of UTF-8 text without control characters. Without it the device is "AES67 Device" with the UID `com.aes67.driver.device`. The driver ignores any other value and logs a warning. The driver's saves and `aes67ctl` keep the setting.
+
+A device with a name also has its own UID, `com.aes67.driver.device.` followed by the name: here `com.aes67.driver.device.Stage left Mac`. Apps remember a device by its UID, so after you set, change or remove the name, choose the device again in each app, in aggregate devices and as the Mac's output. The log line `AES67Device: name` shows both.
+
+Each channel is named after the running stream that uses it: "Stage box 1" and "Stage box 2" for the two channels of "Stage box", and only the stream's name for a 1-channel stream. Other channels have their number. The names change as streams are added, removed or moved. Not every app shows them.
+
 ### RTCP reports
 
 `rtcp`, next to `streams`, makes the streams send RTCP reports (RFC 3550):
@@ -135,6 +149,8 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 - Each receive stream reports on its sender while Core Audio IO runs: the packets lost, the highest sequence number, the jitter, and when the sender's last report came. A multicast stream's reports go to its group, on the same port and at the same intervals as a send stream's. A unicast stream's go to the address and port its sender's reports come from. That address must be the one its audio comes from, so reports from any other host are not answered. If the sender's address changes, the reports follow once a second of audio has come from the new one alone. They leave on the stream's own interface, even if the sender's came in on another. It sends none to a sender without RTCP, or once the sender has said goodbye or stopped reporting (after about 25 seconds). It also sends none while the port after its own is taken: by another unicast receive stream, by a multicast receive stream that was open on that port before it, or by another program. It tries that port again when it next starts, or when the receive stream that had it is removed.
 - A receive stream's `Stream counters:` log line says how many packets its sender has counted, and how many of the sender's reports told of packets sent while the stream received none. The line also appears when that number goes up: the sender is sending, and its packets don't reach the stream.
 - A report from the network never starts, stops or changes a stream.
+
+### Wide send streams
 
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
 
@@ -156,7 +172,7 @@ To put this right for the usual directory, install the driver again. `sudo aes67
 
 A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
-`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
+`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs` and `deviceName`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 
