@@ -440,11 +440,12 @@ Verdict spyOnWrite(const Accounts& accounts, Item& item, const std::string& text
              ", the writer read its own value back: " + written["own"]);
     item.add("  The other client: " + spied["notifications"] + " notifications, " + spied["goodreads"] +
              " good reads, " + spied["otherreads"] + " failed or unexpected, good reads after the write arrived: " +
-             (readAfterwards ? "yes" : "no") + ", saw the value: " +
+             (readAfterwards ? "yes" : "no") + ", saw a written value: " +
              (seen ? "yes" : spied.has("seenat") ? "no" : "no answer"));
     if (seen) return Verdict::fail;
     const bool heard = !notifies || spied.number("notifications") > 0.0;
-    return ready && spied.has("seenat") && readAfterwards && heard ? Verdict::pass : Verdict::notTested;
+    const bool clean = spied["otherreads"] == "0";
+    return ready && spied.has("seenat") && readAfterwards && heard && clean ? Verdict::pass : Verdict::notTested;
 }
 
 Item otherClient(const Accounts& accounts) {

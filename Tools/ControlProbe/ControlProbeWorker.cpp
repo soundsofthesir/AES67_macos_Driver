@@ -260,7 +260,8 @@ int runReadFile(const std::string& path) {
 
 /// Listens to `selector` for `seconds`, and reads it at each notification.
 /// With `poll`, it also reads it all the time. Only a read that succeeds, and
-/// for kRequest gives the driver's own text, counts as a good one.
+/// for kRequest gives the driver's own text, counts as a good one. For kRequest,
+/// a request of freshState() is a written value too, so it counts as seen.
 int runListen(AudioObjectID device, AudioObjectPropertySelector selector, double seconds, const std::string& needle,
               bool poll) {
     dispatch_queue_t queue = dispatch_queue_create("com.aes67driver.controlprobe.listen", DISPATCH_QUEUE_SERIAL);
@@ -280,7 +281,8 @@ int runListen(AudioObjectID device, AudioObjectPropertySelector selector, double
       } else {
           ++otherReads;
       }
-      if (seenAt == 0 && text.find(needle) != std::string::npos) seenAt = nowNs();
+      const bool stateRequest = selector == kRequest && text.compare(0, strlen(kStatePrefix), kStatePrefix) == 0;
+      if (seenAt == 0 && (stateRequest || text.find(needle) != std::string::npos)) seenAt = nowNs();
     };
     const AudioObjectPropertyAddress address = globalAddress(selector);
     AudioObjectPropertyListenerBlock listener = ^(UInt32, const AudioObjectPropertyAddress*) {
