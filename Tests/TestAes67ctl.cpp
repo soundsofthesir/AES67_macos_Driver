@@ -419,6 +419,40 @@ void testPlayCheckInputsAndPackets() {
     CHECK(playText({"a", "b"}) == "    a\n    b\n", "one line for each problem");
 }
 
+// #107: the driver drops packets that aren't from the stream's source address
+void testOtherSender() {
+    std::cout << "#107: packets from another device than the stream's source" << std::endl;
+    ProbeResult result{true, 0, std::nullopt, ""};
+    CHECK(!countPacket(result, "10.0.0.9", "10.0.0.5") && result.packets == 0 && result.otherSender == "10.0.0.9",
+          "another sender's packet is not the stream's");
+    const ProbeResult onlyOther = result;
+    CHECK(countPacket(result, "10.0.0.5", "10.0.0.5") && result.packets == 1, "its source's is");
+    ProbeResult any{true, 0, std::nullopt, ""};
+    CHECK(countPacket(any, "10.0.0.9", "") && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
+
+    const std::string expected = "no packets from 10.0.0.5, but 10.0.0.9 is sending";
+    SDPSession sdp = onOurClock();
+    sdp.sourceAddress = "10.0.0.5";
+    std::string got = problemsOf(sdp, lockedMac(), [&](const SDPSession&) { return onlyOther; });
+    CHECK(got == expected, "the play check says so: " << got);
+    CHECK(problemsOf(sdp, lockedMac(), [&](const SDPSession&) { return result; }).empty(), "both sending: it plays");
+
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig stream = *savedReceive("239.69.12.1", 2, 0).config;
+    CHECK(fromText(stream).empty() && onlySender(stream.sdp).empty(), "no source address: nothing to show");
+    stream.sdp.sourceAddress = "10.0.0.5";
+    got = describeProbe(stream, onlyOther, duration);
+    CHECK(got == expected, "status says so: " << got);
+    CHECK(describeProbe(stream, result, duration) == "1 packets/s, silent", "and counts only the source's packets");
+    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets (", 0) == 0, "nobody sending");
+    CHECK(fromText(stream) == "  from 10.0.0.5", "list and status show the source: " << fromText(stream));
+
+    stream.sdp.sourceAddress = "desk.example";
+    CHECK(onlySender(stream.sdp).empty(), "a name can't be compared with packets, so any sender is accepted");
+    CHECK(fromText(stream) == "  from any sender (its source address, desk.example, can't be used)",
+          "and that is shown: " << fromText(stream));
+}
+
 void testSilentDante() {
     std::cout << "#385: Dante devices that announce no AES67 stream" << std::endl;
     using std::chrono::seconds;
@@ -957,6 +991,7 @@ int main() {
     testPlayCheckPtp();
     testPlayCheckFormat();
     testPlayCheckInputsAndPackets();
+    testOtherSender();
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();

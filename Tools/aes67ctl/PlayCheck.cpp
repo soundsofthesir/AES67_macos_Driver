@@ -3,6 +3,7 @@
 
 #include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
+#include <arpa/inet.h>
 #include <cstdio>
 
 namespace AES67 {
@@ -94,14 +95,54 @@ std::string inputsProblem(const SDPSession& sdp, const ThisMac& mac) {
     return "no " + std::to_string(sdp.numChannels) + " free device inputs in a row";
 }
 
-std::string packetsProblem(const ProbeResult& result) {
+/// Only another device than the stream's source address sends to its group (#107)
+std::string otherSenderText(const SDPSession& sdp, const ProbeResult& result) {
+    return "no packets from " + onlySender(sdp) + ", but " + result.otherSender + " is sending";
+}
+
+std::string packetsProblem(const SDPSession& sdp, const ProbeResult& result) {
     if (!result.joined) return "can't listen on its group (does this terminal have Local Network permission?)";
     if (result.packets > 0) return "";
+    if (!result.otherSender.empty()) return otherSenderText(sdp, result);
     return "no packets in " + std::to_string(kCountTime.count() / 1000) +
            " s: usually the switch has no IGMP querier, or multicast is routed out another interface";
 }
 
 }  // namespace
+
+std::string onlySender(const SDPSession& sdp) {
+    in_addr sender{};
+    if (inet_pton(AF_INET, sdp.sourceAddress.c_str(), &sender) != 1 || sender.s_addr == INADDR_ANY) return "";
+    return sdp.sourceAddress;
+}
+
+std::string fromText(const PersistedStreamConfig& stream) {
+    const std::string& source = stream.sdp.sourceAddress;
+    if (Setup::directionOf({stream, {}}) == Setup::Direction::Send || source.empty()) return "";
+    if (!onlySender(stream.sdp).empty()) return "  from " + source;
+    return "  from any sender (its source address, " + forLog(source, 64) + ", can't be used)";
+}
+
+std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result,
+                          std::chrono::milliseconds duration) {
+    const bool send = Setup::directionOf({stream, {}}) == Setup::Direction::Send;
+    if (!result.joined) return "can't listen on the group";
+    if (!send && result.packets == 0 && !result.otherSender.empty()) return otherSenderText(stream.sdp, result);
+    if (result.packets == 0) {
+        return send ? "no packets (driver not loaded, or this terminal lacks Local Network permission)"
+                    : "no packets (the driver joins only while an app uses the device; check the sender)";
+    }
+    const double perSecond = result.packets * 1000.0 / static_cast<double>(duration.count());
+    char text[96];
+    if (stream.sdp.encoding == "L24" && result.peakDbfs) {
+        std::snprintf(text, sizeof(text), "%.0f packets/s, peak %.1f dBFS", perSecond, *result.peakDbfs);
+    } else if (stream.sdp.encoding == "L24") {
+        std::snprintf(text, sizeof(text), "%.0f packets/s, silent", perSecond);
+    } else {
+        std::snprintf(text, sizeof(text), "%.0f packets/s", perSecond);
+    }
+    return text;
+}
 
 std::string rateText(uint32_t sampleRate) {
     char text[32];
@@ -111,7 +152,7 @@ std::string rateText(uint32_t sampleRate) {
 
 PacketCounter countOn(const std::string& interfaceAddress) {
     return [interfaceAddress](const SDPSession& sdp) {
-        return probe(sdp.connectionAddress, sdp.port, interfaceAddress, kCountTime);
+        return probe(sdp.connectionAddress, sdp.port, interfaceAddress, kCountTime, onlySender(sdp));
     };
 }
 
@@ -125,7 +166,7 @@ std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac
     note(ptpProblem(announced, mac.ptp));
     if (!format.empty()) return problems;
     note(inputsProblem(announced, mac));
-    note(packetsProblem(count(announced)));
+    note(packetsProblem(announced, count(announced)));
     return problems;
 }
 

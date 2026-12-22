@@ -82,7 +82,13 @@ bool RTPReceiver::start() {
                    sdp_.sessionName.c_str());
         return false;
     }
-    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex)) {
+    // The SDP's source filter names the one host this stream comes from
+    in_addr sender{};
+    if (!sdp_.sourceAddress.empty() && inet_pton(AF_INET, sdp_.sourceAddress.c_str(), &sender) != 1) {
+        AES67_NOTICEF("WARNING: RTPReceiver: the source address of '%s' isn't an IPv4 address: packets from any "
+                      "sender are accepted", sdp_.sessionName.c_str());
+    }
+    if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sender)) {
         AES67_LOGF("RTPReceiver::start: socket open failed for %s:%u on %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription_.c_str(),
                    sdp_.sessionName.c_str());
@@ -148,9 +154,10 @@ bool RTPReceiver::startStreaming() {
         return false;
     }
 
-    AES67_LOGF("RTPReceiver::start: %s:%u on %s, link offset %lld frames, buffer %zu frames (stream=%s)",
+    AES67_LOGF("RTPReceiver::start: %s:%u on %s from %s, link offset %lld frames, buffer %zu frames (stream=%s)",
                sdp_.connectionAddress.c_str(), sdp_.port,
                interfaceDescription_.c_str(),
+               sdp_.sourceAddress.empty() ? "any sender" : sdp_.sourceAddress.c_str(),
                static_cast<long long>(linkOffset), capacity, sdp_.sessionName.c_str());
     if (const uint32_t frames = framesPerPacket(sdp_); static_cast<int64_t>(frames) >= linkOffset) {
         AES67_NOTICEF("WARNING: RTPReceiver: '%s' has %u frames in each packet, and the device plays %lld frames behind "
@@ -379,13 +386,6 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         return;
     }
 
-    connected_ = true;
-    auto now = std::chrono::steady_clock::now();
-    stats_.lastPacketTimeNs.store(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
-        std::memory_order_release);
-    updateStats(packet);
-
     MediaClock::Snapshot clock = context_.clock.snapshot();
     if (clock.valid() && !context_.networkTime.belongsTo(clock.generation)) {
         // The device is part-way through a timeline restart: it writes the
@@ -393,6 +393,9 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         clock = context_.clock.snapshot();
     }
     if (!clock.valid() || !context_.networkTime.belongsTo(clock.generation)) {
+        if (!placement_->isForeign(packet.header.ssrc)) {
+            updateStats(packet);
+        }
         return;  // placing by another timeline's mapping would anchor it wrongly
     }
     bool marginsJumped = false;
@@ -421,6 +424,11 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const MediaPosition arrival = clock.positionAt(arrivalHostTime);
     const RtpPlacement::Result placed = placement_->place(
         packet.header.timestamp, packet.header.ssrc, static_cast<uint32_t>(frames), arrival.sample);
+    // Another sender's packets don't make this stream connected (#107)
+    if (placed.verdict != RtpPlacement::Verdict::Foreign) {
+        updateStats(packet);
+    }
+    marginsJumped = marginsJumped || placement_->tookOver();
     if (context_.clock.snapshot().generation != clock.generation) {
         // The timeline restarted between the snapshot and the placement, so
         // this packet was placed by the old clock, and may have anchored the
@@ -575,6 +583,11 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
 }
 
 void RTPReceiver::updateStats(const RTP::RTPPacket& packet) {
+    connected_ = true;
+    const auto now = std::chrono::steady_clock::now();
+    stats_.lastPacketTimeNs.store(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+        std::memory_order_release);
     trackLoss(packet);
     stats_.packetsReceived.fetch_add(1, std::memory_order_relaxed);
     stats_.bytesReceived.fetch_add(packet.payloadSize, std::memory_order_relaxed);
