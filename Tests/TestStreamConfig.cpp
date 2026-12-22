@@ -492,8 +492,8 @@ void testSaveIsAtomic() {
     CHECK(manager.loadConfig().entries.size() == 2, "the old file should still load");
 }
 
-void testSaveLetsEveryoneRead() {
-    std::cout << "#347: a save lets every user read the file and adds no write permission" << std::endl;
+void testAtomicWriteLetsEveryoneRead() {
+    std::cout << "#347: writeFileAtomically lets every user read the file and adds no write permission" << std::endl;
     const std::string path = testDir() + "/ptp.json";
     const struct {
         mode_t before;
@@ -621,7 +621,7 @@ int main() {
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testSaveIsAtomic();
-    testSaveLetsEveryoneRead();
+    testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testSaveAfterCorruptLoadKeepsTheBackup();
     testSaveWritesThroughSymlink();
