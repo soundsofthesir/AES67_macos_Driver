@@ -2,6 +2,8 @@
 #
 # Tests Tools/hardware-report.sh with stand-ins for every command that looks
 # at this Mac or its network, so nothing is captured and sudo is never run.
+# The script names tcpdump and log by their full paths, so a copy without the
+# paths is what runs.
 # shellcheck disable=SC2034  # check evaluates the variables it is given in quotes
 set -u
 
@@ -12,13 +14,22 @@ failures=0
 check() { if eval "$2"; then :; else echo "  FAIL: $1"; failures=$((failures + 1)); fi; }
 
 mkdir -p "$WORK/bin" "$WORK/home/Desktop"
+SCRIPT="$WORK/hardware-report.sh"
+sed -e 's#/usr/sbin/tcpdump#tcpdump#' -e 's#/usr/bin/log#log#' "$ROOT/Tools/hardware-report.sh" >"$SCRIPT"
+if grep -Eq '/(usr/)?s?bin/(tcpdump|log)' "$SCRIPT"; then echo "  FAIL: a real tcpdump or log is left in the copy"; exit 1; fi
 fake() { printf '#!/bin/bash\n%s\n' "$2" >"$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
 export CALLS="$WORK/calls"
 # shellcheck disable=SC2016  # expanded by the stand-ins
 {
-    fake aes67ctl 'echo "aes67ctl $*" >>"$CALLS"; echo "ctl $1"; [ "$1" != doctor ]'
+    fake aes67ctl 'echo "aes67ctl $*" >>"$CALLS"; echo "ctl $1"
+case "$1" in
+    help) [ -n "${OLD_VERSION:-}" ] || echo "  aes67ctl browse  --interface IF" ;;
+    doctor) exit 1 ;;
+    browse) exit "${BROWSE_FAILS:-0}" ;;
+esac'
     fake sudo 'echo "sudo $1" >>"$CALLS"; [ "$1" = -v ] && exit "${SUDO_FAILS:-0}"; exec "$@"'
     fake tcpdump 'echo "tcpdump $*" >>"$CALLS"; [ -z "${TCPDUMP_FAILS:-}" ] || exit 1
+[ -z "${CTRL_C:-}" ] || kill -INT "$PPID"
 trap "echo packets; exit 0" TERM; while :; do sleep 0.1; done'
     fake log 'echo "log $*" >>"$CALLS"; echo "driver line"'
     fake ifconfig '[ "$1" = en7 ] || exit 1; printf "\tether 02:00:00:00:00:01\n\tmedia: autoselect (1000baseT <full-duplex,energy-efficient-ethernet>)\n\tstatus: active\n"'
@@ -30,7 +41,7 @@ trap "echo packets; exit 0" TERM; while :; do sleep 0.1; done'
 
 run() {
     : >"$CALLS"
-    HOME="$WORK/home" PATH="$WORK/bin:/usr/bin:/bin" /bin/bash "$ROOT/Tools/hardware-report.sh" "$@" \
+    HOME="$WORK/home" PATH="$WORK/bin:/usr/bin:/bin" /bin/bash "$SCRIPT" "$@" \
         >"$WORK/out" 2>"$WORK/err"
     status=$?
     folder=$(sed -n 's/^Saved in //p' "$WORK/out")
@@ -39,6 +50,7 @@ folders() { find "$WORK/home/Desktop" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' 
 
 for bad in "" "--interface" "--interface en7;x" "--interface en7 --minutes 0" "--interface en7 --minutes x" \
     "--interface en7 --capture 601" "--interface en7 --capture 1 --group host" \
+    "--interface en7 --capture 1 --group 192.168.1.2" "--interface en7 --capture 1 --group 239.69.1.256" \
     "--interface en7 --group 239.69.1.2" "--interface en7 --port 65536" "--interface en7 --upload"; do
     # shellcheck disable=SC2086  # split into arguments
     run $bad
@@ -74,6 +86,13 @@ SUDO_FAILS=1 run --interface en7 --capture 1
 check "without the password the rest is still saved" '[ $status -eq 0 ] && [ -s "$folder/driver.log" ] && ! grep -q tcpdump "$CALLS"'
 TCPDUMP_FAILS=1 run --interface en7 --capture 30
 check "a failed capture is reported" 'grep -q "ptp-sap.pcap failed" "$WORK/err" && [ -s "$folder/driver.log" ]'
+BROWSE_FAILS=1 run --interface en7 --capture 1
+check "a failed browse is in the report" 'grep -q "browse failed (exit code 1)" "$folder/report.txt" && [ -s "$folder/driver.log" ]'
+OLD_VERSION=1 run --interface en7 --capture 1
+check "a version without browse still makes a capture" '[ $status -eq 0 ] && grep -q packets "$folder/ptp-sap.pcap" && ! grep -q "aes67ctl browse" "$CALLS"'
+check "and the report says what it lacks" 'grep -q "no aes67ctl browse" "$folder/report.txt"'
+CTRL_C=1 run --interface en7 --capture 30 --group 239.69.1.2
+check "Ctrl-C in the first capture stops the run" '[ $status -eq 130 ] && grep -q "^Stopped" "$WORK/out" && ! grep -Eq "tcpdump.*-s 54|^log" "$CALLS"'
 
 [ "$failures" -eq 0 ] && echo "hardware-report.sh tests passed"
 exit "$((failures > 0))"

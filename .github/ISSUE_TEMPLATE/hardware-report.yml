@@ -109,7 +109,7 @@ body:
     id: sdp
     attributes:
       label: Stream announcement
-      description: The lines `aes67ctl browse` shows for the stream, or its SDP.
+      description: The lines `aes67ctl browse` shows for the stream, or its SDP. If your version has no `browse`, the stream's address, port and channel count.
       render: text
   - type: textarea
     id: report

@@ -63,7 +63,8 @@ number --port "$port" 1 65535
 [ -z "$seconds" ] || number --capture "$seconds" 1 600
 if [ -n "$group" ]; then
     [ -n "$seconds" ] || fail "--group needs --capture" 2
-    [[ "$group" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "not an IPv4 address: $group" 2
+    octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    [[ "$group" =~ ^(22[4-9]|23[0-9])(\.$octet){3}$ ]] || fail "not an IPv4 multicast address: $group" 2
 fi
 
 [ "$(id -u)" -ne 0 ] || fail "run this without sudo; it asks for the password when it needs it"
@@ -72,6 +73,9 @@ ifconfig "$interface" >/dev/null 2>&1 || fail "$interface not found; networksetu
 
 umask 077
 folder="$(mktemp -d "$HOME/Desktop/aes67-report-$(date +%Y%m%d-%H%M%S).XXXX")" || fail "can't make a folder on the Desktop"
+
+# 0.1.0-alpha.5 and older have no browse
+has_browse() { aes67ctl help 2>/dev/null | grep "aes67ctl browse" >/dev/null; }
 
 # section TITLE COMMAND...: the command's output under a heading
 section() {
@@ -98,6 +102,7 @@ echo "Collecting. This takes a few seconds."
     section "Mac" mac
     section "Interface $interface" link
     section "aes67ctl version" aes67ctl version
+    has_browse || echo "This version has no aes67ctl browse and writes no Stream counters lines."
     section "aes67ctl doctor" aes67ctl doctor --interface "$interface"
     section "aes67ctl list" aes67ctl list
     section "aes67ctl status" aes67ctl status
@@ -106,13 +111,14 @@ echo "Collecting. This takes a few seconds."
 
 # capture FILE SNAPLEN FILTER: packets for $seconds. Root only runs tcpdump:
 # this shell opens the file, so it belongs to the user. tcpdump has no time
-# limit that works on a quiet network, so it is stopped from here.
+# limit that works on a quiet network, so it is stopped from here. With
+# Ctrl-C the inner shell exits with 130: sudo may keep the key press from us.
 capture() {
     # shellcheck disable=SC2016,SC2024  # expanded by the inner sh, file opened by this one
-    sudo sh -c '
-        left=$1
-        trap "left=0" INT TERM
-        tcpdump -i "$2" -n -s "$3" -w - "$4" &
+    sudo /bin/sh -c '
+        left=$1 stopped=
+        trap "left=0 stopped=1" INT TERM
+        /usr/sbin/tcpdump -i "$2" -n -s "$3" -w - "$4" &
         pid=$!
         while [ "$left" -gt 0 ] && kill -0 "$pid" 2>/dev/null; do
             sleep 1
@@ -120,26 +126,56 @@ capture() {
         done
         kill "$pid" 2>/dev/null
         wait "$pid"
-    ' sh "$seconds" "$interface" "$2" "$3" >"$folder/$1" ||
-        echo "The capture for $1 failed." >&2
+        status=$?
+        [ -z "$stopped" ] || exit 130
+        exit "$status"
+    ' sh "$seconds" "$interface" "$2" "$3" >"$folder/$1"
+    case $? in
+        0) ;;
+        130) stop ;;
+        *) echo "The capture for $1 failed." >&2 ;;
+    esac
+}
+
+browse="" refresh=""
+end_background() { kill $browse $refresh 2>/dev/null; }
+
+stop() {
+    trap - INT
+    end_background
+    echo
+    echo "Stopped. $folder has only what was saved so far."
+    exit 130
 }
 
 if [ -n "$seconds" ]; then
-    browse=""
-    trap 'kill "$browse" 2>/dev/null' INT  # Ctrl-C ends a capture early and keeps what it has
+    trap stop INT
     echo "Recording PTP and stream announcements for $seconds s. macOS may ask for your password."
     # Asked first, so the time browse listens is the time tcpdump records
     if sudo -v; then
-        # browse joins the announcement group: a switch may not send it otherwise
-        aes67ctl browse --interface "$interface" --seconds "$seconds" >"$folder/browse.txt" 2>&1 &
-        browse=$!
+        if [ -n "$group" ]; then
+            # Keeps sudo from asking again before the second capture
+            (while sleep 60 && kill -0 $$; do sudo -n -v; done) >/dev/null 2>&1 &
+            refresh=$!
+        fi
+        if has_browse; then
+            # It joins the announcement group: a switch may not send it otherwise
+            aes67ctl browse --interface "$interface" --seconds "$seconds" >"$folder/browse.txt" 2>&1 &
+            browse=$!
+        else
+            echo "This version has no aes67ctl browse, so stream announcements may be missing."
+        fi
         capture ptp-sap.pcap 0 "udp port 319 or udp port 320 or udp port 9875"
         if [ -n "$group" ]; then
             echo "Recording the packet headers of $group:$port for $seconds s."
             # 54 bytes: Ethernet, IPv4, UDP and RTP headers, and no audio
             capture rtp-headers.pcap 54 "udp and dst host $group and dst port $port"
         fi
-        wait "$browse"
+        if [ -n "$browse" ]; then
+            wait "$browse" || printf '\naes67ctl browse failed (exit code %s), see browse.txt\n' $? >>"$folder/report.txt"
+            browse=""
+        fi
+        end_background
     else
         echo "No capture: tcpdump needs an administrator password." >&2
     fi
@@ -147,7 +183,7 @@ if [ -n "$seconds" ]; then
 fi
 
 # Last, so it covers the capture too
-log show --last "${minutes}m" --info --style compact \
+/usr/bin/log show --last "${minutes}m" --info --style compact \
     --predicate 'subsystem == "com.aes67driver"' >"$folder/driver.log" 2>&1 ||
     echo "The driver's log could not be read. Use an administrator account." >&2
 
@@ -155,5 +191,5 @@ echo
 echo "Saved in $folder"
 ls "$folder"
 echo
-echo "Nothing was sent anywhere. The files hold network addresses, device and"
+echo "Nothing was uploaded. The files hold network addresses, device and"
 echo "stream names. Read them before you post them, and don't post .pcap files."
