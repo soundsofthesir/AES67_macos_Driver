@@ -127,6 +127,29 @@ do {
     failures += 1
 }
 
+// #126: a config edited by hand can't crash the app. Counts the app can't use
+// are skipped, and numbers that don't fit make the file unreadable.
+func testEditedChannelCounts() throws {
+    func load(_ count: String) throws -> ValidatedConfiguration {
+        let text = savedConfig.replacingOccurrences(of: "\"numChannels\": 8", with: "\"numChannels\": \(count)")
+        return validateConfiguration(try JSONDecoder().decode(DriverConfiguration.self, from: Data(text.utf8)))
+    }
+    expectTrue(try load("128").streams.map(\.name) == ["Good"], "128 channels loaded")
+    for count in ["0", "129", "65535"] {
+        let config = try load(count)
+        expectTrue(config.streams.isEmpty, "saved stream with \(count) channels skipped")
+        expectTrue(config.problems.contains { $0.hasPrefix("Skipped stream \"Good\"") }, "\(count) channels reported")
+    }
+    for count in ["-1", "65536", "1.5"] {
+        expectTrue((try? load(count)) == nil, "file with \(count) channels is unreadable")
+    }
+}
+do {
+    try testEditedChannelCounts()
+} catch {
+    expectTrue(false, "edited channel counts: \(error)")
+}
+
 // #165: a new stream takes the first free block, not the sum of all channel counts
 func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
     let block = firstFreeChannelBlock(count: count, mappings: mappings)
@@ -156,9 +179,36 @@ expectTrue(usedChannelCount([]) == 0, "no channels used")
 expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
 expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
 
-expectTrue(mappingOverlapProblems([low, second, high]).isEmpty, "mappings side by side don't overlap")
-expectTrue(mappingOverlapProblems([low, mapping(stream: 8, start: 4, count: 8), high])
+expectTrue(mappingOverlaps([low, second, high]).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlaps([low, mapping(stream: 8, start: 4, count: 8), high]).map(\.text)
     == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
+
+// #451: the launch alert shows an overlap once, until it changes
+func testOverlapsAtLaunch() {
+    let suite = "AES67ManagerTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        expectTrue(false, "test settings created")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func shown(_ mappings: [ChannelMappingInfo]) -> Int {
+        overlapsToShowAtLaunch(mappings, defaults: defaults).count
+    }
+
+    var other = mapping(stream: 8, start: 4, count: 8)
+    let third = mapping(stream: 8, start: 124, count: 4)
+    expectTrue(shown([low, second, high]) == 0, "no overlap")
+    expectTrue(shown([low, other]) == 1, "new overlap shown")
+    expectTrue(shown([low, other]) == 0, "same overlap not shown again")
+    expectTrue(shown([other, low]) == 0, "order of the streams doesn't matter")
+    other.deviceChannelStart = 6
+    expectTrue(shown([low, other]) == 1, "changed overlap shown")
+    expectTrue(shown([low, other, high, third]) == 2, "all shown when one is new")
+    expectTrue(shown([low, other]) == 0, "nothing shown when one is fixed")
+    expectTrue(shown([low]) == 0, "all fixed")
+    expectTrue(shown([low, other]) == 1, "overlap that came back shown")
+}
+testOverlapsAtLaunch()
 
 // #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
 let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),

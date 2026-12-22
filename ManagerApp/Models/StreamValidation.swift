@@ -184,10 +184,20 @@ func usedChannelCount(_ mappings: [ChannelMappingInfo]) -> Int {
     return used.count
 }
 
-/// One line for each pair of mappings that share device channels. Versions
+/// Two mappings that share device channels.
+struct MappingOverlap {
+    let text: String
+    /// The same for as long as the two streams share the same channels
+    let key: String
+}
+
+/// How to remove an overlap, shown below the list of them.
+let mappingOverlapFix = "Clear these mappings and map them again."
+
+/// One entry for each pair of mappings that share device channels. Versions
 /// before #165 was fixed could save such mappings.
-func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
-    var problems: [String] = []
+func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
+    var overlaps: [MappingOverlap] = []
     for (index, first) in mappings.enumerated() {
         for second in mappings.dropFirst(index + 1) {
             let start = max(first.deviceChannelStart, second.deviceChannelStart)
@@ -195,10 +205,23 @@ func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
                           channelRangeEnd(start: second.deviceChannelStart, count: second.deviceChannelCount))
             guard Int(start) < end else { continue }
             let range = channelRangeText(start: start, count: UInt16(end - Int(start)))
-            problems.append("\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)")
+            let streamIDs = [first.streamID.uuidString, second.streamID.uuidString].sorted()
+            overlaps.append(MappingOverlap(
+                text: "\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)",
+                key: (streamIDs + [range]).joined(separator: " ")
+            ))
         }
     }
-    return problems
+    return overlaps
+}
+
+/// The overlaps to show at launch: all of them when one is new or has changed
+/// since the last launch, otherwise none (#451). Remembers them in `defaults`.
+func overlapsToShowAtLaunch(_ mappings: [ChannelMappingInfo], defaults: UserDefaults = .standard) -> [MappingOverlap] {
+    let overlaps = mappingOverlaps(mappings)
+    let shown = Set(defaults.stringArray(forKey: "shownMappingOverlaps") ?? [])
+    defaults.set(overlaps.map(\.key), forKey: "shownMappingOverlaps")
+    return overlaps.contains { !shown.contains($0.key) } ? overlaps : []
 }
 
 /// A saved configuration with the streams and mappings the driver would

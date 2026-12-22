@@ -75,17 +75,20 @@ class DriverManager: ObservableObject {
         if currentRefreshInterval < 0.5 { currentRefreshInterval = 1.0 }
         refreshStatus()
         loadConfiguration()
-        warnAboutOverlappingMappings()
         startAutoRefresh()
     }
 
     // MARK: - Driver Status
 
+    /// Whether the driver is on disk. Core Audio may still not have loaded it.
+    var isDriverInstalled: Bool {
+        FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
+    }
+
     func checkDriverInstallation() {
         refreshStatus()
 
-        let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-        if !FileManager.default.fileExists(atPath: driverPath) {
+        if !isDriverInstalled {
             showAlert(title: "Driver Not Found",
                      message: "Please install the AES67 driver package first.")
         } else if isDriverLoaded {
@@ -190,12 +193,15 @@ class DriverManager: ObservableObject {
         }
     }
 
+    var overlaps: [MappingOverlap] { mappingOverlaps(mappings) }
+
     /// Saved overlaps are left as they are, because moving a mapping would
     /// change which channels an app has to use
     private func warnAboutOverlappingMappings() {
-        let problems = mappingOverlapProblems(mappings)
-        if !problems.isEmpty {
-            showAlert(title: "Overlapping Channel Mappings", message: problems.joined(separator: "\n"))
+        let overlaps = overlapsToShowAtLaunch(mappings)
+        if !overlaps.isEmpty {
+            showAlert(title: "Overlapping Channel Mappings",
+                      message: overlaps.map(\.text).joined(separator: "\n") + "\n\n" + mappingOverlapFix)
         }
     }
 
@@ -377,6 +383,7 @@ class DriverManager: ObservableObject {
             if !config.problems.isEmpty {
                 saveConfiguration()
             }
+            warnAboutOverlappingMappings()
         } catch {
             showConfigurationAlert(for: error)
         }

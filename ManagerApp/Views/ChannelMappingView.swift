@@ -38,6 +38,11 @@ struct ChannelMappingView: View {
 
             Divider()
 
+            if !driverManager.overlaps.isEmpty {
+                overlapWarning
+                Divider()
+            }
+
             // Content based on view mode
             Group {
                 switch viewMode {
@@ -89,6 +94,24 @@ struct ChannelMappingView: View {
                 }
             }
         }
+        .padding()
+    }
+
+    private var overlapWarning: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(driverManager.overlaps, id: \.key) { overlap in
+                    Text(overlap.text)
+                }
+                Text(mappingOverlapFix)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+        }
+        .font(.callout)
         .padding()
     }
 
