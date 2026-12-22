@@ -111,6 +111,8 @@ struct TimeReceiverTestAccess {
     /// As if the last change of state was long ago: the next one is not held back
     static void forgetLastChange(TimeReceiver& r) { r.pathDelayMonitor_ = PathDelayMonitor{}; }
     static bool checkingPath(const TimeReceiver& r) { return r.pathCheck_.has_value(); }
+    /// Where a unicast Delay_Req goes
+    static std::optional<uint32_t> masterAddress(const TimeReceiver& r) { return r.addresses_.selectedAddress(); }
     static bool fallenBack(const TimeReceiver& r) { return r.route_.fallenBack(); }
     static int fallbackSendError(const TimeReceiver& r) { return r.route_.sendError(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
@@ -2187,6 +2189,32 @@ void testExpectedGrandmasters() {
     CHECK(TimeReceiverTestAccess::counters(feed.receiver).grandmasterChanges == 0, "and no change was made");
 }
 
+// #419: with "hybrid" on as well
+void testExpectedGrandmastersInHybridMode() {
+    std::cout << "#419: in hybrid mode, one that isn't expected changes nothing about Delay_Req" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity real = SyncFeed::sender(0x02);
+    const PortIdentity other = SyncFeed::sender(0x01);  // the lower identity: the better master
+    TimeReceiver::Config config;
+    config.unicastDelayRequests = true;
+    config.bestMaster.expectedGrandmasters = {SyncFeed::grandmaster(2)};
+    SyncFeed feed(config);
+    for (int i = 0; i < 2; ++i) feed.announce(real, SyncFeed::grandmaster(2), 0);
+    feed.syncs(real, 12, 0, SyncFeed::Path{50000});
+    CHECK(feed.follows(real) && feed.servo().state() == Servo::State::Locked, "locked to the expected one");
+    for (int i = 0; i < 2; ++i) feed.announce(other, SyncFeed::grandmaster(1), 0);
+    CHECK(feed.follows(real) && Access::masterAddress(feed.receiver) == SyncFeed::addressOf(real),
+          "Delay_Req still goes to its address");
+
+    uint64_t now = hostNanos();
+    for (int i = 0; i < 4; ++i, now += 1000000000ULL) {
+        Access::unanswered(feed.receiver, now, now + 1000000000ULL, true);
+    }
+    CHECK(Access::fallenBack(feed.receiver), "four unicast ones unanswered: multicast");
+    for (int i = 0; i < 2; ++i) feed.announce(other, SyncFeed::grandmaster(1), 0);
+    CHECK(feed.follows(real) && Access::fallenBack(feed.receiver), "and it stays so, as the master is the same");
+}
+
 // #150: with "grandmaster" on as well
 void testExpectedGrandmastersWhileGrandmaster() {
     std::cout << "#150: only an expected grandmaster makes ours stop, but any keeps it from starting" << std::endl;
@@ -2280,6 +2308,7 @@ int main(int argc, char** argv) {
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
         {"expectedGrandmasters", testExpectedGrandmasters},
+        {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},
     };
     for (const auto& [name, test] : tests) {

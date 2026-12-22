@@ -181,6 +181,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     : rxContext_(rxContext)
     , txContext_(txContext)
     , announcer_(std::move(sapConfig))
+    , rtcp_(StreamConfigManager::loadRtcpEnabled() ? std::make_unique<RtcpReporter>() : nullptr)
     , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
@@ -385,6 +386,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     if (it->second.transmitter) {
         it->second.transmitter->stop();
         announcer_.withdraw(id);
+        stopRtcp(id);
     }
 
     // Remove from mapper; a saved stream may now take the freed channels
@@ -415,6 +417,7 @@ void StreamManager::removeAllStreams() {
         if (pair.second.transmitter) {
             pair.second.transmitter->stop();
             announcer_.withdraw(pair.first);
+            stopRtcp(pair.first);
         }
         mapperFor(pair.second).removeMapping(pair.first);
         if (networkMonitor_) {  // already gone in the destructor
@@ -913,9 +916,10 @@ bool StreamManager::validateSampleRate(const SDPSession& sdp, std::string* error
 }
 
 bool StreamManager::validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const {
-    if (numChannels == 0 || numChannels > 128) {
+    if (numChannels == 0 || numChannels > DeviceConfig::kMaxChannels) {
         if (errorOut) {
-            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-128)";
+            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-" +
+                       std::to_string(DeviceConfig::kMaxChannels) + ")";
         }
         return false;
     }
@@ -1050,7 +1054,45 @@ uint64_t ntpSeconds() {
 }
 } // namespace
 
+void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed) {
+    if (!rtcp_) {
+        return;
+    }
+    const RTPTransmitter* transmitter = managed.transmitter.get();
+    if (!transmitter || !transmitter->isRunning()) {
+        stopRtcp(id);
+        return;
+    }
+    const SDPSession& sdp = managed.sdp;
+    constexpr double kHeaderBytes = 40.0;  // IP, UDP and RTP
+    const double frames = transmitter->framesPerPacket();
+    const double packetBytes = kHeaderBytes + frames * sdp.numChannels * (sdp.encoding == "L16" ? 2 : 3);
+
+    RtcpReporter::Stream stream;
+    stream.name = sdp.sessionName;
+    stream.address = sdp.connectionAddress;
+    stream.port = sdp.port;
+    stream.networkInterface = managed.networkInterface;
+    stream.ttl = sdp.ttl;
+    stream.ssrc = transmitter->ssrc();
+    stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
+    stream.counters = [transmitter](uint64_t hostTime) {
+        const StatisticsSnapshot stats = transmitter->getStatistics();
+        return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime)};
+    };
+    rtcp_->start(id, stream);
+}
+
+void StreamManager::stopRtcp(const StreamID& id) {
+    if (rtcp_) rtcp_->stop(id);
+}
+
+std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& id) const {
+    return rtcp_ ? rtcp_->status(id) : std::nullopt;
+}
+
 void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
+    followRtcp(id, managed);  // on unicast streams too
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
         return;
@@ -1323,6 +1365,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
+                stopRtcp(id);
                 AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }

@@ -96,6 +96,14 @@ public:
     /// DSCP on sent packets as the kernel reports it (-1 while stopped).
     int dscp() const { return rtpSocket_.dscp(); }
 
+    /// The source identifier in every packet, the same for this object's life.
+    uint32_t ssrc() const { return ssrc_; }
+
+    /// The RTP timestamp of a sample played at `hostTime`, for RTCP sender
+    /// reports. Empty until a packet is sent on the media clock's current
+    /// timeline. Any thread.
+    std::optional<uint32_t> rtpTimestampAt(uint64_t hostTime) const;
+
     //
     // Configuration
     //
@@ -167,6 +175,9 @@ private:
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};
     std::atomic<int> lastSendError_{0};
+    // For rtpTimestampAt(): the clock generation of the last packet in the top
+    // half, its RTP timestamp minus its media position in the lower. 0: none
+    std::atomic<uint64_t> rtpLine_{0};
 
     // RTP state (transmit thread only while running)
     uint16_t sequenceNumber_{0};

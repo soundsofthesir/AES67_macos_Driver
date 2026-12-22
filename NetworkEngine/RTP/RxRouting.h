@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../Shared/Types.h"
 #include "../Clock/TimestampedAudioBuffer.h"
 #include <array>
 #include <atomic>
@@ -26,7 +27,7 @@ namespace AES67 {
 template<typename Buffer>
 class AudioRouting {
 public:
-    static constexpr uint32_t kDeviceChannels = 128;
+    static constexpr uint32_t kDeviceChannels = DeviceConfig::kMaxChannels;
     // One route per device channel: every stream holds at least one channel
     // of its own, so the table cannot fill while the channels can still take
     // a stream (#151)

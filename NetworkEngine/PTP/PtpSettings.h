@@ -46,6 +46,10 @@ struct Settings {
     bool grandmaster{false};
     std::vector<ClockIdentity> expectedGrandmasters;  // empty: any
     Servo::Config servo;
+    /// Keys in the file that this version doesn't know, one in "servo" as
+    /// "servo.key". They change nothing, but one may be a misspelled setting,
+    /// so the driver logs them (#419)
+    std::vector<std::string> unknownKeys;
 
     /// Largest ptp.json that is read (#160). One with every setting is under 1 KB.
     static constexpr size_t kMaxFileBytes = 64u << 10;

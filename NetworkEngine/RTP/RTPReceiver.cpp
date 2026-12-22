@@ -68,7 +68,7 @@ bool RTPReceiver::start() {
         return false;
     }
 
-    if (sdp_.numChannels == 0 || sdp_.numChannels > 128) {
+    if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
         AES67_LOGF("RTPReceiver::start: invalid channel count %u (stream=%s)",
                    sdp_.numChannels, sdp_.sessionName.c_str());
         return false;
@@ -273,7 +273,7 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
 }
 
 bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
-    if (newMapping.deviceChannelStart + sdp_.numChannels > 128) {
+    if (newMapping.deviceChannelStart + sdp_.numChannels > DeviceConfig::kMaxChannels) {
         return false;
     }
 
