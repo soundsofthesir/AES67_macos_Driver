@@ -1,5 +1,5 @@
 /// @file PtpTimeReceiver.h
-/// @brief A PTP time receiver (slave-only ordinary clock) on real sockets.
+/// @brief A PTP time receiver on real sockets, which can be the grandmaster if there is none.
 
 #pragma once
 
@@ -7,6 +7,7 @@
 #include "PtpDelayReqTimes.h"
 #include "PtpMessages.h"
 #include "PtpOtherDomains.h"
+#include "PtpOwnMaster.h"
 #include "PtpPathDelayMonitor.h"
 #include "PtpServo.h"
 #include "PtpSilence.h"
@@ -165,6 +166,15 @@ private:
 /// status name a domain that has one (OtherDomains, #321). The receiver never
 /// changes domain itself.
 ///
+/// With Config::grandmaster on, the Mac becomes the grandmaster itself when our
+/// domain has had no Announce for grandmasterAfterSeconds and any holdover is
+/// over (OwnMaster, #380). It then sends Announce and Sync and answers
+/// Delay_Req, and the status gives its own time, as locked. It still listens:
+/// once BestMaster selects a master that is better than the Mac, which every
+/// other grandmaster is, it stops sending and follows that one on a new timeline.
+/// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
+/// looks like a delay on the way.
+///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
 public:
@@ -182,6 +192,12 @@ public:
         double rejoinEverySeconds{30.0};   // at least this long from joining again to the next leave
         double rejoinGapSeconds{1.0};      // from leaving to joining, and between tries while joining fails
         double otherDomainAfterSeconds{10.0};  // no master for this long: name another domain that has one
+        bool grandmaster{false};           // be the grandmaster when our domain has none (#380)
+        // No Announce on our domain for this long first. Longer than the slowest
+        // Announce interval (16 s), and than rejoinAfterSeconds and the gap, so a
+        // master that a switch stopped forwarding has a chance to be heard again
+        double grandmasterAfterSeconds{20.0};
+        int8_t logAnnounceInterval{1};     // of our own Announces: one every 2 s
         uint8_t ttl{1};
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
@@ -197,6 +213,7 @@ public:
         // The master's grandmaster once confirmed: a new one behind the same
         // sender counts after two Announces in a row, when the servo resets
         std::optional<ClockIdentity> grandmaster;
+        bool isGrandmaster{false};  // this Mac is the grandmaster: master, grandmaster and estimate are its own
         double pathDelayNs{0.0};
         uint64_t syncs{0};
         uint64_t followUps{0};
@@ -306,6 +323,10 @@ private:
     void checkPathDelay(uint64_t t3, uint64_t t4, double correctionNs);
     void decidePath(std::optional<double> carriedPathDelay);
     void sendDelayRequestIfDue(uint64_t nowNs);
+    void decideGrandmaster(uint64_t nowNs);
+    void sendAsGrandmaster(uint64_t nowNs);
+    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
+    void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
     bool fromSelectedMaster(const Message& message) const;
     void publish();
@@ -343,6 +364,7 @@ private:
     //   At start-up the servo is Acquiring and servoMaster_ is empty. After a
     //   loss, servoMaster_ still names the lost master, so the servo carries
     //   on if that master returns; it is in Holdover only if it was Locked.
+    //   Also while this Mac is the grandmaster (ownMaster_ active).
     // - waiting: master_ set, servoMaster_ empty (first master, or a different
     //   one, which resets the servo). No Delay_Req goes out until its first Sync.
     // - following: master_ == servoMaster_. With master_ set, servoMaster_ is
@@ -383,6 +405,11 @@ private:
     uint64_t nextDelayNs_{0};
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
     OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
+    OwnMaster ownMaster_{config_.logAnnounceInterval};
+    uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
+    uint16_t announceSequence_{0};
+    uint16_t syncSequence_{0};
+    bool groupSendFailureLogged_{false};  // since we became the grandmaster
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
     bool rejoinFailureLogged_{false};    // since the last rejoin that worked, or the sockets were opened

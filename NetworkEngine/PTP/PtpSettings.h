@@ -23,7 +23,8 @@ namespace Ptp {
 /// "hybrid" sends Delay_Req unicast to the master; "dscp" (optional, 0 to
 /// 63) marks every PTP packet sent; "kernelSendTime" (optional, default
 /// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which
-/// is not yet measured on hardware (#122, #143).
+/// is not yet measured on hardware (#122, #143); "grandmaster" (optional,
+/// default false) lets the Mac be the grandmaster when its domain has none (#380).
 /// "servo" (optional) changes the servo's tuning. Each setting in it is
 /// optional, and one left out keeps its Servo::Config default:
 ///   "servo": { "windowSeconds": 64, "lockThresholdNs": 100000,
@@ -37,6 +38,7 @@ struct Settings {
     bool unicastDelayRequests{false};
     uint8_t dscp{kDscpPtp};
     bool kernelSendTime{false};
+    bool grandmaster{false};
     Servo::Config servo;
 
     /// Parse a settings file's contents. Off (defaults) if malformed.

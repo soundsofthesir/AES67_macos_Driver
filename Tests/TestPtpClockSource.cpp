@@ -67,9 +67,12 @@ struct Device {
         clock.reset(hostTimeNow(), at, MediaClock::samplesPerTick(sampleRate.load(), 1.0, HostTimebase::current()));
     }
 
-    std::unique_ptr<PtpClockSource> makeSource(std::optional<double> holdoverLimitSeconds = std::nullopt) {
+    std::unique_ptr<PtpClockSource> makeSource(std::optional<double> holdoverLimitSeconds = std::nullopt,
+                                               bool grandmaster = false) {
         PtpClockSource::Config config;
         config.receiver = receiverConfig();
+        config.receiver.grandmaster = grandmaster;
+        config.receiver.grandmasterAfterSeconds = 0.5;
         if (holdoverLimitSeconds) {
             config.receiver.servo.holdoverLimitSeconds = *holdoverLimitSeconds;
         }
@@ -454,6 +457,25 @@ void testLetsGoWhenHoldoverExpires() {
     source->stop();
 }
 
+// #380: with no master on the network the Mac's own time has the clock
+void testTheMacAsGrandmaster() {
+    std::cout << "#380: no master: the Mac is the grandmaster, on its own rate and in its own domain" << std::endl;
+    Device device;
+    const uint32_t generation = device.clock.snapshot().generation;
+    auto source = device.makeSource(std::nullopt, true);
+    source->start();
+    CHECK(waitFor([&] { return source->locked() && source->active(); }, 10), "locked, and has the clock");
+    const PtpClockSource::Status status = source->status();
+    CHECK(status.receiver.isGrandmaster && status.offset && device.fixedOffset == *status.offset,
+          "as the grandmaster, with an offset given to the device");
+    const uint32_t own = PtpClockSource::clockDomainFor(*receiverConfig().identity, 0);
+    CHECK(waitFor([&] { return source->clockDomain() == own; }, 2), "the clock domain is its own identity's");
+    CHECK(waitFor([&] { return device.rateWrites > 0 && std::fabs(rateErrorPpm(device, 0.0)) < 1.0; }, 20),
+          "the clock runs at host time's rate (" << rateErrorPpm(device, 0.0) << " ppm off)");
+    CHECK(device.clock.snapshot().generation == generation, "the device timeline never restarted");
+    source->stop();
+}
+
 } // namespace
 
 int main() {
@@ -468,6 +490,7 @@ int main() {
     testClockDomainRule();
     testKeepsTheDomainWhenAnnouncesStop();
     testLetsGoWhenHoldoverExpires();
+    testTheMacAsGrandmaster();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -229,7 +229,7 @@ void testPtpFile() {
     CHECK(text.has_value(), "text for a new file (" << error << ")");
     if (!text) return;
     CHECK(text->find("servo") == std::string::npos && text->find("dscp") == std::string::npos &&
-              text->find("kernelSendTime") == std::string::npos,
+              text->find("kernelSendTime") == std::string::npos && text->find("grandmaster") == std::string::npos,
           "with no optional settings");
     const auto settings = Ptp::Settings::parse(*text, &error);
     CHECK(error.empty(), "it parses: " << error);
@@ -239,10 +239,11 @@ void testPtpFile() {
 
 // #196: setup writes ptp.json anew, and must not lose the optional settings
 void testPtpFileKeepsTheOptionalSettings() {
-    std::cout << "A rewritten ptp.json keeps dscp, kernelSendTime and servo" << std::endl;
+    std::cout << "A rewritten ptp.json keeps dscp, kernelSendTime, grandmaster and servo" << std::endl;
     std::string error;
     const std::string before = R"({"enabled": false, "interface": "en0", "domain": 1, "hybrid": true,
-        "dscp": 10, "kernelSendTime": true, "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
+        "dscp": 10, "kernelSendTime": true, "grandmaster": true,
+        "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
     const auto text = ptpFileText(before, "en9", 3, false, &error);
     CHECK(text.has_value(), "rewritten (" << error << ")");
     if (!text) return;
@@ -253,6 +254,7 @@ void testPtpFileKeepsTheOptionalSettings() {
     CHECK(settings.servo.windowSeconds == 40.5 && settings.servo.lockThresholdNs == 150000.0,
           "and the old servo settings");
     CHECK(settings.dscp == 10 && settings.kernelSendTime, "and the old DSCP and send time settings");
+    CHECK(settings.grandmaster, "and whether the Mac may be the grandmaster (#380)");
     CHECK(text->find("40.50") != std::string::npos && text->find("1.5e5") != std::string::npos &&
               text->find("later") != std::string::npos,
           "as they were written, with those the driver doesn't know: " << *text);

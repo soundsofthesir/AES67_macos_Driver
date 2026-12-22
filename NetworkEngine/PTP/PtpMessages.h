@@ -115,14 +115,15 @@ std::optional<Message> parse(const uint8_t* data, size_t length);
 /// @param unicast Set the unicast flag (hybrid mode sends it to the master's address).
 std::vector<uint8_t> buildDelayReq(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, bool unicast);
 
-// Master-side messages, used to script a master in tests
+// Master-side messages, for when this Mac is the grandmaster (PtpOwnMaster.h)
+// and to script a master in tests
 std::vector<uint8_t> buildSync(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, int8_t logInterval,
                                bool twoStep, const Timestamp& originTimestamp, int64_t correction = 0);
 std::vector<uint8_t> buildFollowUp(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, int8_t logInterval,
                                    const Timestamp& preciseOriginTimestamp, int64_t correction = 0);
 std::vector<uint8_t> buildDelayResp(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, int8_t logInterval,
                                     const Timestamp& receiveTimestamp, const PortIdentity& requestingPort,
-                                    int64_t correction = 0);
+                                    int64_t correction = 0, bool unicast = false);
 std::vector<uint8_t> buildAnnounce(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, int8_t logInterval,
                                    const AnnounceBody& body);
 
