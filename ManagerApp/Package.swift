@@ -34,6 +34,7 @@ let package = Package(
                 "Models/ChannelRange.swift",
                 "Models/StreamValidation.swift",
                 "Models/DriverManager.swift",
+                "Models/SpokenText.swift",
                 "Models/MenuBarManager.swift"
             ]
         )
