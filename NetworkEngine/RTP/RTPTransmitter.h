@@ -43,6 +43,7 @@ public:
         uint64_t packetsSkipped{0};    // fell too far behind and were not sent
         uint64_t timelineRestarts{0};  // media clock generation changes followed
         uint64_t timestampSteps{0};    // packets sent with the marker: the timestamps moved
+        int lastSendError{0};          // errno of the last failed send; 0 if none failed
     };
 
     /// @param sdp SDP session describing the TX stream configuration.
@@ -157,6 +158,7 @@ private:
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};
+    std::atomic<int> lastSendError_{0};
 
     // RTP state (transmit thread only while running)
     uint16_t sequenceNumber_{0};

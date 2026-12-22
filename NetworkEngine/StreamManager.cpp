@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <thread>
@@ -1439,11 +1440,14 @@ void StreamManager::logTroubledStreams() {
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
+            const auto transmit = managed.transmitter->getTransmitStatistics();
+            const uint64_t skipped = transmit.packetsSkipped;
+            const std::string lastError =
+                transmit.lastSendError == 0 ? "" : std::string(" (last: ") + std::strerror(transmit.lastSendError) + ")";
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send%s, %llu skipped",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped));
+                              count(stats.sendErrors), lastError.c_str(), count(skipped));
             }
         }
     }

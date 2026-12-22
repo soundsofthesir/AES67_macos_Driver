@@ -142,7 +142,13 @@ public:
     /// The DSCP on sent packets as the kernel reports it (-1 if not open).
     int dscp() const;
 
+    /// How often send() tries a packet that a signal interrupted (EINTR) or
+    /// that found the send buffer full (EAGAIN).
+    static constexpr int kSendAttempts = 3;
+
     // Send RTP packet
+    /// Never blocks. @return the bytes sent, or -1 with errno set: the packet
+    /// is dropped.
     ssize_t send(const RTPPacket& packet);
 
     /// receive() read a datagram that is not a whole RTP packet: too short,
