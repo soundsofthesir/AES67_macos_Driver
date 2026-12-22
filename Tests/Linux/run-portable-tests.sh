@@ -115,6 +115,7 @@ run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoEarlySyncs Tests/TestPtpServoEarlySyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)
+run TestClockHandover   Tests/TestClockHandover.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 run TestPtpClockControl Tests/TestPtpClockControl.cpp NetworkEngine/Clock/PtpClockControl.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpSettings     Tests/TestPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp NetworkEngine/Json.cpp
 
