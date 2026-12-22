@@ -284,6 +284,11 @@ std::string RTPReceiver::lastMalformedText() const {
     return text;
 }
 
+int64_t RTPReceiver::steadyNowNs() {
+    const auto now = std::chrono::steady_clock::now();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+}
+
 bool RTPReceiver::isConnected() const {
     if (!connected_) {
         return false;
@@ -292,11 +297,7 @@ bool RTPReceiver::isConnected() const {
     // Consider disconnected if no packet in last 1 second
     int64_t lastNs = stats_.lastPacketTimeNs.load(std::memory_order_acquire);
     if (lastNs == 0) return false;
-    auto now = std::chrono::steady_clock::now();
-    int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count();
-
-    return (nowNs - lastNs) < 1000000000LL; // 1 second in ns
+    return (nowNs_() - lastNs) < 1000000000LL; // 1 second in ns
 }
 
 int64_t RTPReceiver::getTimeSinceLastPacket() const {
@@ -306,11 +307,7 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
 
     int64_t lastNs = stats_.lastPacketTimeNs.load(std::memory_order_acquire);
     if (lastNs == 0) return -1;
-    auto now = std::chrono::steady_clock::now();
-    int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count();
-
-    return (nowNs - lastNs) / 1000000; // ns to ms
+    return (nowNs_() - lastNs) / 1000000; // ns to ms
 }
 
 bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
@@ -614,10 +611,7 @@ void RTPReceiver::trackLoss(const RTP::RTPPacket& packet) {
 
 void RTPReceiver::updateStats(const RTP::RTPPacket& packet) {
     connected_ = true;
-    const auto now = std::chrono::steady_clock::now();
-    stats_.lastPacketTimeNs.store(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
-        std::memory_order_release);
+    stats_.lastPacketTimeNs.store(nowNs_(), std::memory_order_release);
     trackLoss(packet);
     stats_.packetsReceived.fetch_add(1, std::memory_order_relaxed);
     stats_.bytesReceived.fetch_add(packet.payloadSize, std::memory_order_relaxed);

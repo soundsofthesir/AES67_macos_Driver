@@ -160,7 +160,7 @@ public:
 private:
     static constexpr size_t kMaxFramesPerPacket = AES67::kMaxFramesPerPacket;
 
-    // Tests/TestRTPReceiverPackets.cpp: passes single packets to
+    // Tests/RTPReceiverTestAccess.h: passes single packets to
     // processPacket(), without a socket or a receive thread (#248)
     friend struct RTPReceiverTestAccess;
 
@@ -242,6 +242,8 @@ private:
 
     // Connection state
     std::atomic<bool> connected_{false};
+    static int64_t steadyNowNs();
+    int64_t (*nowNs_)(){steadyNowNs};  // tests set their own, before any packet
 
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)
