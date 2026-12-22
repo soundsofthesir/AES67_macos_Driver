@@ -173,6 +173,12 @@ public:
     /// A running stream's mapping (a saved stream's is in getStreamsNotLoaded()).
     std::optional<ChannelMapping> getMapping(const StreamID& id) const;
 
+    /// A name for each of the device's channels in one direction: the running
+    /// stream's name and the channel's number in it ("Stage box 1"), or only
+    /// the name for a 1-channel stream. A channel no running stream uses, or
+    /// whose stream has no name, has its device channel number, from 1.
+    std::vector<std::string> channelNames(Direction direction) const;
+
     /// The running streams' mappings in one direction.
     std::vector<ChannelMapping> getAllMappings(Direction direction) const;
 
@@ -201,6 +207,9 @@ public:
     /// timer: 1 s after the failure, then twice as long after each failed
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
+
+    /// Whether a receive stream with this ClockSourceSetting::streamKey() is loaded.
+    bool hasReceiveStream(const std::string& streamKey) const;
 
     /// Times receive streams left a silent multicast group and joined it
     /// again (GroupRejoin), over all groups.
@@ -357,6 +366,13 @@ public:
         compatibleRatesChangedCallback_ = std::move(callback);
     }
 
+    /// Register a callback for after streams were added, removed or moved to
+    /// other channels, when channelNames() may have changed. It runs as the
+    /// one above does, and must not throw.
+    void setStreamsEditedCallback(std::function<void()> callback) {
+        streamsEditedCallback_ = std::move(callback);
+    }
+
     /// Set the callback for a stream that started, failed to start or moved to
     /// other channels.
     void setStreamStatusCallback(StreamCallback callback) {
@@ -412,8 +428,9 @@ private:
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
-    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, then
-    // calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, calls
+    // compatibleRatesChangedCallback_ if the edit changed the rates, then
+    // calls streamsEditedCallback_.
     class StreamsEditLock {
     public:
         // updateMapping() uses it too. Last of all, after unlocking, the
@@ -591,6 +608,7 @@ private:
     bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
     std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered
     std::function<void()> compatibleRatesChangedCallback_;
+    std::function<void()> streamsEditedCallback_;
 };
 
 } // namespace AES67

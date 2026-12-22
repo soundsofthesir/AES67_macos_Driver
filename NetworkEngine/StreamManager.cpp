@@ -244,6 +244,7 @@ StreamManager::~StreamManager() {
     networkMonitor_->stop();
     clearStreamCallbacks();  // that callback may have set one again
     networkMonitor_.reset();  // no interface change may be handled from here on
+    streamsEditedCallback_ = nullptr;
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     {
         // Wait for a save that is still being written, and save an edit that
@@ -695,6 +696,28 @@ std::optional<ChannelMapping> StreamManager::getMapping(const StreamID& id) cons
     return it->second.mapping;
 }
 
+std::vector<std::string> StreamManager::channelNames(Direction direction) const {
+    std::vector<std::string> names;
+    names.reserve(StreamChannelMapper::kMaxDeviceChannels);
+    for (size_t channel = 1; channel <= StreamChannelMapper::kMaxDeviceChannels; ++channel) {
+        names.push_back(std::to_string(channel));
+    }
+
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (const auto& [id, managed] : streams_) {
+        if (managed.isTransmit != (direction == Direction::Transmit)) continue;
+        // The name can come from the network. SDP writes " " or "-" for none
+        const std::string name = forLog(managed.sdp.sessionName, kMaxLoggedName);
+        if (name.find_first_not_of(" -") == std::string::npos) continue;
+        const size_t start = managed.mapping.deviceChannelStart;
+        const size_t count = managed.mapping.deviceChannelCount;
+        for (size_t i = 0; i < count && start + i < names.size(); ++i) {
+            names[start + i] = count == 1 ? name : name + " " + std::to_string(i + 1);
+        }
+    }
+    return names;
+}
+
 std::vector<ChannelMapping> StreamManager::getAllMappings(Direction direction) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     // The mappers also hold saved streams' channels (getStreamsNotLoaded())
@@ -731,6 +754,15 @@ std::optional<StreamInfo> StreamManager::getStreamInfo(const StreamID& id) const
     }
 
     return std::nullopt;
+}
+
+bool StreamManager::hasReceiveStream(const std::string& streamKey) const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    return std::any_of(streams_.begin(), streams_.end(), [&](const auto& entry) {
+        const ManagedStream& managed = entry.second;
+        return !managed.isTransmit &&
+               ClockSourceSetting::streamKey(managed.sdp.connectionAddress, managed.sdp.port) == streamKey;
+    });
 }
 
 bool StreamManager::hasStream(const StreamID& id) const {
@@ -1527,6 +1559,9 @@ StreamManager::StreamsEditLock::~StreamsEditLock() {
     }
     if (changed && manager_.compatibleRatesChangedCallback_) {
         manager_.compatibleRatesChangedCallback_();
+    }
+    if (manager_.streamsEditedCallback_) {
+        manager_.streamsEditedCallback_();
     }
     manager_.deliverStreamEvents();
 }

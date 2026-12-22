@@ -3,6 +3,7 @@
 
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/StreamConfig.h"
+#include "../Shared/DeviceIdentity.h"
 #include "TestPorts.h"
 #include "TestSkip.h"
 #include "UnprivilegedUser.h"
@@ -592,6 +593,88 @@ void testLatencySetting() {
     unsetenv("AES67_CONFIG_PATH");
 }
 
+// #170: what may steer the device clock
+void testClockSourceSetting() {
+    std::cout << "#170: clockSource is read, checked and kept across saves" << std::endl;
+    using Kind = ClockSourceSetting::Kind;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Automatic, "automatic without a file");
+    const struct {
+        const char* text;
+        Kind kind;
+        const char* stream;
+    } cases[] = {
+        {R"({"streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "auto", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "ptp", "streams": []})", Kind::Ptp, ""},
+        {R"({"clockSource": "mac", "streams": []})", Kind::Mac, ""},
+        {R"({"clockSource": "239.69.1.1:5004", "streams": []})", Kind::Stream, "239.69.1.1:5004"},
+        {R"({"clockSource": "239.69.1.1", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:0", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:65536", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:5004 ", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1:5004", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "PTP", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": 1, "streams": []})", Kind::Automatic, ""},
+        {R"({"version": "2.0", "clockSource": "mac", "streams": []})", Kind::Automatic, ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const ClockSourceSetting setting = StreamConfigManager::loadClockSource();
+        CHECK(setting.kind == c.kind && setting.stream == c.stream, c.text << " is read as expected");
+    }
+
+    writeFile(path, R"({"version": "1.0", "clockSource": "mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Mac, "a save keeps clockSource");
+    unsetenv("AES67_CONFIG_PATH");
+}
+
+// #172: the device's name, and the UID that goes with it
+void testDeviceNameSetting() {
+    std::cout << "#172: deviceName is read, checked and kept across saves" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadDeviceName().empty(), "no name without a file");
+    const std::string longest(StreamConfigManager::kMaxDeviceNameBytes, 'n');
+    const struct {
+        std::string text;
+        std::string name;
+    } cases[] = {
+        {R"({"streams": []})", ""},
+        {R"({"deviceName": "Stage left Mac", "streams": []})", "Stage left Mac"},
+        {R"({"deviceName": "B\u00fchne", "streams": []})", "B\xC3\xBChne"},
+        {"{\"deviceName\": \"" + longest + "\", \"streams\": []}", longest},
+        {"{\"deviceName\": \"" + longest + "n\", \"streams\": []}", ""},
+        {R"({"deviceName": "", "streams": []})", ""},
+        {R"({"deviceName": "  ", "streams": []})", ""},
+        {R"({"deviceName": "a\nb", "streams": []})", ""},
+        {R"({"deviceName": 7, "streams": []})", ""},
+        {R"({"version": "2.0", "deviceName": "Newer", "streams": []})", ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const std::string name = StreamConfigManager::loadDeviceName();
+        CHECK(name == c.name, c.text << " should give <" << c.name << "> (got <" << name << ">)");
+    }
+
+    writeFile(path, R"({"version": "1.0", "deviceName": "Stage left Mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadDeviceName() == "Stage left Mac", "a save keeps deviceName");
+    unsetenv("AES67_CONFIG_PATH");
+
+    CHECK(deviceUIDFor("") == "com.aes67.driver.device", "without a name the UID stays as it always was");
+    CHECK(deviceUIDFor("Mac A") != deviceUIDFor("Mac B"), "two names have two UIDs");
+    CHECK(isDriverDeviceUID(deviceUIDFor("")) && isDriverDeviceUID(deviceUIDFor("Mac A")),
+          "the device is recognised with and without a name");
+    CHECK(!isDriverDeviceUID("com.aes67.driver.device2") && !isDriverDeviceUID("BuiltInSpeakerDevice"),
+          "other devices are not");
+}
+
 // #174: whether send streams send RTCP reports
 void testRtcpSetting() {
     std::cout << "#174: rtcp is off unless streams.json turns it on, and is kept across saves" << std::endl;
@@ -924,6 +1007,8 @@ int main() {
     testEveryFieldRoundTrips();
     testFileVersion();
     testLatencySetting();
+    testClockSourceSetting();
+    testDeviceNameSetting();
     testRtcpSetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();

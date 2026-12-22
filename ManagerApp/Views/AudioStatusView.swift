@@ -6,7 +6,24 @@
 
 import SwiftUI
 
-// MARK: - Meter Accessibility
+// MARK: - Accessibility
+
+extension View {
+    /// Makes a view one VoiceOver element, which reads the label and then the value.
+    func voiceOver(label: String, value: String) -> some View {
+        accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
+    }
+
+    /// Selects on a click, and tells VoiceOver that the view is a button and
+    /// whether it is selected. The view must be one VoiceOver element.
+    func selectable(isSelected: Bool, action: @escaping () -> Void) -> some View {
+        onTapGesture(perform: action)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, action)
+    }
+}
 
 private extension View {
     /// Makes a meter one VoiceOver element. `updatesFrequently` marks its value
