@@ -111,6 +111,7 @@ run TestPtpBestMaster   Tests/TestPtpBestMaster.cpp NetworkEngine/PTP/PtpBestMas
 run TestPtpSyncPairer   Tests/TestPtpSyncPairer.cpp
 run TestPtpDelayReqTimes Tests/TestPtpDelayReqTimes.cpp
 run TestPtpPathDelayMonitor Tests/TestPtpPathDelayMonitor.cpp
+run TestPtpPeerDelay    Tests/TestPtpPeerDelay.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpSilence      Tests/TestPtpSilence.cpp
 run TestPtpOtherDomains Tests/TestPtpOtherDomains.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp

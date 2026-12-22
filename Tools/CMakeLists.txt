@@ -95,6 +95,39 @@ if(APPLE AND BUILD_SPIKES)
         "-framework CoreFoundation"
     )
     message(STATUS "  - AES67ClockProbe + AES67ClockProbeClient (spike S2)")
+
+    # Issue #27: what Core Audio carries between an app and a driver (a hidden
+    # device, no network), and the client that tests it
+    add_library(AES67ControlProbe MODULE ControlProbe/ControlProbe.cpp)
+    target_include_directories(AES67ControlProbe PRIVATE ${ASPL_INCLUDE_DIR})
+    target_compile_features(AES67ControlProbe PRIVATE cxx_std_17)
+    target_link_libraries(AES67ControlProbe PRIVATE
+        ${ASPL_LIBRARY}
+        "-framework CoreAudio"
+        "-framework CoreFoundation"
+    )
+    set_target_properties(AES67ControlProbe PROPERTIES
+        BUNDLE TRUE
+        BUNDLE_EXTENSION "driver"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ControlProbe/Info.plist.in"
+    )
+    # Sealed like the real driver, so that both load in the same way
+    add_custom_command(TARGET AES67ControlProbe POST_BUILD
+        COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:AES67ControlProbe>"
+        COMMENT "Ad-hoc signing AES67ControlProbe.driver"
+        VERBATIM
+    )
+
+    add_executable(AES67ControlProbeClient
+        ControlProbe/ControlProbeClient.cpp
+        ControlProbe/ControlProbeWorker.cpp
+    )
+    target_compile_features(AES67ControlProbeClient PRIVATE cxx_std_17)
+    target_link_libraries(AES67ControlProbeClient PRIVATE
+        "-framework CoreAudio"
+        "-framework CoreFoundation"
+    )
+    message(STATUS "  - AES67ControlProbe + AES67ControlProbeClient (control channel, #27)")
 endif()
 
 message(STATUS "Tools configured:")

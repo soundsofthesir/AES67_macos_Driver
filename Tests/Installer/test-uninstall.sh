@@ -14,6 +14,8 @@
 #   - everything present: all of it removed
 #   - only the keepalive service and aes67ctl left: both removed
 #   - Manager app settings: removed as the user, other files there kept (#128)
+#   - only a config backup left: removed after a yes, kept without one (#449)
+#   - a config backup that is a link: the file it points to is kept (#449)
 #   - run as root without sudo: no home folder is looked at
 #   - stopped at a later question: can be run again and then finishes (#403)
 #   - one removal fails: the rest is done, the uninstaller stays (#403)
@@ -169,6 +171,41 @@ run_uninstall
 grep -qx "delete com.aes67driver.manager" "$WORK/defaults.log" 2>/dev/null || fail "defaults not deleted"
 grep -q -- "-H -u tester rm -f .*config.json" "$WORK/sudo.log" 2>/dev/null ||
     fail "config.json not removed as the user"
+teardown
+
+# Both names the app gives a backup
+for backup in config.json.bak config.json.unreadable-2; do
+    echo "Case: only $backup left"
+    setup
+    mkdir -p "$WORK/$USER_CONFIG"
+    echo streams > "$WORK/$USER_CONFIG/$backup"
+    ANSWERS=yn run_uninstall
+    grep -q "Manager settings kept" "$WORK/output.txt" || fail "$backup not offered"
+    [ -e "$WORK/$USER_CONFIG/$backup" ] || fail "$backup removed after a no"
+    # No terminal: the input ends at the first question, then at the one about
+    # the settings
+    ANSWERS="" WANT=1 run_uninstall
+    [ -e "$WORK/$USER_CONFIG/$backup" ] || fail "$backup removed without any answer"
+    ANSWERS=y WANT=1 run_uninstall
+    [ -e "$WORK/$USER_CONFIG/$backup" ] || fail "$backup removed without its own yes"
+    ANSWERS=yy run_uninstall
+    [ ! -e "$WORK/$USER_CONFIG" ] || fail "$backup or its folder not removed after a yes"
+    run_uninstall
+    grep -q "Nothing to uninstall" "$WORK/output.txt" || fail "something still offered after $backup was removed"
+    teardown
+done
+
+echo "Case: a config backup that is a link"
+setup
+mkdir -p "$WORK/$USER_CONFIG"
+echo streams > "$WORK/home/other.json"
+ln -s "$WORK/home/other.json" "$WORK/$USER_CONFIG/config.json.bak"
+run_uninstall
+grep -q "Nothing to uninstall" "$WORK/output.txt" || fail "a link offered as a backup"
+touch "$WORK/$USER_CONFIG/config.json"
+ANSWERS=yy run_uninstall
+[ ! -e "$WORK/$USER_CONFIG" ] || fail "settings folder with a link not removed"
+[ -e "$WORK/home/other.json" ] || fail "the file a link points to was removed"
 teardown
 
 echo "Case: run as root without sudo"

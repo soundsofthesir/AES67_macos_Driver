@@ -1476,8 +1476,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             continue;  // removed or moved meanwhile
         }
         ManagedStream& managed = it->second;
-        // Rejoin (a fresh IGMP report, so switches forward at once) and
-        // resend on the interface as it is now
+        // Join and send on the interface as it is now
         if (managed.receiver && ioActive_.load()) {
             managed.receiver->stop();
             const bool started = managed.receiver->start();
@@ -1486,6 +1485,9 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
             followRtcp(id, managed);
+            // The restart alone may send no report, for one because an RTCP
+            // socket stayed in the group (#489)
+            if (started) groupRejoin_.interfaceChanged(managed.receiver->socket());
             setStreamRunning(managed, started);
             networkRestarts_.fetch_add(1);
         }

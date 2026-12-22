@@ -604,6 +604,31 @@ void testAGapBeforeTheFirstLockChangesNothing() {
     }
 }
 
+// #339: a step up can be measured from a line that was trusted before. Not
+// across a gap: the master's rate may have changed in it
+void testARateChangeInAGapIsNotASmallStep() {
+    std::cout << "A master whose rate rises by 10 ppm in a gap of 30 s is not taken for one that steps" << std::endl;
+    double lockedSeconds = 0.0;
+    constexpr uint32_t kSeeds = 20;
+    for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+        Network network;
+        network.outageStartSeconds = 121;
+        network.outageSeconds = 30;
+        Simulation sim(Master{}, network, 1.0, seed);
+        sim.runUntil(120.0);
+        const uint64_t before = sim.master().at(sim.nowNs());
+        sim.master().skewPpm += 10.0;
+        sim.master().epochNs += before - sim.master().at(sim.nowNs());
+        for (int t = 160; t <= 360; ++t) {
+            sim.runUntil(t);
+            if (sim.measure().state == Servo::State::Locked) lockedSeconds += 1.0;
+        }
+    }
+    const double share = 100.0 * lockedSeconds / (201.0 * kSeeds);
+    std::cout << "  Locked for " << share << "% of the time after it" << std::endl;
+    CHECK(share >= 80.0, "Locked for at least 80% of the time after it (" << share << "%)");
+}
+
 } // namespace
 
 int main() {
@@ -623,6 +648,7 @@ int main() {
     testAChangeDuringALongGapIsFollowed();
     testAShorterPathJustAfterAGapIsFollowed();
     testARateChangeInAGapBetweenManySyncsIsFollowed();
+    testARateChangeInAGapIsNotASmallStep();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();
     testAGapBeforeTheFirstLockChangesNothing();

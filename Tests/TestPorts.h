@@ -15,6 +15,11 @@
 // exits. Lane 0 is the table's own ports. When every lane is taken, the
 // process waits for one, and gives up after kLaneWaitLimit.
 //
+// TestPtpTimeReceiver claims its lanes on ports of its own (kLaneLockPort).
+// CI runs two copies of it beside two copies of TestPtpClockSource, and four
+// processes would not fit in one set of three lanes. The two binaries' ports
+// differ in every lane, so they may hold the same one.
+//
 
 #pragma once
 
@@ -36,7 +41,12 @@ namespace AES67 {
 namespace TestSupport {
 
 inline constexpr int kTestPortLanes = 3;
-inline constexpr uint16_t kLaneLockPort = 32760;  // 32760-32762, below every system-assigned port
+// The first of kTestPortLanes ports, below every system-assigned port:
+// 32760-32762, and 32763-32765 for TestPtpTimeReceiver (Tests/CMakeLists.txt)
+#ifndef AES67_TEST_LANE_LOCK_PORT
+#define AES67_TEST_LANE_LOCK_PORT 32760
+#endif
+inline constexpr uint16_t kLaneLockPort = AES67_TEST_LANE_LOCK_PORT;
 inline constexpr std::chrono::minutes kLaneWaitLimit{5};
 
 // How far one lane moves a binary's ports. Each stride is at least the span

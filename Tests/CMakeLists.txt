@@ -375,6 +375,27 @@ target_link_libraries(TestHalExceptions PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: each app's output on its own channels (#142), through the calls the HAL
+# makes on the device
+add_executable(TestClientRoutes
+    TestClientRoutes.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestClientRoutes PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestClientRoutes PRIVATE cxx_std_17)
+
+target_link_libraries(TestClientRoutes PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
 # Test: Step 2 clock foundations (HostTime, MediaClock, TimestampedAudioBuffer)
 add_executable(TestClockFoundations
     TestClockFoundations.cpp
@@ -574,6 +595,18 @@ target_include_directories(TestPtpPathDelayMonitor PRIVATE
 
 target_compile_features(TestPtpPathDelayMonitor PRIVATE cxx_std_17)
 
+# Test: peer-to-peer delay (#349)
+add_executable(TestPtpPeerDelay
+    TestPtpPeerDelay.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
+)
+
+target_include_directories(TestPtpPeerDelay PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpPeerDelay PRIVATE cxx_std_17)
+
 # Test: when the PTP group is joined again after a silence (#197)
 add_executable(TestPtpSilence
     TestPtpSilence.cpp
@@ -653,6 +686,17 @@ target_include_directories(TestPtpServoScenarios PRIVATE
 
 target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 
+# At -O0 the sanitizers make the servo simulations the slowest tests of the
+# suite. They use one thread, so ThreadSanitizer has no race to find in them.
+# AddressSanitizer can miss a bad read that -O1 removes because nothing uses
+# its value; TestPtpClockControl, TestPtpTimeReceiver and TestPtpClockSource
+# still run PtpServo.cpp at -O0. The other build types keep their own level.
+if(AES67_SANITIZE OR AES67_SANITIZE_THREAD)
+    foreach(test TestPtpServo TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
+        target_compile_options(${test} PRIVATE -O1)
+    endforeach()
+endif()
+
 add_executable(TestPtpTimeReceiver
     TestPtpTimeReceiver.cpp
     ../NetworkEngine/PTP/PtpTimeReceiver.cpp
@@ -717,6 +761,8 @@ target_compile_features(TestPtpClockSource PRIVATE cxx_std_17)
 # AES67_PTP_EVENT_PORT, which the test sets (Ptp::Settings::eventPortOverride).
 target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_PTP_TEST_EVENT_PORT=31319)
 target_compile_definitions(TestPtpClockSource PRIVATE AES67_PTP_TEST_EVENT_PORT=31329)
+# Lanes of its own, so two copies can run beside two of TestPtpClockSource
+target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_TEST_LANE_LOCK_PORT=32763)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EVENT_PORT=31339)
 
 # SAP test ports, one per binary that announces (Tests/SapTestSupport.h)
@@ -732,6 +778,7 @@ add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
+add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
@@ -761,6 +808,7 @@ add_test(NAME PtpBestMaster COMMAND TestPtpBestMaster)
 add_test(NAME PtpSyncPairer COMMAND TestPtpSyncPairer)
 add_test(NAME PtpDelayReqTimes COMMAND TestPtpDelayReqTimes)
 add_test(NAME PtpPathDelayMonitor COMMAND TestPtpPathDelayMonitor)
+add_test(NAME PtpPeerDelay COMMAND TestPtpPeerDelay)
 add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
 add_test(NAME PtpServo COMMAND TestPtpServo)
@@ -812,11 +860,11 @@ endif()
 #
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
-# UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
-# strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
-# 27000-30999), RTP 300 for the other rows (lanes 1 and 2 of 24000-24299,
-# say, are 24300-24899, below the next row), PTP 30, SAP 20. Lane 0 is the
-# table above.
+# UDP 127.0.0.1:32760-32762 (32763-32765 for TestPtpTimeReceiver), and lane k
+# moves the binary's ports up by k strides: RTP 2000 for
+# TestCriticalPathRegressions (lanes 1 and 2 are 27000-30999), RTP 300 for the
+# other rows (lanes 1 and 2 of 24000-24299, say, are 24300-24899, below the
+# next row), PTP 30, SAP 20. Lane 0 is the table above.
 # The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
 # goes through its binary's testPort() helper (or the PTP and SAP helpers),
 # which stops the test if the port is outside its row, and
@@ -827,6 +875,12 @@ endif()
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
 # keeps the rest of the suite off the machine while one runs: their pacing and
 # PTP limits are measured in wall-clock time. Everything else runs in parallel.
+#
+# PtpTimeReceiver and PtpClockSource, the two longest, are the exception: they
+# run beside each other, and beside nothing else. Both wait for most of their
+# time, and they have their own ports and lanes. Each holds one of the two
+# locks, and every other network test holds both. The tests that pace audio
+# packets stay alone: a packet held up for a few ms misses its playout.
 set(AES67_NETWORK_TESTS
     CriticalPathRegressions
     ClockRecovery
@@ -840,10 +894,12 @@ set(AES67_NETWORK_TESTS
     PtpClockSource
 )
 set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
-    RESOURCE_LOCK multicast
+    RESOURCE_LOCK "multicast;multicast-second"
     LABELS network
     PROCESSORS 4
 )
+set_tests_properties(PtpTimeReceiver PROPERTIES RESOURCE_LOCK multicast PROCESSORS 2)
+set_tests_properties(PtpClockSource PROPERTIES RESOURCE_LOCK multicast-second PROCESSORS 2)
 
 # These leave out checks this machine can't make (Tests/TestSkip.h). ctest then
 # lists the whole binary as skipped, though its other checks ran and passed.
@@ -902,3 +958,11 @@ if(APPLE)
     add_test(NAME ManagerAppHelpers
         COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
 endif()
+
+# The two PTP tests leave processors free for ctest to fill. Starting them after
+# every test without a network keeps the busy ones, such as the servo
+# simulations, away from them. DEPENDS only sets the order: they also run when
+# one of those tests fails or isn't selected. Keep this after the last add_test.
+get_property(AES67_OTHER_TESTS DIRECTORY PROPERTY TESTS)
+list(REMOVE_ITEM AES67_OTHER_TESTS ${AES67_NETWORK_TESTS})
+set_tests_properties(PtpTimeReceiver PtpClockSource PROPERTIES DEPENDS "${AES67_OTHER_TESTS}")
