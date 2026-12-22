@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -85,26 +86,22 @@ bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
         return stream.group == sdp.connectionAddress && stream.port == sdp.port &&
                (stream.sender == session.sourceAddress || (!identity.empty() && stream.identity == identity));
     });
-    const bool sap = over == Over::Sap;
+    const auto way = static_cast<size_t>(over);
     const size_t sdpHash = std::hash<std::string>{}(session.sdpText);
-    size_t rtspSdp = sap ? 0 : sdpHash;
     if (known != streams_.end()) {
         // Versions of different o= lines can't be compared
         const bool newer = known->identity == identity && sdp.sessionVersion > known->version;
-        const bool heardSo = sap ? known->overSap : known->overRtsp;
-        const bool changed = heardSo && (sap || known->rtspSdp != sdpHash);
-        if (sap) rtspSdp = known->rtspSdp;
+        const bool changed = known->sdps[way] && (over == Over::Sap || known->sdps[way] != sdpHash);
         if (!newer && !changed) {
-            (sap ? known->overSap : known->overRtsp) = true;
-            known->rtspSdp = rtspSdp;
+            known->sdps[way] = sdpHash;
             return false;
         }
         streams_.erase(known);
     } else if (streams_.size() >= kMaxListed) {
         streams_.erase(streams_.begin());
     }
-    streams_.push_back(
-        {identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, sap, !sap, rtspSdp});
+    streams_.push_back({identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, {}});
+    streams_.back().sdps[way] = sdpHash;
     return true;
 }
 
@@ -135,7 +132,7 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 }
 
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
-           const MdnsFinder& dante, const MdnsFinder& ravenna) {
+           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos) {
     using Clock = std::chrono::steady_clock;
     Waiting waiting;  // outlives the listener, whose thread adds to it
     SAPListener::Config config;
@@ -155,10 +152,11 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     Clock::time_point looked;
     size_t printed = 0;
     RavennaStreams ravennaStreams(ravenna);
+    NmosStreams nmosStreams(nmos, interfaceAddress);
     SilentDante silentDante;
     std::string lastDante;
-    const auto addRavenna = [&waiting](const RavennaStreams::Found& found) {
-        for (const auto& session : found.sessions) waiting.add(session, ListedStreams::Over::Rtsp);
+    const auto addRead = [&waiting](const RavennaStreams::Found& found, ListedStreams::Over over) {
+        for (const auto& session : found.sessions) waiting.add(session, over);
         std::cout << found.failures << std::flush;
     };
     for (bool listening = true;;) {
@@ -166,11 +164,15 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
             lastDante = silentDante.report(dante(), listener.discoveredSessions(), Clock::now(), true);
-            addRavenna(ravennaStreams.finish());
+            // Side by side, so the two together take no longer than one
+            auto nmosRest = std::async(std::launch::async, [&nmosStreams] { return nmosStreams.finish(); });
+            addRead(ravennaStreams.finish(), ListedStreams::Over::Rtsp);
+            addRead(nmosRest.get(), ListedStreams::Over::Nmos);
         }
         if (listening) {
             std::cout << silentDante.report(dante(), listener.discoveredSessions(), Clock::now()) << std::flush;
-            addRavenna(ravennaStreams.take(Clock::now()));
+            addRead(ravennaStreams.take(Clock::now()), ListedStreams::Over::Rtsp);
+            addRead(nmosStreams.take(Clock::now()), ListedStreams::Over::Nmos);
         }
         const auto sessions = waiting.take(kCheckedAtOnce);
         if (sessions.empty()) {

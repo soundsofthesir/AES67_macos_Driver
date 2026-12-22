@@ -81,7 +81,8 @@ writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
 
 browse lists the streams other devices announce (SAP) on the interface,
-and those RAVENNA devices list over mDNS, until Ctrl-C or for --seconds.
+those RAVENNA devices list over mDNS, and those NMOS registries and devices
+list (IS-04, read only), until Ctrl-C or for --seconds.
 Under each it says what would stop it from playing here: its format, PTP,
 no free inputs or no packets. It also lists the Dante devices that announce
 no stream for 40 s, and what to turn on.
@@ -619,7 +620,7 @@ int browseCommand(const Args& args) {
     }
     std::cout << "listening on " << name << std::endl;
     return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); },
-                  danteOn(name), ravennaOn(name));
+                  danteOn(name), ravennaOn(name), nmosOn(name));
 }
 
 int add(const Args& args) {
