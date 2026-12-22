@@ -242,7 +242,6 @@
 "Welcome to AES67 Manager" = "Welcome to AES67 Manager";
 "This wizard will help you set up your first AES67 audio stream in just a few steps." = "This wizard will help you set up your first AES67 audio stream in just a few steps.";
 "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization." = "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.";
-"Discover streams automatically via SAP" = "Discover streams automatically via SAP";
 "PTP synchronization for sample accuracy" = "PTP synchronization for sample accuracy";
 "Route up to 128 channels to any app" = "Route up to 128 channels to any app";
 "Get Started" = "Get Started";
@@ -259,17 +258,11 @@
 "Next" = "Next";
 "AES67 driver loaded" = "AES67 driver loaded";
 "Driver not loaded" = "Driver not loaded";
-"Discover" = "Discover";
 "Manual" = "Manual";
 "Add Your First Stream" = "Add Your First Stream";
 "Choose how to add an AES67 stream" = "Choose how to add an AES67 stream";
 "Add Method" = "Add Method";
-"Add Selected & Continue" = "Add Selected & Continue";
 "Skip & Continue" = "Skip & Continue";
-"Scanning network for AES67 streams..." = "Scanning network for AES67 streams...";
-"No streams discovered" = "No streams discovered";
-"Scan Again" = "Scan Again";
-"%1$@:%2$lld - %3$lldch @ %4$lldkHz" = "%1$@:%2$lld - %3$lldch @ %4$lldkHz";
 "My Stream" = "My Stream";
 "Drag & drop SDP file here" = "Drag & drop SDP file here";
 "or" = "or";
