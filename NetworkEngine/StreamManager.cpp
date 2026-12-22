@@ -8,11 +8,13 @@
 #include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
+#include "RTP/StartFailure.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <thread>
 #include <utility>
 #include <cstdio>
@@ -172,6 +174,21 @@ bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
     const SDPSession& saved = entry.config->sdp;
     return saved.connectionAddress == sdp.connectionAddress && saved.port == sdp.port &&
            StreamManager::directionOf(saved) == StreamManager::directionOf(sdp);
+}
+
+/// Why `mapper` refused `mapping`.
+std::string mappingProblem(const StreamChannelMapper& mapper, const ChannelMapping& mapping, const char* side) {
+    if (const std::string error = mapping.getValidationError(); !error.empty()) return error;
+    const std::string channels =
+        std::string(side) + " " + StartFailure::channelText(mapping.deviceChannelStart, mapping.deviceChannelCount);
+    for (const auto& other : mapper.getAllMappings()) {
+        if (other.deviceChannelStart < mapping.deviceChannelStart + mapping.deviceChannelCount &&
+            mapping.deviceChannelStart < other.deviceChannelStart + other.deviceChannelCount) {
+            return "'" + other.streamName + "' was using its " + channels +
+                   " when it was loaded. Give one of them other channels";
+        }
+    }
+    return "Its " + channels + " could not be reserved";
 }
 
 /// Calls a function on leaving scope, unless dismissed first.
@@ -1560,7 +1577,9 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     // kept (and saved), but is not reported as active (#151)
     if (running) {
         managed.retryDelay = std::chrono::milliseconds(0);
+        managed.startFailure.clear();
     } else {
+        managed.startFailure = startFailureOf(managed);
         scheduleStartRetry(managed);
     }
     if (managed.info.isActive == running) return;
@@ -1580,6 +1599,16 @@ void StreamManager::scheduleStartRetry(ManagedStream& managed) {
     managed.retryDelay = managed.retryDelay.count() == 0 ? kFirstStartRetry
                                                          : std::min(managed.retryDelay * 2, kMaxStartRetry);
     managed.retryAt = std::chrono::steady_clock::now() + managed.retryDelay;
+}
+
+std::string StreamManager::startFailureOf(const ManagedStream& managed) {
+    std::string reason;
+    if (managed.receiver) {
+        reason = managed.receiver->startFailure();
+    } else if (managed.transmitter) {
+        reason = managed.transmitter->startFailure();
+    }
+    return reason.empty() ? "The driver couldn't start the stream" : reason;
 }
 
 StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
@@ -1799,7 +1828,7 @@ std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded()
         SavedStreamInfo info;
         info.id = savedStreamID(entry);
         info.channelsReserved = kept.channelsReserved;
-        info.reason = kept.reason;
+        info.reason = notRunningReason(kept);
         info.direction = keptDirection(entry);
         if (const auto mapping = keptMapping(entry)) {
             info.deviceChannelStart = mapping->deviceChannelStart;
@@ -1816,6 +1845,48 @@ std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded()
         }
         result.push_back(std::move(info));
     }
+    return result;
+}
+
+std::string StreamManager::notRunningReason(const KeptStream& kept) const {
+    // NOTE: Caller must hold streamsMutex_ lock
+    const auto& config = kept.entry.config;
+    if (!config) {
+        return "Its entry in streams.json can't be read: a field is missing, has the wrong type or doesn't fit";
+    }
+    if (!config->enabled) return "Turned off in streams.json";
+    if (streams_.count(config->mapping.streamID) != 0) return "A running stream has the same ID in streams.json";
+    // The device's rate may have changed since the load
+    std::string error;
+    if (!validateSampleRate(config->sdp, &error)) return error;
+    return kept.reason.empty() ? "The driver couldn't load the stream" : kept.reason;
+}
+
+std::vector<Control::ListedStream> StreamManager::listStreams() const {
+    // Copy under the lock and make the JSON without it: StartIO needs the lock too
+    std::vector<std::pair<PersistedStreamConfig, std::optional<std::string>>> loaded;
+    std::vector<Control::ListedStream> kept;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        loaded.reserve(streams_.size());
+        for (const auto& [id, managed] : streams_) {
+            // Active too while a receiver only waits for IO (see setStreamRunning)
+            loaded.emplace_back(persistedConfig(managed), managed.info.isActive
+                                                              ? std::nullopt
+                                                              : std::optional<std::string>(managed.startFailure));
+        }
+        kept.reserve(keptEntries_.size());
+        for (const auto& entry : keptEntries_) {
+            kept.push_back({entry.entry.raw, entry.entry.config.has_value(), notRunningReason(entry)});
+        }
+    }
+
+    std::vector<Control::ListedStream> result;
+    result.reserve(loaded.size() + kept.size());
+    for (auto& [config, reason] : loaded) {
+        result.push_back({StreamConfigManager::configToJSON(config), true, std::move(reason)});
+    }
+    std::move(kept.begin(), kept.end(), std::back_inserter(result));
     return result;
 }
 
@@ -1873,7 +1944,12 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Validate config
     if (!config.isValid()) {
-        AES67_LOGF("StreamManager: Invalid stream config: %s", config.sdp.sessionName.c_str());
+        const std::vector<std::string> errors = config.sdp.getValidationErrors();
+        const std::string error = errors.empty() ? config.mapping.getValidationError() : errors.front();
+        AES67_LOGF("StreamManager: Invalid stream config: %s: %s", config.sdp.sessionName.c_str(), error.c_str());
+        if (reasonOut) {
+            *reasonOut = error;
+        }
         return false;
     }
 
@@ -1899,8 +1975,12 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     // Add mapping to mapper
     StreamChannelMapper& mapper = mapperFor(directionOf(config.sdp));
     if (!mapper.addMapping(mapping)) {
-        AES67_LOGF("StreamManager: Failed to add mapping for stream: %s",
-                  config.sdp.sessionName.c_str());
+        error = mappingProblem(mapper, mapping, directionOf(config.sdp) == Direction::Transmit ? "output" : "input");
+        AES67_LOGF("StreamManager: Failed to add mapping for stream: %s: %s",
+                  config.sdp.sessionName.c_str(), error.c_str());
+        if (reasonOut) {
+            *reasonOut = error;
+        }
         return false;
     }
 
@@ -1931,6 +2011,9 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     } else {
         managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
         if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
+            if (reasonOut) {
+                *reasonOut = startFailureOf(managed);
+            }
             mapper.removeMapping(id);
             followRtcpBefore(config.sdp.port);
             return false;
@@ -1965,6 +2048,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
     if (!started) {
+        managed.startFailure = startFailureOf(managed);
         scheduleStartRetry(managed);
     }
 
@@ -2004,6 +2088,15 @@ void StreamManager::savePendingEdits() {
     }
 }
 
+PersistedStreamConfig StreamManager::persistedConfig(const ManagedStream& managed) {
+    PersistedStreamConfig config = managed.saved;
+    config.sdp = managed.sdp;
+    config.mapping = managed.mapping;
+    config.networkInterface = managed.networkInterface;
+    config.dscp = managed.dscp;
+    return config;
+}
+
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold fileMutex_ and not streamsMutex_
 
@@ -2022,15 +2115,7 @@ bool StreamManager::saveAllStreamsInternal() {
     // Convert all streams to persisted configs
     configs.reserve(streams_.size());
     for (const auto& pair : streams_) {
-        const auto& managed = pair.second;
-
-        PersistedStreamConfig config = managed.saved;
-        config.sdp = managed.sdp;
-        config.mapping = managed.mapping;
-        config.networkInterface = managed.networkInterface;
-        config.dscp = managed.dscp;
-
-        configs.push_back(config);
+        configs.push_back(persistedConfig(pair.second));
     }
 
     kept.reserve(keptEntries_.size());

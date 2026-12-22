@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "Control/ControlMessages.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RtcpReporter.h"
@@ -291,11 +292,16 @@ public:
         Direction direction{Direction::Receive};
         uint16_t deviceChannelStart{0};
         uint16_t deviceChannelCount{0};
-        std::string reason;  ///< why validation refused it (as addStream() would); empty otherwise
+        std::string reason;  ///< why it isn't running, in words for the user
     };
 
     /// The saved streams that aren't running. removeStream() takes their IDs.
     std::vector<SavedStreamInfo> getStreamsNotLoaded() const;
+
+    /// Every stream, for the "aesl" message: the loaded ones, then the saved
+    /// ones not loaded in file order. One that isn't running says why, with
+    /// the reason of its last try. A receiver that only waits for IO has none.
+    std::vector<Control::ListedStream> listStreams() const;
 
     /// Persist all current streams to disk.
     bool saveAllStreams();
@@ -398,6 +404,7 @@ private:
         // that try (zero while the stream runs)
         std::chrono::steady_clock::time_point retryAt{};
         std::chrono::milliseconds retryDelay{0};
+        std::string startFailure;      // why the last start failed; empty while the stream runs
         // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
         // reports of packets that never came.
         // TX: send errors, skipped
@@ -465,6 +472,7 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     static void scheduleStartRetry(ManagedStream& managed);
+    static std::string startFailureOf(const ManagedStream& managed);  // after a start that failed; never empty
     static StreamInfo liveInfo(const ManagedStream& managed);  // caller holds streamsMutex_
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
@@ -503,8 +511,9 @@ private:
     struct KeptStream {
         SavedStreamEntry entry;
         bool channelsReserved{false};
-        std::string reason;  // why it was refused, when validation refused it
+        std::string reason;  // why it didn't load, if that was tried
     };
+    std::string notRunningReason(const KeptStream& kept) const;  // caller holds streamsMutex_
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
@@ -517,6 +526,7 @@ private:
     // Saving (both: caller holds fileMutex_ and not streamsMutex_)
     void savePendingEdits();
     bool saveAllStreamsInternal();
+    static PersistedStreamConfig persistedConfig(const ManagedStream& managed);  // caller holds streamsMutex_
 
     // Data members
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
