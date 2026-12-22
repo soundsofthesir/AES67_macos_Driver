@@ -1161,12 +1161,13 @@ bool Servo::trustedLine(const Fit& fit, bool allowLeftOut) const {
 }
 
 bool Servo::remembersTrustedLine(uint64_t nowNs) const {
-    return lastTrusted_ && nanosBetween(nowNs, lastTrusted_->atNs) <=
-                               std::min(config_.trustMemorySyncs * syncIntervalNs(), config_.windowSeconds * 1e9);
+    return lastTrusted_ && config_.trustMemorySyncs > 0.0 &&
+           nanosBetween(nowNs, lastTrusted_->atNs) <=
+               std::min(config_.trustMemorySyncs * syncIntervalNs(), config_.windowSeconds * 1e9);
 }
 
 bool Servo::confirmsLastTrusted() const {
-    if (!remembersTrustedLine(samples_.back().host)) return false;
+    if (!lastTrusted_) return false;
     const LineSnapshot& last = lastTrusted_->line;
     const auto isNear = [this, &last](uint64_t host) {
         const double lastOffset = last.intercept + last.slope * nanosBetween(host, last.hostOrigin);
@@ -1204,6 +1205,9 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (config_.upStepSyncs == 0 || !lockedOnce_) return;
     const double windowNs = config_.windowSeconds * 1e9;
     while (!loneAbove_.empty() && nanosBetween(sample.host, loneAbove_.front()) > windowNs) loneAbove_.pop_front();
+    // Once too old, it stays forgotten when the Sync interval gets longer,
+    // which lost Syncs can do too: it is measured
+    if (!remembersTrustedLine(samples_.back().host)) lastTrusted_.reset();
     constexpr size_t kMaxSyncs = 512;  // a flood of Syncs does not grow the list
     if (upStep_ && (upStep_->syncs.size() >= kMaxSyncs ||
                     nanosBetween(sample.host, upStep_->syncs.front().sample.host) > windowNs / 2.0)) {

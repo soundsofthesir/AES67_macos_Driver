@@ -375,8 +375,9 @@ public:
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step of upStepMinNs or less, and one that comes
-        // while neither line is trusted, nor was lately (trustMemorySyncs). The Syncs from before it then tilt
-        // the line until they leave the window. 0 upStepSyncs: off
+        // while neither line is trusted, nor was lately (trustMemorySyncs). The
+        // Syncs from before it then tilt the line until they leave the window.
+        // 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
         double upStepShare{0.05};
@@ -408,9 +409,9 @@ public:
         // would be trusted but for the Syncs left out. A step up that was
         // suspected for half a window and not followed ends it: the line is
         // then most likely wrong. So does a gap longer than
-        // trustMaxGapFraction: the rate may have changed in it. At 8 Sync/s a whole window did harm: after a
-        // rise of the path delay, more runs followed a step that was not
-        // there. 0: off
+        // trustMaxGapFraction: the rate may have changed in it. At 8 Sync/s a
+        // whole window did harm: after a rise of the path delay, more runs
+        // followed a step that was not there. 0: off
         double trustMemorySyncs{64.0};
         // A step down under downStepThresholdNs (#367). Its Syncs look the same
         // as queued ones. A Delay_Req tells: queueing never makes one come
@@ -841,7 +842,7 @@ private:
     // window, so that it is neither tilted nor resting on queued ones. False
     // with a Sync left out, unless allowLeftOut
     bool trustedLine(const Fit& fit, bool allowLeftOut = false) const;
-    bool remembersTrustedLine(uint64_t nowNs) const;  // lastTrusted_ is not too old
+    bool remembersTrustedLine(uint64_t nowNs) const;  // lastTrusted_ is known and not too old
     // Whether the servo's line is still the last trusted one, but for the Syncs left out
     bool confirmsLastTrusted() const;
     // The line to measure a Sync above it from: the servo's own, that of the
