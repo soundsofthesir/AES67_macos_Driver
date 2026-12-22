@@ -327,6 +327,27 @@ target_link_libraries(TestHalExceptions PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: each app's output on its own channels (#142), through the calls the HAL
+# makes on the device
+add_executable(TestClientRoutes
+    TestClientRoutes.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestClientRoutes PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestClientRoutes PRIVATE cxx_std_17)
+
+target_link_libraries(TestClientRoutes PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
 # Test: Step 2 clock foundations (HostTime, MediaClock, TimestampedAudioBuffer)
 add_executable(TestClockFoundations
     TestClockFoundations.cpp
@@ -684,6 +705,7 @@ add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
+add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME UBFixes COMMAND TestUBFixes)
