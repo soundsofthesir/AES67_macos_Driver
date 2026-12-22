@@ -65,7 +65,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
 
     case "$path" in
         # The jobs themselves
-        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh)
+        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh | .github/scripts/last-tested-commit.sh)
             release=true; sanitizers=true; threads=true; tidy=true ;;
 
         # Nothing in a macOS job reads these. The Linux jobs run Tests/Linux
