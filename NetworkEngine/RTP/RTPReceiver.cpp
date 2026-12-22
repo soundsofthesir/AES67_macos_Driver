@@ -76,7 +76,8 @@ bool RTPReceiver::start() {
 
     // Join on the configured interface as it is now
     unsigned interfaceIndex = 0;
-    if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, interfaceIndex, interfaceDescription_)) {
+    if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
+                                                         interfaceDescription_)) {
         AES67_LOGF("RTPReceiver::start: interface %s (stream=%s)", interfaceDescription_.c_str(),
                    sdp_.sessionName.c_str());
         return false;

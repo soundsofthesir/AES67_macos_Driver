@@ -23,6 +23,7 @@ expected=(
     "Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/MacOS/AES67Driver"
     "Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Info.plist"
     "usr/local/bin/aes67ctl"
+    "usr/local/bin/aes67driver-uninstall"
     "Applications/AES67Manager.app/Contents/MacOS/AES67Manager"
     "usr/local/share/doc/AES67Driver/README.md"
     "usr/local/share/doc/AES67Driver/VERSION.txt"
@@ -32,6 +33,7 @@ for path in "${expected[@]}"; do
 done
 
 [ -x "$stage/usr/local/bin/aes67ctl" ] || fail "aes67ctl did not install executable"
+[ -x "$stage/usr/local/bin/aes67driver-uninstall" ] || fail "the uninstaller did not install executable"
 
 shopt -s nullglob
 examples=("$stage/usr/local/share/doc/AES67Driver/examples/"*.sdp)

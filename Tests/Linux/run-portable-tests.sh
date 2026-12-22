@@ -70,6 +70,7 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
                         Tools/aes67ctl/Dante.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
+                        Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
@@ -102,6 +103,13 @@ echo "::group::Installer configure-driver"
 if ! bash "$ROOT/Tests/Installer/test-configure-driver.sh"; then
     echo "TEST FAILED: Installer configure-driver"
     failed+=("Installer configure-driver")
+fi
+echo "::endgroup::"
+
+echo "::group::Installer preinstall"
+if ! bash "$ROOT/Tests/Installer/test-preinstall.sh"; then
+    echo "TEST FAILED: Installer preinstall"
+    failed+=("Installer preinstall")
 fi
 echo "::endgroup::"
 

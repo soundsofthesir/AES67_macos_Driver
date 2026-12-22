@@ -28,8 +28,11 @@
 #include "TestPorts.h"
 #include <aspl/Context.hpp>
 #include <aspl/ControlRequestHandler.hpp>
+#include <aspl/Driver.hpp>
+#include <aspl/IORequestHandler.hpp>
 #include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioHardwareBase.h>
+#include <CoreAudio/AudioServerPlugIn.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -41,6 +44,9 @@
 
 using namespace AES67;
 using namespace AES67::TestSupport;
+
+// The plug-in's factory (Driver/PlugInMain.cpp)
+extern "C" void* Create(CFAllocatorRef allocator, CFUUIDRef requestedType);
 
 // This binary's RTP ports are 23000-23999 (the table in Tests/CMakeLists.txt). A
 // second copy running at the same time takes another lane (TestPorts.h, #254).
@@ -314,29 +320,74 @@ void testBaseStartIOThrow() {
     device->StopIOImpl(kClient, 0);
 }
 
-// A throw from the base StopIO is an error, not an exception, and the network
-// side is already stopped by then.
+// A throw from the base StopIO is an error, not an exception. libASPL then
+// still counts the device as running, so the receivers must run on (#123).
+// Through StartIO and StopIO, as the HAL calls them, for libASPL's count.
 void testBaseStopIOThrow() {
-    std::cout << "#147: a throw in the base StopIO is an error" << std::endl;
+    std::cout << "#147, #123: a throw in the base StopIO is an error and the receivers run on" << std::endl;
     useOneStreamConfig("basestop");
     auto device = makeDevice();
     auto control = std::make_shared<ThrowingControl>();
     device->SetControlHandler(control);
-    CHECK(device->StartIOImpl(kClient, 0) == kAudioHardwareNoError, "IO should start");
+    CHECK(device->StartIO(device->GetID(), kClient) == kAudioHardwareNoError, "IO should start");
 
     control->throwOnStop = true;
     OSStatus status = kAudioHardwareNoError;
     bool escaped = false;
     try {
-        status = device->StopIOImpl(kClient, 0);
+        status = device->StopIO(device->GetID(), kClient);
     } catch (...) {
         escaped = true;
     }
-    CHECK(!escaped, "the exception should not leave StopIOImpl");
-    CHECK(status != kAudioHardwareNoError, "StopIOImpl should report an error");
+    CHECK(!escaped, "the exception should not leave StopIO");
+    CHECK(status != kAudioHardwareNoError, "StopIO should report an error");
     CHECK(control->stops == 1, "the base StopIO should have run");
-    CHECK(publishedRoutes(*device) == 0 && !device->GetStreamManager()->isIOActive(),
-          "the network side should be stopped");
+    CHECK(device->GetIsRunning(), "libASPL should still count the device as running");
+    CHECK(publishedRoutes(*device) == 1 && device->GetStreamManager()->isIOActive(),
+          "the receiver should still be running");
+
+    control->throwOnStop = false;
+    CHECK(device->StopIO(device->GetID(), kClient) == kAudioHardwareNoError, "the next StopIO should work");
+    CHECK(!device->GetIsRunning() && publishedRoutes(*device) == 0 && !device->GetStreamManager()->isIOActive(),
+          "the device and the network side should be stopped");
+}
+
+// Records whether the device still had its members when it let go of the handler
+class HandlerLifetimeProbe : public aspl::IORequestHandler {
+public:
+    HandlerLifetimeProbe(const AES67Device& device, bool& deviceWasWhole)
+        : device_(device), deviceWasWhole_(deviceWasWhole) {}
+    ~HandlerLifetimeProbe() override { deviceWasWhole_ = device_.GetStreamManager() != nullptr; }
+
+private:
+    const AES67Device& device_;
+    bool& deviceWasWhole_;
+};
+
+// The base class owns the IO handler, which refers to AES67Device's members:
+// the device must let go of it before they are destroyed.
+void testIOHandlerGoesBeforeWhatItUses() {
+    std::cout << "#123: the device drops its IO handler before the members it refers to" << std::endl;
+    useOneStreamConfig("handlerlifetime");
+    auto device = makeDevice();
+    bool deviceWasWhole = false;
+    device->SetIOHandler(std::make_shared<HandlerLifetimeProbe>(*device, deviceWasWhole));
+    device.reset();
+    CHECK(deviceWasWhole, "the handler should be gone before the device's members are");
+}
+
+void testFactoryChecksTheRequestedType() {
+    std::cout << "#123: the plug-in factory only makes an AudioServerPlugIn" << std::endl;
+    useOneStreamConfig("factory");
+    CHECK(Create(kCFAllocatorDefault, kAudioServerPlugInDriverInterfaceUUID) == nullptr,
+          "another type should be refused");
+    CHECK(Create(kCFAllocatorDefault, nullptr) == nullptr, "no type should be refused");
+    void* plugIn = Create(kCFAllocatorDefault, kAudioServerPlugInTypeUUID);
+    CHECK(plugIn != nullptr, "an AudioServerPlugIn should be made");
+    if (plugIn) {
+        // libASPL never frees it: a plug-in lives as long as coreaudiod
+        delete aspl::Driver::GetDriver(static_cast<AudioServerPlugInDriverRef>(plugIn));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +587,9 @@ int main() {
     testStartIOAllocationFailures();
     testBaseStartIOThrow();
     testBaseStopIOThrow();
+    testIOHandlerGoesBeforeWhatItUses();
     testSampleRateAllocationFailures();
+    testFactoryChecksTheRequestedType();
 
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

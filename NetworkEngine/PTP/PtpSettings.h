@@ -19,7 +19,7 @@ namespace Ptp {
 ///
 /// ptp.json, next to streams.json:
 ///   { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46 }
-/// "interface" is a name, an address, or "" for the primary interface;
+/// "interface" is a name, an address, or "" for the one that routes the PTP group;
 /// "hybrid" sends Delay_Req unicast to the master; "dscp" (optional, 0 to
 /// 63) marks every PTP packet sent; "kernelSendTime" (optional, default
 /// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which

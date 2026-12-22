@@ -1,11 +1,14 @@
 #!/bin/bash
 #
 # build-installer.sh
-# Builds the .pkg that installs the driver, aes67ctl and the keepalive
-# LaunchDaemon (the daemon is written by scripts/configure-driver).
+# Builds the .pkg that installs the driver, aes67ctl, the uninstaller and the
+# keepalive LaunchDaemon (the daemon is written by scripts/configure-driver).
 #
 #   ./build-installer.sh            package what is already built
 #   ./build-installer.sh --build    rebuild first (incrementally)
+#
+# It packages what is in build/. DRIVER_BUILD_PATH and CTL_BUILD_PATH name a
+# driver and an aes67ctl built elsewhere; CMake's installer target sets them.
 #
 # Signing is automatic when the keychain has the certificates:
 #   "Developer ID Application"  signs the driver and aes67ctl
@@ -27,14 +30,15 @@ PAYLOAD_DIR="$SCRIPT_DIR/payload"
 SCRIPTS_DIR="$SCRIPT_DIR/scripts"
 
 DRIVER_NAME="AES67Driver.driver"
-DRIVER_BUILD_PATH="$BUILD_DIR/$DRIVER_NAME"
-CTL_BUILD_PATH="$BUILD_DIR/aes67ctl"
+DRIVER_BUILD_PATH="${DRIVER_BUILD_PATH:-$BUILD_DIR/$DRIVER_NAME}"
+CTL_BUILD_PATH="${CTL_BUILD_PATH:-$BUILD_DIR/aes67ctl}"
 
 PACKAGE_ID="com.aes67.driver"
 # 0.1.0 from VERSION.txt's "0.1.0-build.19"
 PACKAGE_VERSION="$(sed -E 's/-build\.[0-9]+//' "$PROJECT_ROOT/VERSION.txt" | tr -d '[:space:]')"
-FINAL_PKG="$OUTPUT_DIR/AES67Driver-${PACKAGE_VERSION}-arm64.pkg"
+FINAL_PKG="$OUTPUT_DIR/AES67Driver-${PACKAGE_VERSION}-universal.pkg"
 COMPONENT_PKG="$OUTPUT_DIR/AES67Driver.pkg"
+RESOURCES_DIR="$OUTPUT_DIR/resources"
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
 
@@ -72,8 +76,9 @@ echo "Packaging $PACKAGE_ID $PACKAGE_VERSION"
 chmod -R u+w "$PAYLOAD_DIR" 2>/dev/null || true
 rm -rf "$OUTPUT_DIR" "$PAYLOAD_DIR"
 mkdir -p "$OUTPUT_DIR" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL" "$PAYLOAD_DIR/usr/local/bin"
-cp -R "$DRIVER_BUILD_PATH" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/"
-cp "$CTL_BUILD_PATH" "$PAYLOAD_DIR/usr/local/bin/"
+cp -R "$DRIVER_BUILD_PATH" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"
+cp "$CTL_BUILD_PATH" "$PAYLOAD_DIR/usr/local/bin/aes67ctl"
+cp "$SCRIPT_DIR/uninstall.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-uninstall"
 # Drop quarantine and other extended attributes. com.apple.provenance is
 # protected and stays; pkgutil lists it as ._ entries, which install as
 # attributes, not files.
@@ -100,6 +105,12 @@ pkgbuild \
 DIST_XML="$OUTPUT_DIR/Distribution.xml"
 sed "s/@PACKAGE_VERSION@/$PACKAGE_VERSION/" "$SCRIPT_DIR/Distribution.xml" > "$DIST_XML"
 
+# What the Installer window shows. The license is LICENSE itself, followed by
+# the notices of the code linked into the driver.
+mkdir "$RESOURCES_DIR"
+cp "$SCRIPT_DIR"/*.html "$RESOURCES_DIR/"
+{ cat "$PROJECT_ROOT/LICENSE"; echo; cat "$SCRIPT_DIR/third-party-licenses.txt"; } > "$RESOURCES_DIR/license.txt"
+
 PRODUCT_SIGN_ARGS=()
 if [ -n "$INSTALLER_ID" ]; then
     echo "Signing package with: $INSTALLER_ID"
@@ -108,10 +119,10 @@ fi
 productbuild \
     --distribution "$DIST_XML" \
     --package-path "$OUTPUT_DIR" \
-    --resources "$SCRIPT_DIR" \
+    --resources "$RESOURCES_DIR" \
     ${PRODUCT_SIGN_ARGS[@]+"${PRODUCT_SIGN_ARGS[@]}"} \
     "$FINAL_PKG"
-rm -f "$COMPONENT_PKG" "$DIST_XML"
+rm -rf "$COMPONENT_PKG" "$DIST_XML" "$RESOURCES_DIR"
 
 if [ -n "$INSTALLER_ID" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
     echo "Notarizing..."

@@ -15,9 +15,9 @@
 #include <poll.h>
 #include <cstring>
 #include <sstream>
-#include <iostream>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <iterator>
 #include <utility>
@@ -26,7 +26,7 @@ namespace AES67 {
 
 namespace {
 
-constexpr size_t kMaxBodyBytes = 1u << 20;  // SDP descriptions are kilobytes
+constexpr size_t kMaxBodyBytes = 64u << 10;  // SDP descriptions are kilobytes
 constexpr size_t kMaxHeadBytes = 64u << 10;  // the status line and headers
 
 // The whole of `text` as a decimal number, or nothing. Values come from the
@@ -210,9 +210,7 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     std::string requestStr = request.str();
 
     // Send request
-    ssize_t sent = send(socket_, requestStr.c_str(), requestStr.length(), 0);
-    if (sent < 0 || static_cast<size_t>(sent) != requestStr.length()) {
-        std::cerr << "RTSPClient: Failed to send request" << std::endl;
+    if (!sendAll(requestStr)) {
         closeSocket();
         return std::nullopt;
     }
@@ -399,6 +397,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
 // Connect to server
 //
 bool RTSPClient::connect() {
+    deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs_);
     if (socket_ >= 0) {
         return true;  // Already connected
     }
@@ -411,7 +410,6 @@ bool RTSPClient::connect() {
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* resolved = nullptr;
     if (getaddrinfo(host_.c_str(), nullptr, &hints, &resolved) != 0 || !resolved) {
-        std::cerr << "RTSPClient: Failed to resolve host " << host_ << std::endl;
         return false;
     }
     sockaddr_in serverAddr{};
@@ -421,29 +419,39 @@ bool RTSPClient::connect() {
     // Create socket
     socket_ = socket(AF_INET, SOCK_STREAM, 0);
     if (socket_ < 0) {
-        std::cerr << "RTSPClient: Failed to create socket" << std::endl;
         return false;
     }
 
-    // Set timeout
-    struct timeval timeout;
-    timeout.tv_sec = timeoutMs_ / 1000;
-    timeout.tv_usec = (timeoutMs_ % 1000) * 1000;
-    setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(socket_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    // Never block: every wait is in waitFor(), which keeps to the deadline.
+    // macOS has no timeout for connecting, and one for each recv() lets a
+    // server that sends a byte at a time go on for hours.
+    if (fcntl(socket_, F_SETFL, O_NONBLOCK) < 0) {
+        closeSocket();
+        return false;
+    }
+#ifdef SO_NOSIGPIPE
+    // A server that hangs up must fail the request, not end the program
+    const int on = 1;
+    setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
 
     // Connect
     serverAddr.sin_family = AF_INET;
     serverAddr.sin_port = htons(port_);
 
     if (::connect(socket_, (sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
-        std::cerr << "RTSPClient: Failed to connect to " << host_ << ":" << port_ << std::endl;
-        close(socket_);
-        socket_ = -1;
-        return false;
+        int error = errno;
+        if (error == EINPROGRESS && waitFor(POLLOUT)) {
+            socklen_t length = sizeof(error);
+            if (getsockopt(socket_, SOL_SOCKET, SO_ERROR, &error, &length) < 0) {
+                error = errno;
+            }
+        }
+        if (error != 0) {
+            closeSocket();
+            return false;
+        }
     }
-
-    std::cout << "RTSPClient: Connected to " << host_ << ":" << port_ << std::endl;
     return true;
 }
 
@@ -462,6 +470,60 @@ void RTSPClient::closeSocket() {
     }
 }
 
+bool RTSPClient::waitFor(short events) const {
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline_ - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            return false;
+        }
+        pollfd waiting{socket_, events, 0};
+        const int ready = ::poll(&waiting, 1, static_cast<int>(left.count()));
+        if (ready > 0) {
+            return true;
+        }
+        if (ready < 0 && errno != EINTR) {
+            return false;
+        }
+    }
+}
+
+bool RTSPClient::sendAll(const std::string& text) {
+#ifdef SO_NOSIGPIPE
+    constexpr int kFlags = 0;  // connect() set it on the socket
+#else
+    constexpr int kFlags = MSG_NOSIGNAL;
+#endif
+    size_t done = 0;
+    while (done < text.size()) {
+        if (!waitFor(POLLOUT)) {
+            return false;
+        }
+        const ssize_t sent = ::send(socket_, text.data() + done, text.size() - done, kFlags);
+        if (sent > 0) {
+            done += static_cast<size_t>(sent);
+        } else if (sent == 0 || (errno != EINTR && errno != EAGAIN)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RTSPClient::receiveMore(std::string& text) {
+    char buffer[4096];
+    while (waitFor(POLLIN)) {
+        const ssize_t bytesRead = ::recv(socket_, buffer, sizeof(buffer), 0);
+        if (bytesRead > 0) {
+            text.append(buffer, static_cast<size_t>(bytesRead));
+            return true;
+        }
+        if (bytesRead == 0 || (errno != EINTR && errno != EAGAIN)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 //
 // Read response from socket
 //
@@ -471,7 +533,6 @@ std::optional<std::string> RTSPClient::readResponse() {
     }
 
     std::string response;
-    char buffer[4096];
 
     // Read the status line and headers, up to the blank line after them. A
     // server that never ends them would otherwise fill memory.
@@ -480,11 +541,9 @@ std::optional<std::string> RTSPClient::readResponse() {
         if (response.size() > kMaxHeadBytes) {
             return std::nullopt;
         }
-        const ssize_t bytesRead = recv(socket_, buffer, sizeof(buffer), 0);
-        if (bytesRead <= 0) {
+        if (!receiveMore(response)) {
             return std::nullopt;
         }
-        response.append(buffer, static_cast<size_t>(bytesRead));
     }
     if (headEnd > kMaxHeadBytes) {
         return std::nullopt;
@@ -504,11 +563,9 @@ std::optional<std::string> RTSPClient::readResponse() {
 
     // Read the body
     while (response.size() - headEnd < *contentLength) {
-        const ssize_t bytesRead = recv(socket_, buffer, sizeof(buffer), 0);
-        if (bytesRead <= 0) {
+        if (!receiveMore(response)) {
             return std::nullopt;
         }
-        response.append(buffer, static_cast<size_t>(bytesRead));
     }
 
     return response;

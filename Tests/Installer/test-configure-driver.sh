@@ -12,7 +12,11 @@
 #     its target is left alone (#161)
 #   - the install fails when the directory doesn't end up owned by
 #     _coreaudiod:wheel with mode 755 (#161)
+#   - the install fails when the owner of the driver, the keepalive service or
+#     its log can't be set, or the service can't be written (#127)
 #   - a normal install succeeds and writes the keepalive service
+#   - only programs and folders in the driver are executable (#128)
+#   - no warning when Core Audio takes a few seconds to come back (#128)
 #
 # Runs on macOS (ctest) and Linux (Tests/Linux/run-portable-tests.sh).
 set -u
@@ -33,12 +37,23 @@ setup() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/bin" "$WORK/driver.driver" "$WORK/LaunchDaemons" "$WORK/log"
     printf '#!/bin/sh\necho 0\n' > "$WORK/bin/id"
-    # chown records its operands, so a case can see which paths it was given
-    printf '#!/bin/sh\necho "$*" >> "%s/chown.log"\nexit 0\n' "$WORK" > "$WORK/bin/chown"
+    # chown records its operands, so a case can see which paths it was given.
+    # It fails for the path in $CHOWN_FAILS.
+    cat > "$WORK/bin/chown" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/chown.log"
+for path; do :; done
+[ "\$path" != "\${CHOWN_FAILS:-}" ]
+EOF
     printf '#!/bin/sh\necho "${STAT_RESULT:-_coreaudiod:wheel 755}"\n' > "$WORK/bin/stat"
     printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\nexit 0\n' "$WORK" > "$WORK/bin/launchctl"
     printf '#!/bin/sh\necho "$*" >> "%s/killall.log"\nexit 0\n' "$WORK" > "$WORK/bin/killall"
-    printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/pgrep"
+    # Core Audio is back after $PGREP_FAILS checks
+    cat > "$WORK/bin/pgrep" <<EOF
+#!/bin/sh
+echo >> "$WORK/pgrep.log"
+[ "\$(wc -l < "$WORK/pgrep.log")" -gt "\${PGREP_FAILS:-0}" ]
+EOF
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/aes67ctl"
     chmod +x "$WORK"/bin/*
@@ -90,6 +105,21 @@ STAT_RESULT="_coreaudiod:wheel 700" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory mode 700" "$OUT"
 rm -rf "$WORK"
 
+echo "The install fails when an owner can't be set or the keepalive service can't be written"
+for path in driver.driver LaunchDaemons/com.aes67driver.keepalive.plist log/keepalive.log; do
+    setup
+    CHOWN_FAILS="$WORK/$path" run_script
+    [ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for $path" "$OUT"
+    echo "$OUT" | grep -q "^ERROR: .*$path" || fail "no error names $path" "$OUT"
+    [ ! -e "$WORK/killall.log" ] || fail "Core Audio restarted after chown failed for $path" "$OUT"
+    rm -rf "$WORK"
+done
+setup
+rmdir "$WORK/LaunchDaemons"
+run_script
+[ "$STATUS" -ne 0 ] || fail "exited 0 without writing the keepalive service" "$OUT"
+rm -rf "$WORK"
+
 echo "A normal install succeeds, owns the config directory and starts the keepalive"
 setup
 run_script
@@ -99,6 +129,33 @@ grep -q "^_coreaudiod:wheel $WORK/cfg\$" "$WORK/chown.log" 2>/dev/null ||
 [ -f "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" ] || fail "keepalive plist not written" "$OUT"
 grep -q "bootstrap system" "$WORK/launchctl.log" 2>/dev/null || fail "keepalive not started" "$OUT"
 grep -q "coreaudiod" "$WORK/killall.log" 2>/dev/null || fail "Core Audio not restarted" "$OUT"
+rm -rf "$WORK"
+
+echo "Only programs and folders in the driver are executable, and all can read it"
+setup
+mkdir -m 700 "$WORK/driver.driver/MacOS"
+touch "$WORK/driver.driver/Info.plist" "$WORK/driver.driver/MacOS/AES67Driver"
+chmod 600 "$WORK/driver.driver/Info.plist"
+chmod 700 "$WORK/driver.driver/MacOS/AES67Driver"
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+for want in "-rw-r--r-- Info.plist" "drwxr-xr-x MacOS" "-rwxr-xr-x MacOS/AES67Driver"; do
+    # shellcheck disable=SC2012  # stat's options differ between macOS and Linux
+    mode=$(ls -ld "$WORK/driver.driver/${want#* }" | cut -c1-10)
+    [ "$mode" = "${want%% *}" ] || fail "${want#* } is $mode, not ${want%% *}"
+done
+rm -rf "$WORK"
+
+echo "Core Audio gets 10 seconds to come back"
+setup
+PGREP_FAILS=5 run_script
+echo "$OUT" | grep -q "Core Audio restarted" || fail "gave up on a slow restart" "$OUT"
+echo "$OUT" | grep -q "WARNING: Core Audio" && fail "warned about a slow restart" "$OUT"
+rm -rf "$WORK"
+setup
+PGREP_FAILS=100 run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+echo "$OUT" | grep -q "WARNING: Core Audio" || fail "no warning when Core Audio stays away" "$OUT"
 rm -rf "$WORK"
 
 if [ "$failures" -ne 0 ]; then

@@ -56,9 +56,15 @@ private:
 
 extern "C" {
 
-// Plugin entry point called by Core Audio
-void* Create() {
+// CFPlugIn factory (CFPlugInFactories in Info.plist), called by Core Audio.
+// Returns null for any type but an AudioServerPlugIn.
+void* Create(CFAllocatorRef /*allocator*/, CFUUIDRef requestedType) {
     AES67_LOG("=== AES67 Driver Create() called ===");
+
+    if (!requestedType || !CFEqual(requestedType, kAudioServerPlugInTypeUUID)) {
+        AES67_LOG("Create(): the requested type is not an AudioServerPlugIn");
+        return nullptr;
+    }
 
     try {
         AES67_LOG("Step 1: Creating ASPL context...");
