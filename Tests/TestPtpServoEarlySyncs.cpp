@@ -276,6 +276,79 @@ void testEarlySyncsAreNotASmallStepUp() {
     }
 }
 
+// #469: a Sync and its repeats are all early by the same amount. They must not
+// support each other: the servo was then Locked on the line they lift for a
+// minute or more
+struct RepeatedRun {
+    const char* name;
+    double syncHz;
+    std::vector<uint32_t> seeds;
+    double wrongSeconds;  // at most, on average
+    std::optional<int8_t> logInterval{};
+    double stepUs{0.0};       // at 120 s
+    double ratePpm{0.0};      // likewise
+};
+
+void checkRepeated(const RepeatedRun& c, const Network& network) {
+    double wrong = 0.0, worst = 0.0;
+    for (const uint32_t seed : c.seeds) {
+        Simulation sim(Master{}, network, c.syncHz, seed);
+        sim.logSyncInterval = c.logInterval;
+        sim.runUntil(60.0);
+        Watch w;
+        w.run(sim, 60.0, 120.0, 0.125);
+        const uint64_t before = sim.master().at(sim.nowNs());
+        sim.master().skewPpm += c.ratePpm;  // from now on
+        sim.master().epochNs += before - sim.master().at(sim.nowNs());
+        sim.master().stepNs = static_cast<int64_t>(c.stepUs * 1000);
+        w.run(sim, 120.0, c.syncHz < 8.0 ? 360.0 : 200.0, 0.125);
+        wrong += w.wrongSeconds / static_cast<double>(c.seeds.size());
+        worst = std::max(worst, w.wrongSeconds);
+    }
+    std::cout << "  " << c.name << ", " << c.syncHz << " Sync/s: Locked over 100 us off for " << wrong
+              << " s on average, " << worst << " s at worst" << std::endl;
+    CHECK(wrong <= c.wrongSeconds, c.name << ", " << c.syncHz << " Sync/s: Locked over 100 us off for at most "
+                                          << c.wrongSeconds << " s on average (" << wrong << " s)");
+}
+
+std::vector<uint32_t> seedsFrom(uint32_t first, uint32_t count) {
+    std::vector<uint32_t> seeds;
+    for (uint32_t i = 0; i < count; ++i) seeds.push_back(first + i);
+    return seeds;
+}
+
+void testRepeatsCountOnce() {
+    std::cout << "#469: each Sync arrives 4 times" << std::endl;
+    Network early = withEarlySyncs();
+    early.copies = 4;
+    checkRepeated({"1 in 40 early", 1.0, seedsFrom(1, 20), 3.0, int8_t{0}}, early);
+    checkRepeated({"1 in 40 early", 8.0, seedsFrom(1, 3), 0.5, int8_t{-3}}, early);
+    // A small step down needs three unqueued Delay_Reqs. With the repeats in
+    // it, the list of Syncs since the step was full before they came
+    Network quiet;
+    quiet.copies = 4;
+    checkRepeated({"a step 0.3 ms down", 8.0, seedsFrom(1, 6), 6.0, int8_t{-3}, -300.0}, quiet);
+    // The last repeat is 60 us below the line when all carry one send time.
+    // The step was not looked for unless a Sync was on it
+    quiet.sameSendTime = true;
+    checkRepeated({"a step 0.3 ms down, one send time", 8.0, seedsFrom(1, 6), 6.0, int8_t{-3}, -300.0}, quiet);
+}
+
+// #469: without an interval in the Syncs, the reach of a Sync's neighbours
+// comes from the gaps between them. Those to repeats left it none, and
+// unqueued Syncs were left out as alone. 127 means that no interval is given
+void testRepeatsWithoutAnInterval() {
+    std::cout << "#469: each Sync arrives 4 times and carries no interval" << std::endl;
+    for (const std::optional<int8_t> log : {std::optional<int8_t>{}, std::optional<int8_t>{int8_t{127}}}) {
+        const bool given = log.has_value();
+        Network network;
+        network.copies = 4;
+        checkRepeated({given ? "rate +5 ppm, 127" : "rate +5 ppm", 1.0, seedsFrom(1, 20), 1.5, log, 0.0, 5.0}, network);
+        network.lossFraction = 0.3;
+        checkRepeated({given ? "30% lost, 127" : "30% lost", 1.0, seedsFrom(1, 20), 1.5, log}, network);
+    }
+}
+
 // The first of two early Syncs may lift the line by up to 100 us: it may be a
 // small step up. The second then comes on the lifted line. Once Syncs come on
 // the old line again, neither may hold the line up
@@ -490,6 +563,8 @@ int main() {
     testEarlySyncsFromTheStart();
     testSmallStepUpAmongEarlySyncs();
     testEarlySyncsAreNotASmallStepUp();
+    testRepeatsCountOnce();
+    testRepeatsWithoutAnInterval();
     testSecondEarlySyncDoesNotStay();
     testSyncHardlyOverTheThreshold();
     testForgedReplyWithEarlySyncStaysBounded();
