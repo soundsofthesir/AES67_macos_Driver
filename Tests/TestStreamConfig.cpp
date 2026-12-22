@@ -455,6 +455,49 @@ void testKeptEntriesAreWrittenBack() {
     CHECK(loaded.entries[2].raw.dump() == kept[1].dump(), "an entry we can't read is kept exactly");
 }
 
+// #169: the device's receive latency
+void testLatencySetting() {
+    std::cout << "#169: latencyMs is read, checked and kept across saves" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadLatencyMs() == 8.0, "8 ms without a file");
+    const struct {
+        const char* text;
+        double ms;
+    } cases[] = {
+        {R"({"streams": []})", 8.0},
+        {R"({"latencyMs": 2, "streams": []})", 2.0},
+        {R"({"latencyMs": 4.5, "streams": []})", 4.5},
+        {R"({"latencyMs": 20, "streams": []})", 20.0},
+        {"\xEF\xBB\xBF{\"latencyMs\": 4, \"streams\": []}", 4.0},
+        {R"({"latencyMs": 1.99, "streams": []})", 8.0},
+        {R"({"latencyMs": 20.01, "streams": []})", 8.0},
+        {R"({"latencyMs": 0, "streams": []})", 8.0},
+        {R"({"latencyMs": -4, "streams": []})", 8.0},
+        {R"({"latencyMs": 1e999, "streams": []})", 8.0},
+        {R"({"latencyMs": "4", "streams": []})", 8.0},
+        {R"({"latencyMs": null, "streams": []})", 8.0},
+        {R"({"latencyMs": 4, "streams": [)", 8.0},
+        {R"([4])", 8.0},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const double ms = StreamConfigManager::loadLatencyMs();
+        CHECK(ms == c.ms, c.text << " should give " << c.ms << " ms (got " << ms << ")");
+    }
+
+    writeFile(path, R"({"version": "1.0", "latencyMs": 4.5, "other": {"a": [1]}, "streams": []})");
+    StreamConfigManager manager;
+    for (int save = 0; save < 2; ++save) {
+        CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    }
+    const auto saved = JsonValue::parse(readFile(path));
+    CHECK(saved && saved->asObject() && saved->asObject()->size() == 4, "a save adds no field and loses none");
+    CHECK(manager.loadConfig().entries.size() == 1, "the stream is saved");
+    CHECK(StreamConfigManager::loadLatencyMs() == 4.5, "a save keeps latencyMs");
+    unsetenv("AES67_CONFIG_PATH");
+}
+
 void testSaveIsAtomic() {
     std::cout << "#65: a failed save leaves the old file intact" << std::endl;
     const std::string dir = testDir();
@@ -602,6 +645,7 @@ int main() {
     testClockReferencesRoundTrip();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
+    testLatencySetting();
     testSaveIsAtomic();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testSaveAfterCorruptLoadKeepsTheBackup();
