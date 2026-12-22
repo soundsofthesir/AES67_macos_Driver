@@ -1,0 +1,46 @@
+name: Measure 362
+# Temporary: taken out before the PR is ready
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: measure-362
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        run:
+          - 363001 363040 low base rose always noref nodrop
+          - 363041 363080 low base rose always noref nodrop
+          - 363081 363120 low base rose always noref nodrop
+          - 363121 363160 low base rose always noref nodrop
+          - 363161 363200 low base rose always noref nodrop
+          - 363201 363240 low base rose always noref nodrop
+          - 363241 363280 low base rose always noref nodrop
+          - 363281 363320 low base rose always noref nodrop
+          - 363001 363020 wide base rose always noref nodrop
+          - 363021 363040 wide base rose always noref nodrop
+          - 363041 363060 wide base rose always noref nodrop
+          - 363061 363080 wide base rose always noref nodrop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: scratch/run.sh ${{ matrix.run }}
+        env:
+          BASE: 060e66e
+          TRACED: base rose
+      - if: always()
+        run: tar -czf results.tgz results
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: r-${{ strategy.job-index }}
+          path: results.tgz
