@@ -58,11 +58,21 @@ int64_t marginOf(const RtpPlacement::Result& r, int64_t localNow) {
     return r.position + kFrames - (localNow - kLinkOffset);
 }
 
+// Places enough packets, `ts` and `now` advancing by one each time, to confirm
+// the sender. Returns the last result.
+RtpPlacement::Result confirmSender(RtpPlacement& stream, uint32_t ssrc, uint32_t& ts, int64_t& now) {
+    RtpPlacement::Result r{};
+    for (int i = 0; i < RtpPlacement::kSourceSwitchPackets; ++i, ts += kFrames, now += kFrames) {
+        r = stream.place(ts, ssrc, kFrames, now);
+    }
+    return r;
+}
+
 // ---------------------------------------------------------------------------
 // Placement basics
 // ---------------------------------------------------------------------------
-void testFirstPacketAnchors() {
-    std::cout << "First packet anchors the shared mapping" << std::endl;
+void testFirstPacketsAnchor() {
+    std::cout << "The first packets play at once, and anchor the shared mapping once the sender is confirmed" << std::endl;
 
     NetworkTimeMapping mapping;
     RtpPlacement stream(config(), mapping);
@@ -71,7 +81,91 @@ void testFirstPacketAnchors() {
     const auto r = stream.place(1000, kSsrcA, kFrames, 50000);
     CHECK(r.verdict == RtpPlacement::Verdict::Accepted, "first packet should be accepted");
     CHECK(r.position == 50000 - kFrames, "first packet should end at its arrival position");
-    CHECK(mapping.anchored() && mapping.offset() == 50000 - kFrames - 1000, "first packet should anchor the mapping");
+    CHECK(!mapping.anchored(), "one packet should not anchor the mapping");
+    for (int i = 1; i < RtpPlacement::kSourceSwitchPackets; ++i) {
+        const auto next = stream.place(1000 + i * kFrames, kSsrcA, kFrames, 50000 + i * kFrames);
+        CHECK(next.verdict == RtpPlacement::Verdict::Accepted && next.position == r.position + i * kFrames,
+              "packet " << i << " should follow on");
+    }
+    CHECK(mapping.anchored() && mapping.offset() == 50000 - kFrames - 1000, "a run of packets should, where it plays");
+}
+
+// #107: anyone can send one packet to the group. It must not decide where
+// this stream, or any other, is placed
+void testStrayFirstPacketAnchorsNothing() {
+    std::cout << "A stray first packet does not anchor the mapping or keep the stream" << std::endl;
+
+    NetworkTimeMapping mapping;
+    RtpPlacement stream(config(), mapping);
+    RtpPlacement other(config(), mapping);
+    int64_t now = 70000;
+    stream.place(3000000000u, kSsrcB, kFrames, now);
+
+    // The real sender, with a stray packet from the first source among its own
+    uint32_t ts = 5000;
+    int accepted = 0;
+    for (int i = 0; i < 20; ++i, ts += kFrames, now += kFrames) {
+        accepted += stream.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted;
+        if (i == 0) CHECK(!mapping.anchored(), "neither sender is confirmed yet");
+        if (i == 1) stream.place(3000000000u + kFrames, kSsrcB, kFrames, now);
+    }
+    CHECK(accepted == 20 - (RtpPlacement::kSourceSwitchPackets - 1),
+          "the real sender should play from the packet that confirms it (accepted " << accepted << ")");
+    CHECK(mapping.offset() == 70000 - kFrames - 5000,
+          "and anchor the mapping (" << mapping.offset() << ")");
+    const auto r = stream.place(ts, kSsrcA, kFrames, now);
+    const auto o = other.place(ts, 0xCCCC0003, kFrames, now + 5);
+    CHECK(o.verdict == RtpPlacement::Verdict::Accepted && o.position == r.position,
+          "another stream on the real timeline is aligned with it");
+    CHECK(stream.reanchors() == 0, "nothing had to be re-anchored");
+}
+
+// #107: PTP fixing the mapping, or a timeline restart, starts placement over.
+// The stream's sender has not changed, so another's packet must not take it
+void testResetKeepsTheConfirmedSender() {
+    std::cout << "A reset keeps the confirmed sender" << std::endl;
+
+    NetworkTimeMapping mapping;
+    RtpPlacement stream(config(), mapping);
+    uint32_t ts = 5000;
+    int64_t now = 70000;
+    confirmSender(stream, kSsrcA, ts, now);
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);
+    stream.reset();
+
+    CHECK(stream.place(3000000000u, kSsrcB, kFrames, now).verdict == RtpPlacement::Verdict::Foreign,
+          "another sender's packet right after the reset should be dropped");
+    CHECK(!mapping.anchored(), "and anchor nothing");
+    CHECK(stream.place(ts, kSsrcA, kFrames, now).verdict == RtpPlacement::Verdict::Accepted, "the stream's own should play");
+    CHECK(mapping.offset() == now - kFrames - static_cast<int64_t>(ts), "and anchor the mapping");
+
+    // Enough packets to confirm a new stream's sender, all between two of the
+    // confirmed one's
+    ts += kFrames;
+    now += kFrames;
+    mapping.reset(NetworkTimeMapping::kAnyTimeline);
+    stream.reset();
+    for (int i = 0; i < 2 * RtpPlacement::kSourceSwitchPackets; ++i) {
+        CHECK(stream.place(3000000000u + i * kFrames, kSsrcB, kFrames, now + i).verdict == RtpPlacement::Verdict::Foreign,
+              "packet " << i << " of a burst from another sender should be dropped");
+    }
+    CHECK(!mapping.anchored(), "and anchor nothing");
+    int accepted = 0;
+    for (int i = 0; i < 100; ++i, ts += kFrames, now += kFrames) {
+        accepted += stream.place(ts, kSsrcA, kFrames, now + 10).verdict == RtpPlacement::Verdict::Accepted;
+        stream.place(3000000000u + (8 + i) * kFrames, kSsrcB, kFrames, now + 20);
+    }
+    CHECK(accepted == 100, "the confirmed sender plays on while the other keeps sending (accepted " << accepted << ")");
+    CHECK(stream.isForeign(kSsrcB) && !stream.isForeign(kSsrcA), "and stays the stream's sender");
+
+    // A sender that restarted with a new SSRC meanwhile is followed
+    stream.reset();
+    int dropped = 0;
+    for (uint32_t newTs = 900000; dropped <= 2 * kSwitchPackets; ++dropped, newTs += kFrames, now += kFrames) {
+        if (stream.place(newTs, kSsrcB, kFrames, now).verdict == RtpPlacement::Verdict::Accepted) break;
+    }
+    CHECK(dropped == kSwitchPackets && stream.tookOver(),
+          "a new sender is followed once the old one has been silent for 50 ms (dropped " << dropped << ")");
 }
 
 void testContiguousStreamAndWraparound() {
@@ -229,8 +323,10 @@ void testUnrelatedClockGetsOwnAnchor() {
     RtpPlacement a(config(), mapping);
     RtpPlacement b(config(), mapping);
     int64_t now = 120000;
-    a.place(1000, kSsrcA, kFrames, now);
+    uint32_t tsA = 1000;
+    confirmSender(a, kSsrcA, tsA, now);
     const int64_t shared = mapping.offset();
+    CHECK(mapping.anchored(), "the first stream anchors the mapping");
 
     const auto first = b.place(1500000000u, kSsrcB, kFrames, now + kFrames);
     CHECK(first.verdict == RtpPlacement::Verdict::Accepted && first.position == now + kFrames - kFrames,
@@ -239,6 +335,34 @@ void testUnrelatedClockGetsOwnAnchor() {
     const auto second = b.place(1500000000u + kFrames, kSsrcB, kFrames, now + 2 * kFrames);
     CHECK(second.verdict == RtpPlacement::Verdict::Accepted && second.position == first.position + kFrames,
           "the unrelated stream should continue contiguously");
+}
+
+// #107: an unconfirmed stream plays by an anchor of its own until another
+// stream anchors the shared mapping, and is then placed again
+void testUnconfirmedStreamIsPlacedAgain() {
+    std::cout << "An unconfirmed stream on an unrelated timeline plays on when another stream anchors" << std::endl;
+
+    NetworkTimeMapping mapping;
+    RtpPlacement a(config(), mapping);
+    RtpPlacement b(config(), mapping);
+    int64_t now = 120000;
+    uint32_t tsA = 1000;
+    uint32_t tsB = 1500000000u;
+    const auto first = b.place(tsB, kSsrcB, kFrames, now);
+    CHECK(first.verdict == RtpPlacement::Verdict::Accepted && !mapping.anchored(), "its first packet plays, anchoring nothing");
+
+    const int64_t start = now;
+    confirmSender(a, kSsrcA, tsA, now);
+    const int64_t shared = mapping.offset();
+    CHECK(shared == start - kFrames - 1000, "the other stream anchors the mapping by its own timestamps (" << shared << ")");
+    tsB += static_cast<uint32_t>(now - start);
+    for (int i = 0; i < 10; ++i, tsB += kFrames, now += kFrames) {
+        const auto r = b.place(tsB, kSsrcB, kFrames, now);
+        CHECK(r.verdict == RtpPlacement::Verdict::Accepted && r.position == first.position + (now - start),
+              "packet " << i << " should play where it did before");
+    }
+    CHECK(mapping.offset() == shared, "and the shared mapping stays");
+    CHECK(b.reanchors() == 0 && b.foreignDrops() == 0, "with no re-anchor or foreign packet");
 }
 
 // ---------------------------------------------------------------------------
@@ -684,7 +808,10 @@ void testPlacementReanchorUsesTheOffsetItPlacedBy() {
     RtpPlacement stream(config(), mapping);
     int64_t p = 600000;
     const int64_t k = 1000;
-    stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    for (int i = 0; i < RtpPlacement::kSourceSwitchPackets; ++i) {
+        p += kFrames;
+        stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    }
     const int64_t anchored = mapping.offset();
     RtpPlacement::Result r{};
     for (int i = 0; i < kSwitchPackets + 2 && !r.reanchored; ++i) {
@@ -709,7 +836,10 @@ void checkReanchorLosesTheRace(int64_t drift, RtpPlacement::Verdict expected,
     RtpPlacement stream(config(), mapping);
     int64_t p = 600000;
     const int64_t k = 1000;
-    stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    for (int i = 0; i < RtpPlacement::kSourceSwitchPackets; ++i) {
+        p += kFrames;
+        stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + 50);
+    }
     const int64_t anchored = mapping.offset();
     bool changed = false;
     mapping.beforeReanchorIf = [&](NetworkTimeMapping& m) {
@@ -862,7 +992,9 @@ int main() {
     testRestartCarriesPtpOffset();
     testRestartForgetsWhatItCannotCarry();
     testPlacementSurvivesAMappingReset();
-    testFirstPacketAnchors();
+    testFirstPacketsAnchor();
+    testStrayFirstPacketAnchorsNothing();
+    testResetKeepsTheConfirmedSender();
     testContiguousStreamAndWraparound();
     testMediaClockOffsetIsRemoved();
     testLateAndJitteredPackets();
@@ -871,6 +1003,7 @@ int main() {
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();
     testUnrelatedClockGetsOwnAnchor();
+    testUnconfirmedStreamIsPlacedAgain();
     testDriftIsBounded();
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();

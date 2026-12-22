@@ -33,7 +33,7 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
-bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex) {
+bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
@@ -60,7 +60,9 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
         return false;
     }
 
-    // Bind to port
+    // Bind to the port on every address. Bound to the group, this socket would
+    // keep other users' apps from binding the port on every address, as most
+    // receivers do. receive() drops what was not sent to the group (#107)
     struct sockaddr_in bindAddr;
     memset(&bindAddr, 0, sizeof(bindAddr));
     bindAddr.sin_family = AF_INET;
@@ -85,7 +87,26 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     const bool isMulticast = inet_pton(AF_INET, multicastIP, &groupAddress) == 1
         && IN_MULTICAST(ntohl(groupAddress.s_addr));
     bool joined = !isMulticast;
-    if (isMulticast && interfaceIndex != 0) {
+    if (isMulticast && sender.s_addr != 0 && interfaceIndex != 0) {
+        // Only this sender's packets: IGMPv3 asks the network for no others
+        struct group_source_req join {};
+        join.gsr_interface = interfaceIndex;
+        auto* group = reinterpret_cast<struct sockaddr_in*>(&join.gsr_group);
+        group->sin_family = AF_INET;
+        group->sin_len = sizeof(struct sockaddr_in);
+        group->sin_addr = groupAddress;
+        auto* source = reinterpret_cast<struct sockaddr_in*>(&join.gsr_source);
+        source->sin_family = AF_INET;
+        source->sin_len = sizeof(struct sockaddr_in);
+        source->sin_addr = sender;
+        joined = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
+    } else if (isMulticast && sender.s_addr != 0) {
+        struct ip_mreq_source mreq {};
+        mreq.imr_multiaddr = groupAddress;
+        mreq.imr_sourceaddr = sender;
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        joined = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+    } else if (isMulticast && interfaceIndex != 0) {
         struct group_req join {};
         join.gr_interface = interfaceIndex;
         auto* group = reinterpret_cast<struct sockaddr_in*>(&join.gr_group);
@@ -107,6 +128,7 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
         return false;
     }
     joinedInterfaceIndex_ = interfaceIndex;
+    sender_ = sender;
     multicastAddr_.sin_family = AF_INET;
     multicastAddr_.sin_addr.s_addr = inet_addr(multicastIP);
     multicastAddr_.sin_port = htons(port);
@@ -128,6 +150,13 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     // host can be scheduled tens of milliseconds late (Docs/Spikes/S1-PTP-Sandbox.md)
     int timestampOn = 1;
     setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn));
+
+    // Where each packet was sent: the group, or this host's own address
+    int destinationOn = 1;
+    if (setsockopt(sockfd_, IPPROTO_IP, IP_RECVDSTADDR, &destinationOn, sizeof(destinationOn)) < 0) {
+        fprintf(stderr, "AES67 RTP openReceiver: IP_RECVDSTADDR failed for %s:%u (errno=%d: %s)\n",
+                multicastIP, port, errno, strerror(errno));
+    }
 
     // Increase receive buffer size (4 MB for high channel counts)
     int rcvbuf = 4 * 1024 * 1024;
@@ -243,9 +272,12 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     // Receive into buffer, with the kernel's arrival timestamp
     struct iovec iov{buffer, bufferSize};
-    char control[CMSG_SPACE(sizeof(uint64_t)) + 64];
+    char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
+    struct sockaddr_in from {};
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
+    msg.msg_name = &from;
+    msg.msg_namelen = sizeof(from);
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control;
@@ -254,12 +286,15 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     if (kernelHostTime) {
         *kernelHostTime = 0;
-        for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); bytesReceived >= 0 && c; c = CMSG_NXTHDR(&msg, c)) {
-            if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
-                uint64_t kernelTicks = 0;
-                memcpy(&kernelTicks, CMSG_DATA(c), sizeof(kernelTicks));
-                *kernelHostTime = hostTimeFromKernelTimestamp(kernelTicks);
-            }
+    }
+    in_addr destination = multicastAddr_.sin_addr;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); bytesReceived >= 0 && c; c = CMSG_NXTHDR(&msg, c)) {
+        if (kernelHostTime && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
+            uint64_t kernelTicks = 0;
+            memcpy(&kernelTicks, CMSG_DATA(c), sizeof(kernelTicks));
+            *kernelHostTime = hostTimeFromKernelTimestamp(kernelTicks);
+        } else if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVDSTADDR) {
+            memcpy(&destination, CMSG_DATA(c), sizeof(destination));
         }
     }
 
@@ -273,6 +308,12 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
         // Actual error occurred (connection lost, socket closed, etc.)
         // Possible errors: EBADF, ECONNREFUSED, EFAULT, EINTR, EINVAL, ENOMEM, ENOTCONN, ENOTSOCK
         return -1;
+    }
+
+    const bool isMulticast = IN_MULTICAST(ntohl(multicastAddr_.sin_addr.s_addr));
+    if ((isMulticast && destination.s_addr != multicastAddr_.sin_addr.s_addr) ||
+        (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr)) {
+        return 0;  // sent to the port, but not to this stream
     }
 
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {

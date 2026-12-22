@@ -136,6 +136,7 @@ private:
     /// Decode into decodeBuffer_ (interleaved floats); returns frames, 0 if rejected.
     size_t decode(const uint8_t* payload, size_t payloadSize);
 
+    /// Count a packet of this stream's sender.
     void updateStats(const RTP::RTPPacket& packet);
     void trackLoss(const RTP::RTPPacket& packet);
     void publishPlacementStatistics();
