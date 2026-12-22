@@ -139,6 +139,7 @@ PTP is off unless `ptp.json` turns it on:
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
+- `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
 A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
@@ -159,6 +160,44 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 - The time starts at the Mac's system clock and then runs at the rate of its own hardware clock. It isn't traceable to UTC or TAI.
 
 macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
+
+### Limiting who can be the grandmaster
+
+PTP has no authentication here. Any device on the PTP network can announce itself as a better grandmaster, and after two Announces the driver follows it. Receive streams then go silent for a while, and send streams change to its time and name it in their SAP announcements.
+
+To follow only the grandmasters you know, list the clock identity of each, also of every backup:
+
+```json
+{
+  "enabled": true, "interface": "en0", "domain": 0, "hybrid": false,
+  "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56", "00-1D-C1-FF-FE-65-43-21"]
+}
+```
+
+`aes67ctl status` shows the identity of the one the driver is locked to. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
+
+- Among the grandmasters in the list, the best one wins and failover works as without the list. A replacement that isn't in the list is ignored until you add it and restart Core Audio.
+- If a boundary clock the driver follows starts to forward another grandmaster, the driver stops following it at once. It then holds its time, as when a master goes away.
+- With `"grandmaster": true`, the Mac doesn't need to be in its own list. While it is the grandmaster, only one from the list makes it stop. It doesn't start while any grandmaster announces on its domain, in the list or not, so that the domain doesn't get two. Between Macs that all have `grandmaster` on, list each Mac on the others. Otherwise two of them can stay grandmaster at once.
+- The list is a filter, not authentication. A device that copies the identity of a listed grandmaster gets past it.
+
+The driver logs these lines, with or without the list for the first:
+
+| The line says | What it means |
+|---|---|
+| `PTP: grandmaster changed from A, which is still announced, to B via M` | B took over although A was still there. That is right if B is meant to be the better one, for example a main grandmaster that is back. If you don't know B, find the device. |
+| `PTP: grandmaster changed from A, which is no longer announced, to B via M` | A went away and B took its place, as in a failover. |
+| `PTP: ignoring grandmaster B announced from ADDRESS` | B isn't in the list. Add it if it should be. Otherwise find the device at that address. |
+
+M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. A grandmaster that is ignored is logged once while it keeps announcing, and another one at least a minute later. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
+
+The network can stop what the driver can't:
+
+- Put the audio devices on a VLAN of their own, and give no one else a port on it.
+- On a switch that knows PTP, let only the ports towards the grandmasters bring in Announce and Sync. Switches call this PTP role or master-only ports, PTP guard or similar.
+- On a managed switch without PTP support, an access list on the other ports can drop UDP to port 320 at 224.0.1.129, unless a boundary clock, a grandmaster or a Mac with `grandmaster` on is behind them. That stops Announces but not forged Syncs, which use port 319. That port must stay open for Delay_Req.
+- Use port security or 802.1X, and turn off ports that aren't used.
+- Give the grandmasters a lower priority1 than any other device. That stops accidents, not an attacker.
 
 ### Servo settings
 
@@ -266,11 +305,11 @@ Receive streams don't do this. They join their group again only when IO starts o
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime` or `servo` value the driver wouldn't accept
+- has a `dscp`, `kernelSendTime`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.
