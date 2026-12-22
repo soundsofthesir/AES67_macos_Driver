@@ -1653,6 +1653,106 @@ void testManagerRejoinsRtcpSockets() {
     manager.setIOActive(false);
 }
 
+// #489: a group that isn't heard after its interface changed is left and joined
+// again soon. Simulated time.
+void testGroupIsJoinedAgainAfterAnInterfaceChange() {
+    std::cout << "#489: a group silent after an interface change is joined again without the long wait" << std::endl;
+    RTP::RTPSocket rx;
+    CHECK(rx.openReceiver("239.69.99.248", testPort(26938), if_nametoindex("lo0")), "the receiver should open");
+    GroupRejoin rejoin;  // the default 10 s, 30 s, 1 s and 2 s
+    const auto at = [&](uint64_t seconds, uint64_t received) {
+        rejoin.poll({{&rx, received, 0}}, (1000 + seconds) * 1'000'000'000);
+    };
+    at(0, 5);
+    rejoin.interfaceChanged(rx);
+    at(1, 0);  // the restart set the counter back
+    at(2, 3);
+    at(3, 3);
+    at(4, 3);
+    CHECK(rx.inGroup(), "a stream that hears its sender after the change stays");
+
+    rejoin.interfaceChanged(rx);
+    at(5, 0);
+    at(6, 0);
+    CHECK(rx.inGroup(), "a silent one waits 2 s");
+    at(7, 0);
+    CHECK(!rx.inGroup(), "then leaves");
+    at(8, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 1, "and joins again");
+    // The switch may have missed that report: the usual 10 s run on
+    at(14, 0);
+    CHECK(rx.inGroup(), "it stays until 10 s after the change");
+    at(15, 0);
+    CHECK(!rx.inGroup(), "then leaves as in any silence");
+    at(16, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 2, "and joins again");
+    at(45, 0);
+    CHECK(rx.inGroup(), "from then on 30 s after each join");
+    at(46, 0);
+    CHECK(!rx.inGroup(), "it leaves again");
+    at(47, 0);
+    at(76, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 3, "every 31 s");
+    at(77, 0);
+    CHECK(!rx.inGroup(), "while the sender is off");
+}
+
+// #489: the manager does that when an interface changes but keeps its index,
+// and its RTCP sockets take part. The long wait never ends in this test.
+void testManagerRejoinsRtcpSocketsAfterAnInterfaceChange() {
+    std::cout << "#489: after an interface change the RTCP sockets leave the group with the streams" << std::endl;
+    std::ofstream(useEmptyConfig("rtcpchange")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    constexpr const char* kGroup = "239.69.99.247";
+    const uint16_t txPort = testPort(26954);
+    const uint16_t rxPort = testPort(26942);
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    GroupRejoin::Times times;
+    times.afterNs = 300'000'000'000;
+    times.everyNs = 300'000'000'000;
+    times.gapNs = 3'000'000'000;  // long enough to see that nothing is heard
+    times.afterChangeNs = 500'000'000;
+    manager.setRejoinTimesForTesting(times);
+
+    // The stream's SSRC, which a report has to name, is in its packets
+    RTP::RTPSocket capture;
+    CHECK(capture.openReceiver(kGroup, txPort, if_nametoindex("lo0")), "a capture socket should open");
+    const StreamID tx = manager.createTxStream("RTCP TX", kGroup, txPort, 2, makeMapping(2, 0),
+                                               StreamManager::TxOptions{"lo0", 0});
+    CHECK(!tx.isNull(), "a TX stream should be created");
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    CHECK(TestWait::waitUntil([&] { return capture.receive(packet, buffer, sizeof(buffer)) > 0; }),
+          "the stream should send");
+    capture.close();  // or it would stay in the group
+
+    const auto hears = [&](std::chrono::milliseconds timeout) {
+        const auto lossReports = [&] {
+            const auto status = manager.getRtcpStatus(tx);
+            return status ? status->lossReports : 0;
+        };
+        const uint64_t before = lossReports();
+        sendLossReport(kGroup, static_cast<uint16_t>(txPort + 1), packet.header.ssrc);
+        return TestWait::waitUntil([&] { return lossReports() > before; }, timeout);
+    };
+    CHECK(!manager.addStream(makeRxSDP(kGroup, rxPort, 2), makeMapping(2, 0), "lo0").isNull(),
+          "an RX stream on the group should be added");
+    manager.setIOActive(true);
+    CHECK(hears(TestWait::kDefaultTimeout), "the send stream hears its receivers");
+    CHECK(manager.getGroupRejoinCount() == 0, "nothing is joined again before the change");
+
+    manager.interfaceChangedForTesting("lo0");
+    CHECK(TestWait::waitUntil([&] { return !hears(std::chrono::milliseconds(500)); }, std::chrono::seconds(20)),
+          "its RTCP socket leaves the group with the silent stream");
+    CHECK(TestWait::waitUntil([&] { return manager.getGroupRejoinCount() == 1; }, std::chrono::seconds(20)),
+          "the group is joined again");
+    CHECK(hears(TestWait::kDefaultTimeout), "and the send stream hears its receivers again");
+    manager.setIOActive(false);
+}
+
 // ---------------------------------------------------------------------------
 // Restarting the streams on a changed interface used to hold the streams lock
 // for every stream at once, so StartIO waited out all the thread joins (#71).
@@ -5887,6 +5987,8 @@ int main() {
     testRtcpSocketRejoinsWithTheStreams();
     testRejoinWithASocketLeftBehindIsNotCounted();
     testManagerRejoinsRtcpSockets();
+    testGroupIsJoinedAgainAfterAnInterfaceChange();
+    testManagerRejoinsRtcpSocketsAfterAnInterfaceChange();
     testInterfaceRestartLetsOthersIn();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
