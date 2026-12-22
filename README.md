@@ -132,7 +132,7 @@ Options:
 - `--receive <group>` adds a receive stream, which appears on device inputs 1 and 2.
 - `--send-channels` sets the send channel count, from 1 to 128. `--receive-channels` sets the receive channel count, from 1 to 8.
 - `--ptp-domain` sets the PTP domain, from 0 to 127. The default is 0.
-- `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
+- `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered or can't be sent over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
 - `--no-ptp` leaves PTP off.
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
@@ -258,7 +258,7 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
-- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live.
+- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute.
 
 ## Project layout
 
