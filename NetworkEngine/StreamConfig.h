@@ -71,6 +71,7 @@ struct LoadedStreamConfig {
     };
     Status status{Status::Missing};
     std::vector<SavedStreamEntry> entries;
+    std::optional<std::string> text;  ///< the whole file; "" without one, nullopt if it can't be read
 };
 
 //
@@ -157,12 +158,17 @@ public:
     /// another user could redirect the write: the file is a symlink, or its
     /// directory belongs to or can be written by others (#160). Each is logged,
     /// and on failure `error` says why, worded to follow "streams are not saved: ".
+    /// On success `written` is the file's new text.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                    const std::vector<JsonValue>& kept = {}, std::string* error = nullptr);
+                    const std::vector<JsonValue>& kept = {}, std::string* error = nullptr,
+                    std::string* written = nullptr);
 
     /// Read the config file, through a symlink too. A corrupt file is copied
     /// to <path>.bak, unless saveConfig() couldn't write there either.
     LoadedStreamConfig loadConfig();
+
+    /// The file's text now: "" without a file, nullopt if it can't be read.
+    std::optional<std::string> readText() const;
 
     /// Whether there is nothing in the file that a save could lose.
     bool isFileMissingOrEmpty() const;

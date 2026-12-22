@@ -129,12 +129,47 @@ void testFileThatDidNotLoadIsNotSavedOver() {
     check(save(file, "New") && file.isOurs(), "a file that is gone can be written again");
 }
 
+void testChangeByOthersIsSeen() {
+    std::cout << "A change someone else makes to the file is seen until it is loaded" << std::endl;
+    const std::string path = newPath();
+    StreamsFile file;
+    check(file.changedSinceUse(), "before the first load there is nothing to compare with");
+    file.load();
+    check(!file.changedSinceUse(), "a file that is still missing hasn't changed");
+    check(save(file, "Ours") && !file.changedSinceUse(), "our own save is no change");
+
+    const std::string ours = readFile(path);
+    const std::string edited = fileWithEntry("Edited");
+    writeFile(path, edited);
+    check(file.changedSinceUse(), "an edit is");
+    file.load();
+    check(!file.changedSinceUse(), "until the file is loaded");
+
+    std::filesystem::remove(path);
+    check(file.changedSinceUse(), "so is a removal");
+    std::filesystem::create_directory(path);
+    check(file.changedSinceUse(), "and a file that can't be read");
+    check(!save(file, "Failed"), "a save over that fails");
+    std::filesystem::remove(path);
+    writeFile(path, edited);
+    check(!file.changedSinceUse(), "and we still know what the file held before it");
+    writeFile(path, ours);
+    check(file.changedSinceUse(), "an older text of ours is a change too");
+
+    writeFile(path, "{");
+    file.load();
+    check(!file.changedSinceUse(), "a damaged file is remembered as well");
+    writeFile(path, edited);
+    check(file.changedSinceUse(), "so its repair is seen");
+}
+
 } // namespace
 
 int main() {
     testSaveResult();
     testExceptionCountsAsFailedSave();
     testFileThatDidNotLoadIsNotSavedOver();
+    testChangeByOthersIsSeen();
 
     std::filesystem::remove_all(TestSupport::laneTempPath("aes67_streamsfile_", "test"));
     return TestReport::finish();

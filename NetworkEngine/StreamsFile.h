@@ -1,14 +1,15 @@
 //
 // StreamsFile.h
 // AES67 macOS Driver
-// What StreamManager knows about streams.json: whether it may be saved over,
-// and whether the last save worked
+// What StreamManager knows about streams.json: what it held, whether it
+// may be saved over, and whether the last save worked
 //
 
 #pragma once
 
 #include "StreamConfig.h"
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,11 @@ public:
     /// it. False until the first load or save.
     bool isOurs() const { return isOurs_; }
 
+    /// Whether the file no longer holds what the last load read or the last
+    /// save that worked wrote, so that someone else has changed it since. Reads
+    /// the file. True too if it can't be read, and before the first load or save.
+    bool changedSinceUse() const;
+
     /// How the last save ended. A load doesn't change it.
     const SaveResult& lastSave() const { return lastSave_; }
 
@@ -55,6 +61,7 @@ private:
     // it: no save may replace it, even once it is repaired (#157)
     bool notLoaded_{false};
     bool isOurs_{false};
+    std::optional<std::string> heldText_;  // what it held then; nullopt if that isn't known
     SaveResult lastSave_;
 };
 

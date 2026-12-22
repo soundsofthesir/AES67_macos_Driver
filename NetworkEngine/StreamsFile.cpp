@@ -1,13 +1,14 @@
 //
 // StreamsFile.cpp
 // AES67 macOS Driver
-// What StreamManager knows about streams.json: whether it may be saved over,
-// and whether the last save worked
+// What StreamManager knows about streams.json: what it held, whether it
+// may be saved over, and whether the last save worked
 //
 
 #include "StreamsFile.h"
 #include "../Driver/DebugLog.h"
 #include <exception>
+#include <utility>
 
 namespace AES67 {
 
@@ -16,6 +17,7 @@ LoadedStreamConfig StreamsFile::load() {
     notLoaded_ = saved.status != LoadedStreamConfig::Status::Missing &&
                  saved.status != LoadedStreamConfig::Status::Loaded;
     isOurs_ = !notLoaded_;
+    heldText_ = std::exchange(saved.text, std::nullopt);
     return saved;
 }
 
@@ -34,13 +36,15 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
 
         const Contents contents = copyStreams();
         std::string problem;
-        if (!config_.saveConfig(contents.streams, contents.notLoaded, &problem)) {
+        std::string written;
+        if (!config_.saveConfig(contents.streams, contents.notLoaded, &problem, &written)) {
             AES67_LOG("StreamManager: Failed to save stream configurations");
             return saveFailed(problem);
         }
 
         notLoaded_ = false;
         isOurs_ = true;
+        heldText_ = std::move(written);
         lastSave_.status = SaveResult::Status::Saved;
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", contents.streams.size());
         return true;
@@ -48,6 +52,12 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
         saveFailed(e.what());
         throw;
     }
+}
+
+bool StreamsFile::changedSinceUse() const {
+    if (!heldText_) return true;
+    const auto text = config_.readText();
+    return !text || *text != *heldText_;
 }
 
 bool StreamsFile::saveFailed(const std::string& problem) {

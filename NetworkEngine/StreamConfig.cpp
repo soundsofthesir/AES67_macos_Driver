@@ -419,7 +419,8 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
 } // namespace
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                                     const std::vector<JsonValue>& kept, std::string* error) {
+                                     const std::vector<JsonValue>& kept, std::string* error,
+                                     std::string* written) {
     const auto failed = [error](std::string why) {
         if (error) *error = std::move(why);
         return false;
@@ -441,7 +442,7 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
         return failed(configPath_ + " " + *reason);
     }
-    const std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
+    std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
     // The next start would refuse to read it, and load no streams at all
     if (text.size() > kMaxFileBytes) {
         const std::string why = configPath_ + " would be " + std::to_string(text.size()) +
@@ -459,19 +460,25 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
 
     AES67_LOGF("StreamConfigManager: Saved %zu stream configurations (+%zu not loaded) to %s",
                configs.size(), kept.size(), configPath_.c_str());
+    if (written) *written = std::move(text);
     return true;
 }
 
-bool StreamConfigManager::isFileMissingOrEmpty() const {
+std::optional<std::string> StreamConfigManager::readText() const {
     std::string contents;
-    if (!readWholeFile(configPath_, contents)) return errno == ENOENT || errno == ENOTDIR;
-    return contents.empty();
+    if (!readWholeFile(configPath_, contents) && errno != ENOENT && errno != ENOTDIR) return std::nullopt;
+    return contents;
+}
+
+bool StreamConfigManager::isFileMissingOrEmpty() const {
+    const auto text = readText();
+    return text && text->empty();
 }
 
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
-    std::string json;
+    std::string& json = result.text.emplace();
     if (!readWholeFile(configPath_, json)) {
         if (errno == ENOENT || errno == ENOTDIR) {
             AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
@@ -481,6 +488,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         // config, which must not be saved over
         AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
                       configPath_.c_str(), whyNotRead(errno).c_str());
+        result.text.reset();
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
