@@ -140,17 +140,17 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. It drops three fields that older versions wrote and nothing uses: `jitterBufferDepth`, `mapping.streamChannelOffset` and `mapping.channelMap`.
 
-If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`, unless it can't save there either (see below). It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
 
 The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
 
-The driver saves only where no other user can redirect the write. It logs a warning that starts `streams are not saved` and names the reason if:
+The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
 - `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
 - the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
 - the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
 
-To put this right for the usual directory, run `sudo aes67ctl setup` or install the driver again. If `streams.json` itself is a symlink, first replace it with a regular file.
+To put this right for the usual directory, install the driver again. `sudo aes67ctl setup` is enough if only the directory's owner or permissions are wrong, but only the installer replaces a directory that is a symlink. If `streams.json` itself is a symlink, first replace it with a regular file.
 
 A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
@@ -167,6 +167,8 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
+- The driver misses packets that are sent in the second it is out of the group.
+- If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.
 
 ## ptp.json
 
@@ -343,8 +345,6 @@ The driver misses whatever is sent in the second it is out of the group. If PTP 
 With `interface` empty, the driver looks up which interface the Mac's routing table uses for 224.0.1.129 when it opens its sockets, and does everything on that one. If the route moves to another interface, it opens its sockets again there. Without a route it takes the first Ethernet or Wi-Fi interface that is up. If there is none of those either, it doesn't join again after a silence and doesn't log the line. Name the interface to be sure.
 
 Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
-
-Receive streams don't do this. They join their group again only when IO starts or the interface changes ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
 
 ### What `aes67ctl setup` does with the file
 
