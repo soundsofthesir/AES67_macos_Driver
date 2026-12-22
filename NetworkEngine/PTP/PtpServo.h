@@ -423,7 +423,9 @@ public:
         // above that height.
         //
         // Not followed: a step of smallDownMinNs or less, one that comes while
-        // the line isn't trusted, and any with no Delay_Resps. Syncs that are
+        // the line isn't trusted, and any with no Delay_Resps. At 32 Sync/s or
+        // more, the limit of 512 Syncs is too short for three unqueued
+        // Delay_Reqs. Syncs that are
         // held while three Delay_Resps claim the same amount too little pass
         // for a step. So can a sudden fall of the master's rate: at 1 Sync/s
         // and -5 ppm, a step was followed in 114 of 320 simulated runs.
