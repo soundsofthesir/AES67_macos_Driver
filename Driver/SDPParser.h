@@ -61,7 +61,8 @@ struct SDPSession {
     double ptime{1.0};              // Packet time in ms (AES67: 0.125, 0.25, 0.333, 1, 4)
     uint32_t framecount{48};        // Samples per packet
 
-    // Source filter (a=source-filter)
+    // Source filter (a=source-filter): the only host a receiver accepts
+    // packets from. Empty accepts any.
     std::string sourceAddress;      // Unicast source IP
 
     // PTP timing (a=ts-refclk, a=mediaclk)
@@ -227,7 +228,8 @@ private:
     static bool parseRTPMapAttribute(const std::string& value, SDPSession& session, bool& forPayloadType);
     static bool parsePTimeAttribute(const std::string& value, SDPSession& session);
     static bool parseFrameCountAttribute(const std::string& value, SDPSession& session);
-    static bool parseSourceFilterAttribute(const std::string& value, SDPSession& session);
+    // Sets sourceAddress from the a=source-filter values that apply
+    static bool applySourceFilters(const std::vector<std::string>& values, SDPSession& session);
     static bool parsePTPRefClockAttribute(const std::string& value, SDPSession& session);
     static bool parseMediaClockAttribute(const std::string& value, SDPSession& session);
     static bool parseDirectionAttribute(const std::string& value, SDPSession& session);
