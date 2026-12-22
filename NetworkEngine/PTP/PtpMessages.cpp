@@ -196,9 +196,9 @@ std::vector<uint8_t> buildFollowUp(const PortIdentity& source, uint8_t domain, u
 
 std::vector<uint8_t> buildDelayResp(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, int8_t logInterval,
                                     const Timestamp& receiveTimestamp, const PortIdentity& requestingPort,
-                                    int64_t correction) {
-    auto out = buildHeader(MessageType::DelayResp, kDelayRespLength, domain, 0, correction, source, sequenceId,
-                           kControlDelayResp, logInterval);
+                                    int64_t correction, bool unicast) {
+    auto out = buildHeader(MessageType::DelayResp, kDelayRespLength, domain, unicast ? kFlagUnicast : 0, correction,
+                           source, sequenceId, kControlDelayResp, logInterval);
     writeTimestamp(out, receiveTimestamp);
     writePortIdentity(out, requestingPort);
     return out;

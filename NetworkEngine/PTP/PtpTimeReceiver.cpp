@@ -8,8 +8,10 @@
 #include <poll.h>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace AES67 {
 namespace Ptp {
@@ -23,6 +25,11 @@ constexpr int8_t kUnspecifiedLogInterval = 0x7F;
 constexpr uint64_t kIgnoredLogIntervalNs = 10000000000ULL;  // a flood of bad Delay_Resp: one line per 10 s
 
 uint64_t nowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
+
+uint64_t systemClockNanos() {
+    const auto sinceEpoch = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch).count());
+}
 
 double seconds(uint64_t nanos) { return static_cast<double>(nanos) / 1e9; }
 
@@ -99,6 +106,7 @@ bool TimeReceiver::openSockets() {
     rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
     otherDomains_.begin(nowNanos());
+    lastAnnounceNs_ = nowNanos();
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
@@ -139,6 +147,7 @@ bool TimeReceiver::start() {
     pathDelayMonitor_.reset();
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = 0;
+    ownMaster_.end();
     counters_ = Status{};
     publish();
     return startThread();
@@ -221,6 +230,13 @@ void TimeReceiver::publish() {
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
     s.otherDomain = otherDomains_.hint();
+    s.isGrandmaster = ownMaster_.active();
+    if (s.isGrandmaster) {
+        s.state = Servo::State::Locked;
+        s.estimate = ownMaster_.clock();
+        s.master = ownMaster_.candidate(self_);
+        s.grandmaster = self_.clock;
+    }
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_ = s;
 }
@@ -241,6 +257,8 @@ void TimeReceiver::run() {
                 masterChanged();
             }
             servo_->tick(now);
+            decideGrandmaster(now);
+            sendAsGrandmaster(now);
             sendDelayRequestIfDue(now);
             rejoinAfterSilence(now);
             lookAtOtherDomains(now);
@@ -356,7 +374,7 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
 }
 
 void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
-    if (otherDomains_.update(nowNs, master_.has_value())) {
+    if (otherDomains_.update(nowNs, master_.has_value() || ownMaster_.active())) {
         AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain).c_str());
     }
 }
@@ -375,11 +393,14 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
         case MessageType::Sync: onSync(message, hostReceiveNs); break;
         case MessageType::FollowUp: onFollowUp(message); break;
         case MessageType::DelayResp: onDelayResp(message, sourceAddress); break;
+        case MessageType::DelayReq: answerDelayReq(message, hostReceiveNs, sourceAddress); break;
         default: break;
     }
 }
 
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
+    // Even one BestMaster can't use: its sender is a master all the same
+    lastAnnounceNs_ = nowNanos();
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
     const bool changed = bestMaster_->onAnnounce(message, seconds(nowNanos()));
@@ -393,6 +414,7 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
 }
 
 void TimeReceiver::masterChanged() {
+    if (ownMaster_.active()) return;  // decideGrandmaster() calls again if we are to follow it
     const auto selected = bestMaster_->selected();
     master_ = selected ? std::optional<PortIdentity>(selected->sender) : std::nullopt;
     grandmaster_ = selected ? std::optional<ClockIdentity>(selected->announce.grandmasterIdentity) : std::nullopt;
@@ -746,6 +768,76 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;
     scheduleDelayRequest(nowNs);
+}
+
+void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
+    if (!config_.grandmaster) return;
+    const auto selected = bestMaster_->selected();
+    if (ownMaster_.active()) {
+        // Another Mac doing the same may be the worse one: then it stops, not we
+        if (!selected || BestMaster::compare(*selected, ownMaster_.candidate(self_)) >= 0) return;
+        AES67_NOTICEF("PTP: grandmaster %s is on domain %u: this Mac stops being the grandmaster",
+                      selected->announce.grandmasterIdentity.toString().c_str(),
+                      static_cast<unsigned>(config_.domain));
+        ownMaster_.end();
+        ++generationBase_;  // its time, not ours: a new timeline
+        masterChanged();
+        return;
+    }
+    // Not during holdover, which keeps the last master's time in case it returns
+    if (selected || servo_->state() != Servo::State::Acquiring ||
+        nowNs < lastAnnounceNs_ + nanos(config_.grandmasterAfterSeconds)) {
+        return;
+    }
+    newTimeline();
+    groupSendFailureLogged_ = false;
+    ownMaster_.begin(nowNs, systemClockNanos());
+}
+
+void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
+    if (!ownMaster_.active()) return;
+    if (ownMaster_.announceDue(nowNs)) {
+        const Candidate own = ownMaster_.candidate(self_);
+        sendToGroup(general_, config_.generalPort,
+                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce));
+    }
+    if (ownMaster_.syncDue(nowNs)) {
+        const uint16_t sequence = syncSequence_++;
+        const auto sync =
+            buildSync(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval, true, Timestamp{});
+        const uint64_t t1 = nowNanos();
+        if (!sendToGroup(event_, config_.eventPort, sync)) return;
+        sendToGroup(general_, config_.generalPort,
+                    buildFollowUp(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval,
+                                  ownMaster_.timeAt(t1)));
+    }
+}
+
+bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes) {
+    if (socket.sendTo(config_.group, port, bytes.data(), bytes.size())) return true;
+    const int error = errno;
+    if (!groupSendFailureLogged_) {
+        groupSendFailureLogged_ = true;
+        AES67_NOTICEF("PTP: cannot send as the grandmaster on '%s' (%s), still trying", interfaceName_.c_str(),
+                      std::strerror(error));
+    }
+    return false;
+}
+
+void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
+    if (!ownMaster_.active()) return;
+    // The way it came: unicast to a slave in hybrid mode, else to the group.
+    // The answer carries the request's correction field (IEEE 1588-2008 11.3)
+    const bool unicast = message.header.unicast();
+    const auto answer = buildDelayResp(self_, config_.domain, message.header.sequenceId,
+                                       OwnMaster::kLogDelayReqInterval, ownMaster_.timeAt(hostReceiveNs),
+                                       message.header.source, message.header.correction, unicast);
+    if (unicast) {
+        // Unanswered if it can't be sent: the slave asks again
+        general_.sendTo(sourceAddress, config_.generalPort, answer.data(), answer.size());
+    } else {
+        sendToGroup(general_, config_.generalPort, answer);
+    }
 }
 
 } // namespace Ptp

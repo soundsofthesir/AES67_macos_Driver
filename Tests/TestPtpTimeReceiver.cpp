@@ -1552,6 +1552,179 @@ void testNamesAnotherDomain() {
     receiver.stop();
 }
 
+// #380: a Mac that may be the grandmaster, after half a second and with 4 Announces a second
+TimeReceiver::Config grandmasterConfig(uint8_t identityByte) {
+    TimeReceiver::Config c = receiverConfig();
+    c.identity = ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0x00, 0x00, identityByte}};
+    c.grandmaster = true;
+    c.grandmasterAfterSeconds = 0.5;
+    c.logAnnounceInterval = -2;
+    c.servo.holdoverLimitSeconds = 1.0;
+    return c;
+}
+
+/// Another device in the PTP group on lo0, to see what a clock sends
+struct Listener {
+    Socket event, general;
+
+    Listener() {
+        const unsigned lo0 = if_nametoindex("lo0");
+        event.open(Socket::Options{testEventPort(), "", kGroup, lo0, 0});
+        general.open(Socket::Options{testGeneralPort(), "", kGroup, lo0, 0});
+    }
+    /// The messages from `clock` waiting on a socket
+    static std::vector<Message> take(Socket& socket, const ClockIdentity& clock) {
+        std::vector<Message> messages;
+        uint8_t buffer[1500];
+        uint64_t ticks = 0;
+        uint32_t source = 0;
+        long n;
+        while ((n = socket.receive(buffer, sizeof(buffer), ticks, source)) > 0) {
+            const auto m = parse(buffer, static_cast<size_t>(n));
+            if (m && m->header.source.clock == clock) messages.push_back(*m);
+        }
+        return messages;
+    }
+};
+
+void testNoGrandmasterUnlessAsked() {
+    std::cout << "#380: without the setting nothing is sent when there is no master" << std::endl;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.grandmaster = TimeReceiver::Config{}.grandmaster;
+    CHECK(!config.grandmaster, "off by default");
+    Listener listener;
+    TimeReceiver receiver(config);
+    CHECK(receiver.start(), "the receiver should start");
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    const auto status = receiver.status();
+    CHECK(!status.isGrandmaster && !status.master && !status.estimate, "no master, and no time");
+    CHECK(Listener::take(listener.event, config.identity.value()).empty() &&
+              Listener::take(listener.general, config.identity.value()).empty(),
+          "and nothing sent");
+    receiver.stop();
+}
+
+void testAnotherReceiverLocksToOurs() {
+    std::cout << "#380: no master: one Mac becomes the grandmaster and another locks to it" << std::endl;
+    TimeReceiver ours(grandmasterConfig(0x10));
+    TimeReceiver slave(receiverConfig());
+    CHECK(ours.start() && slave.start(), "both should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const auto own = ours.status();
+    CHECK(own.state == Servo::State::Locked && own.estimate && own.master && own.master->sender == ours.identity() &&
+              own.grandmaster == ours.identity().clock,
+          "its status is its own time, as locked");
+    const auto phaseNs = [&] {
+        const uint64_t now = hostNanos();
+        const auto status = slave.status();
+        if (status.state != Servo::State::Locked || !status.estimate || status.delayResponses == 0) return 1e18;
+        return static_cast<double>(static_cast<int64_t>(status.estimate->masterAt(now) - own.estimate->masterAt(now)));
+    };
+    double phase = 1e18;
+    CHECK(TestWait::waitUntil([&] { return std::fabs(phase = phaseNs()) < kPhaseLimitNs; }, std::chrono::seconds(40)),
+          "the other locks to its time, with answers to its Delay_Req, within " << kPhaseLimitNs / 1000 << " us ("
+              << phase << " ns)");
+    std::cout << "  phase " << phase / 1000 << " us" << std::endl;
+    const auto followed = slave.status();
+    CHECK(followed.master && followed.master->sender == ours.identity(), "and follows it");
+    if (followed.master) {
+        const AnnounceBody& body = followed.master->announce;
+        CHECK(body.grandmasterPriority1 == 255 && body.grandmasterClockClass == 248 && body.stepsRemoved == 0,
+              "announced with the lowest priority and class 248");
+    }
+    slave.stop();
+    ours.stop();
+}
+
+void testAnswersDelayReqWithItsCorrection() {
+    std::cout << "#380: a Delay_Resp has the time the Delay_Req came and its correction field" << std::endl;
+    Listener listener;
+    TimeReceiver ours(grandmasterConfig(0x10));
+    CHECK(ours.start(), "should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const PortIdentity asker{ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0x00, 0x00, 0x77}}, 3};
+    auto request = buildDelayReq(asker, 0, 0x1234, false);
+    request[13] = 0x05;  // correctionField: 5 x 65536, so 5 ns
+    const uint64_t before = hostNanos();
+    CHECK(listener.event.sendTo(kGroup, testEventPort(), request.data(), request.size()), "asks");
+    std::optional<Message> answer;
+    TestWait::waitUntil(
+        [&] {
+            for (const Message& m : Listener::take(listener.general, ours.identity().clock)) {
+                if (m.header.type == MessageType::DelayResp) answer = m;
+            }
+            return answer.has_value();
+        },
+        kStateTimeout);
+    const uint64_t after = hostNanos();
+    CHECK(answer.has_value(), "is answered");
+    if (answer) {
+        const auto clock = *ours.status().estimate;
+        const uint64_t t4 = answer->timestamp.totalNanoseconds();
+        CHECK(answer->requestingPort == asker && answer->header.sequenceId == 0x1234, "to the asker's request");
+        CHECK(answer->header.correctionNanoseconds() == 5.0, "with the request's correction");
+        CHECK(t4 >= clock.masterAt(before) && t4 <= clock.masterAt(after), "and the time it came");
+    }
+    ours.stop();
+}
+
+void testARealGrandmasterWins() {
+    std::cout << "#380: a grandmaster appears: ours stops and follows it. It goes: ours is back" << std::endl;
+    Listener listener;
+    TimeReceiver ours(grandmasterConfig(0x10));
+    CHECK(ours.start(), "should start");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "becomes the grandmaster");
+    const auto before = ours.status();
+
+    ScriptedMaster::Settings s;
+    s.priority1 = 254;    // as low as any other can be set and still differ from ours
+    s.identityByte = 0xEE;
+    auto real = std::make_unique<ScriptedMaster>(s);
+    CHECK(TestWait::waitUntil([&] { return follows(ours, *real); }, kStateTimeout), "follows the real one");
+    const auto after = ours.status();
+    CHECK(!after.isGrandmaster && after.generation != before.generation, "as a slave, on a new timeline");
+    Listener::take(listener.event, ours.identity().clock);
+    Listener::take(listener.general, ours.identity().clock);
+    const Result locked = waitForLock(ours, *real, 20);
+    CHECK(locked.locked && std::fabs(locked.phaseErrorNs) < kPhaseLimitNs,
+          "locks to its time (" << locked.phaseErrorNs << " ns)");
+    size_t asMaster = 0;
+    for (Socket* socket : {&listener.event, &listener.general}) {
+        for (const Message& m : Listener::take(*socket, ours.identity().clock)) {
+            if (m.header.type != MessageType::DelayReq) ++asMaster;
+        }
+    }
+    CHECK(asMaster == 0, "and sends nothing as a master meanwhile (" << asMaster << " messages)");
+
+    const uint32_t generation = ours.status().generation;
+    real->stop();
+    CHECK(TestWait::waitUntil([&] { return ours.status().state == Servo::State::Holdover; }, kStateTimeout),
+          "it goes: holdover first");
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
+          "then ours is the grandmaster again");
+    CHECK(ours.status().generation != generation, "on a new timeline");
+    ours.stop();
+}
+
+void testOnlyOneOfTwoStaysGrandmaster() {
+    std::cout << "#380: two Macs become the grandmaster together: the lower identity stays" << std::endl;
+    TimeReceiver lower(grandmasterConfig(0x10));
+    TimeReceiver higher(grandmasterConfig(0x20));
+    CHECK(lower.start() && higher.start(), "both should start");
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  const auto status = higher.status();
+                  return lower.status().isGrandmaster && !status.isGrandmaster && status.master &&
+                         status.master->sender == lower.identity();
+              },
+              kStateTimeout),
+          "the higher one follows the lower one");
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    CHECK(lower.status().isGrandmaster && !higher.status().isGrandmaster, "and it stays that way");
+    higher.stop();
+    lower.stop();
+}
+
 int main(int argc, char** argv) {
     // Optional: run only the tests whose names contain argv[1]
     const std::string only = argc > 1 ? argv[1] : "";
@@ -1596,6 +1769,11 @@ int main(int argc, char** argv) {
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
         {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
         {"otherDomainNamed", testNamesAnotherDomain},
+        {"grandmasterOff", testNoGrandmasterUnlessAsked},
+        {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
+        {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},
+        {"grandmasterYields", testARealGrandmasterWins},
+        {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
     };
     for (const auto& [name, test] : tests) {
         if (only.empty() || std::string(name).find(only) != std::string::npos) test();

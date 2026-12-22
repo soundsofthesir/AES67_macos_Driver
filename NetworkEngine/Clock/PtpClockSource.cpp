@@ -231,14 +231,22 @@ void PtpClockSource::step() {
     const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,
                                             clockDomain_.load(std::memory_order_acquire));
     activeTimeline_.store(control_.active() ? kActiveBit | clock.generation : 0, std::memory_order_release);
+    bool wasGrandmaster = false;
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
+        wasGrandmaster = status_.receiver.isGrandmaster;
         status_.receiver = received;
         status_.active = control_.active();
         status_.offset = control_.offset();
         status_.phaseErrorSamples = control_.phaseErrorSamples();
     }
-    if (locked != locked_.load(std::memory_order_acquire)) {
+    if (received.isGrandmaster && !wasGrandmaster) {
+        // Also straight from holdover, with no change of lock. aes67ctl status
+        // shows the last line that starts "PTP: locked"
+        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
+                      received.master->sender.clock.toString().c_str(),
+                      static_cast<unsigned>(config_.receiver.domain));
+    } else if (locked != locked_.load(std::memory_order_acquire)) {
         if (locked && received.master) {
             AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm",
                        received.master->announce.grandmasterIdentity.toString().c_str(),
