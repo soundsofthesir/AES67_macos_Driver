@@ -93,7 +93,8 @@ private:
 /// Where hybrid mode sends Delay_Req. Unicast to the master until that
 /// many in a row go unanswered, over at least minSilenceNs from the first
 /// of them, then multicast until the master changes. A request counts as
-/// unanswered when the next one is sent before its answer came; the time
+/// unanswered when the next one is sent before its answer came, or at once
+/// if it could not be sent, as with no route to the master (#351); the time
 /// keeps a master that answers a little late, or a fast Delay_Req rate, from
 /// tripping it. With another PTP stack on the same port (both sockets bind
 /// 319/320 with SO_REUSEPORT), the kernel hands a unicast Delay_Resp to only
@@ -104,7 +105,7 @@ public:
     DelayReqRoute(std::size_t unansweredLimit, uint64_t minSilenceNs)
         : limit_(unansweredLimit), minSilenceNs_(minSilenceNs) {}
     bool fallenBack() const { return fallenBack_; }
-    /// A unicast Delay_Req sent at sentNs went unanswered.
+    /// A unicast Delay_Req sent at sentNs went unanswered, or could not be sent then.
     /// @return true if this one makes the fallback.
     bool unanswered(uint64_t sentNs, uint64_t nowNs) {
         if (fallenBack_ || limit_ == 0) return false;
@@ -185,7 +186,7 @@ public:
         uint16_t eventPort{319};
         uint16_t generalPort{320};
         bool unicastDelayRequests{false};  // hybrid mode
-        std::size_t unicastFallbackAfter{4};  // unanswered unicast Delay_Reqs before multicast; 0 never
+        std::size_t unicastFallbackAfter{4};  // unanswered or unsent unicast Delay_Reqs before multicast; 0 never
         double unicastFallbackSeconds{4.0};   // and for at least this long
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
@@ -313,6 +314,8 @@ private:
     void onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs);
     void ignoreDelayResp(const char* reason);
     void noteRefusedDelayResp(const Message& message, uint32_t sourceAddress);
+    /// @return true if this one makes hybrid mode fall back to multicast.
+    bool unicastFailed(uint64_t sentNs, uint64_t nowNs);
     void judgeLastDelayReq(uint64_t nowNs);
     void logPathDelay(uint64_t nowNs);
     void masterChanged();

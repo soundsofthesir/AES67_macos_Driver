@@ -132,7 +132,7 @@ Options:
 - `--receive <group>` adds a receive stream, which appears on device inputs 1 and 2.
 - `--send-channels` sets the send channel count, from 1 to 128. `--receive-channels` sets the receive channel count, from 1 to 8.
 - `--ptp-domain` sets the PTP domain, from 0 to 127. The default is 0.
-- `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
+- `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered or can't be sent over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
 - `--no-ptp` leaves PTP off.
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
