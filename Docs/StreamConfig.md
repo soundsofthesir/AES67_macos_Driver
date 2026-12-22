@@ -144,6 +144,16 @@ A send stream is announced over SAP only if its description, the SDP, is at most
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 
+### When a receive stream goes quiet
+
+A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast group to the Mac. When none of a group's streams has had a packet for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. While the silence lasts it does this again 30 seconds after each join. [PTP](#when-ptp-goes-quiet) follows the same rule.
+
+- Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group.
+- If a stream has a `sourceAddress`, the driver joins again for that sender.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
+- With `networkInterface` empty and no route to the group, the driver doesn't join again.
+
 ## ptp.json
 
 PTP is off unless `ptp.json` turns it on:

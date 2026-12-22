@@ -104,6 +104,10 @@ public:
     bool isConnected() const;
     int64_t getTimeSinceLastPacket() const;
 
+    /// The stream's socket, for GroupRejoin. The caller keeps start() and
+    /// stop() from running while it uses it.
+    RTP::RTPSocket& socket() { return rtpSocket_; }
+
     //
     // Configuration
     //
