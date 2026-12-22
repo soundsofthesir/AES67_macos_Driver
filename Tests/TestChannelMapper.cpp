@@ -291,6 +291,15 @@ void testLargeScaleScenario() {
     std::cout << "✓ PASSED\n";
 }
 
+void testNullStreamID() {
+    std::cout << "Test: Null StreamID... ";
+
+    assert(StreamID::null().isNull() && StreamID::null() == StreamID());
+    assert(StreamID::null().toString() == "00000000-0000-0000-0000-000000000000");
+
+    std::cout << "PASSED\n";
+}
+
 void runAllTests() {
     std::cout << "\n=== AES67 Channel Mapper Test Suite ===\n\n";
 
@@ -303,6 +312,7 @@ void runAllTests() {
     testGetUnassignedChannels();
     testRiedelScenario();
     testLargeScaleScenario();
+    testNullStreamID();
 
     std::cout << "\n✅ All Channel Mapper tests passed!\n\n";
 }

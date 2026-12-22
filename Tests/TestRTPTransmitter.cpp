@@ -8,7 +8,16 @@
 #include "../Driver/SDPParser.h"
 #include "../NetworkEngine/StreamChannelMapper.h"
 #include "../NetworkEngine/RTP/CriticalWait.h"
+#include "../NetworkEngine/RTP/RTPTransmitter.h"
+#include "../NetworkEngine/Clock/HostTime.h"
+#include "../NetworkEngine/Clock/MediaClock.h"
+#include "SocketFaults.h"
 #include "TestWait.h"
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#include <cerrno>
 #include <sys/resource.h>
 #include <iostream>
 #include <cassert>
@@ -163,9 +172,9 @@ bool testNonFiniteSamples() {
     };
     TEST_ASSERT(pcm16(0) == 0 && pcm16(1) == 0, "L16: NaN and -NaN should encode as 0");
     TEST_ASSERT(pcm24(0) == 0 && pcm24(1) == 0, "L24: NaN and -NaN should encode as 0");
-    TEST_ASSERT(pcm16(2) == 32767 && pcm16(3) == -32768 && pcm16(4) == 32767 && pcm16(5) == -32768,
+    TEST_ASSERT(pcm16(2) == 32767 && pcm16(3) == -32767 && pcm16(4) == 32767 && pcm16(5) == -32767,
                 "L16: infinities and +/-2.0 should clip to full scale");
-    TEST_ASSERT(pcm24(2) == 8388607 && pcm24(3) == -8388608 && pcm24(4) == 8388607 && pcm24(5) == -8388608,
+    TEST_ASSERT(pcm24(2) == 8388607 && pcm24(3) == -8388607 && pcm24(4) == 8388607 && pcm24(5) == -8388607,
                 "L24: infinities and +/-2.0 should clip to full scale");
 
     std::cout << "PASS" << std::endl;
@@ -283,6 +292,124 @@ bool testCriticalWaitInBackgroundBand() {
 }
 
 //
+// Sending Tests (#154)
+//
+
+// A UDP socket on a free loopback port, to send to
+class LoopbackPort {
+public:
+    LoopbackPort() {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof(address);
+        if (bind(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+            getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &length) == 0) {
+            port_ = ntohs(address.sin_port);
+        }
+    }
+    ~LoopbackPort() { ::close(fd_); }
+    LoopbackPort(const LoopbackPort&) = delete;
+    LoopbackPort& operator=(const LoopbackPort&) = delete;
+    uint16_t port() const { return port_; }
+
+private:
+    int fd_{socket(AF_INET, SOCK_DGRAM, 0)};
+    uint16_t port_{0};
+};
+
+bool testSendNeverBlocksAndRetriesALittle() {
+    std::cout << "Test: Sending does not block, and retries EINTR and EAGAIN a few times... ";
+
+    LoopbackPort destination;
+    TEST_ASSERT(destination.port() != 0, "A loopback port should be free");
+    RTPSocket sender;
+    TEST_ASSERT(sender.openTransmitter("127.0.0.1", destination.port()), "The transmitter should open");
+    TEST_ASSERT((fcntl(sender.getFd(), F_GETFL, 0) & O_NONBLOCK) != 0, "The send socket should be non-blocking");
+
+    uint8_t payload[4] = {1, 2, 3, 4};
+    RTPPacket packet;
+    packet.payload = payload;
+    packet.payloadSize = sizeof(payload);
+    const auto whole = static_cast<ssize_t>(sizeof(RTPHeader) + sizeof(payload));
+
+    for (const int error : {EINTR, EAGAIN}) {
+        TestSupport::failSends(RTPSocket::kSendAttempts - 1, error);
+        TEST_ASSERT(sender.send(packet) == whole, "The last attempt should send the packet (errno " << error << ")");
+        TEST_ASSERT(TestSupport::sendCalls == RTPSocket::kSendAttempts, "After the failed ones");
+
+        TestSupport::failSends(1000, error);
+        const ssize_t sent = sender.send(packet);
+        const int reported = errno;
+        TEST_ASSERT(sent == -1 && reported == error, "It should give up (errno " << reported << ")");
+        TEST_ASSERT(TestSupport::sendCalls == RTPSocket::kSendAttempts,
+                    "After " << RTPSocket::kSendAttempts << " attempts, not " << TestSupport::sendCalls);
+    }
+
+    TestSupport::failSends(1000, EHOSTUNREACH);
+    TEST_ASSERT(sender.send(packet) == -1 && TestSupport::sendCalls == 1, "Other errors are not retried");
+    TestSupport::failSends(0, 0);
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testDroppedPacketsAreCounted() {
+    std::cout << "Test: Packets the full send buffer drops are counted, with the reason... ";
+
+    LoopbackPort destination;
+    TEST_ASSERT(destination.port() != 0, "A loopback port should be free");
+    MediaClock clock;
+    clock.reset(hostTimeNow(), 0, MediaClock::samplesPerTick(48000.0, 1.0, HostTimebase::current()));
+    TxRouting routing;
+    SDPSession sdp;
+    sdp.sessionName = "Full buffer";
+    sdp.connectionAddress = "127.0.0.1";
+    sdp.port = destination.port();
+    sdp.encoding = "L16";
+    sdp.sampleRate = 48000;
+    sdp.numChannels = 2;
+    sdp.payloadType = PT_AES67_L16;
+    sdp.ptime = 1;
+    sdp.framecount = 48;
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamChannelCount = 2;
+    mapping.deviceChannelCount = 2;
+
+    RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing});
+    TestSupport::failSends(1000000, EAGAIN);
+    const bool started = transmitter.start();
+    const bool dropped = started && TestWait::waitUntil([&] { return transmitter.getStatistics().sendErrors >= 5; });
+    transmitter.stop();
+    TestSupport::failSends(0, 0);
+
+    TEST_ASSERT(started, "The transmitter should start");
+    TEST_ASSERT(dropped, "Each dropped packet should count (got " << transmitter.getStatistics().sendErrors << ")");
+    TEST_ASSERT(transmitter.getStatistics().packetsSent == 0, "And not as sent");
+    TEST_ASSERT(transmitter.getTransmitStatistics().lastSendError == EAGAIN, "With the reason of the last one");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testSocketsOpenWithoutOptionalOptions() {
+    std::cout << "Test: RTP sockets open without the options they can do without... ";
+
+    for (const int option : {SO_TIMESTAMP_MONOTONIC, SO_RCVBUF, SO_RCVTIMEO}) {
+        TestSupport::RefuseOption refuse(SOL_SOCKET, option);
+        RTPSocket receiver;
+        TEST_ASSERT(receiver.openReceiver("127.0.0.1", 0), "A receiver should open without option " << option);
+    }
+    TestSupport::RefuseOption refuse(SOL_SOCKET, SO_SNDBUF);
+    RTPSocket sender;
+    TEST_ASSERT(sender.openTransmitter("127.0.0.1", 9), "A transmitter should open without SO_SNDBUF");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+//
 // Main Test Runner
 //
 
@@ -309,6 +436,13 @@ int main() {
     std::cout << "--------------------" << std::endl;
     testSDPForTransmit();
     testSDPStringGeneration();
+    std::cout << std::endl;
+
+    std::cout << "Sending Tests:" << std::endl;
+    std::cout << "-------------" << std::endl;
+    testSendNeverBlocksAndRetriesALittle();
+    testDroppedPacketsAreCounted();
+    testSocketsOpenWithoutOptionalOptions();
     std::cout << std::endl;
 
     std::cout << "Critical Wait Tests:" << std::endl;

@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/PTP/PtpTimeReceiver.h"
 #include "PtpTestMaster.h"
+#include "SocketFaults.h"
 #include "TestSkip.h"
 #include "TestWait.h"
 #include "../NetworkEngine/Clock/HostTime.h"
@@ -407,6 +408,39 @@ void testKernelReceiveTimeIsHostTime() {
     CHECK(bytes == 1 && received != 0, "receives with a kernel timestamp");
     CHECK(received >= before && received <= after,
           "stamped between the send and the read (" << received << " not in " << before << ".." << after << ")");
+}
+
+// #154: without an option PTP still runs, and the socket says which one is missing
+void testSaysWhichSocketOptionsFailed() {
+    std::cout << "A refused socket option is reported, and PTP still starts" << std::endl;
+    Socket socket;
+    Socket::Options options;
+    options.port = TestSupport::rowPort(TestSupport::kPtpRow, AES67_PTP_TEST_EVENT_PORT + 5);
+    options.bindAddress = "127.0.0.1";
+    CHECK(socket.open(options) && socket.timestampFailure().empty() && socket.optionFailures().empty(),
+          "nothing to report when every option is set (" << socket.optionFailures() << ")");
+    {
+        TestSupport::RefuseOption refuse(SOL_SOCKET, SO_TIMESTAMP_MONOTONIC);
+        CHECK(socket.open(options), "opens without kernel receive times");
+        CHECK(!socket.timestampFailure().empty(), "and says so");
+        const uint8_t byte = 1;
+        CHECK(socket.sendTo("127.0.0.1", options.port, &byte, 1), "sends to itself");
+        uint8_t buffer[16];
+        uint64_t ticks = 1;
+        uint32_t source = 0;
+        long bytes = 0;
+        TestWait::waitUntil([&] { return (bytes = socket.receive(buffer, sizeof(buffer), ticks, source)) != 0; });
+        CHECK(bytes == 1 && ticks == 0, "a packet comes in without a kernel time");
+        TimeReceiver receiver(receiverConfig());
+        CHECK(receiver.start(), "PTP starts without kernel receive times");
+        receiver.stop();
+    }
+    {
+        TestSupport::RefuseOption refuse(IPPROTO_IP, IP_MULTICAST_TTL);
+        CHECK(socket.open(options), "opens without the TTL");
+        CHECK(socket.optionFailures().find("IP_MULTICAST_TTL: ") == 0, "and names it (" << socket.optionFailures() << ")");
+        CHECK(socket.timestampFailure().empty(), "the last open's failure is forgotten");
+    }
 }
 
 // #48: both sockets mark their packets EF (46) unless ptp.json says otherwise
@@ -2457,6 +2491,7 @@ int main(int argc, char** argv) {
         {"holdover", testHoldoverWhenTheMasterGoes},
         {"syncsStop", testHoldoverWhenSyncsStop},
         {"kernelTime", testKernelReceiveTimeIsHostTime},
+        {"socketOptions", testSaysWhichSocketOptionsFailed},
         {"dscp", testMarksPacketsWithDscp},
         {"loopbackT3", testLoopedBackDelayReqGivesT3},
         {"delayRespAddress", testDelayRespOnlyFromTheMastersAddress},

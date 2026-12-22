@@ -13,12 +13,11 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
-#include <functional>
-#include <optional>
 #include <thread>
 #include <utility>
 #include <cstdio>
 #include <ctime>
+#include <cstring>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -277,9 +276,8 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Add mapping to mapper
     if (!inputMapper_.addMapping(completeMapping)) {
-        // %zu takes a size_t: passing the narrower channel field is a varargs mismatch (UB)
         AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
-                   sdp.sessionName.c_str(), static_cast<size_t>(mapping.deviceChannelStart), sdp.numChannels);
+                   sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
         return StreamID::null();
     }
 
@@ -515,7 +513,7 @@ StreamID StreamManager::createTxStream(
     // Add mapping
     if (!outputMapper_.addMapping(completeMapping)) {
         AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
-                   name.c_str(), static_cast<size_t>(mapping.deviceChannelStart), numChannels);
+                   name.c_str(), mapping.deviceChannelStart, numChannels);
         return StreamID::null();
     }
 
@@ -1608,11 +1606,14 @@ void StreamManager::logTroubledStreams() {
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
+            const auto transmit = managed.transmitter->getTransmitStatistics();
+            const uint64_t skipped = transmit.packetsSkipped;
+            const std::string lastError =
+                transmit.lastSendError == 0 ? "" : std::string(" (last: ") + std::strerror(transmit.lastSendError) + ")";
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped, %s",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send%s, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped),
+                              count(stats.sendErrors), lastError.c_str(), count(skipped),
                               latenessText(managed.transmitter->takeLateness(),
                                            managed.transmitter->getLatenessLastSecond()).c_str());
             }
