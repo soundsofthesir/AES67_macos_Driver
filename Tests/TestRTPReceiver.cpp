@@ -6,6 +6,7 @@
 
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/RTP/RtpSequenceTracker.h"
+#include "../NetworkEngine/TroubleLog.h"
 #include "../Driver/SDPParser.h"
 #include "../NetworkEngine/StreamChannelMapper.h"
 #include <iostream>
@@ -564,6 +565,25 @@ bool testSequenceTrackerSourceChange() {
     return true;
 }
 
+bool testTroubleLogTiming() {
+    std::cout << "Test: Trouble is logged at once, then at most once a minute... ";
+    TroubleLog<2> log;
+    const std::chrono::steady_clock::time_point start{std::chrono::hours(1)};
+    const auto at = [&](int seconds) { return start + std::chrono::seconds(seconds); };
+
+    TEST_ASSERT(!log.isDue({0, 0}, at(0)), "A stream without trouble logs nothing");
+    TEST_ASSERT(log.isDue({0, 1}, at(1)), "The first trouble is logged at once");
+    TEST_ASSERT(!log.isDue({5, 1}, at(2)), "More of it within a minute waits");
+    TEST_ASSERT(log.isDue({5, 1}, at(61)), "and is logged once the minute is over");
+    TEST_ASSERT(!log.isDue({5, 1}, at(200)), "Counters that stand still are not logged again");
+    TEST_ASSERT(!log.isDue({4, 1}, at(201)), "nor one that goes down");
+    TEST_ASSERT(log.isDue({4, 2}, at(202)), "but new trouble is");
+    TEST_ASSERT(!log.isDue({0, 0}, at(300)), "A restarted stream has no trouble yet");
+    TEST_ASSERT(log.isDue({1, 0}, at(301)), "and its first is logged, however little it is");
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "AES67 RTP Receiver Unit Tests" << std::endl;
@@ -618,6 +638,11 @@ int main() {
     testSequenceTrackerWrap();
     testSequenceTrackerSenderRestart();
     testSequenceTrackerSourceChange();
+    std::cout << std::endl;
+
+    std::cout << "Trouble Log Tests:" << std::endl;
+    std::cout << "-----------------" << std::endl;
+    testTroubleLogTiming();
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;

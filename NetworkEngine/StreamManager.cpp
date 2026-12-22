@@ -155,7 +155,10 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
         std::move(networkConfig), [this](const std::string& networkInterface) { onInterfaceChanged(networkInterface); },
-        [this] { retryFailedStarts(); });
+        [this] {
+            retryFailedStarts();
+            logTroubledStreams();
+        });
 }
 
 StreamManager::~StreamManager() {
@@ -1415,6 +1418,43 @@ void StreamManager::retryFailedStarts() {
         } else {
             AES67_LOGF("StreamManager: '%s' still could not start; tried again in %lld s",
                        managed.sdp.sessionName.c_str(), static_cast<long long>(managed.retryDelay.count() / 1000));
+        }
+    }
+}
+
+void StreamManager::logTroubledStreams() {
+    const auto count = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [id, managed] : streams_) {
+        // Notices: kept on disk, so a dropout can be explained afterwards
+        if (managed.receiver) {
+            const StatisticsSnapshot stats = managed.receiver->getStatistics();
+            const auto placed = managed.receiver->getPlacementStatistics();
+            if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
+                                          placed.earlyDrops, placed.foreignDrops, placed.missedPlayout}, now)) {
+                AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
+                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
+                              "%llu out of order",
+                              forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
+                              count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
+                              count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
+                              count(stats.outOfOrderPackets));
+            }
+        } else if (managed.transmitter) {
+            const StatisticsSnapshot stats = managed.transmitter->getStatistics();
+            const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
+            if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped",
+                              forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
+                              count(stats.sendErrors), count(skipped));
+            }
+        }
+    }
+    if (rxContext_.inputUnderruns != nullptr) {
+        const uint64_t underruns = rxContext_.inputUnderruns->load(std::memory_order_relaxed);
+        if (inputUnderrunLog_.isDue({underruns}, now)) {
+            AES67_NOTICEF("Stream counters: input had audio missing in %llu IO cycles", count(underruns));
         }
     }
 }
