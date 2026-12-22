@@ -218,11 +218,17 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         candidateCount_ = 1;
         candidateFrames_ = frames;
         candidateFirstMargin_ = margin;
+        candidateFirstTimestamp_ = networkTimestamp;
     }
     candidateSsrc_ = ssrc;
     candidateTimestamp_ = networkTimestamp;
 
-    if (!lastsLongEnough(candidateCount_, candidateFrames_)) {
+    // The time the run's timestamps cover. A normal sender's advance by a
+    // packet each, so this is the sum of its frames and costs it no time. In
+    // a burst sent all at once they can hardly advance, or its margins would
+    // not agree (#429)
+    const int64_t covered = static_cast<int64_t>(networkTimestamp - candidateFirstTimestamp_) + frames;
+    if (!lastsLongEnough(candidateCount_, std::min(candidateFrames_, covered))) {
         if (ssrc != ssrc_) {
             ++foreignDrops_;
             return {Verdict::Foreign, position, false};

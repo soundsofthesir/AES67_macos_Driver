@@ -2147,7 +2147,68 @@ void testMaxRateErrorSetting() {
 
 } // namespace
 
+// `seconds` of unqueued Syncs from a master exactly in step with the host
+// clock, `aheadNs` ahead of it. hostNs: when the next one comes
+void feedSyncs(Servo& servo, uint64_t& hostNs, double hz, double seconds, uint64_t aheadNs = 0) {
+    const auto count = static_cast<int>(hz * seconds);
+    for (int i = 0; i < count; ++i, hostNs += static_cast<uint64_t>(1e9 / hz)) {
+        servo.onSync(hostNs, kTaiEpochNs + hostNs + aheadNs, 0.0);
+    }
+}
+
+// #346: the limit on the Syncs kept is above what any real master sends
+void testTheLimitOnSyncsLeavesAFullWindow() {
+    std::cout << "#346: a full window of Syncs is kept at the fastest rates" << std::endl;
+    const std::pair<double, double> cases[] = {{32.0, 16.0}, {64.0, 16.0}, {128.0, 16.0}, {32.0, 128.0}};
+    for (const auto& [window, hz] : cases) {
+        Servo::Config config;
+        config.windowSeconds = window;
+        Servo servo(config);
+        uint64_t hostNs = 1000000000;
+        feedSyncs(servo, hostNs, hz, window + 2.0);
+        const auto full = static_cast<size_t>(window * hz) + 1;
+        CHECK(servo.syncsKept() == full, hz << " Sync/s, " << window << " s window: " << servo.syncsKept()
+              << " Syncs kept, " << full << " fill it");
+        CHECK(servo.state() == Servo::State::Locked, hz << " Sync/s, " << window << " s window: Locked");
+    }
+}
+
+// #346: every pass over the Syncs is over those kept, so their number also
+// bounds the work for each Sync
+void testAFloodOfSyncsIsBounded() {
+    std::cout << "#346: a flood of Syncs is bounded, and not Locked on once little history is left" << std::endl;
+    for (const bool afterAStep : {false, true}) {
+        const std::string name = afterAStep ? "after a small step up" : "steady";
+        Servo::Config config;
+        config.windowSeconds = 32.0;
+        config.maxSyncsPerSecond = 40.0;
+        constexpr size_t kMost = 1280;
+        Servo servo(config);
+        uint64_t hostNs = 1000000000;
+        feedSyncs(servo, hostNs, 8.0, 60.0);
+        const uint64_t aheadNs = afterAStep ? 200000 : 0;
+        // Less than minSpanSeconds, so after a step the rate from before it still holds
+        feedSyncs(servo, hostNs, 8.0, 7.0, aheadNs);
+        CHECK(servo.state() == Servo::State::Locked && servo.generation() == 1, name << ": Locked before the flood");
+
+        size_t most = 0;
+        for (int i = 0; i < 2000; ++i) {
+            feedSyncs(servo, hostNs, 1000.0, 0.001, aheadNs);
+            most = std::max(most, servo.syncsKept());
+        }
+        CHECK(most == kMost, name << ": at most " << kMost << " Syncs kept (" << most << ")");
+        CHECK(servo.state() != Servo::State::Locked, name << ": not Locked on 1.3 s of Syncs");
+
+        feedSyncs(servo, hostNs, 8.0, 12.0, aheadNs);
+        CHECK(servo.syncsKept() <= kMost, name << ": still at most that many after it (" << servo.syncsKept() << ")");
+        CHECK(servo.state() == Servo::State::Locked && servo.generation() == 1,
+              name << ": Locked again 12 s after it, on the same timeline");
+    }
+}
+
 int main() {
+    testTheLimitOnSyncsLeavesAFullWindow();
+    testAFloodOfSyncsIsBounded();
     testLocksAtTheEndsOfTheSettingRanges();
     testMaxRateErrorSetting();
     testLocksAtOneSyncPerSecond();

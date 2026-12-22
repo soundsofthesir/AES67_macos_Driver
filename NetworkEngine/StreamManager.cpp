@@ -5,6 +5,7 @@
 //
 
 #include "StreamManager.h"
+#include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
@@ -179,6 +180,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     : rxContext_(rxContext)
     , txContext_(txContext)
     , announcer_(std::move(sapConfig))
+    , rtcp_(StreamConfigManager::loadRtcpEnabled() ? std::make_unique<RtcpReporter>() : nullptr)
     , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
@@ -188,6 +190,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            rejoinSilentGroups();
             logTroubledStreams();
         });
 }
@@ -382,6 +385,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     if (it->second.transmitter) {
         it->second.transmitter->stop();
         announcer_.withdraw(id);
+        stopRtcp(id);
     }
 
     // Remove from mapper; a saved stream may now take the freed channels
@@ -412,6 +416,7 @@ void StreamManager::removeAllStreams() {
         if (pair.second.transmitter) {
             pair.second.transmitter->stop();
             announcer_.withdraw(pair.first);
+            stopRtcp(pair.first);
         }
         mapperFor(pair.second).removeMapping(pair.first);
         if (networkMonitor_) {  // already gone in the destructor
@@ -910,9 +915,10 @@ bool StreamManager::validateSampleRate(const SDPSession& sdp, std::string* error
 }
 
 bool StreamManager::validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const {
-    if (numChannels == 0 || numChannels > 128) {
+    if (numChannels == 0 || numChannels > DeviceConfig::kMaxChannels) {
         if (errorOut) {
-            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-128)";
+            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-" +
+                       std::to_string(DeviceConfig::kMaxChannels) + ")";
         }
         return false;
     }
@@ -1047,7 +1053,45 @@ uint64_t ntpSeconds() {
 }
 } // namespace
 
+void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed) {
+    if (!rtcp_) {
+        return;
+    }
+    const RTPTransmitter* transmitter = managed.transmitter.get();
+    if (!transmitter || !transmitter->isRunning()) {
+        stopRtcp(id);
+        return;
+    }
+    const SDPSession& sdp = managed.sdp;
+    constexpr double kHeaderBytes = 40.0;  // IP, UDP and RTP
+    const double frames = transmitter->framesPerPacket();
+    const double packetBytes = kHeaderBytes + frames * sdp.numChannels * (sdp.encoding == "L16" ? 2 : 3);
+
+    RtcpReporter::Stream stream;
+    stream.name = sdp.sessionName;
+    stream.address = sdp.connectionAddress;
+    stream.port = sdp.port;
+    stream.networkInterface = managed.networkInterface;
+    stream.ttl = sdp.ttl;
+    stream.ssrc = transmitter->ssrc();
+    stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
+    stream.counters = [transmitter](uint64_t hostTime) {
+        const StatisticsSnapshot stats = transmitter->getStatistics();
+        return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime)};
+    };
+    rtcp_->start(id, stream);
+}
+
+void StreamManager::stopRtcp(const StreamID& id) {
+    if (rtcp_) rtcp_->stop(id);
+}
+
+std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& id) const {
+    return rtcp_ ? rtcp_->status(id) : std::nullopt;
+}
+
 void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
+    followRtcp(id, managed);  // on unicast streams too
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
         return;
@@ -1127,7 +1171,12 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     }
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
-    announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
+    const std::string description = SDPParser::generate(sdp);
+    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+        AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
+                      "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
+                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
+    }
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -1315,6 +1364,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                 announceTx(id, managed);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
+                stopRtcp(id);
                 AES67_LOGF("StreamManager: '%s' could not restart on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
@@ -1430,6 +1480,19 @@ StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
         info.stats = managed.transmitter->getStatistics();
     }
     return info;
+}
+
+void StreamManager::rejoinSilentGroups() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::vector<GroupRejoin::Member> members;
+    for (auto& [id, managed] : streams_) {
+        if (!managed.receiver || !managed.receiver->isRunning()) continue;
+        const StatisticsSnapshot stats = managed.receiver->getStatistics();
+        // Packets the stream cannot use still show that the network sends the group
+        const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
+        members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
+    }
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
 }
 
 void StreamManager::retryFailedStarts() {

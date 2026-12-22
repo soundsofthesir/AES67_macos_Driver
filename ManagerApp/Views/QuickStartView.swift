@@ -441,7 +441,7 @@ struct AddStreamStep: View {
     @State private var addMethod: AddMethod = .discover
     @State private var streamName = ""
     @State private var multicastIP = "239.69.0.1"
-    @State private var port = "5004"
+    @State private var port = String(AppSettings().defaultPort)
     @State private var numChannels = 8
     @State private var addError: String?
     @State private var isDiscovering = false
@@ -560,7 +560,8 @@ struct AddStreamStep: View {
             numChannels: UInt16(numChannels),
             sampleRate: 48000,
             encoding: "L24",
-            direction: .send
+            direction: .send,
+            ttl: AppSettings().defaultTTL
         )
         continueIfAdded(result)
     }

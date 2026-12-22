@@ -47,7 +47,7 @@ void testDefaults() {
     const Settings on = Settings::parse(R"({"enabled":true})");
     CHECK(!on.grandmaster, "nor when only PTP is on");
     CHECK(on.enabled && on.networkInterface.empty() && on.domain == 0 && !on.unicastDelayRequests,
-          "enabled alone: the primary interface, domain 0, multicast Delay_Req");
+          "enabled alone: the interface that routes the PTP group, domain 0, multicast Delay_Req");
     const Settings off = Settings::parse(R"({"enabled": false, "interface": "en0"})");
     CHECK(!off.enabled, "enabled false is off");
 }
@@ -109,6 +109,33 @@ void testExpectedGrandmasters() {
     CHECK(s.enabled && s.expectedGrandmasters == expected && s.domain == 2, "both are read (" << error << ")");
     Settings::parse(R"({"enabled": true, "expectedGrandmasters": ["here"]})", &error);
     CHECK(error.find("\"here\" is not a clock identity") != std::string::npos, "a bad one is named (" << error << ")");
+}
+
+// #419: a misspelled setting must not go unnoticed, but a newer file still works
+void testUnknownKeysAreReported() {
+    std::cout << "#419: keys this version doesn't know are listed, and change nothing" << std::endl;
+    std::string error;
+    const Settings s = Settings::parse(
+        R"({"enabled": true, "expectedGrandmaster": "00-1D-C1-FF-FE-12-34-56", "domain": 2,
+            "servo": {"windowSecond": 40, "lockThresholdNs": 150000}})",
+        &error);
+    CHECK(s.enabled && error.empty() && s.domain == 2 && s.expectedGrandmasters.empty() &&
+              s.servo.lockThresholdNs == 150000.0 && s.servo.windowSeconds == Servo::Config{}.windowSeconds,
+          "PTP is on with the settings it knows (" << error << ")");
+    CHECK(s.unknownKeys == (std::vector<std::string>{"expectedGrandmaster", "servo.windowSecond"}),
+          "both misspelled ones are listed (" << s.unknownKeys.size() << ")");
+    CHECK(Settings::parse(R"({"enabeld": true})").unknownKeys == std::vector<std::string>{"enabeld"},
+          "also when PTP is off");
+    const Settings known = Settings::parse(
+        R"({"enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46, "kernelSendTime": false,
+            "grandmaster": false, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
+            "servo": {"windowSeconds": 64, "lockThresholdNs": 100000, "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500}})",
+        &error);
+    CHECK(known.enabled && known.unknownKeys.empty(), "none in a file with every setting (" << error << ")");
+    // A list under any other name has always left PTP off
+    CHECK(!Settings::parse(R"({"enabled": true, "expectedGrandmaster": ["00-1D-C1-FF-FE-12-34-56"]})", &error).enabled &&
+              error.find("\"expectedGrandmaster\"") != std::string::npos,
+          "a misspelled list leaves PTP off, and the reason names it (" << error << ")");
 }
 
 // The four settings ptp.json can change, in the order it lists them
@@ -324,6 +351,23 @@ void testUnreadableFileIsReported() {
     unsetenv("AES67_PTP_CONFIG_PATH");
 }
 
+void testOversizedFileIsRefused() {
+    std::cout << "#160: a ptp.json over the size limit leaves PTP off, with a reason" << std::endl;
+    const std::string path = "/tmp/aes67_ptp_settings_size_" + std::to_string(getpid()) + ".json";
+    std::string text = R"({"enabled": true})";
+    text.append(Settings::kMaxFileBytes - text.size(), ' ');
+    setenv("AES67_PTP_CONFIG_PATH", path.c_str(), 1);
+    std::string foundAt;
+    std::string error;
+    std::ofstream(path) << text;
+    CHECK(Settings::load(&foundAt, &error).enabled && error.empty(), "exactly the limit is read: " << error);
+    std::ofstream(path) << text << ' ';
+    CHECK(!Settings::load(&foundAt, &error).enabled && foundAt == path && error.find("larger than") != std::string::npos,
+          "error: '" << error << "' at '" << foundAt << "'");
+    unsetenv("AES67_PTP_CONFIG_PATH");
+    unlink(path.c_str());
+}
+
 void testEventPortOverride() {
     std::cout << "AES67_PTP_EVENT_PORT moves the PTP ports for tests" << std::endl;
     unsetenv("AES67_PTP_EVENT_PORT");
@@ -342,12 +386,14 @@ int main() {
     testDefaults();
     testRejectsBadFiles();
     testExpectedGrandmasters();
+    testUnknownKeysAreReported();
     testServoSettingsAreRead();
     testHoldoverLimitStaysBelowTheWindow();
     testBadServoSettingsLeavePtpOff();
     testServoRangesFitTheFixedLimits();
     testLoadsFromTheOverridePath();
     testUnreadableFileIsReported();
+    testOversizedFileIsRefused();
     testEventPortOverride();
 
     std::cout << "\nPTP settings: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

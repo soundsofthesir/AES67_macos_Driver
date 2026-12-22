@@ -18,6 +18,23 @@ expectEqual(channelRangeText(start: 0, count: 1), "0 - 0", "single channel")
 expectEqual(channelRangeText(start: 8, count: 8), "8 - 15", "eight channels")
 expectEqual(channelRangeText(start: UInt16.max, count: 2), "65535 - 65536", "no overflow")
 
+// #178: what VoiceOver reads for meters, counts and ranges
+func expectMeter(_ level: Float, _ levelDB: Float, _ peak: Float, _ expected: String, _ name: String) {
+    expectEqual(spokenMeterValue(level: level, levelDB: levelDB, peak: peak), expected, name)
+}
+expectMeter(0, -60, 0, "No signal", "silent meter")
+expectMeter(0.25, -12.04, 0.5, "minus 12 decibels, peak minus 6 decibels", "level and peak in whole decibels")
+expectMeter(0.25, -12.04, 0, "minus 12 decibels", "no peak")
+expectMeter(0, -60, 0.5, "No signal, peak minus 6 decibels", "peak held after the signal stops")
+expectMeter(0.9, -0.92, 0.9, "minus 1 decibel, peak minus 1 decibel", "one decibel")
+expectMeter(0.97, -0.26, 0.97, "0 decibels, peak 0 decibels", "no minus zero, and no clipping yet")
+expectMeter(1, 0, 1, "0 decibels, peak 0 decibels, clipping", "clipping")
+expectMeter(.nan, .nan, .infinity, "No signal", "levels that aren't numbers")
+expectEqual(spokenActiveChannels(active: 3, total: 8), "3 of 8 channels active", "active channels")
+expectEqual(spokenActiveChannels(active: 1, total: 1), "1 of 1 channel active", "one active channel")
+expectEqual(spokenChannelRange(start: 8, count: 8), "8 to 15", "spoken range")
+expectEqual(spokenChannelRange(start: 8, count: 0), "None", "spoken empty range")
+
 func expectTrue(_ condition: Bool, _ name: String) {
     if !condition {
         print("FAIL \(name)")
@@ -28,6 +45,37 @@ func expectTrue(_ condition: Bool, _ name: String) {
 // start + count above 65535 must not trap (#277)
 expectTrue(channelRangeEnd(start: UInt16.max, count: UInt16.max) == 131_070, "range end past UInt16")
 expectEqual(channelRangeText(start: UInt16.max, count: UInt16.max), "65535 - 131069", "range text past UInt16")
+
+// #126: what the Settings window stores reaches the rest of the app
+func testAppSettings() {
+    let suite = "AES67ManagerTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        expectTrue(false, "test settings created")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: defaults)
+
+    expectTrue(settings.isAutoRefreshOn, "auto-refresh is on when never set")
+    expectTrue(settings.defaultPort == 5004, "port when never set")
+    expectTrue(settings.defaultTTL == 32, "TTL when never set")
+
+    defaults.set(false, forKey: "autoRefresh")
+    defaults.set(6000, forKey: "defaultPort")
+    defaults.set(5, forKey: "defaultMulticastTTL")
+    expectTrue(!settings.isAutoRefreshOn, "auto-refresh turned off")
+    expectTrue(settings.defaultPort == 6000, "port from Settings")
+    expectTrue(settings.defaultTTL == 5, "TTL from Settings")
+
+    // Older versions stored any number typed in the port field
+    for port in [-1, 80, 70000] {
+        defaults.set(port, forKey: "defaultPort")
+        expectTrue(settings.defaultPort == 5004, "unusable port \(port)")
+    }
+    defaults.set(256, forKey: "defaultMulticastTTL")
+    expectTrue(settings.defaultTTL == 32, "unusable TTL")
+}
+testAppSettings()
 
 // SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
 let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")

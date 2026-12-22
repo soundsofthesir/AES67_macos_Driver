@@ -1,0 +1,313 @@
+/// @file RtcpReporter.cpp
+
+#include "RtcpReporter.h"
+#include "../Clock/HostTime.h"
+#include "../LogText.h"
+#include "../NetworkInterfaceDetection.h"
+#include "../ThreadGuard.h"
+#include "../../Driver/DebugLog.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <ctime>
+#include <utility>
+#include <vector>
+
+namespace AES67 {
+
+namespace {
+
+constexpr size_t kMaxLoggedName = 64;
+constexpr size_t kMaxDatagram = 2048;  // more than fits one network packet
+
+// The longest the thread sleeps, so it notices new streams and stopping
+constexpr double kMaxWaitSeconds = 0.2;
+
+// Datagrams read from a socket in one pass, and the pause after a pass that
+// left some waiting. A flood fills the socket's buffer, not our time
+constexpr int kMaxDatagramsPerPass = 64;
+constexpr std::chrono::milliseconds kFloodPause{5};
+
+double secondsNow() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/// 96 random bits in base64, as RFC 7022 has for a CNAME that lasts as long as
+/// the driver runs. It identifies nobody: no user, host or address in it. All
+/// our streams share it, as they share a clock.
+std::string randomCname() {
+    static const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::random_device random;
+    std::uniform_int_distribution<size_t> character(0, 63);
+    std::string name;
+    for (int i = 0; i < 16; ++i) name += kBase64[character(random)];
+    return name;
+}
+
+bool isMulticast(const in_addr& address) {
+    return IN_MULTICAST(ntohl(address.s_addr));
+}
+
+sockaddr_in rtcpAddress(const RtcpReporter::Stream& stream) {
+    sockaddr_in address{};
+    address.sin_len = sizeof(address);
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<uint16_t>(stream.port + 1));
+    inet_pton(AF_INET, stream.address.c_str(), &address.sin_addr);
+    return address;
+}
+
+/// A socket that sends to `to`, or -1 with the reason in errno.
+int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    const bool multicast = isMulticast(to.sin_addr);
+    const int unicastTtl = ttl;
+    bool ok = multicast ? ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) == 0
+                        : ::setsockopt(fd, IPPROTO_IP, IP_TTL, &unicastTtl, sizeof(unicastTtl)) == 0;
+    if (ok && interfaceIndex != 0) {
+        ok = ::setsockopt(fd, IPPROTO_IP, multicast ? IP_MULTICAST_IFINDEX : IP_BOUND_IF, &interfaceIndex,
+                          sizeof(interfaceIndex)) == 0;
+    }
+    if (ok) return fd;
+    const int error = errno;
+    ::close(fd);
+    errno = error;
+    return -1;
+}
+
+/// A socket that hears `group`, or -1 with the reason in errno. Bound to the
+/// group's address, so it takes no unicast packet from a receive stream that
+/// uses the same port.
+int openReceiving(const sockaddr_in& group, unsigned interfaceIndex) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    const int on = 1;
+    bool ok = ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
+              ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == 0 &&
+              ::bind(fd, reinterpret_cast<const sockaddr*>(&group), sizeof(group)) == 0;
+    if (ok && interfaceIndex != 0) {
+        group_req join{};
+        join.gr_interface = interfaceIndex;
+        std::memcpy(&join.gr_group, &group, sizeof(group));
+        ok = ::setsockopt(fd, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
+    } else if (ok) {
+        ip_mreq join{};
+        join.imr_multiaddr = group.sin_addr;
+        join.imr_interface.s_addr = htonl(INADDR_ANY);
+        ok = ::setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0;
+    }
+    if (ok) return fd;
+    const int error = errno;
+    ::close(fd);
+    errno = error;
+    return -1;
+}
+
+} // namespace
+
+void RtcpReporter::Socket::reset(int fd) {
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = fd;
+}
+
+RtcpReporter::RtcpReporter()
+    : cname_(randomCname())
+    , thread_([this] { run(); }) {}
+
+RtcpReporter::~RtcpReporter() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    if (thread_.joinable()) thread_.join();
+}
+
+void RtcpReporter::start(const StreamID& id, const Stream& stream) {
+    const std::string name = forLog(stream.name, kMaxLoggedName);
+    if (stream.port == UINT16_MAX) {
+        AES67_NOTICEF("WARNING: RTCP: no reports for '%s': there is no port after %u", name.c_str(),
+                      static_cast<unsigned>(stream.port));
+        return;
+    }
+    unsigned interfaceIndex = 0;
+    std::string description;
+    if (!NetworkInterfaceDetection::socketInterfaceIndex(stream.networkInterface, stream.address, interfaceIndex,
+                                                         description)) {
+        AES67_LOGF("RTCP: no reports for '%s': interface %s", name.c_str(), description.c_str());
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto existing = entries_.find(id);
+    if (existing != entries_.end()) {
+        Entry& entry = *existing->second;
+        if (entry.interfaceIndex != interfaceIndex && !openSockets(entry, interfaceIndex)) {
+            entries_.erase(existing);
+        }
+        return;
+    }
+    // Under mutex_, as is every use of the session
+    auto random = [this] { return std::uniform_real_distribution<double>(0.0, 1.0)(random_); };
+    std::unique_ptr<Entry> entry(new Entry{
+        stream, RtcpSession(stream.ssrc, cname_, stream.rtpBytesPerSecond, secondsNow(), std::move(random))});
+    if (openSockets(*entry, interfaceIndex)) {
+        entries_[id] = std::move(entry);
+    }
+}
+
+bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
+    const sockaddr_in address = rtcpAddress(entry.stream);
+    const std::string name = forLog(entry.stream.name, kMaxLoggedName);
+    entry.interfaceIndex = interfaceIndex;
+    entry.sending.reset(openSending(address, interfaceIndex, entry.stream.ttl));
+    if (entry.sending.fd() < 0) {
+        AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't open a socket (%s)", name.c_str(),
+                      std::strerror(errno));
+        return false;
+    }
+    if (isMulticast(address.sin_addr)) {
+        entry.receiving.reset(openReceiving(address, interfaceIndex));
+        if (entry.receiving.fd() < 0) {
+            AES67_NOTICEF("WARNING: RTCP: can't hear the receivers of '%s' (%s)", name.c_str(), std::strerror(errno));
+        }
+    }
+    return true;
+}
+
+void RtcpReporter::stop(const StreamID& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(id);
+    if (it == entries_.end()) {
+        return;
+    }
+    if (const auto bye = it->second->session.leave(stateOf(*it->second))) {
+        send(*it->second, *bye);
+    }
+    entries_.erase(it);
+}
+
+std::optional<RtcpSession::Status> RtcpReporter::status(const StreamID& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(id);
+    if (it == entries_.end()) {
+        return std::nullopt;
+    }
+    return it->second->session.status();
+}
+
+void RtcpReporter::run() {
+    bool running = true;
+    while (running) {
+        if (!runGuarded("RtcpReporter", [&] { running = runOnce(); })) {
+            std::this_thread::sleep_for(kThreadFaultBackoff);
+        }
+    }
+}
+
+bool RtcpReporter::runOnce() {
+    // Wait without the lock. A stream stopped meanwhile closes its sockets,
+    // which at worst ends the wait early: only this pass's list has them
+    std::vector<pollfd> waiting;
+    double wait = kMaxWaitSeconds;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) return false;
+        const double now = secondsNow();
+        for (const auto& [id, entry] : entries_) {
+            waiting.push_back({entry->sending.fd(), POLLIN, 0});
+            waiting.push_back({entry->receiving.fd(), POLLIN, 0});  // poll() skips it if it is -1
+            wait = std::min(wait, entry->session.due() - now);
+        }
+    }
+    const int waitMs = static_cast<int>(std::ceil(std::max(wait, 0.0) * 1000.0));
+    ::poll(waiting.data(), static_cast<nfds_t>(waiting.size()), waitMs);
+
+    bool isFlooded = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [id, entry] : entries_) {
+            const bool sendingLeft = readSocket(*entry, entry->sending.fd());
+            const bool receivingLeft = readSocket(*entry, entry->receiving.fd());
+            isFlooded = isFlooded || sendingLeft || receivingLeft;
+            const double now = secondsNow();
+            if (entry->session.due() <= now) {
+                if (const auto packet = entry->session.onTimer(now, stateOf(*entry))) {
+                    send(*entry, *packet);
+                }
+            }
+            logReceivers(*entry);
+        }
+    }
+    if (isFlooded) std::this_thread::sleep_for(kFloodPause);
+    return true;
+}
+
+bool RtcpReporter::readSocket(Entry& entry, int fd) {
+    if (fd < 0) return false;
+    uint8_t datagram[kMaxDatagram];
+    for (int i = 0; i < kMaxDatagramsPerPass; ++i) {
+        sockaddr_in from{};
+        socklen_t fromSize = sizeof(from);
+        const ssize_t size = ::recvfrom(fd, datagram, sizeof(datagram), MSG_DONTWAIT,
+                                        reinterpret_cast<sockaddr*>(&from), &fromSize);
+        if (size < 0) return false;
+        // One that fills the buffer may have been cut off
+        if (static_cast<size_t>(size) < sizeof(datagram)) {
+            entry.session.onPacket(datagram, static_cast<size_t>(size), from.sin_addr.s_addr, secondsNow());
+        }
+    }
+    return true;
+}
+
+RtcpSession::SenderState RtcpReporter::stateOf(const Entry& entry) {
+    // The report pairs one moment's wall clock and RTP time: read both clocks
+    // together
+    timespec wall{};
+    ::clock_gettime(CLOCK_REALTIME, &wall);
+    const Counters counters = entry.stream.counters(hostTimeNow());
+    return {counters.packets, counters.octets,
+            Rtcp::ntpTimestamp(static_cast<uint64_t>(wall.tv_sec), static_cast<uint32_t>(wall.tv_nsec)),
+            counters.rtpTimestamp};
+}
+
+void RtcpReporter::send(Entry& entry, const std::vector<uint8_t>& packet) {
+    const sockaddr_in to = rtcpAddress(entry.stream);
+    if (::sendto(entry.sending.fd(), packet.data(), packet.size(), MSG_DONTWAIT,
+                 reinterpret_cast<const sockaddr*>(&to), sizeof(to)) < 0) {
+        AES67_LOGF("RTCP: sending a report for '%s' failed (%s)",
+                   forLog(entry.stream.name, kMaxLoggedName).c_str(), std::strerror(errno));
+    }
+}
+
+void RtcpReporter::logReceivers(Entry& entry) {
+    const RtcpSession::Status status = entry.session.status();
+    if (!entry.receiverLog.isDue({status.receiversHeard, status.receiversLeft, status.lossReports},
+                                 std::chrono::steady_clock::now())) {
+        return;
+    }
+    const std::string name = forLog(entry.stream.name, kMaxLoggedName);
+    if (status.receivers.empty()) {
+        AES67_NOTICEF("RTCP: no receiver of '%s' is reporting any more", name.c_str());
+        return;
+    }
+    const auto worst = std::max_element(
+        status.receivers.begin(), status.receivers.end(),
+        [](const auto& a, const auto& b) { return a.report.fractionLost < b.report.fractionLost; });
+    char address[INET_ADDRSTRLEN] = "";
+    const in_addr from{worst->address};
+    ::inet_ntop(AF_INET, &from, address, sizeof(address));
+    AES67_NOTICEF("RTCP: %zu receiver(s) of '%s' reporting; most loss at %s: %.1f%% since its last report, %d packets "
+                  "in all, jitter %u samples",
+                  status.receivers.size(), name.c_str(), address, worst->report.fractionLost * 100.0 / 256.0,
+                  static_cast<int>(worst->report.cumulativeLost), static_cast<unsigned>(worst->report.jitter));
+}
+
+} // namespace AES67

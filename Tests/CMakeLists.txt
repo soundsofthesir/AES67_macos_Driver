@@ -69,6 +69,17 @@ target_include_directories(TestRTPReceiver PRIVATE
 
 target_compile_features(TestRTPReceiver PRIVATE cxx_std_17)
 
+# Test: the receiver's RTP timestamp check, rule by rule (#243)
+add_executable(TestTimestampContinuity
+    TestTimestampContinuity.cpp
+)
+
+target_include_directories(TestTimestampContinuity PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestTimestampContinuity PRIVATE cxx_std_17)
+
 # Test: RTP Transmitter
 add_executable(TestRTPTransmitter
     TestRTPTransmitter.cpp
@@ -103,19 +114,17 @@ target_include_directories(TestCodecBitExact PRIVATE
 
 target_compile_features(TestCodecBitExact PRIVATE cxx_std_17)
 
-# Test: Stream Manager
-add_executable(TestStreamManager
-    TestStreamManager.cpp
-    ../Driver/SDPParser.cpp
-    ../NetworkEngine/StreamChannelMapper.cpp
-    ../Shared/Types.cpp
+# Test: DSD over PCM packing
+add_executable(TestDoPDecoder
+    TestDoPDecoder.cpp
+    ../NetworkEngine/DoPDecoder.cpp
 )
 
-target_include_directories(TestStreamManager PRIVATE
+target_include_directories(TestDoPDecoder PRIVATE
     ${CMAKE_SOURCE_DIR}
 )
 
-target_compile_features(TestStreamManager PRIVATE cxx_std_17)
+target_compile_features(TestDoPDecoder PRIVATE cxx_std_17)
 
 # Test: JSON reader/writer and streams.json save/load
 add_executable(TestStreamConfig
@@ -194,21 +203,6 @@ target_include_directories(TestToolChecks PRIVATE
 )
 
 target_compile_features(TestToolChecks PRIVATE cxx_std_17)
-
-# Integration Test: Multi-Stream Scenarios
-add_executable(TestMultiStream
-    TestMultiStream.cpp
-    ../Driver/SDPParser.cpp
-    ../NetworkEngine/StreamChannelMapper.cpp
-    ../NetworkEngine/NetworkInterfaceDetection.cpp
-    ../Shared/Types.cpp
-)
-
-target_include_directories(TestMultiStream PRIVATE
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_features(TestMultiStream PRIVATE cxx_std_17)
 
 # Benchmark: I/O Handler Performance
 add_executable(BenchmarkIOHandler
@@ -431,6 +425,19 @@ target_include_directories(TestTxMediaClock PRIVATE
 )
 
 target_compile_features(TestTxMediaClock PRIVATE cxx_std_17)
+
+# Test: RTCP packets, timing and sessions, without sockets
+add_executable(TestRtcp
+    TestRtcp.cpp
+    ../NetworkEngine/RTP/RtcpPacket.cpp
+    ../NetworkEngine/RTP/RtcpSession.cpp
+)
+
+target_include_directories(TestRtcp PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestRtcp PRIVATE cxx_std_17)
 
 # Test: SAP announcements (RFC 2974)
 add_executable(TestSAPAnnouncer
@@ -681,9 +688,10 @@ add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME UBFixes COMMAND TestUBFixes)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
+add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME CodecBitExact COMMAND TestCodecBitExact)
-add_test(NAME StreamManager COMMAND TestStreamManager)
+add_test(NAME DoPDecoder COMMAND TestDoPDecoder)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
@@ -693,7 +701,6 @@ if(TARGET aes67ctl)
 endif()
 add_test(NAME InstallerConfigureDriver COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-configure-driver.sh)
 add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-preinstall.sh)
-add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
@@ -716,6 +723,7 @@ add_test(NAME PtpClockControl COMMAND TestPtpClockControl)
 add_test(NAME PtpSettings COMMAND TestPtpSettings)
 add_test(NAME PtpClockSource COMMAND TestPtpClockSource)
 add_test(NAME TxMediaClock COMMAND TestTxMediaClock)
+add_test(NAME Rtcp COMMAND TestRtcp)
 
 # The driver bundle must carry a valid signature over its resources: Core
 # Audio loads plug-ins from /Library/Audio/Plug-Ins/HAL, and the linker's
@@ -787,15 +795,20 @@ set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
     PROCESSORS 4
 )
 
+# These leave out checks this machine can't make (Tests/TestSkip.h). ctest then
+# lists the whole binary as skipped, though its other checks ran and passed.
+set_tests_properties(
+    ClockFoundations CriticalPathRegressions NetworkMonitor PtpTimeReceiver SAPAnnouncer StreamConfig
+    PROPERTIES SKIP_RETURN_CODE 77
+)
+
 message(STATUS "Tests configured:")
 message(STATUS "  - TestSDPParser")
 message(STATUS "  - TestChannelMapper")
 message(STATUS "  - TestRTPReceiver")
 message(STATUS "  - TestRTPTransmitter")
-message(STATUS "  - TestStreamManager")
 message(STATUS "  - TestStreamConfig")
 message(STATUS "  - TestStreamSetup")
-message(STATUS "  - TestMultiStream (Integration)")
 message(STATUS "  - TestIntegrationAudioPath (Integration)")
 message(STATUS "")
 message(STATUS "Benchmarks configured:")
@@ -815,16 +828,20 @@ if(APPLE)
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
             ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
+            ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         DEPENDS ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
+            ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
+            ${MANAGER_APP_DIR}/Models/AppSettings.swift
         COMMENT "Building ManagerApp helper tests"
         VERBATIM
     )

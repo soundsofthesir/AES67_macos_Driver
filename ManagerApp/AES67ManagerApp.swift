@@ -81,7 +81,7 @@ struct AES67ManagerApp: App {
                 Divider()
 
                 Button("AES67 Manager Help") {
-                    if let url = URL(string: "https://github.com/maxbarlow/AES67_macos_Driver#readme") {
+                    if let url = URL(string: "https://github.com/soundsofthesir/AES67_macos_Driver#readme") {
                         NSWorkspace.shared.open(url)
                     }
                 }

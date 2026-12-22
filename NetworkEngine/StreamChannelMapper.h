@@ -44,7 +44,7 @@ struct ChannelMapping {
 /// and persists mapping state to disk. Thread-safe (internal mutex).
 class StreamChannelMapper {
 public:
-    static constexpr size_t kMaxDeviceChannels = 128;  ///< Device channel limit
+    static constexpr size_t kMaxDeviceChannels = DeviceConfig::kMaxChannels;  ///< Device channel limit
 
     StreamChannelMapper();
     ~StreamChannelMapper();

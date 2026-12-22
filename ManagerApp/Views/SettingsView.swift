@@ -5,12 +5,9 @@
 //
 
 import SwiftUI
-import Network
 
 struct SettingsView: View {
     @EnvironmentObject var driverManager: DriverManager
-    @AppStorage("autoRefresh") private var autoRefresh = true
-    @AppStorage("refreshInterval") private var refreshInterval = 1.0
 
     var body: some View {
         TabView {
@@ -57,6 +54,9 @@ struct GeneralSettings: View {
         Form {
             Section("Status Updates") {
                 Toggle("Auto-refresh stream status", isOn: $autoRefresh)
+                    .onChange(of: autoRefresh) { _ in
+                        driverManager.startAutoRefresh()
+                    }
 
                 if autoRefresh {
                     HStack {
@@ -149,23 +149,11 @@ struct AudioSettings: View {
 // MARK: - Network Settings
 
 struct NetworkSettings: View {
-    @AppStorage("preferredInterface") private var preferredInterface = "auto"
     @AppStorage("defaultMulticastTTL") private var defaultMulticastTTL = 32
     @AppStorage("defaultPort") private var defaultPort = 5004
-    @State private var availableInterfaces: [String] = []
 
     var body: some View {
         Form {
-            Section("Network Interface") {
-                Picker("Preferred interface", selection: $preferredInterface) {
-                    Text("Automatic").tag("auto")
-                    ForEach(availableInterfaces, id: \.self) { iface in
-                        Text(iface).tag(iface)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-
             Section("Multicast Defaults") {
                 HStack {
                     Text("Default TTL")
@@ -177,7 +165,7 @@ struct NetworkSettings: View {
                 HStack {
                     Text("Default port")
                     Spacer()
-                    TextField("", value: $defaultPort, format: .number)
+                    TextField("", value: portInRange, format: .number.grouping(.never))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 80)
                 }
@@ -185,34 +173,14 @@ struct NetworkSettings: View {
         }
         .formStyle(.grouped)
         .padding()
-        .onAppear {
-            availableInterfaces = getNetworkInterfaces()
-        }
     }
 
-    private func getNetworkInterfaces() -> [String] {
-        var interfaces: [String] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-
-        guard getifaddrs(&ifaddr) == 0 else { return interfaces }
-        defer { freeifaddrs(ifaddr) }
-
-        var ptr = ifaddr
-        while ptr != nil {
-            defer { ptr = ptr?.pointee.ifa_next }
-
-            let interface = ptr!.pointee
-            let family = interface.ifa_addr.pointee.sa_family
-
-            if family == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if !name.hasPrefix("lo") && !interfaces.contains(name) {
-                    interfaces.append(name)
-                }
-            }
-        }
-
-        return interfaces.sorted()
+    /// Keeps a typed port in the range that the Add Stream window accepts
+    private var portInRange: Binding<Int> {
+        Binding(
+            get: { defaultPort },
+            set: { defaultPort = min(max($0, AppSettings.portRange.lowerBound), AppSettings.portRange.upperBound) }
+        )
     }
 }
 

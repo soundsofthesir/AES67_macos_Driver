@@ -27,6 +27,7 @@
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
+#include "../../NetworkEngine/ReadFile.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -183,31 +184,21 @@ bool checkGroups(const std::vector<std::string>& groups) {
 }
 
 /// Reads a config file into `text`, which has no value if there is no file.
-/// Symlinks are refused.
+/// Symlinks and files over `maxBytes` are refused.
 /// @return false, with the reason printed, if the file can't be read.
-bool readConfigFile(const std::string& path, std::optional<std::string>& text) {
-    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT) return true;
-        if (errno == ELOOP) {
-            std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
-        } else {
-            std::cerr << "can't read " << path << ": " << std::strerror(errno) << "; fix or remove it" << std::endl;
-        }
+bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text) {
+    std::string contents;
+    const int error = readFileUpTo(path, maxBytes, contents, O_NOFOLLOW);
+    if (error == ENOENT) return true;
+    if (error == ELOOP) {
+        std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
         return false;
     }
-    text.emplace();
-    char buffer[4096];
-    ssize_t n = 0;
-    while ((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) text->append(buffer, static_cast<size_t>(n));
-    }
-    const int readError = n < 0 ? errno : 0;
-    close(fd);
-    if (readError != 0) {
-        std::cerr << "can't read " << path << ": " << std::strerror(readError) << "; fix or remove it" << std::endl;
+    if (error != 0) {
+        std::cerr << "can't read " << path << ": " << readErrorText(error, maxBytes) << "; fix or remove it" << std::endl;
         return false;
     }
+    text = std::move(contents);
     return true;
 }
 
@@ -227,7 +218,7 @@ bool canReplace(const std::string& path, const std::string& contents) {
 std::optional<std::vector<SavedStreamEntry>> loadStreams() {
     const std::string path = streamsPath();
     std::optional<std::string> text;
-    if (!readConfigFile(path, text)) return std::nullopt;
+    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
     if (!canReplace(path, *text)) return std::nullopt;
     return StreamConfigManager::fromJSON(*text);
@@ -236,9 +227,14 @@ std::optional<std::vector<SavedStreamEntry>> loadStreams() {
 bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
     std::string error;
     std::optional<std::string> existing;
-    if (!readConfigFile(streamsPath(), existing)) return false;
+    if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
     if (existing && !canReplace(streamsPath(), *existing)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
+    if (text.size() > StreamConfigManager::kMaxFileBytes) {
+        std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
+                  << StreamConfigManager::kMaxFileBytes << "; it was left as it is" << std::endl;
+        return false;
+    }
     if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;
         return false;
@@ -273,6 +269,7 @@ bool restartAndWait() {
 int status() {
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
     std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
@@ -354,7 +351,7 @@ int version() {
 /// printed, if it can't be used.
 std::optional<Ptp::Settings> loadPtpSettings() {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), text) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
@@ -503,7 +500,7 @@ int setup(const Args& args) {
     const bool ptpOn = !args.has("--no-ptp");
     if (ptpOn) {
         std::optional<std::string> existing;
-        if (!readConfigFile(ptpPath(), existing)) return kFailed;
+        if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
         const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << error << "; fix or remove it" << std::endl;
@@ -538,7 +535,7 @@ ThisMac lookAtThisMac(const std::string& interfaceName) {
     mac.networkInterface = interfaceName;
     mac.streams = loadStreams();
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), text)) return mac;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text)) return mac;
     // No file, or one the driver refuses: PTP is off
     const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
     mac.ptp = PtpHere{settings.enabled, settings.domain, ""};

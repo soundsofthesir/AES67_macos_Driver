@@ -6,6 +6,7 @@
 #include "../Dscp.h"
 #include "PtpMessages.h"
 #include "PtpServo.h"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -45,6 +46,13 @@ struct Settings {
     bool grandmaster{false};
     std::vector<ClockIdentity> expectedGrandmasters;  // empty: any
     Servo::Config servo;
+    /// Keys in the file that this version doesn't know, one in "servo" as
+    /// "servo.key". They change nothing, but one may be a misspelled setting,
+    /// so the driver logs them (#419)
+    std::vector<std::string> unknownKeys;
+
+    /// Largest ptp.json that is read (#160). One with every setting is under 1 KB.
+    static constexpr size_t kMaxFileBytes = 64u << 10;
 
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);
@@ -52,7 +60,7 @@ struct Settings {
     /// Read the first settings file found: AES67_PTP_CONFIG_PATH if set (and
     /// then only that), otherwise the user's and then the system's
     /// Application Support/AES67Driver/ptp.json.
-    /// Off if there is none, or if it is malformed (`error` says why).
+    /// Off if there is none, or if it is malformed or over kMaxFileBytes (`error` says why).
     static Settings load(std::string* foundAt = nullptr, std::string* error = nullptr);
 
     static std::vector<std::string> searchPaths();

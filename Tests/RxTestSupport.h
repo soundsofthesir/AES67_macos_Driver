@@ -3,7 +3,7 @@
 // AES67 macOS Driver
 // Shared helpers for tests of the timestamp-driven receive path: the device
 // context a receiver runs against, a reader that plays the IO thread's part,
-// and a host-only RTP sender.
+// a host-only RTP sender, and a log of when its packets arrived.
 //
 
 #pragma once
@@ -25,6 +25,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -270,5 +273,134 @@ private:
     uint32_t sendsSinceStall_{0};
     bool inStall_{false};
 };
+
+/// Records when each packet sent to a group reached this host, by the kernel
+/// timestamp the receiver judges lateness by (SO_TIMESTAMP_MONOTONIC). The
+/// kernel stamps a packet as it queues it, so the log is read after the run.
+class ArrivalLog {
+public:
+    struct Arrival {
+        uint32_t ssrc{0};
+        uint16_t sequence{0};
+        uint32_t timestamp{0};
+        uint64_t hostTime{0};  // 0 if the kernel gave no timestamp
+    };
+
+    ArrivalLog(const char* group, uint16_t port) {
+        fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+        int on = 1;
+        setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        setsockopt(fd_, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+        setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, sizeof(on));
+        int bufferBytes = 4 * 1024 * 1024;  // holds a whole run
+        setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &bufferBytes, sizeof(bufferBytes));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        ip_mreq mreq{};
+        mreq.imr_multiaddr.s_addr = inet_addr(group);
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+    ~ArrivalLog() { if (fd_ >= 0) close(fd_); }
+    ArrivalLog(const ArrivalLog&) = delete;
+    ArrivalLog& operator=(const ArrivalLog&) = delete;
+
+    /// Every packet queued so far, in the order it arrived.
+    std::vector<Arrival> read() {
+        std::vector<Arrival> arrivals;
+        uint8_t packet[2048];
+        char control[CMSG_SPACE(sizeof(uint64_t)) + 64];
+        for (;;) {
+            iovec iov{packet, sizeof(packet)};
+            msghdr msg{};
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control;
+            msg.msg_controllen = sizeof(control);
+            const ssize_t size = recvmsg(fd_, &msg, MSG_DONTWAIT);
+            if (size < 0) break;
+            if (size < 12) continue;
+            Arrival arrival;
+            for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+                if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
+                    uint64_t ticks = 0;
+                    std::memcpy(&ticks, CMSG_DATA(c), sizeof(ticks));
+                    arrival.hostTime = hostTimeFromKernelTimestamp(ticks);
+                }
+            }
+            const auto word = [&packet](size_t at) {
+                return uint32_t{packet[at]} << 24 | uint32_t{packet[at + 1]} << 16 | uint32_t{packet[at + 2]} << 8 |
+                       uint32_t{packet[at + 3]};
+            };
+            arrival.sequence = static_cast<uint16_t>(packet[2] << 8 | packet[3]);
+            arrival.timestamp = word(4);
+            arrival.ssrc = word(8);
+            arrivals.push_back(arrival);
+        }
+        return arrivals;
+    }
+
+private:
+    int fd_{-1};
+};
+
+struct ArrivalCheck {
+    size_t seen{0};       // of the stream's packets, with a kernel timestamp
+    size_t late{0};       // of those, too late to be heard in full
+    double worstMs{0.0};  // furthest behind the schedule
+};
+
+/// Judges the packets numbered firstSeq to firstSeq + count - 1 from `ssrc` by
+/// when they reached this host, as the receiver does. The first of them to
+/// arrive sets the schedule: the receiver places it to end at its arrival, a
+/// link offset ahead of the read point. A later packet more than a link offset
+/// less one packet time behind that schedule arrives after the read point has
+/// passed its first frame, so it may be dropped as late or heard only in part.
+///
+/// The sender's pacer can't see all of that (#327). The loopback delivery can
+/// be held back on a loaded machine. So can the sender between its first send
+/// and the pacer's first look at the clock, which moves the whole schedule the
+/// pacer judges by later than the receiver's.
+///
+/// Streams that share one device context share the schedule the first of them
+/// sets, as long as their timestamps fit it. `start` is that stream's first
+/// arrival, for a second stream sent with the same timestamps.
+inline ArrivalCheck checkArrivals(const std::vector<ArrivalLog::Arrival>& arrivals, uint32_t ssrc, uint16_t firstSeq,
+                                  uint16_t count, const ArrivalLog::Arrival* start = nullptr) {
+    constexpr double kLateFrames = kTestLinkOffset - kFramesPerPacket;
+    constexpr double kSampleRate = 48000.0;
+    const HostTimebase timebase = HostTimebase::current();
+    const double nanosPerTick = static_cast<double>(timebase.numer) / timebase.denom;
+    const auto framesBehind = [nanosPerTick](const ArrivalLog::Arrival& from, const ArrivalLog::Arrival& arrival) {
+        const auto ticks = static_cast<int64_t>(arrival.hostTime - from.hostTime);
+        const double arrivedFrames = static_cast<double>(ticks) * nanosPerTick * kSampleRate / 1e9;
+        return arrivedFrames - static_cast<int32_t>(arrival.timestamp - from.timestamp);
+    };
+    ArrivalCheck check;
+    const ArrivalLog::Arrival* first = nullptr;
+    for (const auto& arrival : arrivals) {
+        if (arrival.ssrc != ssrc || arrival.hostTime == 0 ||
+            static_cast<uint16_t>(arrival.sequence - firstSeq) >= count) {
+            continue;
+        }
+        if (first == nullptr) {
+            first = start != nullptr && framesBehind(*start, arrival) < kTestLinkOffset ? start : &arrival;
+        }
+        ++check.seen;
+        const double behindFrames = framesBehind(*first, arrival);
+        check.worstMs = std::max(check.worstMs, behindFrames * 1000.0 / kSampleRate);
+        if (behindFrames > kLateFrames) ++check.late;
+    }
+    return check;
+}
+
+inline std::string arrivalSummary(const ArrivalCheck& check) {
+    std::ostringstream out;
+    out << check.late << " arrived late, worst " << check.worstMs << " ms behind on arrival";
+    return out.str();
+}
 
 } // namespace AES67::TestSupport
