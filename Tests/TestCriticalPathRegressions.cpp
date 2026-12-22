@@ -271,28 +271,25 @@ std::string dropSummary(const RTPReceiver::PlacementStatistics& stats, const Sen
     return out.str();
 }
 
-// A send made late may arrive past its playout point and be dropped, and a
-// packet the receive thread wrote after playout had passed it is counted as
-// missedPlayout (#185): each one may cost up to one packet of tone, which
-// becomes silence inside the heard region or shortens it at either end. A
-// packet that arrives while its playout passes is heard in part, so the
-// counts need not be whole packets. With neither, every count is exact.
-void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets,
-                   const RTPReceiver::PlacementStatistics& stats, const SendPacer& pacer, const char* what) {
-    const size_t late = pacer.lateSends() + static_cast<size_t>(stats.missedPlayout);
+// `late` packets may each cost up to one packet of tone, which becomes silence
+// inside the heard region or shortens it at either end. A packet that arrives
+// while its playout passes is heard in part, so the counts need not be whole
+// packets. With none late, every count is exact.
+void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t silentPackets, size_t late,
+                   const std::string& why, const char* what) {
     const size_t tone = countNear(region, 0.25f);
     const size_t silence = countNear(region, 0.0f);
     const size_t want = (tonePackets + silentPackets) * kFramesPerPacket;
     CHECK(tone <= tonePackets * kFramesPerPacket && tone + late * kFramesPerPacket >= tonePackets * kFramesPerPacket,
           "every received packet should be played (got " << tone << " of " << tonePackets * kFramesPerPacket
-                                                         << " samples; " << dropSummary(stats, pacer) << ")");
+                                                         << " samples; " << why << ")");
     CHECK(region.size() <= want && region.size() + late * kFramesPerPacket >= want,
           what << " must not add latency: the stream should keep its length (got " << region.size() << " samples, want "
-               << want << "; " << dropSummary(stats, pacer) << ")");
+               << want << "; " << why << ")");
     CHECK(region.size() == tone + silence && silence >= silentPackets * kFramesPerPacket &&
               silence <= (silentPackets + late) * kFramesPerPacket,
           what << " should be exactly its own length of silence (got " << silence << " samples, want "
-               << silentPackets * kFramesPerPacket << "; " << dropSummary(stats, pacer) << ")");
+               << silentPackets * kFramesPerPacket << "; " << why << ")");
 }
 
 // Records when each packet sent to a group reached this host, by the kernel
@@ -4417,11 +4414,20 @@ void testLostPacketKeepsTimeline() {
     constexpr uint16_t kPackets = 30;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.4", testPort(25014));
     const auto region = heardRegion(receiveAndListen("239.69.99.4", testPort(25014), [&pacer](LoopbackSender& sender) {
         sendRun(sender, pacer, 2000, 0, kPackets, 0.25f, 0x12345678, [](uint16_t i) { return i == 15; });
     }, &stats));
 
-    checkHeardRun(region, kPackets - 1, 1, stats, pacer, "the lost packet");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 2000, kPackets);
+
+    // Only a packet that reached the host too late to be heard in full, or one
+    // counted as missedPlayout, may cost tone (#395). The lost packet was never
+    // sent, so the log must hold all the others and it can't count as late.
+    CHECK(arrivals.seen == kPackets - 1,
+          "every packet but the lost one should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, kPackets - 1, 1, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the lost packet");
 }
 
 void testLatePacketIsIgnored() {
@@ -4528,13 +4534,20 @@ void testOutageKeepsTimeline() {
     constexpr uint16_t kOutagePackets = 40;
     RTPReceiver::PlacementStatistics stats{};
     SendPacer pacer;
+    ArrivalLog arrivalLog("239.69.99.9", testPort(25024));
     const auto region = heardRegion(receiveAndListen("239.69.99.9", testPort(25024), [&pacer](LoopbackSender& sender) {
         // Packets 30..69 are lost in a 40 ms outage
         sendRun(sender, pacer, 7000, 0, 100, 0.25f, 0x12345678,
                 [](uint16_t i) { return i >= 30 && i < 30 + kOutagePackets; });
     }, &stats));
 
-    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, stats, pacer, "the outage");
+    const ArrivalCheck arrivals = checkArrivals(arrivalLog.read(), 0x12345678, 7000, 100);
+
+    // Judged by arrival, as the lost packet above (#395)
+    CHECK(arrivals.seen == 100 - kOutagePackets,
+          "every packet outside the outage should reach the arrival log (got " << arrivals.seen << ")");
+    checkHeardRun(region, 100 - kOutagePackets, kOutagePackets, arrivals.late + static_cast<size_t>(stats.missedPlayout),
+                  dropSummary(stats, pacer) + "; " + arrivalSummary(arrivals), "the outage");
 }
 
 // ---------------------------------------------------------------------------
