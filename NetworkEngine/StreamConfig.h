@@ -155,9 +155,10 @@ public:
     /// is an error too if the old file can't be read or whyNotReplace() names
     /// a reason to keep it, if the new one would be over kMaxFileBytes, or if
     /// another user could redirect the write: the file is a symlink, or its
-    /// directory belongs to or can be written by others (#160). Each is logged.
+    /// directory belongs to or can be written by others (#160). Each is logged,
+    /// and on failure `error` says why, worded to follow "streams are not saved: ".
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                    const std::vector<JsonValue>& kept = {});
+                    const std::vector<JsonValue>& kept = {}, std::string* error = nullptr);
 
     /// Read the config file, through a symlink too. A corrupt file is copied
     /// to <path>.bak, unless saveConfig() couldn't write there either.

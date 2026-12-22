@@ -3460,6 +3460,33 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     std::filesystem::remove(path + ".bak", ec);
 }
 
+// #141: a change whose save fails still takes effect, and the manager can say
+// that the file doesn't have it
+void testFailedSaveIsReported() {
+    std::cout << "#141: the result of an edit's save is known once the edit returns" << std::endl;
+    using Status = StreamsFile::SaveResult::Status;
+    const std::string path = useEmptyConfig("saveresult");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    manager.loadSavedStreams();
+    CHECK(manager.lastSave().status == Status::None, "nothing is saved yet");
+    const StreamID first = manager.addStream(makeRxSDP("239.69.110.230", testPort(26988), 2), makeMapping(2, 0));
+    CHECK(!first.isNull() && manager.lastSave().status == Status::Saved, "an add is saved");
+
+    // A directory in the file's place: saving over it fails, as root too
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    CHECK(manager.updateMapping(first, makeMapping(2, 4)), "the stream moves");
+    CHECK(manager.lastSave().status == Status::Failed, "but the move isn't saved");
+    CHECK(manager.lastSave().problem.find(path) != std::string::npos,
+          "and the reason names the file (" << manager.lastSave().problem << ")");
+
+    std::filesystem::remove(path);
+    CHECK(manager.removeStream(first) && manager.lastSave().status == Status::Saved, "the next change is saved");
+    CHECK(manager.lastSave().problem.empty() && savedEntries(path).empty(), "with nothing left to report");
+}
+
 // A FIFO in place of streams.json, as a slow disk: whoever reads the file
 // waits until release(). After that no reader of the FIFO waits, however late
 // it opens it, so a test that fails doesn't hang.
@@ -6219,6 +6246,7 @@ int main() {
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
+    testFailedSaveIsReported();
     testSlowSaveDoesNotHoldTheStreamsLock();
     testAddDuringTheFirstLoadKeepsTheSavedStreams();
     testRemoveAllStreamsDuringASave();
