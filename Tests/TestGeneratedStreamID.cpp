@@ -6,54 +6,66 @@
 //
 
 #include "../Shared/Types.h"
+#include "TestReport.h"
+#include <algorithm>
 #include <cstddef>
-#include <iostream>
-#include <set>
 #include <string>
+#include <vector>
 
 using AES67::StreamID;
+using AES67::TestReport::problem;
 
 namespace {
 
-int failures = 0;
-
-void expect(bool condition, const std::string& what) {
-    if (condition) return;
-    ++failures;
-    std::cerr << "FAIL: " << what << std::endl;
+std::vector<StreamID> makeIDs(size_t count) {
+    std::vector<StreamID> ids(count);
+    std::generate(ids.begin(), ids.end(), StreamID::generate);
+    return ids;
 }
 
-bool oneOf(char c, const std::string& allowed) { return allowed.find(c) != std::string::npos; }
-
-// 8-4-4-4-12 hex digits, with the version and variant digits of a version 4 UUID
 bool isVersion4Text(const std::string& text) {
-    const std::string pattern = "xxxxxxxx-xxxx-4xxx-Vxxx-xxxxxxxxxxxx";
-    if (text.size() != pattern.size()) return false;
-    for (size_t i = 0; i < pattern.size(); ++i) {
-        const bool fits = pattern[i] == 'x'   ? oneOf(text[i], "0123456789abcdefABCDEF")
-                          : pattern[i] == 'V' ? oneOf(text[i], "89abAB")
-                                              : text[i] == pattern[i];
-        if (!fits) return false;
+    // V is the variant digit, x any hex digit; the rest stands for itself
+    const std::string layout = "xxxxxxxx-xxxx-4xxx-Vxxx-xxxxxxxxxxxx";
+    return std::equal(text.begin(), text.end(), layout.begin(), layout.end(), [](char actual, char wanted) {
+        const auto isIn = [actual](const std::string& digits) { return digits.find(actual) != std::string::npos; };
+        if (wanted == 'x') return isIn("0123456789abcdefABCDEF");
+        if (wanted == 'V') return isIn("89abAB");
+        return actual == wanted;
+    });
+}
+
+void checkTextLayout(const std::vector<StreamID>& ids) {
+    for (const StreamID& id : ids) {
+        const std::string text = id.toString();
+        if (!isVersion4Text(text)) problem("not the text of a version 4 UUID: " + text);
     }
-    return true;
+}
+
+void checkTextGivesTheIDBack(const std::vector<StreamID>& ids) {
+    for (const StreamID& id : ids) {
+        const StreamID reread(id.toString());
+        if (reread != id) problem(id.toString() + " was read back as " + reread.toString());
+    }
+}
+
+void checkNoneIsNull(const std::vector<StreamID>& ids) {
+    const auto nulls = std::count_if(ids.begin(), ids.end(), [](const StreamID& id) { return id.isNull(); });
+    if (nulls != 0) problem(std::to_string(nulls) + " null ID(s) generated");
+}
+
+void checkNoDuplicates(std::vector<StreamID> ids) {
+    std::sort(ids.begin(), ids.end());
+    const auto twin = std::adjacent_find(ids.begin(), ids.end());
+    if (twin != ids.end()) problem("generated more than once: " + twin->toString());
 }
 
 } // namespace
 
 int main() {
-    constexpr size_t kCount = 5000;
-    std::set<StreamID> seen;
-    for (size_t i = 0; i < kCount; ++i) {
-        const StreamID id = StreamID::generate();
-        const std::string text = id.toString();
-        expect(!id.isNull(), "a generated ID is not null");
-        expect(isVersion4Text(text), text + " is a version 4 UUID");
-        expect(StreamID(text) == id, text + " reads back as the same ID");
-        seen.insert(id);
-    }
-    expect(seen.size() == kCount, "all generated IDs differ (" + std::to_string(seen.size()) + " of " +
-                                      std::to_string(kCount) + " do)");
-
-    std::cout << (failures == 0 ? "All passed" : "Failed") << std::endl;
-    return failures == 0 ? 0 : 1;
+    const std::vector<StreamID> ids = makeIDs(5000);
+    checkTextLayout(ids);
+    checkTextGivesTheIDBack(ids);
+    checkNoneIsNull(ids);
+    checkNoDuplicates(ids);
+    return AES67::TestReport::finish();
 }

@@ -6,18 +6,20 @@
 //
 
 #include "../NetworkEngine/RTP/SimpleRTP.h"
+#include "TestReport.h"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <sstream>
+#include <string>
 #include <vector>
 
 using namespace AES67::RTP;
+using AES67::TestReport::problem;
 
 namespace {
-
-int failures = 0;
 
 struct Format {
     const char* name;
@@ -50,9 +52,9 @@ void expectCode(const Format& format, float sample, int32_t expected, const char
     format.encode(&sample, 1, encoded);
     const int32_t code = load(format, encoded);
     if (code != expected) {
-        ++failures;
-        std::cerr << "FAIL: " << format.name << ", " << what << ": " << sample << " became " << code
-                  << " instead of " << expected << std::endl;
+        std::ostringstream description;
+        description << format.name << ", " << what << ": " << sample << " became " << code << " instead of " << expected;
+        problem(description.str());
     }
 }
 
@@ -74,8 +76,7 @@ void testEveryCodeComesBack(const Format& format) {
         }
     }
     if (changed != 0) {
-        ++failures;
-        std::cerr << "FAIL: " << format.name << ": " << changed << " codes changed when decoded and encoded" << std::endl;
+        problem(std::string(format.name) + ": " + std::to_string(changed) + " codes changed when decoded and encoded");
     }
 }
 
@@ -107,7 +108,7 @@ void testOutsideTheRange(const Format& format) {
 
 // `even` + 1/2 rounds down to `even`, and `even` + 3/2 rounds up to `even` + 2.
 // The float next to each half goes to the code on its own side.
-void testRounding(const Format& format, int32_t even) {
+void testNearestCodeAndTiesToEven(const Format& format, int32_t even) {
     const auto check = [&](float steps, int32_t expected, const char* what) {
         expectCode(format, steps * format.step, expected, what);
         expectCode(format, -steps * format.step, -expected, what);
@@ -131,10 +132,9 @@ int main() {
         testEveryCodeComesBack(format);
         testZeroAndTheEndsOfTheRange(format);
         testOutsideTheRange(format);
-        for (const int32_t even : {0, 2, 1000, 32000}) testRounding(format, even);
+        for (const int32_t even : {0, 2, 1000, 32000}) testNearestCodeAndTiesToEven(format, even);
     }
-    testRounding(kL24, 4000000);
+    testNearestCodeAndTiesToEven(kL24, 4000000);
 
-    std::cout << (failures == 0 ? "All passed" : "Failed") << std::endl;
-    return failures == 0 ? 0 : 1;
+    return AES67::TestReport::finish();
 }
