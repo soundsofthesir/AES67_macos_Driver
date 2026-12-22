@@ -98,7 +98,9 @@ jobs:
       matrix:
         include:
           # The configuration the README tells people to build: universal,
-          # Release. Also the spikes in Tools/, which nothing else compiles.
+          # Release. Also the spikes in Tools/. Without that option, CI
+          # compiles only one of their files, ClockProbeClient.cpp, through
+          # AES67ClockProbeClientCompile.
           - name: release
             cmake_args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SPIKES=ON
           # ASan + UBSan over the whole suite, arm64 only to keep it quick
