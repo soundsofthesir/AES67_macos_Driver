@@ -65,6 +65,14 @@ public:
     /// The socket still opens: it sends unmarked.
     const std::string& markFailure() const { return markFailure_; }
 
+    /// Why the last open() got no kernel receive times (strerror), or empty.
+    /// The socket still opens: receive() then gives hostTicks 0.
+    const std::string& timestampFailure() const { return timestampFailure_; }
+
+    /// The other options the last open() could not set but went on without,
+    /// e.g. "IP_MULTICAST_TTL: Invalid argument", or empty.
+    const std::string& optionFailures() const { return optionFailures_; }
+
     /// Non-blocking receive. @return bytes received, 0 if none waiting, -1 on error.
     /// @param hostTicks Kernel arrival time (mach ticks), 0 if unavailable.
     /// @param sourceAddress Sender's IPv4 address in network byte order.
@@ -85,6 +93,8 @@ private:
     Options options_;  // of the last open()
     bool inGroup_{false};
     std::string markFailure_;
+    std::string timestampFailure_;
+    std::string optionFailures_;
 };
 
 } // namespace Ptp
