@@ -290,6 +290,11 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
         target = resolved.string();
     }
 
+    // Without reading the old file there is no telling what a save would lose
+    if (access(target.c_str(), R_OK) != 0 && errno != ENOENT) {
+        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(), strerror(errno));
+        return false;
+    }
     const std::string existing = readWholeFile(target);
     if (const auto version = unknownVersion(existing)) {
         AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: streams are not saved",

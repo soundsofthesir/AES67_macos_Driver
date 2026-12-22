@@ -706,12 +706,14 @@ void testUnreadableFileIsNotMissing() {
     StreamConfigManager manager;
     manager.setConfigPath(path);
     const auto status = manager.loadConfig().status;
+    const bool saved = manager.saveConfig({makeConfig("Over")});
     chmod(path.c_str(), 0644);
     if (geteuid() == 0) {
         std::cout << "  (skipped: root can read any file)" << std::endl;
         return;
     }
     CHECK(status == LoadedStreamConfig::Status::Corrupt, "an unreadable file should not count as missing");
+    CHECK(!saved && readFile(path).find("Locked") != std::string::npos, "nor be saved over (#157)");
 }
 
 void testSaveKeepsFilePermissions() {
