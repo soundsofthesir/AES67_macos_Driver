@@ -4,7 +4,10 @@
     <organization>com.aes67.driver</organization>
     <domains enable_localSystem="true"/>
 
-    <options customize="never" require-scripts="true" rootVolumeOnly="true" />
+    <!-- Without hostArchitectures, Installer runs the package as Intel-only and
+         asks for Rosetta on Apple Silicon -->
+    <options customize="never" require-scripts="true" rootVolumeOnly="true"
+        hostArchitectures="arm64,x86_64" />
 
     <!-- Define documents displayed at various steps -->
     <welcome    file="welcome.html"    mime-type="text/html" />
@@ -29,14 +32,6 @@
                 return false;
             }
 
-            // Warn about Apple Silicon requirement
-            var arch = system.sysctl('hw.machine');
-            if (arch !== 'arm64') {
-                my.result.title = 'Architecture Warning';
-                my.result.message = 'This driver is optimized for Apple Silicon Macs. Intel Macs are not officially supported and the driver may not work correctly.';
-                my.result.type = 'Warning';
-            }
-
             return true;
         }
     ]]>
@@ -55,7 +50,7 @@
         id="com.aes67.driver"
         visible="true"
         title="AES67 Audio Driver"
-        description="Installs the AES67 driver, aes67ctl and the keepalive service."
+        description="Installs the AES67 driver, aes67ctl, the keepalive service and the uninstaller."
         start_selected="true"
         start_enabled="true"
         start_visible="true">

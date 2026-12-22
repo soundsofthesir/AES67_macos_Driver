@@ -71,7 +71,7 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 ## Installing
 
-Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream).
+Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
 ## Building
 

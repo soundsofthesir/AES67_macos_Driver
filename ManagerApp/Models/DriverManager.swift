@@ -114,8 +114,9 @@ class DriverManager: ObservableObject {
 
     func restartCoreAudio() {
         let task = Process()
-        task.launchPath = "/bin/launchctl"
-        task.arguments = ["kickstart", "-kp", "system/com.apple.audio.coreaudiod"]
+        // launchd starts it again. With SIP on, launchctl kickstart can't restart it.
+        task.launchPath = "/usr/bin/killall"
+        task.arguments = ["coreaudiod"]
 
         do {
             try task.run()
@@ -136,7 +137,7 @@ class DriverManager: ObservableObject {
 
     private func restartCoreAudioWithPrivileges() {
         let script = NSAppleScript(source: """
-            do shell script "launchctl kickstart -kp system/com.apple.audio.coreaudiod" with administrator privileges
+            do shell script "/usr/bin/killall coreaudiod" with administrator privileges
             """)
         var error: NSDictionary?
         script?.executeAndReturnError(&error)

@@ -10,10 +10,10 @@ if [ "$1" = "--force" ]; then
     FORCE=1
 fi
 
-# Incremental build: skip if binary is newer than all Swift sources
+# Incremental build: skip if binary is newer than all Swift sources and the version
 BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
 if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find . -name '*.swift' -newer "$BINARY" 2>/dev/null)
+    CHANGED=$(find . ../VERSION.txt \( -name '*.swift' -o -name VERSION.txt \) -newer "$BINARY" 2>/dev/null)
     if [ -z "$CHANGED" ]; then
         echo "AES67 Manager: Up to date"
         exit 0
@@ -68,6 +68,12 @@ mv AES67Manager AES67Manager.app/Contents/MacOS/
 
 # Copy Info.plist
 cp Resources/Info.plist AES67Manager.app/Contents/
+
+# The version is VERSION.txt's, as in the driver: "0.1.0-build.23" is version
+# 0.1.0, build 23
+VERSION="$(tr -d '[:space:]' < ../VERSION.txt)"
+plutil -insert CFBundleShortVersionString -string "${VERSION%-build.*}" AES67Manager.app/Contents/Info.plist
+plutil -insert CFBundleVersion -string "${VERSION##*-build.}" AES67Manager.app/Contents/Info.plist
 
 # Sign the app
 echo "Signing app..."
