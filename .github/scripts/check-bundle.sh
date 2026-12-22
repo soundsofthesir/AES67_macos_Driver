@@ -66,4 +66,11 @@ if [ -f "$manager" ]; then
     [ "$manager_version" = "$short_version-build.$build_number" ] || \
         fail "Manager app version is $manager_version, VERSION.txt says $short_version-build.$build_number"
     echo "Manager app version: $manager_version"
+
+    # Without its texts the app still runs, but only in English and with
+    # "1 channels"
+    for language in "$SOURCE"/ManagerApp/Resources/*.lproj; do
+        diff -r "$language" "$SOURCE/ManagerApp/AES67Manager.app/Contents/Resources/$(basename "$language")" || \
+            fail "Manager app does not have the texts of $(basename "$language")"
+    done
 fi

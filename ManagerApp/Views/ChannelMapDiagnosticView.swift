@@ -34,10 +34,10 @@ struct ChannelMapDiagnosticView: View {
 
                 // Statistics
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text("Used: \(usedChannelCount)/128")
+                    Text(localized("Used: %lld/128", usedChannelCount))
                         .font(.callout)
-                        .accessibilityLabel("Used: \(usedChannelCount) of 128")
-                    Text("Free: \(128 - usedChannelCount)")
+                        .accessibilityLabel(localized("Used: %lld of 128", usedChannelCount))
+                    Text(localized("Free: %lld", 128 - usedChannelCount))
                         .font(.callout)
                         .foregroundColor(.green)
                 }
@@ -98,13 +98,13 @@ struct ChannelMapDiagnosticView: View {
 
             // Legend
             HStack(spacing: 20) {
-                legendItem(color: .gray, label: "Unassigned")
-                legendItem(color: streamColor(.receive), label: "Input Stream")
-                legendItem(color: streamColor(.send), label: "Output Stream")
+                legendItem(color: .gray, label: localized("Unassigned"))
+                legendItem(color: streamColor(.receive), label: localized("Input Stream"))
+                legendItem(color: streamColor(.send), label: localized("Output Stream"))
                 if hasUnknownDirection {
-                    legendItem(color: streamColor(nil), label: "Direction Unknown")
+                    legendItem(color: streamColor(nil), label: localized("Direction Unknown"))
                 }
-                legendItem(color: .yellow, label: "Selected")
+                legendItem(color: .yellow, label: localized("Selected"))
             }
             .padding(.top, 10)
             .accessibilityHidden(true)  // each channel says its stream and direction
@@ -137,8 +137,8 @@ struct ChannelMapDiagnosticView: View {
                 .foregroundColor(.primary)
         }
         .frame(width: channelSize, height: channelSize)
-        .help(streamInfo?.name ?? "Unassigned")
-        .voiceOver(label: "Channel \(channel)", value: spokenDiagnosticChannel(streamInfo))
+        .help(streamInfo?.name ?? localized("Unassigned"))
+        .voiceOver(label: localized("Channel %lld", channel), value: spokenDiagnosticChannel(streamInfo))
     }
 
     private func legendItem(color: Color, label: String) -> some View {
@@ -183,7 +183,7 @@ struct ChannelMapDiagnosticView: View {
 
                 Spacer()
 
-                Text("\(stream.numChannels) channels")
+                Text(localized("%lld channels", Int(stream.numChannels)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -226,21 +226,21 @@ struct ChannelMapDiagnosticView: View {
 
     private func selectedChannelInfoView(channel: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Channel \(channel) Details")
+            Text(localized("Channel %lld Details", channel))
                 .font(.headline)
 
             if let streamInfo = getStreamForChannel(channel) {
                 VStack(alignment: .leading, spacing: 6) {
-                    infoRow(label: "Stream", value: streamInfo.name)
+                    infoRow(label: localized("Stream"), value: streamInfo.name)
                     if let direction = streamInfo.direction {
-                        infoRow(label: "Direction", value: direction == .receive ? "Input (Receive)" : "Output (Transmit)")
+                        infoRow(label: localized("Direction"), value: direction == .receive ? localized("Input (Receive)") : localized("Output (Transmit)"))
                     }
-                    infoRow(label: "Stream Address", value: "\(streamInfo.multicastIP):\(streamInfo.port)")
+                    infoRow(label: localized("Stream Address"), value: "\(streamInfo.multicastIP):\(streamInfo.port)")
 
                     if let mapping = streamInfo.mapping {
                         let streamCh = channel - Int(mapping.deviceChannelStart)
-                        infoRow(label: "Stream Channel", value: "\(streamCh)")
-                        infoRow(label: "Total Channels", value: "\(mapping.streamChannelCount)")
+                        infoRow(label: localized("Stream Channel"), value: "\(streamCh)")
+                        infoRow(label: localized("Total Channels"), value: "\(mapping.streamChannelCount)")
                     }
                 }
                 .padding()
@@ -322,7 +322,7 @@ struct ChannelMapDiagnosticView: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType.json]
         panel.nameFieldStringValue = "AES67_ChannelMap.json"
-        panel.message = "Export channel mapping"
+        panel.message = localized("Export channel mapping")
 
         panel.begin { response in
             if response == .OK, let url = panel.url {

@@ -35,7 +35,7 @@ struct QuickStartView: View {
                 ProgressView(value: Double(currentStep), total: 4)
                     .progressViewStyle(.linear)
                     .accessibilityLabel("Setup progress")
-                    .accessibilityValue("Step \(currentStep) of 4, \(stepLabel(for: currentStep))")
+                    .accessibilityValue(localized("Step %1$lld of 4, %2$@", currentStep, stepLabel(for: currentStep)))
 
                 // Step labels
                 HStack {
@@ -89,10 +89,10 @@ struct QuickStartView: View {
 
     private func stepLabel(for step: Int) -> String {
         switch step {
-        case 1: return "Welcome"
-        case 2: return "Network"
-        case 3: return "Add Stream"
-        case 4: return "Finish"
+        case 1: return localized("Welcome")
+        case 2: return localized("Network")
+        case 3: return localized("Add Stream")
+        case 4: return localized("Finish")
         default: return ""
         }
     }
@@ -149,9 +149,9 @@ struct WelcomeStep: View {
 
             // Features list
             VStack(alignment: .leading, spacing: 8) {
-                FeatureRow(icon: "antenna.radiowaves.left.and.right", text: "Discover streams automatically via SAP")
-                FeatureRow(icon: "clock.badge.checkmark", text: "PTP synchronization for sample accuracy")
-                FeatureRow(icon: "slider.horizontal.3", text: "Route up to 128 channels to any app")
+                FeatureRow(icon: "antenna.radiowaves.left.and.right", text: localized("Discover streams automatically via SAP"))
+                FeatureRow(icon: "clock.badge.checkmark", text: localized("PTP synchronization for sample accuracy"))
+                FeatureRow(icon: "slider.horizontal.3", text: localized("Route up to 128 channels to any app"))
             }
             .padding(.horizontal, 60)
             .padding(.top, 8)
@@ -225,28 +225,28 @@ struct NetworkCheckStep: View {
             // Network status checks
             VStack(spacing: 0) {
                 StatusCheckRow(
-                    title: "Network Interface",
+                    title: localized("Network Interface"),
                     check: interfaceCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Multicast Route",
+                    title: localized("Multicast Route"),
                     check: multicastCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Audio Driver",
+                    title: localized("Audio Driver"),
                     check: driverCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "macOS Firewall",
+                    title: localized("macOS Firewall"),
                     check: firewallCheck
                 )
             }
@@ -261,8 +261,8 @@ struct NetworkCheckStep: View {
                         .foregroundColor(.orange)
                         .accessibilityHidden(true)
                     Text(driverManager.isDriverInstalled
-                         ? "Restart Core Audio in Settings to load the driver."
-                         : "Install the AES67 driver package to continue.")
+                         ? localized("Restart Core Audio in Settings to load the driver.")
+                         : localized("Install the AES67 driver package to continue."))
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -314,8 +314,8 @@ struct NetworkCheckStep: View {
                 interfaceCheck = checks.interface
                 multicastCheck = checks.multicastRoute
                 driverCheck = driverManager.isDriverLoaded
-                    ? CheckResult(status: .ok, text: "AES67 driver loaded")
-                    : CheckResult(status: .error, text: "Driver not loaded")
+                    ? CheckResult(status: .ok, text: localized("AES67 driver loaded"))
+                    : CheckResult(status: .error, text: localized("Driver not loaded"))
                 firewallCheck = checks.firewall
             }
         }
@@ -382,10 +382,16 @@ struct AddStreamStep: View {
     @State private var discoveredStreams: [DiscoveredStream] = []
     @State private var selectedDiscoveredStream: DiscoveredStream?
 
-    enum AddMethod: String, CaseIterable {
-        case discover = "Discover"
-        case manual = "Manual"
-        case sdp = "Import SDP"
+    enum AddMethod: CaseIterable {
+        case discover, manual, sdp
+
+        var label: String {
+            switch self {
+            case .discover: return localized("Discover")
+            case .manual: return localized("Manual")
+            case .sdp: return localized("Import SDP")
+            }
+        }
     }
 
     var body: some View {
@@ -409,7 +415,7 @@ struct AddStreamStep: View {
             // Method selector
             Picker("Add Method", selection: $addMethod) {
                 ForEach(AddMethod.allCases, id: \.self) { method in
-                    Text(method.rawValue).tag(method)
+                    Text(method.label).tag(method)
                 }
             }
             .pickerStyle(.segmented)
@@ -465,7 +471,8 @@ struct AddStreamStep: View {
                     .disabled(!isManualEntryValid)
                 }
 
-                Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
+                Button(addMethod == .discover && selectedDiscoveredStream != nil
+                       ? localized("Add Selected & Continue") : localized("Skip & Continue")) {
                     if addMethod == .discover, let stream = selectedDiscoveredStream {
                         addDiscoveredStream(stream)
                     } else {
@@ -484,7 +491,7 @@ struct AddStreamStep: View {
 
     private func addManualStream() {
         guard let portNum = UInt16(port), portNum > 0 else {
-            addError = "Invalid port"
+            addError = localized("Invalid port")
             return
         }
 
@@ -614,7 +621,8 @@ struct DiscoveredStreamRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(stream.name)
                     .fontWeight(.medium)
-                Text("\(stream.multicastIP):\(stream.port) - \(stream.channels)ch @ \(stream.sampleRate/1000)kHz")
+                Text(localized("%1$@:%2$lld - %3$lldch @ %4$lldkHz", stream.multicastIP, Int(stream.port),
+                               Int(stream.channels), Int(stream.sampleRate / 1000)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -751,12 +759,13 @@ struct FinishStep: View {
             .accessibilityHidden(true)
 
             // Title
-            Text(hasStreams ? "You're All Set!" : "No Streams Added")
+            Text(hasStreams ? localized("You're All Set!") : localized("No Streams Added"))
                 .font(.title)
                 .fontWeight(.semibold)
 
             if hasStreams {
-                Text("\(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s"), \(driverManager.totalChannelsUsed) channels")
+                Text(localized("%1$lld streams, %2$lld channels",
+                               driverManager.streams.count, driverManager.totalChannelsUsed))
                     .foregroundColor(.secondary)
             }
 
@@ -815,9 +824,9 @@ struct FinishStep: View {
                     .foregroundColor(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    TipRow(text: "Use Command+N to quickly add streams")
-                    TipRow(text: "Import SDP files with Command+O")
-                    TipRow(text: "Click the menu bar icon for quick status")
+                    TipRow(text: localized("Use Command+N to quickly add streams"))
+                    TipRow(text: localized("Import SDP files with Command+O"))
+                    TipRow(text: localized("Click the menu bar icon for quick status"))
                 }
             }
             .padding(.horizontal, 60)
@@ -848,7 +857,7 @@ struct FinishStep: View {
             onComplete()
         } catch {
             launchAtLogin = LaunchAtLogin.isEnabled
-            launchAtLoginError = "Launch at Login not changed: \(error.localizedDescription)"
+            launchAtLoginError = localized("Launch at Login not changed: %@", error.localizedDescription)
         }
     }
 }

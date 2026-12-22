@@ -69,7 +69,7 @@ struct GeneralSettings: View {
                             .onChange(of: refreshInterval) { newValue in
                                 driverManager.updateRefreshInterval(newValue)
                             }
-                        Text("\(refreshInterval, specifier: "%.1f")s")
+                        Text(localized("%.1fs", refreshInterval))
                             .frame(width: 40)
                             .accessibilityHidden(true)  // the slider has this value
                     }
@@ -125,7 +125,7 @@ struct AudioSettings: View {
                 HStack {
                     Text("Supported encodings")
                     Spacer()
-                    Text("L16, L24")
+                    Text(verbatim: "L16, L24")
                         .foregroundColor(.secondary)
                 }
 
@@ -196,11 +196,11 @@ struct DriverSettings: View {
     @EnvironmentObject var driverManager: DriverManager
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? localized("Unknown")
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? localized("Unknown")
     }
 
     var body: some View {
@@ -223,7 +223,7 @@ struct DriverSettings: View {
                 HStack {
                     Text("Location")
                     Spacer()
-                    Text("/Library/Audio/Plug-Ins/HAL/")
+                    Text(verbatim: "/Library/Audio/Plug-Ins/HAL/")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -249,11 +249,11 @@ struct DriverSettings: View {
 
 struct AboutSettings: View {
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? localized("Unknown")
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? localized("Unknown")
     }
 
     private var copyrightYear: String {
@@ -273,7 +273,7 @@ struct AboutSettings: View {
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("Version \(appVersion) (Build #\(buildNumber))")
+            Text(localized("Version %1$@ (Build #%2$@)", appVersion, buildNumber))
                 .foregroundColor(.secondary)
 
             Divider()
@@ -298,7 +298,7 @@ struct AboutSettings: View {
 
             Spacer()
 
-            Text("\u{00A9} \(copyrightYear) AES67 Driver Project")
+            Text(localized("\u{00A9} %@ AES67 Driver Project", copyrightYear))
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

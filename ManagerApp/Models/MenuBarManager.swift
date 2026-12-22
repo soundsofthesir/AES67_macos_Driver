@@ -31,9 +31,9 @@ class MenuBarManager: NSObject, ObservableObject {
 
         if let button = statusItem?.button {
             // Use system audio icon
-            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "AES67 Audio")
+            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: localized("AES67 Audio"))
             button.image?.isTemplate = true
-            button.toolTip = "AES67 Audio Driver"
+            button.toolTip = localized("AES67 Audio Driver")
         }
 
         // Create menu
@@ -51,17 +51,17 @@ class MenuBarManager: NSObject, ObservableObject {
         // The Quick Start toggle; on until the user turns it off
         statusItem?.isVisible = UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool ?? true
 
-        let menu = NSMenu(title: "AES67")
+        let menu = NSMenu()
 
         // Status section
         let streamCount = driverManager.streams.count
-        let statusTitle = streamCount == 0 ? "No Streams" : "\(streamCount) Stream\(streamCount == 1 ? "" : "s")"
+        let statusTitle = streamCount == 0 ? localized("No Streams") : localized("%lld Streams", streamCount)
         let statusMenuItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
 
         // Driver status
-        let driverStatus = driverManager.isDriverLoaded ? "✓ Driver Loaded" : "✗ Driver Not Loaded"
+        let driverStatus = driverManager.isDriverLoaded ? localized("✓ Driver Loaded") : localized("✗ Driver Not Loaded")
         let driverItem = NSMenuItem(title: driverStatus, action: nil, keyEquivalent: "")
         driverItem.isEnabled = false
         menu.addItem(driverItem)
@@ -69,8 +69,8 @@ class MenuBarManager: NSObject, ObservableObject {
         menu.addItem(NSMenuItem.separator())
 
         // Quick actions
-        menu.addItem(NSMenuItem(title: "Open Manager", action: #selector(openMainWindow), keyEquivalent: "o"))
-        menu.addItem(NSMenuItem(title: "Add Stream...", action: #selector(addStream), keyEquivalent: "n"))
+        menu.addItem(NSMenuItem(title: localized("Open Manager"), action: #selector(openMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: localized("Add Stream..."), action: #selector(addStream), keyEquivalent: "n"))
 
         menu.addItem(NSMenuItem.separator())
 
@@ -89,7 +89,7 @@ class MenuBarManager: NSObject, ObservableObject {
             }
 
             if streamCount > 5 {
-                let moreItem = NSMenuItem(title: "  ... and \(streamCount - 5) more", action: nil, keyEquivalent: "")
+                let moreItem = NSMenuItem(title: localized("  ... and %lld more", streamCount - 5), action: nil, keyEquivalent: "")
                 moreItem.isEnabled = false
                 menu.addItem(moreItem)
             }
@@ -98,13 +98,13 @@ class MenuBarManager: NSObject, ObservableObject {
         }
 
         // Settings
-        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openPreferences), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: localized("Preferences..."), action: #selector(openPreferences), keyEquivalent: ","))
 
         menu.addItem(NSMenuItem.separator())
 
         // Launch at login
         let launchAtLoginItem = NSMenuItem(
-            title: "Launch at Login",
+            title: localized("Launch at Login"),
             action: #selector(toggleLaunchAtLogin),
             keyEquivalent: ""
         )
@@ -114,7 +114,7 @@ class MenuBarManager: NSObject, ObservableObject {
         menu.addItem(NSMenuItem.separator())
 
         // Quit
-        menu.addItem(NSMenuItem(title: "Quit AES67 Manager", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: localized("Quit AES67 Manager"), action: #selector(quit), keyEquivalent: "q"))
 
         // Set target for menu items
         for item in menu.items {
@@ -148,7 +148,7 @@ class MenuBarManager: NSObject, ObservableObject {
         } catch {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "Launch at Login Not Changed"
+            alert.messageText = localized("Launch at Login Not Changed")
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
