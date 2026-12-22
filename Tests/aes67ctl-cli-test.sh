@@ -63,7 +63,9 @@ doctorRun
 check "doctor fails for an interface in the files that is in a bridge" '[ $? -eq 1 ] && grep -qF "FAIL  lo0 (ptp.json, streams.json) is a member of bridge100" "$DIR/out"'
 printf '#!/bin/sh\nprintf "lo0: flags=0\\n\\tmember: en9 flags=3\\n"\n' >"$AES67_IFCONFIG_PATH"
 doctorRun
-check "doctor fails for an interface in the files that is a bridge" '[ $? -eq 1 ] && grep -qF "FAIL  lo0 (ptp.json, streams.json) is a bridge:" "$DIR/out"'
+check "doctor only warns for an interface in the files that is a bridge" '[ $? -eq 0 ] && grep -qF "warn  lo0 (ptp.json, streams.json) is a bridge;" "$DIR/out"'
+AES67_CONFIG_PATH="$DIR/bridge.json" "$CTL" setup --interface lo0 --send 239.69.250.9 --no-ptp --no-restart >"$DIR/out" 2>/dev/null
+check "setup accepts a bridge that has members" '[ $? -eq 0 ] && grep -qF "warn  lo0 is a bridge;" "$DIR/out" && grep -q "239.69.250.9" "$DIR/bridge.json"'
 unset AES67_IFCONFIG_PATH
 cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
 echo "not json" >"$AES67_PTP_CONFIG_PATH"

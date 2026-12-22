@@ -356,7 +356,8 @@ std::optional<Ptp::Settings> loadPtpSettings() {
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
-    std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it" << std::endl;
+    std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText)
+              << "; the driver leaves PTP off. Fix or remove it" << std::endl;
     return std::nullopt;
 }
 

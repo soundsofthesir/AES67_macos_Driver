@@ -29,10 +29,10 @@ void add(std::vector<Finding>& findings, Finding::Level level, std::string text)
 void addBridge(std::vector<Finding>& findings, const std::string& name, const std::string& label,
                const std::string& bridge, bool internetSharing) {
     if (bridge == name) {
-        add(findings, Finding::Level::Fail,
-            label + " is a bridge: the Mac stops answering IGMP queries on the ports in it and the switch drops PTP "
-                "and streams after a few minutes. Turn off Internet Sharing if it made the bridge, and use a port "
-                "that is in no bridge");
+        // Not a failure: two Macs joined over Thunderbolt Bridge have no other port to name
+        add(findings, Finding::Level::Warn,
+            label + " is a bridge; if a port in it goes to a switch with IGMP snooping, PTP and streams may stop "
+                "after a few minutes");
     } else if (!bridge.empty()) {
         add(findings, Finding::Level::Fail,
             label + " is a member of " + bridge +

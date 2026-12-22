@@ -120,10 +120,13 @@ void testProblems() {
     Facts bridge = healthy();
     bridge.interfaceName = "bridge100";
     bridge.bridge = "bridge100";
-    CHECK(mentions(diagnose(bridge), Finding::Level::Fail, "bridge100 is a bridge:"), "the bridge itself fails");
+    findings = diagnose(bridge);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "bridge100 is a bridge;"),
+          "the bridge itself warns");
     bridge = healthy();
     bridge.configured = {{"bridge100", "ptp.json", "bridge100"}};
-    CHECK(mentions(diagnose(bridge), Finding::Level::Fail, "bridge100 (ptp.json) is a bridge:"),
+    findings = diagnose(bridge);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "bridge100 (ptp.json) is a bridge;"),
           "and so does one that a file names");
 
     Facts sharing = healthy();
