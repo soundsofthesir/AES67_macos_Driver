@@ -37,6 +37,7 @@
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/RtcpPacket.h"
+#include "../NetworkEngine/RTP/RtcpReporter.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/RTP/TxContext.h"
@@ -54,6 +55,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -1556,6 +1558,172 @@ void testSilentStreamRejoinsItsGroup() {
     CHECK(!manager.createTxStream("Late TX", kSilent, silentPort, 2, makeMapping(2, 2), onLoopback).isNull(),
           "the silent stream's sender should start");
     CHECK(TestWait::waitUntil([&] { return received(silent) > 100; }), "and the stream should receive it");
+    manager.setIOActive(false);
+}
+
+// Sends a receiver's RTCP report about `ssrc` to a group on lo0. Each one that
+// is heard adds one to RtcpSession::Status::lossReports.
+void sendLossReport(const char* group, uint16_t rtcpPort, uint32_t ssrc) {
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(fd >= 0, "a socket for the report should open");
+    const unsigned lo0 = if_nametoindex("lo0");
+    const uint8_t hostOnly = 0;
+    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IFINDEX, &lo0, sizeof(lo0));
+    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &hostOnly, sizeof(hostOnly));
+    sockaddr_in to{};
+    to.sin_len = sizeof(to);
+    to.sin_family = AF_INET;
+    to.sin_port = htons(rtcpPort);
+    inet_pton(AF_INET, group, &to.sin_addr);
+    Rtcp::Report report;
+    report.ssrc = ssrc + 1;
+    report.blocks.push_back({ssrc, 64, 3, 0, 2, 0, 0});
+    const auto packet = Rtcp::build(report, "receiver");
+    sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+    close(fd);
+}
+
+// #459: the kernel reports a join only if no socket was in the group, so a send
+// stream's RTCP socket has to leave with the receive streams. Real sockets on
+// lo0 in simulated time.
+void testRtcpSocketRejoinsWithTheStreams() {
+    std::cout << "#459: a send stream's RTCP socket leaves a silent group with its receive streams" << std::endl;
+    constexpr uint64_t kSecond = 1'000'000'000;
+    constexpr const char* kGroup = "239.69.99.248";
+    constexpr const char* kOtherGroup = "239.69.99.249";
+    constexpr uint32_t kSsrc = 0x459;
+    const unsigned lo0 = if_nametoindex("lo0");
+    const uint16_t txPort = testPort(26934);
+    const uint16_t otherTxPort = testPort(26936);
+    const uint16_t rxPort = testPort(26938);
+
+    RtcpReporter reporter;
+    const StreamID tx = StreamID::generate();
+    const StreamID otherTx = StreamID::generate();
+    const auto counters = [](uint64_t) { return RtcpReporter::Counters{}; };
+    reporter.start(tx, {"Same group", kGroup, txPort, "lo0", 0, kSsrc, 1000.0, counters});
+    reporter.start(otherTx, {"Other group", kOtherGroup, otherTxPort, "lo0", 0, kSsrc, 1000.0, counters});
+    const auto hears = [&](const StreamID& id, const char* group, uint16_t port,
+                           std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
+        const auto lossReports = [&] {
+            const auto status = reporter.status(id);
+            return status ? status->lossReports : 0;
+        };
+        const uint64_t before = lossReports();
+        sendLossReport(group, static_cast<uint16_t>(port + 1), kSsrc);
+        return TestWait::waitUntil([&] { return lossReports() > before; }, timeout);
+    };
+    const std::chrono::milliseconds quiet{300};
+    CHECK(hears(tx, kGroup, txPort) && hears(otherTx, kOtherGroup, otherTxPort), "both hear their receivers");
+
+    RTP::RTPSocket rx;
+    CHECK(rx.openReceiver(kGroup, rxPort, lo0), "the receiver should open");
+    GroupRejoin rejoin;  // the default 10 s, 30 s and 1 s
+    const auto at = [&](uint64_t seconds, bool hasReceiver = true) {
+        std::vector<GroupRejoin::Member> members;
+        if (hasReceiver) members.push_back({&rx, 5, 0});
+        rejoin.poll(members, (1000 + seconds) * kSecond, &reporter);
+    };
+    at(0);
+    at(10);
+    CHECK(!rx.inGroup(), "the silent stream leaves");
+    CHECK(!hears(tx, kGroup, txPort, quiet), "and so does the RTCP socket");
+    CHECK(hears(otherTx, kOtherGroup, otherTxPort), "the one of another group stays");
+    at(11);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 1, "the stream joins again");
+    CHECK(hears(tx, kGroup, txPort), "and so does the RTCP socket");
+
+    // The receive stream is removed while the group is left
+    at(41);
+    CHECK(!hears(tx, kGroup, txPort, quiet), "both leave again");
+    rx.close();
+    at(41, false);
+    CHECK(!hears(tx, kGroup, txPort, quiet), "the RTCP socket waits out the second on its own");
+    at(42, false);
+    CHECK(hears(tx, kGroup, txPort), "and then joins again");
+}
+
+// #459: a rejoin counts only if every socket left the group
+void testRejoinWithASocketLeftBehindIsNotCounted() {
+    std::cout << "#459: a rejoin that another socket kept from being reported is not counted" << std::endl;
+    struct Others : GroupRejoin::OtherSockets {
+        bool canLeave{false};
+        bool canJoin{true};
+        bool leaveGroup(unsigned, in_addr) override { return answer(canLeave); }
+        bool joinGroup(unsigned, in_addr) override { return answer(canJoin); }
+        static bool answer(bool isOk) {
+            if (!isOk) errno = ENOBUFS;
+            return isOk;
+        }
+    };
+    RTP::RTPSocket rx;
+    CHECK(rx.openReceiver("239.69.99.248", testPort(26938), if_nametoindex("lo0")), "the receiver should open");
+    Others others;
+    GroupRejoin rejoin;  // the default 10 s, 30 s and 1 s
+    const auto at = [&](uint64_t seconds) { rejoin.poll({{&rx, 5, 0}}, (1000 + seconds) * 1'000'000'000, &others); };
+    at(0);
+    at(10);
+    CHECK(!rx.inGroup(), "the stream leaves");
+    at(11);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 0, "and joins, but another socket never left: not counted");
+    others.canLeave = true;
+    at(41);
+    others.canJoin = false;
+    at(42);
+    CHECK(rejoin.rejoins() == 0, "nor while another socket can't join");
+    others.canJoin = true;
+    at(43);
+    CHECK(rejoin.rejoins() == 1, "once all left and joined, it counts");
+}
+
+// #459: the manager's own RTCP sockets take part
+void testManagerRejoinsRtcpSockets() {
+    std::cout << "#459: the manager takes its RTCP sockets out of a silent group too" << std::endl;
+    std::ofstream(useEmptyConfig("rtcprejoin")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    constexpr const char* kGroup = "239.69.99.247";
+    const uint16_t txPort = testPort(26954);
+    const uint16_t rxPort = testPort(26942);
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    GroupRejoin::Times times;
+    times.afterNs = 500'000'000;
+    times.everyNs = 300'000'000'000;  // so the group is left once in this test
+    times.gapNs = 3'000'000'000;      // long enough to see that nothing is heard
+    manager.setRejoinTimesForTesting(times);
+
+    // The stream's SSRC, which a report has to name, is in its packets
+    RTP::RTPSocket capture;
+    CHECK(capture.openReceiver(kGroup, txPort, if_nametoindex("lo0")), "a capture socket should open");
+    const StreamID tx = manager.createTxStream("RTCP TX", kGroup, txPort, 2, makeMapping(2, 0),
+                                               StreamManager::TxOptions{"lo0", 0});
+    CHECK(!tx.isNull(), "a TX stream should be created");
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    CHECK(TestWait::waitUntil([&] { return capture.receive(packet, buffer, sizeof(buffer)) > 0; }),
+          "the stream should send");
+    capture.close();  // or it would stay in the group
+
+    const auto hears = [&](std::chrono::milliseconds timeout) {
+        const auto lossReports = [&] {
+            const auto status = manager.getRtcpStatus(tx);
+            return status ? status->lossReports : 0;
+        };
+        const uint64_t before = lossReports();
+        sendLossReport(kGroup, static_cast<uint16_t>(txPort + 1), packet.header.ssrc);
+        return TestWait::waitUntil([&] { return lossReports() > before; }, timeout);
+    };
+    CHECK(hears(TestWait::kDefaultTimeout), "the send stream hears its receivers");
+    CHECK(!manager.addStream(makeRxSDP(kGroup, rxPort, 2), makeMapping(2, 0), "lo0").isNull(),
+          "an RX stream on the group should be added");
+    manager.setIOActive(true);
+    CHECK(TestWait::waitUntil([&] { return !hears(std::chrono::milliseconds(500)); }, std::chrono::seconds(20)),
+          "its RTCP socket leaves the group with the silent stream");
+    CHECK(TestWait::waitUntil([&] { return manager.getGroupRejoinCount() == 1; }, std::chrono::seconds(20)),
+          "the group is joined again");
+    CHECK(hears(TestWait::kDefaultTimeout), "and the send stream hears its receivers again");
     manager.setIOActive(false);
 }
 
@@ -5352,6 +5520,9 @@ int main() {
     testSilentGroupsAreJoinedAgain();
     testRejoinKeepsTheSender();
     testSilentStreamRejoinsItsGroup();
+    testRtcpSocketRejoinsWithTheStreams();
+    testRejoinWithASocketLeftBehindIsNotCounted();
+    testManagerRejoinsRtcpSockets();
     testInterfaceRestartLetsOthersIn();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();

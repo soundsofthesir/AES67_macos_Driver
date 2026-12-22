@@ -1549,7 +1549,7 @@ void StreamManager::rejoinSilentGroups() {
         const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
         members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
     }
-    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()), rtcp_.get());
 }
 
 void StreamManager::retryFailedStarts() {
