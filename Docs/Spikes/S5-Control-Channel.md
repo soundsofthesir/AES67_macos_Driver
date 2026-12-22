@@ -71,7 +71,7 @@ The numbers follow the plan. The test program runs as root, but starts a new pro
 | 6 | The driver writes both key files. Only root reads the one with mode 0600, administrators also read the one with mode 0640, and `nobody` reads neither. That the driver's own account can read them is tested when it writes them |
 | 7 | While one read takes 2 seconds, no other process waits more than half a second for a call about another device, and silence plays to the default output without a gap |
 | 8 | In 12 seconds of reads, none gives an old value |
-| 9 | Another process that listens and reads all the time never sees the written text |
+| 9 | Another process that listens and reads all the time never sees the written text. This is done twice: the driver sends a notification for the first text and none for the second. Each time, the other process must have read the driver's own text after the write arrived |
 | 10 | The driver gets an answer from the service |
 
 "Not tested" means that the item was skipped, or that something it needs didn't work. The lines below the item say what happened.

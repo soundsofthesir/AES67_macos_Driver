@@ -363,21 +363,37 @@ Item changingValue(const Accounts& accounts) {
     return item;
 }
 
-Item otherClient(const Accounts& accounts) {
-    Item item{"Another client can't see a value that a client wrote"};
-    const std::string text = "private test " + std::to_string(getpid());
+/// One process writes `text` while another account listens and reads.
+/// `notifies` says whether the driver sends a notification for this text.
+Verdict spyOnWrite(const Accounts& accounts, Item& item, const std::string& text, bool notifies) {
     Worker spying(accounts.nobody, 40, {"listen", "request", "5", text, "poll"});
     const bool ready = spying.waitUntilReady();
     const Values written = run(accounts.admin, 40, {"write", "request", text});
     const Values& spied = spying.finish();
-    item.add("Write: " + written["write"] + ", reached the driver: " + written["arrived"] +
+
+    const bool seen = spied.number("seenat") > 0.0;
+    const bool readAfterwards = written["arrived"] == "yes" && spied.number("goodreads") > 0.0 &&
+                                spied.number("lastgoodread") > written.number("arrivedby");
+    const std::string name = notifies ? "With a notification" : "Without a notification";
+    item.add(name + ": write: " + written["write"] + ", reached the driver: " + written["arrived"] +
              ", the writer read its own value back: " + written["own"]);
-    item.add("The other client: " + spied["notifications"] + " notifications, " + spied["reads"] +
-             " reads, saw the value: " + (spied.has("seenat") ? (spied.number("seenat") > 0.0 ? "yes" : "no") : "no answer"));
-    if (!ready || !spied.has("seenat")) return item;
-    if (spied.number("seenat") > 0.0) {
+    item.add("  The other client: " + spied["notifications"] + " notifications, " + spied["goodreads"] +
+             " good reads, " + spied["otherreads"] + " failed or unexpected, good reads after the write arrived: " +
+             (readAfterwards ? "yes" : "no") + ", saw the value: " +
+             (seen ? "yes" : spied.has("seenat") ? "no" : "no answer"));
+    if (seen) return Verdict::fail;
+    const bool heard = !notifies || spied.number("notifications") > 0.0;
+    return ready && spied.has("seenat") && readAfterwards && heard ? Verdict::pass : Verdict::notTested;
+}
+
+Item otherClient(const Accounts& accounts) {
+    Item item{"Another client can't see a value that a client wrote"};
+    const std::string text = "private test " + std::to_string(getpid());
+    const Verdict loud = spyOnWrite(accounts, item, text, true);
+    const Verdict quiet = spyOnWrite(accounts, item, kQuietPrefix + text, false);
+    if (loud == Verdict::fail || quiet == Verdict::fail) {
         item.verdict = Verdict::fail;
-    } else if (written["arrived"] == "yes" && spied.number("notifications") > 0.0) {
+    } else if (loud == Verdict::pass && quiet == Verdict::pass) {
         item.verdict = Verdict::pass;
     }
     return item;

@@ -166,21 +166,26 @@ private:
         NotifyPropertyChanged(kText);
     }
 
-    CFStringRef readRequests() const { return toCFString("requests=" + std::to_string(requests_.load())); }
+    CFStringRef readRequests() const { return toCFString(kRequestsPrefix + std::to_string(requests_.load())); }
 
     void writeRequest(CFStringRef value) {
         const std::string text = toString(value);
-        const std::string prefix = kStatePrefix;
-        ++requests_;
-        if (text.compare(0, prefix.size(), prefix) == 0) {
+        const std::string statePrefix = kStatePrefix;
+        const std::string quietPrefix = kQuietPrefix;
+        if (text.compare(0, statePrefix.size(), statePrefix) == 0) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                nonce_ = text.substr(prefix.size());
+                nonce_ = text.substr(statePrefix.size());
             }
-            // So that Core Audio can't answer the next read from a kept value
+            // So that Core Audio can't answer the next read from a kept value.
+            // Not on kRequest: item 9 counts the notifications there.
             NotifyPropertyChanged(kState);
+            return;
         }
-        NotifyPropertyChanged(kRequest);
+        ++requests_;
+        // A notification may make Core Audio drop a value it kept, which would
+        // hide a leak. The real driver won't notify when it refuses a request.
+        if (text.compare(0, quietPrefix.size(), quietPrefix) != 0) NotifyPropertyChanged(kRequest);
     }
 
     std::string state() const {

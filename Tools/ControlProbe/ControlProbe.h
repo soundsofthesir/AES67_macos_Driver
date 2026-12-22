@@ -48,9 +48,12 @@ struct FixedText {
 // Read only, so reading is tested even if writing doesn't work
 constexpr std::array<FixedText, 3> kFixedTexts{{{'pb1k', 1024}, {'pb64', 64 * 1024}, {'pb1m', 1024 * 1024}}};
 
-// Requests that kRequest acts on. Any other text is only counted.
+// Requests that kRequest acts on. Any other text is counted, and notified.
 constexpr const char* kRefuseRequest = "refuse";   // SetPropertyData returns kRefusedError
-constexpr const char* kStatePrefix = "state ";     // the rest comes back as "nonce" in kState
+constexpr const char* kStatePrefix = "state ";     // the rest comes back as "nonce" in kState. Not counted
+constexpr const char* kQuietPrefix = "quiet ";     // counted, but not notified
+// What reading kRequest gives, followed by the number of counted requests
+constexpr const char* kRequestsPrefix = "requests=";
 constexpr OSStatus kRefusedError = 'pbno';
 
 constexpr unsigned kSlowSeconds = 2;

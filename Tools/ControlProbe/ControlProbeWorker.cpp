@@ -246,17 +246,27 @@ int runReadFile(const std::string& path) {
 // --- Items 4 and 9 ---
 
 /// Listens to `selector` for `seconds`, and reads it at each notification.
-/// With `poll`, it also reads it all the time.
+/// With `poll`, it also reads it all the time. Only a read that succeeds, and
+/// for kRequest gives the driver's own text, counts as a good one.
 int runListen(AudioObjectID device, AudioObjectPropertySelector selector, double seconds, const std::string& needle,
               bool poll) {
     dispatch_queue_t queue = dispatch_queue_create("com.aes67driver.controlprobe.listen", DISPATCH_QUEUE_SERIAL);
-    __block uint64_t notifications = 0;  // these three are used on the queue only
+    const std::string expected = selector == kRequest ? kRequestsPrefix : "";
+    __block uint64_t notifications = 0;  // these five are used on the queue only
     __block uint64_t seenAt = 0;
-    __block uint64_t reads = 0;
+    __block uint64_t goodReads = 0;
+    __block uint64_t otherReads = 0;
+    __block uint64_t lastGoodRead = 0;  // when it began
     void (^look)(void) = ^{
+      const uint64_t start = nowNs();
       std::string text;
-      readText(device, selector, text);
-      ++reads;
+      const OSStatus readStatus = readText(device, selector, text);
+      if (readStatus == noErr && text.compare(0, expected.size(), expected) == 0) {
+          ++goodReads;
+          lastGoodRead = start;
+      } else {
+          ++otherReads;
+      }
       if (seenAt == 0 && text.find(needle) != std::string::npos) seenAt = nowNs();
     };
     const AudioObjectPropertyAddress address = globalAddress(selector);
@@ -276,7 +286,9 @@ int runListen(AudioObjectID device, AudioObjectPropertySelector selector, double
     if (status == noErr) AudioObjectRemovePropertyListenerBlock(device, &address, queue, listener);
     dispatch_sync(queue, ^{
       print("notifications", notifications);
-      print("reads", reads);
+      print("goodreads", goodReads);
+      print("otherreads", otherReads);
+      print("lastgoodread", lastGoodRead);
       print("seenat", seenAt);
     });
     return 0;
@@ -295,9 +307,12 @@ int runWrite(AudioObjectID device, AudioObjectPropertySelector selector, const s
         sleepMs(10);
     }
     print("own", own ? "yes" : "no");
-    // freshState() is a request too, so the text arrived if there are two more
+    // The driver doesn't count the requests of freshState()
     const std::string after = stateValue(freshState(device), "requests");
-    print("arrived", strtoull(after.c_str(), nullptr, 10) >= strtoull(before.c_str(), nullptr, 10) + 2 ? "yes" : "no");
+    const bool arrived = !before.empty() && !after.empty() &&
+                         strtoull(after.c_str(), nullptr, 10) > strtoull(before.c_str(), nullptr, 10);
+    print("arrived", arrived ? "yes" : "no");
+    print("arrivedby", nowNs());
     return 0;
 }
 
