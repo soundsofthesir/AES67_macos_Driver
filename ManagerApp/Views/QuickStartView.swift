@@ -6,7 +6,6 @@
 
 import SwiftUI
 import Network
-import ServiceManagement
 
 // MARK: - Main Quick Start View
 
@@ -480,6 +479,7 @@ struct AddStreamStep: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 60)
+            .onChange(of: addMethod) { _ in addError = nil }
 
             // Content based on method
             Group {
@@ -508,7 +508,7 @@ struct AddStreamStep: View {
 
             Spacer()
 
-            if addMethod == .manual, let addError {
+            if addMethod != .sdp, let addError {
                 Text(addError)
                     .font(.caption)
                     .foregroundColor(.red)
@@ -533,8 +533,9 @@ struct AddStreamStep: View {
                 Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
                     if addMethod == .discover, let stream = selectedDiscoveredStream {
                         addDiscoveredStream(stream)
+                    } else {
+                        onNext()
                     }
-                    onNext()
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -547,7 +548,10 @@ struct AddStreamStep: View {
     }
 
     private func addManualStream() {
-        guard let portNum = UInt16(port) else { return }
+        guard let portNum = UInt16(port), portNum > 0 else {
+            addError = "Invalid port"
+            return
+        }
 
         let result = driverManager.addStream(
             name: streamName,
@@ -558,9 +562,15 @@ struct AddStreamStep: View {
             encoding: "L24",
             direction: .send
         )
+        continueIfAdded(result)
+    }
 
+    private func continueIfAdded(_ result: DriverManager.AddStreamResult) {
         switch result {
-        case .success, .sampleRateMismatch:
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            driverManager.cancelPendingStream()
+            addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        case .success:
             addError = nil
             onNext()
         case .invalidChannelCount(let problem), .packetTooLarge(let problem):
@@ -571,7 +581,7 @@ struct AddStreamStep: View {
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        driverManager.addStream(
+        let result = driverManager.addStream(
             name: stream.name,
             multicastIP: stream.multicastIP,
             port: stream.port,
@@ -580,6 +590,7 @@ struct AddStreamStep: View {
             encoding: "L24",
             direction: .receive
         )
+        continueIfAdded(result)
     }
 }
 
@@ -789,42 +800,36 @@ struct FinishStep: View {
     let onBack: () -> Void
 
     @EnvironmentObject var driverManager: DriverManager
-    @State private var showInMenuBar = true
-    @State private var launchAtLogin = false
+    @AppStorage("showInMenuBar") private var showInMenuBar = true
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @State private var launchAtLoginError: String?
+
+    private var hasStreams: Bool { !driverManager.streams.isEmpty }
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer()
 
-            // Success icon
+            // Icon
             ZStack {
                 Circle()
-                    .fill(Color.green.opacity(0.1))
+                    .fill((hasStreams ? Color.green : Color.secondary).opacity(0.1))
                     .frame(width: 80, height: 80)
 
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: hasStreams ? "checkmark.circle.fill" : "waveform.circle")
                     .font(.system(size: 50))
-                    .foregroundColor(.green)
+                    .foregroundColor(hasStreams ? .green : .secondary)
             }
 
             // Title
-            Text("You're All Set!")
+            Text(hasStreams ? "You're All Set!" : "No Streams Added")
                 .font(.title)
                 .fontWeight(.semibold)
 
-            // Summary
-            VStack(spacing: 8) {
-                if driverManager.streams.isEmpty {
-                    Text("No streams added yet, but you can add them anytime from the main window.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                } else {
-                    Text("You've added \(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s") with \(driverManager.totalChannelsUsed) total channels.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                }
+            if hasStreams {
+                Text("\(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s"), \(driverManager.totalChannelsUsed) channels")
+                    .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 40)
 
             // Quick settings
             VStack(spacing: 0) {
@@ -864,6 +869,13 @@ struct FinishStep: View {
             .cornerRadius(8)
             .padding(.horizontal, 40)
 
+            if let launchAtLoginError {
+                Text(launchAtLoginError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 40)
+            }
+
             // Tips
             VStack(alignment: .leading, spacing: 8) {
                 Text("Quick Tips:")
@@ -890,8 +902,7 @@ struct FinishStep: View {
                 Spacer()
 
                 Button("Finish Setup") {
-                    savePreferences()
-                    onComplete()
+                    finish()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -900,14 +911,13 @@ struct FinishStep: View {
         }
     }
 
-    private func savePreferences() {
-        UserDefaults.standard.set(showInMenuBar, forKey: "showInMenuBar")
-        UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin")
-
-        if launchAtLogin {
-            try? SMAppService.mainApp.register()
-        } else {
-            try? SMAppService.mainApp.unregister()
+    private func finish() {
+        do {
+            try LaunchAtLogin.set(launchAtLogin)
+            onComplete()
+        } catch {
+            launchAtLogin = LaunchAtLogin.isEnabled
+            launchAtLoginError = "Launch at Login not changed: \(error.localizedDescription)"
         }
     }
 }
