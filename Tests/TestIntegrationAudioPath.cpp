@@ -911,14 +911,18 @@ bool testTransmitterCountsFailedSends() {
     resetClock(clock);
     TxRouting routing;
 
-    // 128 channels of L24 is 18432 bytes a packet, more than macOS sends in
-    // one datagram (net.inet.udp.maxdgram, 9216), so every send fails
-    SDPSession sdp = createTestSDP("Failing TX", "239.69.69.12", testPort(15026), 128, "L24");
+    // 4 ms of 128 L24 channels is 73728 bytes a packet, more than a UDP
+    // datagram can hold (65507), so every send fails
+    SDPSession sdp = createTestSDP("Failing TX", "239.69.69.12", testPort(15026), 128, "L24", 48000, 192);
+    sdp.ptime = 4;
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Failing TX", 128, 0);
     RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing});
     TEST_ASSERT(transmitter.start(), "Transmitter should start");
-    TEST_ASSERT(TestWait::waitUntil([&] { return transmitter.getStatistics().sendErrors >= 10; }),
-                "Each failed send should count as an error");
+    const bool failed = TestWait::waitUntil([&] { return transmitter.getStatistics().sendErrors >= 10; });
+    TEST_ASSERT(failed, "Each failed send should count as an error (got "
+                            << transmitter.getStatistics().sendErrors << " errors, "
+                            << transmitter.getStatistics().packetsSent << " sent, "
+                            << transmitter.getTransmitStatistics().packetsSkipped << " skipped)");
     transmitter.stop();
 
     const StatisticsSnapshot stats = transmitter.getStatistics();
