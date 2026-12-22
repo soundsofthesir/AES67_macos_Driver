@@ -350,7 +350,7 @@ int version() {
 /// printed, if it can't be used.
 std::optional<Ptp::Settings> loadPtpSettings() {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), text) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
