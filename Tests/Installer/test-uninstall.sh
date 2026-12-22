@@ -2,8 +2,8 @@
 #
 # Tests Installer/uninstall.sh without touching the machine.
 # A copy of the script runs with every system path it uses moved into a temp
-# directory, with no-op stand-ins for launchctl, killall and sleep, a fake
-# pkgutil and defaults that log their calls, a fake sudo whose user's home is in
+# directory, a no-op stand-in for sleep, fake launchctl, killall, pkgutil and
+# defaults that log their calls, an rm that can be told to fail, a fake sudo whose user's home is in
 # the temp directory, and the root check removed so it can run
 # unprivileged. The test stops before running the copy if any system path is
 # left in it, so it is safe to run on a Mac with the driver installed, even
@@ -15,6 +15,9 @@
 #   - only the keepalive service and aes67ctl left: both removed
 #   - Manager app settings: removed as the user, other files there kept (#128)
 #   - run as root without sudo: no home folder is looked at
+#   - stopped at a later question: can be run again and then finishes (#403)
+#   - one removal fails: the rest is done, the uninstaller stays (#403)
+#   - keepalive log left without its plist: removed (#403)
 #   - only the package receipt left: the receipt is forgotten
 #   - nothing installed: nothing to do, receipt not touched
 set -u
@@ -34,10 +37,17 @@ setup() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/bin" "$WORK/HAL" "$WORK/Support" "$WORK/Apps" \
         "$WORK/LaunchDaemons" "$WORK/log" "$WORK/usrbin" "$WORK/doc" "$WORK/home"
-    for c in killall sleep; do
-        printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$c"
-        chmod +x "$WORK/bin/$c"
-    done
+    printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
+    printf '#!/bin/sh\necho "$@" >> "%s/killall.log"\nexit 0\n' "$WORK" > "$WORK/bin/killall"
+    # rm: fails, removing nothing, when an argument is the path in $WORK/rm-fails
+    cat > "$WORK/bin/rm" <<EOF
+#!/bin/sh
+for arg; do
+    [ ! -f "$WORK/rm-fails" ] || [ "\$arg" != "\$(cat "$WORK/rm-fails")" ] || exit 1
+done
+exec /bin/rm "\$@"
+EOF
+    chmod +x "$WORK/bin/sleep" "$WORK/bin/killall" "$WORK/bin/rm"
     printf '#!/bin/sh\necho "$@" >> "%s/launchctl.log"\nexit 0\n' "$WORK" > "$WORK/bin/launchctl"
     # pkgutil: --pkg-info succeeds only while $WORK/receipt exists.
     cat > "$WORK/bin/pkgutil" <<EOF
@@ -96,12 +106,13 @@ install_settings() {
 }
 
 # Runs the copy and answers "y" to each of its prompts. $AS is the user who
-# runs sudo; empty is a root shell.
+# runs sudo; empty is a root shell. $ANSWERS replaces the answers; the script
+# stops at the first question without one. $WANT is the expected exit status.
 run_uninstall() {
-    printf 'yyyy' | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" > "$WORK/output.txt" 2>&1
+    printf '%s' "${ANSWERS-yyyy}" | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" > "$WORK/output.txt" 2>&1
     status=$?
-    if [ "$status" -ne 0 ]; then
-        fail "uninstall.sh exited with $status"
+    if [ "$status" -ne "${WANT-0}" ]; then
+        fail "uninstall.sh exited with $status, not ${WANT-0}"
         sed 's/^/    | /' "$WORK/output.txt"
     fi
 }
@@ -166,6 +177,51 @@ AS="" run_uninstall
 [ ! -d "$WORK/HAL/AES67Driver.driver" ] || fail "driver not removed"
 [ -e "$WORK/$USER_CONFIG/config.json" ] || fail "removed settings without knowing the user"
 [ ! -e "$WORK/sudo.log" ] || fail "sudo run without a user"
+teardown
+
+echo "Case: stopped at the configuration question, then run again"
+setup
+install_driver; install_config; install_uninstaller; install_receipt
+ANSWERS=y WANT=1 run_uninstall
+[ ! -d "$WORK/HAL/AES67Driver.driver" ] || fail "driver not removed"
+[ -d "$WORK/Support/AES67Driver" ] || fail "configuration removed without an answer"
+[ -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller is gone, so it can't be run again"
+run_uninstall
+[ ! -d "$WORK/Support/AES67Driver" ] || fail "configuration not removed by the second run"
+[ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller not removed by the second run"
+grep -qx "coreaudiod" "$WORK/killall.log" 2>/dev/null || fail "Core Audio not restarted"
+forgot_receipt || fail "receipt not forgotten by the second run"
+teardown
+
+echo "Case: the driver can't be removed, then it can"
+setup
+install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
+install_uninstaller; install_docs
+echo "$WORK/HAL/AES67Driver.driver" > "$WORK/rm-fails"
+WANT=1 run_uninstall
+grep -q "WARNING: Failed to remove: Driver" "$WORK/output.txt" || fail "no warning about the driver"
+! grep -q "Uninstallation Complete" "$WORK/output.txt" || fail "reported a complete uninstall"
+for left in Support/AES67Driver Apps/AES67Manager.app LaunchDaemons/com.aes67driver.keepalive.plist \
+    usrbin/aes67ctl doc/AES67Driver log/aes67driver-keepalive.log log/aes67driver_install.log; do
+    [ ! -e "$WORK/$left" ] || fail "$left not removed after the driver failed"
+done
+forgot_receipt || fail "receipt not forgotten after the driver failed"
+grep -qx "coreaudiod" "$WORK/killall.log" 2>/dev/null || fail "Core Audio not restarted"
+[ -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller is gone, so it can't be run again"
+rm "$WORK/rm-fails"
+run_uninstall
+[ ! -d "$WORK/HAL/AES67Driver.driver" ] || fail "driver not removed by the second run"
+[ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller not removed by the second run"
+teardown
+
+echo "Case: only the keepalive log left"
+setup
+install_keepalive
+rm "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist"
+run_uninstall
+[ ! -e "$WORK/log/aes67driver-keepalive.log" ] || fail "keepalive log not removed without its plist"
+grep -q "bootout system/com.aes67driver.keepalive" "$WORK/launchctl.log" 2>/dev/null \
+    || fail "keepalive service not stopped without its plist"
 teardown
 
 echo "Case: only the package receipt left"
