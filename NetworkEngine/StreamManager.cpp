@@ -179,16 +179,22 @@ bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
 /// Why `mapper` refused `mapping`.
 std::string mappingProblem(const StreamChannelMapper& mapper, const ChannelMapping& mapping, const char* side) {
     if (const std::string error = mapping.getValidationError(); !error.empty()) return error;
-    const std::string channels =
-        std::string(side) + " " + StartFailure::channelText(mapping.deviceChannelStart, mapping.deviceChannelCount);
+    const auto channels = [side](size_t first, size_t end) {
+        return std::string(side) + " " + StartFailure::channelText(first, end - first);
+    };
+    const size_t first = mapping.deviceChannelStart;
+    const size_t end = first + mapping.deviceChannelCount;
     for (const auto& other : mapper.getAllMappings()) {
-        if (other.deviceChannelStart < mapping.deviceChannelStart + mapping.deviceChannelCount &&
-            mapping.deviceChannelStart < other.deviceChannelStart + other.deviceChannelCount) {
-            return "'" + other.streamName + "' was using its " + channels +
+        // The channels both want
+        const size_t sharedFirst = std::max<size_t>(first, other.deviceChannelStart);
+        const size_t sharedEnd =
+            std::min<size_t>(end, static_cast<size_t>(other.deviceChannelStart) + other.deviceChannelCount);
+        if (sharedFirst < sharedEnd) {
+            return "'" + other.streamName + "' was using its " + channels(sharedFirst, sharedEnd) +
                    " when it was loaded. Give one of them other channels";
         }
     }
-    return "Its " + channels + " could not be reserved";
+    return "Its " + channels(first, end) + " could not be reserved";
 }
 
 /// Calls a function on leaving scope, unless dismissed first.
@@ -655,6 +661,13 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
             followRtcp(id, managed);
         }
         return false;
+    }
+
+    // Not started on its new channels yet, so a reason naming the old ones no
+    // longer holds. Any other reason (no interface, say) still does
+    if (managed.startFailure == StartFailure::noRoute(managed.isTransmit ? "output" : "input",
+                                                      previous.deviceChannelStart, managed.sdp.numChannels)) {
+        managed.startFailure = "The stream was moved to other channels and hasn't been started on them yet";
     }
 
     // A saved stream may take the channels it left

@@ -117,7 +117,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 
 `NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
 
-Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes, and a reason 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
+Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
 Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess`. The app reads that once a second while its window is open.
 
@@ -224,7 +224,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
-- **Status (steps 1 to 4): none.** The queries exist, except for why a stream isn't running. `SavedStreamInfo::reason` holds only what validation refused, and `RTPReceiver::start()` and `RTPTransmitter::start()` return only true or false. Step 1 makes them give the reason and stores it with the stream. Part 3 later moves that along with the rest.
+- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `StreamManager` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded. Part 3 later moves that along with the rest.
 - **Reload (step 6): part 1 and part 3.** Part 1 gives one place that knows what the file held and whether a save worked. Today a save's result is lost in `StreamsEditLock`. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
 - **Changes (steps 8a and 8b): also part 2.** It lets a request be checked against free channels before anything is touched, and undone as a whole.
 - **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).

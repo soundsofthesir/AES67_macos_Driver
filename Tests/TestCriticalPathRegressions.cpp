@@ -3685,6 +3685,8 @@ void testStreamThatDoesNotStartSaysWhy() {
         "There is no network interface \"aes67none0\" now. Connect it, or choose another one for the stream";
     CHECK(TestWait::waitUntil([&] { return reasonOf(manager, tx) == noInterface; }),
           "a retry that fails in another way gives that reason (" << reasonOf(manager, tx) << ")");
+    CHECK(manager.updateMapping(tx, makeMapping(2, 4)) && reasonOf(manager, tx) == noInterface,
+          "which still holds on other channels (" << reasonOf(manager, tx) << ")");
     CHECK(manager.removeStream(tx) && reasonOf(manager, tx) == "(not listed)", "a removed stream isn't listed");
 
     // A receiver, whose channels have no free route when IO starts
@@ -3698,6 +3700,11 @@ void testStreamThatDoesNotStartSaysWhy() {
     manager.setIOActive(true);
     CHECK(reasonOf(manager, rx) == "The device can't connect the stream to its input channels 1-2",
           "the reason when IO starts (" << reasonOf(manager, rx) << ")");
+    CHECK(manager.updateMapping(rx, makeMapping(2, 4)), "it can be moved while it isn't running");
+    const std::string moved = reasonOf(manager, rx);  // a retry may have come first
+    CHECK(moved == "The stream was moved to other channels and hasn't been started on them yet" ||
+              moved == "The device can't connect the stream to its input channels 5-6",
+          "the reason no longer names the channels it left (" << moved << ")");
     for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
     CHECK(TestWait::waitUntil([&] { return reasonOf(manager, rx) == "(none)"; }), "none once a retry starts it");
     manager.setIOActive(false);
@@ -3740,7 +3747,7 @@ void testStreamsNotLoadedSayWhy() {
               "'" << reasonOf(manager, mapping.streamID) << "' instead of '" << reason << "'");
     };
     expect(running, "(none)");
-    expect(clashing, "'Running' was using its input channels 2-3 when it was loaded. Give one of them other channels");
+    expect(clashing, "'Running' was using its input channel 2 when it was loaded. Give one of them other channels");
     expect(off, "Turned off in streams.json");
     expect(at96, "Sample rate mismatch: stream=96000 Hz, device=48000 Hz");
     expect(unreadable, "Its entry in streams.json can't be read: a field is missing, has the wrong type or doesn't fit");
