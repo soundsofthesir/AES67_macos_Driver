@@ -1127,7 +1127,12 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     }
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
-    announcer_.announce(id, SDPParser::generate(sdp), address, sdp.ttl);
+    const std::string description = SDPParser::generate(sdp);
+    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+        AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
+                      "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
+                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
+    }
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK

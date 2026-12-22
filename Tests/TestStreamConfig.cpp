@@ -699,23 +699,116 @@ void testBrokenFileIsNotSavedOver() {
     CHECK(!manager.saveConfig({makeConfig("Over")}), "nor something to save over");
 }
 
-void testSaveWritesThroughSymlink() {
-    std::cout << "Saving through a symlinked streams.json keeps the link" << std::endl;
+void testSymlinkedFileLoadsButIsNotSavedOver() {
+    std::cout << "#160: a symlinked streams.json loads, and a save leaves the link and its target alone" << std::endl;
     const std::string dir = testDir();
     const std::string realPath = dir + "/real.json";
     const std::string linkPath = dir + "/streams.json";
-    writeFile(realPath, fileWithEntries({}));
+    const std::string text = fileWithEntries({entryText(makeConfig("Linked"))});
+    writeFile(realPath, text);
     std::filesystem::create_symlink(realPath, linkPath);
 
     StreamConfigManager manager;
     manager.setConfigPath(linkPath);
-    CHECK(manager.saveConfig({makeConfig("Linked")}), "the save should work");
-    CHECK(std::filesystem::is_symlink(linkPath), "streams.json should still be a symlink");
-    CHECK(readFile(realPath).find("Linked") != std::string::npos, "the link's target should hold the save");
+    CHECK(manager.loadConfig().entries.size() == 1, "the stream should load through the link");
+    CHECK(!manager.saveConfig({makeConfig("Over")}), "the save should be refused");
+    std::string error;
+    CHECK(!StreamConfigManager::writeFileAtomically(linkPath, "over\n", &error) &&
+              error.find("is a symlink") != std::string::npos,
+          "and so should aes67ctl's, saying why: " << error);
+    CHECK(std::filesystem::is_symlink(linkPath) && readFile(realPath) == text, "nothing should have changed");
 
     std::filesystem::remove(realPath);
     CHECK(!manager.saveConfig({makeConfig("Dangling")}), "a broken symlink should fail the save, not replace the link");
     CHECK(std::filesystem::is_symlink(linkPath) && !std::filesystem::exists(realPath), "the broken link should be left alone");
+}
+
+void testBackupDoesNotFollowSymlink() {
+    std::cout << "#160: the copy of a corrupt file is not written through a symlink at .bak" << std::endl;
+    const std::string dir = testDir();
+    const std::string path = dir + "/streams.json";
+    const std::string victim = dir + "/victim";
+    writeFile(path, "not json");
+    writeFile(victim, "precious");
+    std::filesystem::create_symlink(victim, path + ".bak");
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "the file is corrupt");
+    CHECK(readFile(victim) == "precious", "the link's target should be as it was");
+
+    std::filesystem::remove(path + ".bak");
+    chmod(path.c_str(), 0600);
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "still corrupt");
+    struct stat st{};
+    CHECK(stat((path + ".bak").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
+          "the copy should be no more readable than the file");
+}
+
+void testDirectoryIsCheckedBeforeSaving() {
+    std::cout << "#160: no save in a directory every user can write in; symlinks on the way there are fine" << std::endl;
+    const std::string dir = testDir();
+    const std::string open = dir + "/open";
+    std::filesystem::create_directory(open);
+    StreamConfigManager manager;
+    manager.setConfigPath(open + "/streams.json");
+    CHECK(chmod(open.c_str(), 0777) == 0, "the mode should be set");
+    CHECK(!manager.saveConfig({makeConfig("Open")}) && std::filesystem::is_empty(open), "0777 should be refused");
+    CHECK(chmod(open.c_str(), 01777) == 0, "the mode should be set");
+    CHECK(manager.saveConfig({makeConfig("Sticky")}), "1777, as /tmp has, should be saved in");
+
+    // As /tmp and /var are on macOS
+    std::filesystem::create_directory_symlink(open, dir + "/link");
+    manager.setConfigPath(dir + "/link/streams.json");
+    CHECK(manager.saveConfig({makeConfig("Through")}), "a save through a symlinked directory should work");
+    CHECK(manager.loadConfig().entries.size() == 1 && readFile(open + "/streams.json").find("Through") != std::string::npos,
+          "and be in the directory it points to");
+
+    if (geteuid() != 0) {
+        std::cout << "  (another user's directory and symlink are not tested: that needs root)" << std::endl;
+        return;
+    }
+    constexpr uid_t kOtherUser = 12345;
+    CHECK(lchown((dir + "/link").c_str(), kOtherUser, static_cast<gid_t>(-1)) == 0, "the link's owner should change");
+    CHECK(!manager.saveConfig({makeConfig("Planted")}), "another user's symlink should be refused");
+    manager.setConfigPath(open + "/streams.json");
+    CHECK(chown(open.c_str(), kOtherUser, static_cast<gid_t>(-1)) == 0, "the directory's owner should change");
+    CHECK(!manager.saveConfig({makeConfig("Theirs")}), "and so should another user's directory");
+}
+
+void testFileSizeLimit() {
+    std::cout << "#160: a file over the size limit is neither read nor written" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+
+    // The most streams the device has channels for: 128 mono each way, each
+    // with as much SDP as fits in one announcement
+    std::vector<PersistedStreamConfig> most;
+    for (int i = 0; i < 256; ++i) {
+        PersistedStreamConfig config = makeConfig("Stream " + std::to_string(i));
+        config.sdp.customAttributes["x-info"] = std::string(1448, 'x');
+        most.push_back(config);
+    }
+    CHECK(manager.saveConfig(most) && manager.loadConfig().entries.size() == most.size(), "256 full streams should load");
+    CHECK(std::filesystem::file_size(path) < StreamConfigManager::kMaxFileBytes / 4,
+          "and take under a quarter of the limit, not " << std::filesystem::file_size(path));
+
+    // Exactly the limit, padded with spaces, then one byte more
+    std::string text = fileWithEntries({entryText(makeConfig("Padded"))});
+    text.append(StreamConfigManager::kMaxFileBytes - text.size(), ' ');
+    writeFile(path, text);
+    CHECK(manager.loadConfig().entries.size() == 1, "a file of exactly the limit should load");
+    writeFile(path, text + " ");
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "one byte more should be refused");
+    CHECK(!manager.isFileMissingOrEmpty(), "but not count as missing");
+    CHECK(!manager.saveConfig({makeConfig("Over")}) && std::filesystem::file_size(path) == text.size() + 1,
+          "nor be saved over");
+
+    std::filesystem::remove(path);
+    PersistedStreamConfig huge = makeConfig("Huge");
+    huge.description = std::string(StreamConfigManager::kMaxFileBytes, 'x');
+    CHECK(!manager.saveConfig({huge}) && !std::filesystem::exists(path),
+          "a save that the next start couldn't read should be refused");
 }
 
 void testByteOrderMarkIsIgnored() {
@@ -793,7 +886,10 @@ int main() {
     testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testBrokenFileIsNotSavedOver();
-    testSaveWritesThroughSymlink();
+    testSymlinkedFileLoadsButIsNotSavedOver();
+    testBackupDoesNotFollowSymlink();
+    testDirectoryIsCheckedBeforeSaving();
+    testFileSizeLimit();
     testByteOrderMarkIsIgnored();
     testUnreadableFileIsNotMissing();
     testSaveKeepsFilePermissions();
