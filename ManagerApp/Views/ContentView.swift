@@ -81,6 +81,18 @@ struct ContentView: View {
     }
 }
 
+/// Closes the sheet it is in. A sheet has no close button of its own.
+struct DoneButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button("Done") {
+            dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+    }
+}
+
 struct EmptyStateView: View {
     @EnvironmentObject var driverManager: DriverManager
 

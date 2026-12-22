@@ -47,6 +47,8 @@ struct ChannelMapDiagnosticView: View {
                     exportChannelMap()
                 }
                 .buttonStyle(.bordered)
+
+                DoneButton()
             }
             .padding()
 

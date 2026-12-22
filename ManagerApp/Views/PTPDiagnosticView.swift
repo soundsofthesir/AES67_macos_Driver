@@ -287,10 +287,6 @@ struct PTPDiagnosticView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("PTP Diagnostic Information")
-                    .font(.title2)
-                    .fontWeight(.bold)
-
                 if ptpDiagnostics != nil {
                     healthIndicator
                     healthGuidance
@@ -348,6 +344,21 @@ struct PTPDiagnosticView: View {
                 }
             }
             .padding()
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("PTP Diagnostic Information")
+                        .font(.title2)
+                        .fontWeight(.bold)
+                    Spacer()
+                    DoneButton()
+                }
+                .padding()
+
+                Divider()
+            }
+            .background(.bar)
         }
         .frame(minWidth: 550, minHeight: 700)
     }

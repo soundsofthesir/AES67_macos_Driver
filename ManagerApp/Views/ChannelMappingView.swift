@@ -95,6 +95,8 @@ struct ChannelMappingView: View {
                 }
                 .accessibilityHidden(true)  // each channel says what its colour means
             }
+
+            DoneButton()
         }
         .padding()
     }

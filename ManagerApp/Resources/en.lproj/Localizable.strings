@@ -138,6 +138,7 @@
 "Auto-Map" = "Auto-Map";
 
 // ContentView.swift
+"Done" = "Done";
 "AES67 Audio Driver" = "AES67 Audio Driver";
 "Import SDP" = "Import SDP";
 "Configure stream channel mappings" = "Configure stream channel mappings";
