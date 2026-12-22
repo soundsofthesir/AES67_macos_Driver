@@ -717,16 +717,20 @@ void TimeReceiver::noteRefusedDelayResp(const Message& message, uint32_t sourceA
     pathDelayMonitor_.refused(reason);
 }
 
-bool TimeReceiver::unicastFailed(uint64_t sentNs, uint64_t nowNs) {
-    if (!route_.unanswered(sentNs, nowNs)) return false;
-    AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered or not sent over %.0f s: sending them multicast",
-                  config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds);
+void TimeReceiver::fellBackToMulticast() {
+    const int error = route_.sendError();
+    const std::string lastError = error == 0 ? "" : std::string(" (last send error: ") + std::strerror(error) + ")";
+    AES67_NOTICEF("PTP: %zu unicast Delay_Req to %s unanswered or not sent over %.0f s%s: sending them multicast",
+                  config_.unicastFallbackAfter, master_->clock.toString().c_str(), config_.unicastFallbackSeconds,
+                  lastError.c_str());
     pathDelayMonitor_.restartRun();  // the multicast ones get their own chance to be answered
-    return true;
 }
 
 void TimeReceiver::judgeLastDelayReq(uint64_t nowNs) {
-    if (lastRequestUnicast_ && delayTimes_.sequenceId() && unicastFailed(*delayTimes_.t3(), nowNs)) return;
+    if (lastRequestUnicast_ && delayTimes_.sequenceId() && route_.unanswered(*delayTimes_.t3(), nowNs)) {
+        fellBackToMulticast();
+        return;
+    }
     if (pathCheck_ || !addresses_.selectedAddress()) {
         // The servo takes no answer during the check, and none counts
         // without the master's address: silence means nothing in either
@@ -781,8 +785,9 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
         pathDelayMonitor_.sent(afterNs);
     } else {
         delayTimes_.clear();
-        if (pathDelayMonitor_.sendFailed(sendError, nowNs)) logPathDelay(nowNs);
-        if (unicast) unicastFailed(nowNs, nowNs);  // no answer can come (#351)
+        const bool fallsBack = unicast && route_.unanswered(nowNs, nowNs, sendError);  // no answer can come (#351)
+        if (pathDelayMonitor_.sendFailed(sendError, nowNs, fallsBack)) logPathDelay(nowNs);
+        if (fallsBack) fellBackToMulticast();
     }
     lastRequestUnicast_ = sent && unicast;
     ++delaySequence_;
