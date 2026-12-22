@@ -1536,12 +1536,14 @@ void StreamManager::logTroubledStreams() {
             const auto placed = managed.receiver->getPlacementStatistics();
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout}, now)) {
+                const std::string malformed = managed.receiver->lastMalformedText();
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
-                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
+                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed%s, "
                               "%llu out of order, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
                               count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
+                              malformed.empty() ? "" : (" (last: " + malformed + ")").c_str(),
                               count(stats.outOfOrderPackets),
                               marginText(managed.receiver->takeMargins(),
                                          managed.receiver->getMarginsLastSecond()).c_str());
