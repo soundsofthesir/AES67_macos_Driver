@@ -107,14 +107,21 @@ public:
         : limit_(unansweredLimit), minSilenceNs_(minSilenceNs) {}
     bool fallenBack() const { return fallenBack_; }
     /// A unicast Delay_Req sent at sentNs went unanswered, or could not be sent then.
+    /// @param sendError Why it could not be sent (errno); 0 if it was sent.
     /// @return true if this one makes the fallback.
-    bool unanswered(uint64_t sentNs, uint64_t nowNs) {
+    bool unanswered(uint64_t sentNs, uint64_t nowNs, int sendError = 0) {
         if (fallenBack_ || limit_ == 0) return false;
-        if (unanswered_++ == 0) firstSentNs_ = sentNs;
+        if (unanswered_++ == 0) {
+            firstSentNs_ = sentNs;
+            sendError_ = 0;
+        }
+        if (sendError != 0) sendError_ = sendError;
         if (unanswered_ < limit_ || nowNs - firstSentNs_ < minSilenceNs_) return false;
         fallenBack_ = true;
         return true;
     }
+    /// The latest send error among the requests that made the fallback; 0 if all were sent
+    int sendError() const { return sendError_; }
     void answered() { unanswered_ = 0; }
     /// A new master, or a new grandmaster or interface: try unicast again
     void reset() {
@@ -127,6 +134,7 @@ private:
     uint64_t minSilenceNs_;
     std::size_t unanswered_{0};
     uint64_t firstSentNs_{0};
+    int sendError_{0};
     bool fallenBack_{false};
 };
 
@@ -318,8 +326,7 @@ private:
     void onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs);
     void ignoreDelayResp(const char* reason);
     void noteRefusedDelayResp(const Message& message, uint32_t sourceAddress);
-    /// @return true if this one makes hybrid mode fall back to multicast.
-    bool unicastFailed(uint64_t sentNs, uint64_t nowNs);
+    void fellBackToMulticast();
     void judgeLastDelayReq(uint64_t nowNs);
     void logPathDelay(uint64_t nowNs);
     void masterChanged();

@@ -98,6 +98,7 @@ struct TimeReceiverTestAccess {
         r.pathDelayMonitor_.syncReceived(dueNs);
         r.lastRequestUnicast_ = unicast;
         r.judgeLastDelayReq(dueNs);
+        r.delayTimes_.clear();  // the next request takes its place
     }
     static void sendDelayReq(TimeReceiver& r, uint64_t nowNs) {
         r.nextDelayNs_ = 0;
@@ -107,6 +108,7 @@ struct TimeReceiverTestAccess {
     static void forgetLastChange(TimeReceiver& r) { r.pathDelayMonitor_ = PathDelayMonitor{}; }
     static bool checkingPath(const TimeReceiver& r) { return r.pathCheck_.has_value(); }
     static bool fallenBack(const TimeReceiver& r) { return r.route_.fallenBack(); }
+    static int fallbackSendError(const TimeReceiver& r) { return r.route_.sendError(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
     /// As start() leaves it, with its sockets open, without a thread (#197)
     static bool open(TimeReceiver& r, uint64_t nowNs) {
@@ -917,6 +919,17 @@ void testDelayReqRoute() {
     DelayReqRoute never(0, 0);
     for (uint64_t i = 0; i < 100; ++i) never.unanswered(i * kSecond, (i + 1) * kSecond);
     CHECK(!never.fallenBack(), "a limit of 0 never falls back");
+
+    // #406: the fallback line gives the send error, but not one from before an answer
+    DelayReqRoute mixed(4, 4 * kSecond);
+    mixed.unanswered(1 * kSecond, 1 * kSecond, EHOSTUNREACH);
+    for (uint64_t i = 2; i < 5; ++i) mixed.unanswered(i * kSecond, (i + 1) * kSecond);
+    CHECK(mixed.fallenBack() && mixed.sendError() == EHOSTUNREACH, "one not sent, three unanswered: the error is kept");
+    DelayReqRoute answeredSince(4, 4 * kSecond);
+    answeredSince.unanswered(1 * kSecond, 1 * kSecond, EHOSTUNREACH);
+    answeredSince.answered();
+    for (uint64_t i = 2; i < 6; ++i) answeredSince.unanswered(i * kSecond, (i + 1) * kSecond);
+    CHECK(answeredSince.fallenBack() && answeredSince.sendError() == 0, "an answer since: no error");
 }
 
 // After the interface changes the master may be at another address: its
@@ -962,6 +975,11 @@ void testHybridModeFallsBackToMulticast() {
     CHECK(master.unicastDelayRequests() >= 4 && master.multicastDelayRequests() > 0,
           "after unicast ones went unanswered (unicast " << master.unicastDelayRequests() << ", multicast "
                                                          << master.multicastDelayRequests() << ")");
+    // #406: the master may be reachable by unicast from the interface as it is now
+    const auto unicastBefore = master.unicastDelayRequests();
+    CHECK(receiver.reopen() && !receiver.status().multicastFallback, "opening the sockets again ends the fallback");
+    CHECK(TestWait::waitUntil([&] { return master.unicastDelayRequests() > unicastBefore; }, std::chrono::seconds(30)),
+          "and unicast is tried again");
     receiver.stop();
 }
 
@@ -1227,6 +1245,52 @@ void testUnsentUnicastFallsBackToMulticast() {
     body.grandmasterIdentity = other.clock;
     for (uint16_t i = 0; i < 2; ++i) Access::receive(receiver, buildAnnounce(other, 0, i, 0, body), 0, loopback);
     CHECK(Access::master(receiver) == other && !Access::fallenBack(receiver), "a new master: unicast again");
+}
+
+// #406: some unicast requests go unanswered and some cannot be sent (here,
+// the socket is not open), and then the multicast ones cannot be sent either
+void testMixOfUnansweredAndUnsent() {
+    std::cout << "#406: hybrid mode with some Delay_Req unanswered and some not sent" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    TimeReceiver::Config config;
+    config.unicastDelayRequests = true;
+    {
+        TimeReceiver receiver(config);
+        Access::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+        const auto& report = Access::pathDelayReport(receiver);
+        for (uint64_t i = 100; i < 103; ++i) {
+            Access::unanswered(receiver, i * kOneSecond, (i + 1) * kOneSecond, true);
+        }
+        Access::sendDelayReq(receiver, 103 * kOneSecond);
+        CHECK(!Access::fallenBack(receiver), "three unanswered and one not sent in 3 s: still unicast");
+        Access::sendDelayReq(receiver, 104 * kOneSecond);
+        CHECK(Access::fallenBack(receiver), "a second one not sent, 4 s after the first: multicast");
+        CHECK(report.state == DelayState::Waiting,
+              "without reporting a master that does not answer (state " << int(report.state) << ")");
+        CHECK(Access::fallbackSendError(receiver) == EBADF, "the send error is kept for the log");
+
+        for (uint64_t i = 105; i < 109; ++i) Access::sendDelayReq(receiver, i * kOneSecond);
+        CHECK(report.state == DelayState::Waiting, "four multicast ones not sent in 3 s: not reported yet");
+        Access::sendDelayReq(receiver, 109 * kOneSecond);
+        CHECK(report.state == DelayState::CannotSend && report.sendError == EBADF && report.runLength == 5 &&
+                  report.runMatches == 5,
+              "4 s after the first: reported, counting only the multicast ones (state "
+                  << int(report.state) << ", " << report.runMatches << " of " << report.runLength << ")");
+        CHECK(Access::fallenBack(receiver), "and it stays with multicast");
+    }
+    {
+        TimeReceiver receiver(config);
+        Access::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+        for (uint64_t i = 100; i < 102; ++i) Access::sendDelayReq(receiver, i * kOneSecond);
+        for (uint64_t i = 102; i < 104; ++i) {
+            Access::unanswered(receiver, i * kOneSecond, (i + 1) * kOneSecond, true);
+        }
+        CHECK(Access::fallenBack(receiver), "two not sent, then two unanswered: multicast");
+        CHECK(Access::fallbackSendError(receiver) == EBADF, "with the send error, though the last one was sent");
+        CHECK(Access::pathDelayReport(receiver).state == DelayState::Waiting, "and nothing else reported");
+    }
 }
 
 // #197: PTP goes quiet, as when a switch stops forwarding the group. The
@@ -1887,6 +1951,7 @@ int main(int argc, char** argv) {
         {"delayFallback", testFallbackStartsTheCountAgain},
         {"delayCannotSend", testReportsDelayReqsThatCannotBeSent},
         {"hybridUnsent", testUnsentUnicastFallsBackToMulticast},
+        {"hybridMixed", testMixOfUnansweredAndUnsent},
         {"rejoinSilence", testRejoinsAfterASilence},
         {"rejoinOwnPackets", testOurOwnPacketsDoNotHideASilence},
         {"rejoinHeard", testWhatCountsAsHeard},
