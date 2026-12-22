@@ -5,6 +5,8 @@ add_executable(aes67ctl
     main.cpp
     Browse.cpp
     Checks.cpp
+    Dante.cpp
+    DanteMdns.cpp
     System.cpp
     PacketProbe.cpp
     PlayCheck.cpp

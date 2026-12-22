@@ -82,7 +82,8 @@ by an entry it can't read. remove on any part's group removes every part.
 
 browse lists the streams other devices announce (SAP) on the interface,
 until Ctrl-C or for --seconds. Under each it says what would stop it from
-playing here: its format, PTP, no free inputs or no packets.
+playing here: its format, PTP, no free inputs or no packets. It also lists
+the Dante devices that announce no stream for 40 s, and what to turn on.
 
 add receive --session adds the stream with that name as announced: its
 group, port, channels and format. It listens 45 s (--seconds), to be sure
@@ -615,7 +616,8 @@ int browseCommand(const Args& args) {
         return kFailed;
     }
     std::cout << "listening on " << name << std::endl;
-    return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); });
+    return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); },
+                  danteOn(name));
 }
 
 int add(const Args& args) {
