@@ -98,7 +98,8 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
     return named;
 }
 
-int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look) {
+int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
+           const DanteFinder& dante) {
     using Clock = std::chrono::steady_clock;
     Waiting waiting;  // outlives the listener, whose thread adds to it
     SAPListener::Config config;
@@ -115,10 +116,16 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     std::optional<ThisMac> mac;
     Clock::time_point looked;
     size_t printed = 0;
+    SilentDante silentDante;
+    std::string lastDante;
     for (bool listening = true;;) {
         if (listening && duration.count() > 0 && Clock::now() >= deadline) {
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
+            lastDante = silentDante.report(dante(), listener.discoveredSessions(), Clock::now(), true);
+        }
+        if (listening) {
+            std::cout << silentDante.report(dante(), listener.discoveredSessions(), Clock::now()) << std::flush;
         }
         const auto sessions = waiting.take(kCheckedAtOnce);
         if (sessions.empty()) {
@@ -134,6 +141,7 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
         printed += sessions.size();
     }
     if (printed == 0) std::cout << "no streams announced in " << duration.count() << " s" << std::endl;
+    std::cout << lastDante << std::flush;
     return 0;
 }
 

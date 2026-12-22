@@ -1,9 +1,11 @@
 /// @file Browse.h
 /// @brief aes67ctl browse: the streams announced over SAP, and finding one by
-/// name for add receive --session (#376). Only listens.
+/// name for add receive --session (#376). Only listens, apart from the mDNS
+/// queries for Dante devices (#385).
 
 #pragma once
 
+#include "Dante.h"
 #include "PlayCheck.h"
 #include "../../NetworkEngine/Discovery/SAPListener.h"
 #include <chrono>
@@ -35,8 +37,10 @@ std::string playText(const std::vector<std::string>& problems);
 /// Print each session as it is first heard or changes, with what would stop
 /// it from playing here, for `duration`, or until interrupted when
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
-/// minute old. Returns an exit code.
-int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look);
+/// minute old. The devices `dante` finds that announce no stream are printed
+/// too. Returns an exit code.
+int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
+           const DanteFinder& dante);
 
 /// The session named `name` on `interfaceAddress`. With `group`, the first
 /// one heard on it, within `timeout`. Without, the one heard in the whole
