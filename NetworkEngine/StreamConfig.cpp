@@ -183,9 +183,11 @@ bool replaceFileAtomically(const std::string& path, const std::string& contents)
         written += static_cast<size_t>(n);
     }
     // mkstemp makes the file 0600: keep the old file's mode, or 0644 for a
-    // new one (the manager app reads it as another user)
+    // new one. Always let everyone read it: aes67ctl writes it as root, and the
+    // driver, the keepalive service and the manager app read it as other users
+    // (#347). No write permission is added.
     struct stat old;
-    const mode_t mode = stat(path.c_str(), &old) == 0 ? (old.st_mode & 07777) : 0644;
+    const mode_t mode = stat(path.c_str(), &old) == 0 ? ((old.st_mode & 07777) | 0444) : 0644;
     if (fchmod(fd, mode) != 0) return abandon("set permissions on");
     // fsync alone leaves the data in the drive's cache on macOS
     if (fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0) return abandon("flush");

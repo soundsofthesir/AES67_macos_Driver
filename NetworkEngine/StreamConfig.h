@@ -150,7 +150,8 @@ public:
     );
 
     /// Replace `path` with `contents` atomically: a reader sees the old file
-    /// or the whole new one, and on failure the old file is untouched.
+    /// or the whole new one, and on failure the old file is untouched. The new
+    /// file keeps the old one's permissions, plus read for everyone.
     static bool writeFileAtomically(const std::string& path, const std::string& contents);
 
     // Get current Unix timestamp (seconds since epoch)

@@ -492,6 +492,24 @@ void testSaveIsAtomic() {
     CHECK(manager.loadConfig().entries.size() == 2, "the old file should still load");
 }
 
+void testSaveLetsEveryoneRead() {
+    std::cout << "#347: a save lets every user read the file and adds no write permission" << std::endl;
+    const std::string path = testDir() + "/ptp.json";
+    const struct {
+        mode_t before;
+        mode_t after;
+    } cases[] = {{0600, 0644}, {0400, 0444}, {0640, 0644}, {0660, 0664}, {0644, 0644}};
+    for (const auto& c : cases) {
+        std::filesystem::remove(path);
+        writeFile(path, "old\n");
+        CHECK(chmod(path.c_str(), c.before) == 0, "the old mode should be set");
+        CHECK(StreamConfigManager::writeFileAtomically(path, "new\n"), "the write should succeed");
+        struct stat st{};
+        CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 07777) == c.after,
+              std::oct << c.before << " should become " << c.after << ", got " << (st.st_mode & 07777) << std::dec);
+    }
+}
+
 void testAtomicSaveFlushesCurrentDirectoryForRelativePath() {
     std::cout << "An atomic save to a relative path uses the current directory" << std::endl;
     const std::string path = "stream-config-relative-save-test.json";
@@ -603,6 +621,7 @@ int main() {
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();
     testSaveIsAtomic();
+    testSaveLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testSaveAfterCorruptLoadKeepsTheBackup();
     testSaveWritesThroughSymlink();
