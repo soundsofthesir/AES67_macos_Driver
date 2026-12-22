@@ -120,6 +120,37 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
 
+### Clock source
+
+`clockSource`, next to `streams`, sets what the device clock may follow:
+
+```json
+{ "version": "1.0", "clockSource": "239.69.1.1:5004", "streams": [] }
+```
+
+| Value | The device clock follows |
+|---|---|
+| `"auto"`, or no `clockSource` | PTP while `ptp.json` turns it on and it is locked. Otherwise the first receive stream that is heard, and if that one is silent for a second, the next one heard. |
+| `"ptp"` | PTP only. Receive streams never steer the clock. |
+| `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
+| `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
+
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`.
+
+When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
+
+- A chosen stream counts as gone after 5 seconds without a packet the clock can follow. The log says `Clock source: nothing to follow from stream ...` once, and `Clock source: following stream ... again` when it is back.
+- PTP first holds over, up to its [holdover limit](#servo-settings). The log says `PTP: not locked` once.
+- Each start of audio on the device begins at the Mac's own rate, so that is the rate if the source is still away then. It is also the rate if the chosen stream isn't in the file or doesn't load, or if `ptp.json` leaves PTP off. The log says so when the driver loads.
+
+A receive stream that isn't on the clock the device follows drifts against it. When the drift has used up the latency, the driver places that stream again, which can be heard.
+
+The device's clock domain tells an aggregate device whether two devices share a clock. Core Audio takes two devices with the same domain, other than 0, to need no drift correction.
+
+- With PTP it comes from the grandmaster and the PTP domain.
+- With a chosen stream it comes from the stream's address and port, its sender's address and its SSRC. Two Macs have the same one only if they follow the same stream from the same sender. The device has it once the clock has settled on the sender, which takes from 10 seconds to a few minutes, and loses it when the stream is gone or audio stops.
+- Otherwise it is 0, also when `"auto"` follows a stream.
+
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
 
 `aes67ctl remove` on any part's address removes every part of the split. Parts are told apart from streams that are only named like them by their session IDs: setup gives each part after the first the first part's session ID plus its number, and the driver keeps session IDs when it saves the file. So "Bus 1-8" and "Bus 9-16" written by hand on neighbouring addresses stay separate. If the first part is missing, `remove` still finds the other parts from the ones left. An entry `aes67ctl` can't read counts as a part only if its name, address, port, direction and session ID can still be read; otherwise it is removed only by its own address.
@@ -128,7 +159,7 @@ When the driver saves the file, it keeps disabled streams, entries it can't read
 
 If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
 
-`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
+`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs` and `clockSource`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 
