@@ -6,7 +6,6 @@
 
 import SwiftUI
 import Network
-import ServiceManagement
 
 // MARK: - Main Quick Start View
 
@@ -190,15 +189,16 @@ struct NetworkCheckStep: View {
     let onNext: () -> Void
     let onBack: () -> Void
 
-    @State private var interfaceStatus = CheckStatus.checking
-    @State private var multicastStatus = CheckStatus.checking
-    @State private var driverStatus = CheckStatus.checking
-    @State private var firewallStatus = CheckStatus.checking
+    @EnvironmentObject var driverManager: DriverManager
+    @State private var interfaceCheck = CheckResult.checking
+    @State private var multicastCheck = CheckResult.checking
+    @State private var driverCheck = CheckResult.checking
+    @State private var firewallCheck = CheckResult.checking
     @State private var selectedInterface = "en0"
     @State private var availableInterfaces: [String] = []
 
     private var isChecking: Bool {
-        [interfaceStatus, multicastStatus, driverStatus, firewallStatus].contains(.checking)
+        [interfaceCheck, multicastCheck, driverCheck, firewallCheck].contains(.checking)
     }
 
     var body: some View {
@@ -222,32 +222,28 @@ struct NetworkCheckStep: View {
             VStack(spacing: 0) {
                 StatusCheckRow(
                     title: "Network Interface",
-                    subtitle: interfaceStatus.subtitle(ok: "Found active interface", failed: "No active interface"),
-                    status: interfaceStatus
+                    check: interfaceCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Multicast Support",
-                    subtitle: multicastStatus.subtitle(ok: "Multicast routing available", failed: "No multicast routing"),
-                    status: multicastStatus
+                    title: "Multicast Route",
+                    check: multicastCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
                     title: "Audio Driver",
-                    subtitle: driverStatus.subtitle(ok: "AES67 driver installed", failed: "Driver not found"),
-                    status: driverStatus
+                    check: driverCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Firewall",
-                    subtitle: firewallStatus.subtitle(ok: "Ports accessible", failed: "Check firewall settings"),
-                    status: firewallStatus
+                    title: "macOS Firewall",
+                    check: firewallCheck
                 )
             }
             .background(Color(nsColor: .textBackgroundColor))
@@ -271,11 +267,13 @@ struct NetworkCheckStep: View {
             }
 
             // Warning or help text
-            if driverStatus == .error {
+            if driverCheck.status == .error {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
-                    Text("Install the AES67 driver package to continue.")
+                    Text(driverManager.isDriverInstalled
+                         ? "Restart Core Audio in Settings to load the driver."
+                         : "Install the AES67 driver package to continue.")
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -313,92 +311,37 @@ struct NetworkCheckStep: View {
     }
 
     private func checkNetwork() {
-        interfaceStatus = .checking
-        multicastStatus = .checking
-        driverStatus = .checking
-        firewallStatus = .checking
+        interfaceCheck = .checking
+        multicastCheck = .checking
+        driverCheck = .checking
+        firewallCheck = .checking
 
-        // Rows resolve together once every check has run, after short delays
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            // Check for network interfaces
-            availableInterfaces = getNetworkInterfaces()
-            let interface: CheckStatus = availableInterfaces.isEmpty ? .warning : .ok
+        DispatchQueue.global(qos: .userInitiated).async {
+            let checks = runNetworkChecks()
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                // Check multicast support (simplified check)
-                let multicast: CheckStatus = checkMulticastSupport() ? .ok : .warning
-
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    // Check driver installation
-                    let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-                    let driver: CheckStatus = FileManager.default.fileExists(atPath: driverPath) ? .ok : .error
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        // Assume firewall is OK for now (would need more complex check)
-                        interfaceStatus = interface
-                        multicastStatus = multicast
-                        driverStatus = driver
-                        firewallStatus = .ok
-                    }
-                }
+            DispatchQueue.main.async {
+                driverManager.refreshStatus()
+                availableInterfaces = checks.interfaces
+                interfaceCheck = checks.interface
+                multicastCheck = checks.multicastRoute
+                driverCheck = driverManager.isDriverLoaded
+                    ? CheckResult(status: .ok, text: "AES67 driver loaded")
+                    : CheckResult(status: .error, text: "Driver not loaded")
+                firewallCheck = checks.firewall
             }
-        }
-    }
-
-    private func getNetworkInterfaces() -> [String] {
-        var interfaces: [String] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-
-        guard getifaddrs(&ifaddr) == 0 else { return interfaces }
-        defer { freeifaddrs(ifaddr) }
-
-        var ptr = ifaddr
-        while ptr != nil {
-            defer { ptr = ptr?.pointee.ifa_next }
-
-            let interface = ptr!.pointee
-            let family = interface.ifa_addr.pointee.sa_family
-
-            // Only include IPv4 interfaces that are up and not loopback
-            if family == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if !name.hasPrefix("lo") && !interfaces.contains(name) {
-                    interfaces.append(name)
-                }
-            }
-        }
-
-        return interfaces.sorted()
-    }
-
-    private func checkMulticastSupport() -> Bool {
-        // Simplified check - in production, would test actual multicast routing
-        return true
-    }
-}
-
-enum CheckStatus {
-    case checking, ok, warning, error
-
-    func subtitle(ok okText: String, failed failedText: String) -> String {
-        switch self {
-        case .checking: return "Checking..."
-        case .ok: return okText
-        case .warning, .error: return failedText
         }
     }
 }
 
 struct StatusCheckRow: View {
     let title: String
-    let subtitle: String
-    let status: CheckStatus
+    let check: CheckResult
 
     var body: some View {
         HStack(spacing: 12) {
             // Status icon
             Group {
-                switch status {
+                switch check.status {
                 case .checking:
                     ProgressView()
                         .scaleEffect(0.7)
@@ -419,7 +362,7 @@ struct StatusCheckRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .fontWeight(.medium)
-                Text(subtitle)
+                Text(check.text)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -480,6 +423,7 @@ struct AddStreamStep: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 60)
+            .onChange(of: addMethod) { _ in addError = nil }
 
             // Content based on method
             Group {
@@ -508,7 +452,7 @@ struct AddStreamStep: View {
 
             Spacer()
 
-            if addMethod == .manual, let addError {
+            if addMethod != .sdp, let addError {
                 Text(addError)
                     .font(.caption)
                     .foregroundColor(.red)
@@ -533,8 +477,9 @@ struct AddStreamStep: View {
                 Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
                     if addMethod == .discover, let stream = selectedDiscoveredStream {
                         addDiscoveredStream(stream)
+                    } else {
+                        onNext()
                     }
-                    onNext()
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -547,38 +492,49 @@ struct AddStreamStep: View {
     }
 
     private func addManualStream() {
-        guard let portNum = UInt16(port) else { return }
+        guard let portNum = UInt16(port), portNum > 0 else {
+            addError = "Invalid port"
+            return
+        }
 
-        let result = driverManager.addStream(
+        let stream = StreamInfo(
+            id: UUID(),
             name: streamName,
             multicastIP: multicastIP,
             port: portNum,
-            numChannels: UInt16(numChannels),
-            sampleRate: 48000,
+            ttl: AppSettings().defaultTTL,
             encoding: "L24",
-            direction: .send,
-            ttl: AppSettings().defaultTTL
+            sampleRate: 48000,
+            numChannels: UInt16(numChannels)
         )
+        continueIfAdded(driverManager.addStream(stream, direction: .send))
+    }
 
-        switch result {
-        case .success, .sampleRateMismatch:
+    private func continueIfAdded(_ problem: AddStreamProblem?) {
+        switch problem {
+        case nil:
             addError = nil
             onNext()
-        case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
-            addError = problem
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        case .refused(let text):
+            addError = text
+        case .notSaved:
+            addError = nil  // DriverManager has shown an alert
         }
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        driverManager.addStream(
+        let newStream = StreamInfo(
+            id: UUID(),
             name: stream.name,
             multicastIP: stream.multicastIP,
             port: stream.port,
-            numChannels: stream.channels,
-            sampleRate: stream.sampleRate,
             encoding: "L24",
-            direction: .receive
+            sampleRate: stream.sampleRate,
+            numChannels: stream.channels
         )
+        continueIfAdded(driverManager.addStream(newStream, direction: .receive))
     }
 }
 
@@ -759,25 +715,9 @@ struct SDPImportContent: View {
             }
             .frame(height: 150)
             .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
-                handleDrop(providers)
+                driverManager.importDroppedSDP(providers)
             }
         }
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-
-        provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil),
-                  url.pathExtension.lowercased() == "sdp" else { return }
-
-            DispatchQueue.main.async {
-                driverManager.importSDPFromURL(url)
-            }
-        }
-
-        return true
     }
 }
 
@@ -788,42 +728,36 @@ struct FinishStep: View {
     let onBack: () -> Void
 
     @EnvironmentObject var driverManager: DriverManager
-    @State private var showInMenuBar = true
-    @State private var launchAtLogin = false
+    @AppStorage("showInMenuBar") private var showInMenuBar = true
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @State private var launchAtLoginError: String?
+
+    private var hasStreams: Bool { !driverManager.streams.isEmpty }
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer()
 
-            // Success icon
+            // Icon
             ZStack {
                 Circle()
-                    .fill(Color.green.opacity(0.1))
+                    .fill((hasStreams ? Color.green : Color.secondary).opacity(0.1))
                     .frame(width: 80, height: 80)
 
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: hasStreams ? "checkmark.circle.fill" : "waveform.circle")
                     .font(.system(size: 50))
-                    .foregroundColor(.green)
+                    .foregroundColor(hasStreams ? .green : .secondary)
             }
 
             // Title
-            Text("You're All Set!")
+            Text(hasStreams ? "You're All Set!" : "No Streams Added")
                 .font(.title)
                 .fontWeight(.semibold)
 
-            // Summary
-            VStack(spacing: 8) {
-                if driverManager.streams.isEmpty {
-                    Text("No streams added yet, but you can add them anytime from the main window.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                } else {
-                    Text("You've added \(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s") with \(driverManager.totalChannelsUsed) total channels.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                }
+            if hasStreams {
+                Text("\(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s"), \(driverManager.totalChannelsUsed) channels")
+                    .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 40)
 
             // Quick settings
             VStack(spacing: 0) {
@@ -863,6 +797,13 @@ struct FinishStep: View {
             .cornerRadius(8)
             .padding(.horizontal, 40)
 
+            if let launchAtLoginError {
+                Text(launchAtLoginError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 40)
+            }
+
             // Tips
             VStack(alignment: .leading, spacing: 8) {
                 Text("Quick Tips:")
@@ -889,8 +830,7 @@ struct FinishStep: View {
                 Spacer()
 
                 Button("Finish Setup") {
-                    savePreferences()
-                    onComplete()
+                    finish()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -899,14 +839,13 @@ struct FinishStep: View {
         }
     }
 
-    private func savePreferences() {
-        UserDefaults.standard.set(showInMenuBar, forKey: "showInMenuBar")
-        UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin")
-
-        if launchAtLogin {
-            try? SMAppService.mainApp.register()
-        } else {
-            try? SMAppService.mainApp.unregister()
+    private func finish() {
+        do {
+            try LaunchAtLogin.set(launchAtLogin)
+            onComplete()
+        } catch {
+            launchAtLogin = LaunchAtLogin.isEnabled
+            launchAtLoginError = "Launch at Login not changed: \(error.localizedDescription)"
         }
     }
 }

@@ -77,16 +77,7 @@ func testAppSettings() {
 }
 testAppSettings()
 
-// SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
-let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")
-expectTrue(zeroFormat?.encoding == "L24", "rtpmap /0 encoding")
-expectTrue(zeroFormat?.sampleRate == 48000, "rtpmap /0 sample rate")
-expectTrue(zeroFormat?.channels == 0, "rtpmap /0 channels")
 expectTrue(streamChannelCountProblem(0) != nil, "0 channels rejected")
-let eightFormat = parseRtpmapFormat("a=rtpmap:96 L16/44100/8")
-expectTrue(eightFormat?.channels == 8 && eightFormat?.sampleRate == 44100, "rtpmap /8")
-expectTrue(parseRtpmapFormat("a=rtpmap:97 L24/48000")?.channels == nil, "rtpmap without channels")
-expectTrue(parseRtpmapFormat("a=rtpmap:111 opus/48000/2") == nil, "rtpmap non-PCM")
 expectTrue(streamChannelCountProblem(1) == nil, "1 channel accepted")
 expectTrue(streamChannelCountProblem(128) == nil, "128 channels accepted")
 expectTrue(streamChannelCountProblem(129) != nil, "129 channels rejected")
@@ -136,6 +127,29 @@ do {
     failures += 1
 }
 
+// #126: a config edited by hand can't crash the app. Counts the app can't use
+// are skipped, and numbers that don't fit make the file unreadable.
+func testEditedChannelCounts() throws {
+    func load(_ count: String) throws -> ValidatedConfiguration {
+        let text = savedConfig.replacingOccurrences(of: "\"numChannels\": 8", with: "\"numChannels\": \(count)")
+        return validateConfiguration(try JSONDecoder().decode(DriverConfiguration.self, from: Data(text.utf8)))
+    }
+    expectTrue(try load("128").streams.map(\.name) == ["Good"], "128 channels loaded")
+    for count in ["0", "129", "65535"] {
+        let config = try load(count)
+        expectTrue(config.streams.isEmpty, "saved stream with \(count) channels skipped")
+        expectTrue(config.problems.contains { $0.hasPrefix("Skipped stream \"Good\"") }, "\(count) channels reported")
+    }
+    for count in ["-1", "65536", "1.5"] {
+        expectTrue((try? load(count)) == nil, "file with \(count) channels is unreadable")
+    }
+}
+do {
+    try testEditedChannelCounts()
+} catch {
+    expectTrue(false, "edited channel counts: \(error)")
+}
+
 // #165: a new stream takes the first free block, not the sum of all channel counts
 func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
     let block = firstFreeChannelBlock(count: count, mappings: mappings)
@@ -165,9 +179,36 @@ expectTrue(usedChannelCount([]) == 0, "no channels used")
 expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
 expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
 
-expectTrue(mappingOverlapProblems([low, second, high]).isEmpty, "mappings side by side don't overlap")
-expectTrue(mappingOverlapProblems([low, mapping(stream: 8, start: 4, count: 8), high])
+expectTrue(mappingOverlaps([low, second, high]).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlaps([low, mapping(stream: 8, start: 4, count: 8), high]).map(\.text)
     == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
+
+// #451: the launch alert shows an overlap once, until it changes
+func testOverlapsAtLaunch() {
+    let suite = "AES67ManagerTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        expectTrue(false, "test settings created")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func shown(_ mappings: [ChannelMappingInfo]) -> Int {
+        overlapsToShowAtLaunch(mappings, defaults: defaults).count
+    }
+
+    var other = mapping(stream: 8, start: 4, count: 8)
+    let third = mapping(stream: 8, start: 124, count: 4)
+    expectTrue(shown([low, second, high]) == 0, "no overlap")
+    expectTrue(shown([low, other]) == 1, "new overlap shown")
+    expectTrue(shown([low, other]) == 0, "same overlap not shown again")
+    expectTrue(shown([other, low]) == 0, "order of the streams doesn't matter")
+    other.deviceChannelStart = 6
+    expectTrue(shown([low, other]) == 1, "changed overlap shown")
+    expectTrue(shown([low, other, high, third]) == 2, "all shown when one is new")
+    expectTrue(shown([low, other]) == 0, "nothing shown when one is fixed")
+    expectTrue(shown([low]) == 0, "all fixed")
+    expectTrue(shown([low, other]) == 1, "overlap that came back shown")
+}
+testOverlapsAtLaunch()
 
 // #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
 let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),
@@ -311,14 +352,245 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
 }
 
+// #166: a stream whose save is refused is not added, so nothing reports it as added
+func testAddRefused(in folder: URL) throws {
+    let url = folder.appendingPathComponent("refused.json")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "damaged".write(to: url, atomically: true, encoding: .utf8)
+    var store = ConfigurationStore(url: url)
+    var streams: [StreamInfo] = []
+    let stream = StreamInfo(savedStream("Added"), mappings: [])
+
+    expectTrue(isUnreadable(problem { try store.add(stream, to: &streams) }), "refused save reported")
+    expectTrue(streams.isEmpty, "stream not added when the save is refused")
+    expectTrue(try String(contentsOf: url, encoding: .utf8) == "damaged", "file unchanged by a refused add")
+
+    try store.setAside()
+    try store.add(stream, to: &streams)
+    expectTrue(streams.map(\.name) == ["Added"], "stream added after starting over")
+    expectTrue(try store.load()?.streams.map(\.name) == ["Added"], "added stream saved")
+}
+
 let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
 do {
     try testConfigurationStore(in: testFolder)
+    try testAddRefused(in: testFolder)
 } catch {
     print("FAIL configuration store: \(error)")
     failures += 1
 }
 try? FileManager.default.removeItem(at: testFolder)
+
+// #166: a refused bind is a permission problem, never reported as a firewall
+expectTrue(PortState(bindError: 0) == .free, "bind worked")
+expectTrue(PortState(bindError: EADDRINUSE) == .inUse, "port in use")
+expectEqual(PortState(bindError: EACCES).text, "No permission", "EACCES text")
+expectTrue(PortState(bindError: EADDRNOTAVAIL) == .failed(EADDRNOTAVAIL), "other bind error")
+
+func testPortInUse() {
+    let holder = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+    defer { close(holder) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let isBound = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(holder, $0, length) == 0 && getsockname(holder, $0, &length) == 0
+        }
+    }
+    expectTrue(isBound, "test socket bound")
+    expectTrue(checkUDPPort(UInt16(bigEndian: address.sin_port)) == .inUse, "port held by another socket")
+}
+testPortInUse()
+
+// #166: what osascript says after asking for the password
+func restartResult(_ status: Int32, _ errorText: String) -> RestartOutcome {
+    restartOutcome(CommandResult(status: status, errorText: errorText))
+}
+expectTrue(restartResult(0, "") == .restarted, "restart worked")
+expectTrue(restartResult(1, "0:66: execution error: User canceled. (-128)\n") == .cancelled, "password cancelled")
+expectTrue(restartResult(1, "0:66: execution error: No matching processes were found (1)\n")
+    == .failed("No matching processes were found (1)"), "restart error text")
+expectTrue(restartResult(1, "") == .failed("Exit code 1"), "restart error without text")
+do {
+    let result = try runCommand("/bin/sh", ["-c", "echo problem >&2; exit 3"])
+    expectTrue(result.status == 3 && result.errorText == "problem\n", "command status and error text")
+} catch {
+    expectTrue(false, "command ran: \(error)")
+}
+expectTrue((try? runCommand("/nonexistent", [])) == nil, "missing command throws")
+
+expectEqual(sampleRateProblem(streamRate: 48000, deviceRate: 44100),
+            "The stream is 48 kHz and the device is 44.1 kHz", "sample rate problem text")
+
+// #163: one parser for every SDP import. It keeps what the sender wrote, and
+// refuses what the driver can't play.
+let riedelSDP = """
+v=0
+o=- 1729346400 0 IN IP4 192.168.1.100
+s=Riedel Artist IFB
+i=Intercom Feed Back 8 Channels
+t=0 0
+a=clock-domain:PTPv2 0
+m=audio 5006 RTP/AVP 96
+c=IN IP4 239.69.83.171/15
+a=rtpmap:96 L16/96000/6
+a=ptime:0.25
+a=ts-refclk:ptp=IEEE1588-2008:00-1B-21-AC-B5-4F:domain-nmbr=3
+"""
+
+func testSDPFields() throws {
+    let sdp = try parseSDP(riedelSDP.replacingOccurrences(of: "\n", with: "\r\n"), fallbackName: "file")
+    // Through the saved form, as the app keeps it
+    let stream = StreamInfo(StreamConfig(sdp.stream), mappings: [])
+    expectEqual(stream.name, "Riedel Artist IFB", "SDP name")
+    expectEqual(stream.description ?? "", "Intercom Feed Back 8 Channels", "SDP description")
+    expectEqual(stream.multicastIP, "239.69.83.171", "SDP address")
+    expectTrue(stream.port == 5006, "SDP port")
+    expectTrue(stream.ttl == 15, "SDP TTL")
+    expectTrue(stream.payloadType == 96, "SDP payload type")
+    expectTrue(stream.ptpDomain == 3, "SDP PTP domain")
+    expectEqual(stream.encoding, "L16", "SDP encoding")
+    expectTrue(stream.sampleRate == 96000 && stream.numChannels == 6, "SDP rate and channels")
+    expectTrue(sdp.packetTimeMs == 0.25, "SDP packet time")
+}
+
+/// The Riedel SDP with `old` replaced by `new`
+func editedSDP(_ old: String, _ new: String) throws -> ImportedSDP {
+    expectTrue(riedelSDP.contains(old), "test SDP has \(old)")
+    return try parseSDP(riedelSDP.replacingOccurrences(of: old, with: new), fallbackName: "file")
+}
+
+func testSDPVariants() throws {
+    expectEqual(try editedSDP("s=Riedel Artist IFB", "s=-").stream.name, "file", "SDP without a name")
+    expectTrue(try editedSDP("/15", "").stream.ttl == 32, "SDP without a TTL")
+    expectTrue(try editedSDP("96000/6", "96000").stream.numChannels == 1, "no channel count means 1")
+    expectTrue(try editedSDP("a=ptime:0.25", "a=maxptime:4").packetTimeMs == 1, "SDP without a packet time")
+
+    // The format of another payload type, and later sections, are not the stream's
+    let otherFormat = try editedSDP("a=rtpmap:96", "a=rtpmap:97 L24/48000/2\na=rtpmap:96").stream
+    expectTrue(otherFormat.encoding == "L16" && otherFormat.numChannels == 6, "format of the m= line's payload type")
+    let second = "\nm=audio 6000 RTP/AVP 98\nc=IN IP4 239.9.9.9/1\na=rtpmap:98 L24/48000/2"
+    let first = try parseSDP(riedelSDP + second, fallbackName: "file").stream
+    expectTrue(first.port == 5006 && first.multicastIP == "239.69.83.171" && first.payloadType == 96,
+               "first audio section used")
+    let video = try editedSDP("m=audio", "m=video 7000 RTP/AVP 99\nc=IN IP4 239.8.8.8/2\nm=audio").stream
+    expectTrue(video.port == 5006 && video.ttl == 15, "video section skipped")
+
+    // PTP domains, as senders write them
+    let clock = "ptp=IEEE1588-2008:00-1B-21-AC-B5-4F:domain-nmbr=3"
+    let domains: [(String, Int)] = [
+        ("ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:5", 5),
+        ("ptp=IEEE1588-2019:00:1D:C1:D1:7B:F3:12", 12),
+        ("ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3", 0),
+        ("localmac=00-1B-21-AC-B5-4F", 0)
+    ]
+    for (text, domain) in domains {
+        expectTrue(try editedSDP(clock, text).stream.ptpDomain == domain, "PTP domain of \(text)")
+    }
+    let clockDomain = riedelSDP.replacingOccurrences(of: "a=ts-refclk:" + clock, with: "")
+    expectTrue(try parseSDP(clockDomain, fallbackName: "").stream.ptpDomain == 0, "PTPv2 0 is domain 0")
+    expectTrue(try parseSDP(clockDomain.replacingOccurrences(of: "PTPv2 0", with: "PTPv2 7"), fallbackName: "")
+        .stream.ptpDomain == 7, "PTPv2 7 is domain 7")
+}
+
+func expectSDPProblem(_ old: String, _ new: String, _ expected: SDPProblem) {
+    do {
+        _ = try editedSDP(old, new)
+        expectTrue(false, "SDP with \"\(new)\" refused")
+    } catch {
+        expectTrue(error as? SDPProblem == expected, "SDP with \"\(new)\": got \(error)")
+    }
+}
+expectSDPProblem(riedelSDP, " \n", .empty)
+expectSDPProblem("m=audio", "m=video", .noAudio)
+expectSDPProblem("5006", "0", .audioDisabled)
+expectSDPProblem("5006", "70000", .port("70000"))
+expectSDPProblem("AVP 96", "AVP 10", .payloadType("10"))
+expectSDPProblem("AVP 96", "AVP 97", .noFormat)
+expectSDPProblem("L16", "AM824", .encoding("AM824"))
+expectSDPProblem("L16", "opus", .encoding("opus"))
+expectSDPProblem("L16", "L20", .encoding("L20"))
+expectSDPProblem("96000", "0", .sampleRate("0"))
+expectSDPProblem("96000/6", "96000/x", .channelCount("x"))
+expectSDPProblem("c=IN IP4 239.69.83.171/15", "", .noAddress)
+expectSDPProblem("239.69.83.171", "239.69.83", .address("239.69.83"))
+expectSDPProblem("/15", "/300", .ttl("300"))
+expectSDPProblem("nmbr=3", "nmbr=300", .ptpDomain("300"))
+expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP is turned off (port 0)",
+            "SDP problem text")
+
+// #451: the rate is the last thing to stop a stream, so the app offers a new
+// device rate only when the stream can then be added
+func testAddStreamProblem() throws {
+    let sdp = try parseSDP(riedelSDP, fallbackName: "file")
+    func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double) -> AddStreamProblem? {
+        addStreamProblem(stream, direction: .receive, packetTimeMs: sdp.packetTimeMs,
+                         mappings: [mapping(stream: used, start: 0, count: used)], deviceRate: deviceRate)
+    }
+    expectTrue(problem(sdp.stream, used: 122, deviceRate: 96000) == nil, "stream fits")
+    expectTrue(problem(sdp.stream, used: 122, deviceRate: 48000)
+        == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "only the rate differs")
+    expectTrue(problem(sdp.stream, used: 123, deviceRate: 48000)
+        == .refused("No 6 free device channels in a row are left"), "no free channels, whatever the rate")
+    var empty = sdp.stream
+    empty.numChannels = 0
+    expectTrue(problem(empty, used: 8, deviceRate: 48000) == .refused("Stream has 0 channels"), "0 channels (#277)")
+    var large = sdp.stream
+    large.numChannels = 64
+    guard case .refused = problem(large, used: 8, deviceRate: 48000) else {
+        expectTrue(false, "packets too large, whatever the rate")
+        return
+    }
+}
+
+do {
+    try testSDPFields()
+    try testSDPVariants()
+    try testAddStreamProblem()
+} catch {
+    expectTrue(false, "SDP import: \(error)")
+}
+
+// #468: Quick Start says OK only for what it tested
+let ethernetFlags = UInt32(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST)
+expectTrue(isLocalNetwork(flags: ethernetFlags), "Ethernet with a link")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_UP)), "interface turned off")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_RUNNING)), "no link")
+expectTrue(!isLocalNetwork(flags: ethernetFlags & ~UInt32(IFF_MULTICAST)), "no multicast")
+expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_LOOPBACK)), "loopback")
+expectTrue(!isLocalNetwork(flags: ethernetFlags | UInt32(IFF_POINTOPOINT)), "VPN")
+
+func expectCheck(_ check: CheckResult, _ status: CheckStatus, _ text: String, _ name: String) {
+    expectTrue(check.status == status, "\(name): status")
+    expectEqual(check.text, text, name)
+}
+expectCheck(interfaceCheck(["en0"]), .ok, "Found active interface", "one interface")
+expectCheck(interfaceCheck([]), .warning, "No active interface", "no interface")
+
+let routeOutput = """
+   route to: 239.69.0.1
+destination: 224.0.0.0
+       mask: 240.0.0.0
+  interface: en0
+      flags: <UP,DONE,CLONING,STATIC,MULTICAST>
+"""
+expectCheck(multicastRouteCheck(routeOutput, interfaces: ["en0", "en5"]), .ok, "en0", "route to a local network")
+expectCheck(multicastRouteCheck(routeOutput.replacingOccurrences(of: "en0", with: "utun4"), interfaces: ["en0"]),
+            .warning, "utun4, not an active local network", "route to a VPN")
+expectCheck(multicastRouteCheck("", interfaces: ["en0"]), .warning, "No route", "no route")
+expectCheck(multicastRouteCheck(nil, interfaces: ["en0"]), .warning, "No route", "route failed")
+
+expectCheck(firewallCheck("Firewall is disabled. (State = 0)\n"), .ok, "Off", "firewall off")
+expectCheck(firewallCheck("Firewall is enabled. (State = 1)\n"), .warning, "On", "firewall on")
+expectCheck(firewallCheck("Firewall is blocking all non-essential incoming connections. (State = 2)\n"),
+            .warning, "On, blocks all incoming connections", "firewall blocks all")
+expectCheck(firewallCheck("Something else"), .warning, "Unknown", "firewall text not known")
+expectCheck(firewallCheck(nil), .warning, "Unknown", "firewall command failed")
+
+expectEqual(commandOutput("/bin/sh", ["-c", "echo text; echo problem >&2"]) ?? "nil", "text\n", "command output")
+expectTrue(commandOutput("/bin/sh", ["-c", "echo text; exit 3"]) == nil, "failed command has no output")
+expectTrue(commandOutput("/nonexistent", []) == nil, "missing command has no output")
 
 if failures > 0 {
     exit(1)

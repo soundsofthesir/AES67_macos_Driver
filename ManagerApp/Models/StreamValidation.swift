@@ -4,12 +4,42 @@ import Foundation
 /// reaches past this.
 let deviceChannelLimit = 128
 
+/// Why a stream was not added when its rate is not the device's.
+func sampleRateProblem(streamRate: UInt32, deviceRate: Double) -> String {
+    "The stream is \(kilohertzText(streamRate)) kHz and the device is \(kilohertzText(UInt32(deviceRate))) kHz"
+}
+
 /// Why a stream with `count` channels cannot be added, or nil when it can.
 /// The driver rejects 0-channel streams, so the app must too (#277).
 func streamChannelCountProblem(_ count: UInt16) -> String? {
     guard count > 0 else { return "Stream has 0 channels" }
     guard Int(count) <= deviceChannelLimit else {
         return "Stream has \(count) channels, more than the device's \(deviceChannelLimit)"
+    }
+    return nil
+}
+
+/// Why a stream was not added.
+enum AddStreamProblem: Equatable {
+    case refused(String)
+    case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
+    case notSaved  // DriverManager has shown an alert
+}
+
+/// Why `stream` cannot be added next to `mappings`, or nil when it can. The
+/// rate comes last: a mismatch means that a new device rate is all it takes,
+/// so the app doesn't change the rate for a stream that fails anyway (#451).
+func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection, packetTimeMs: Double,
+                      mappings: [ChannelMappingInfo], deviceRate: Double) -> AddStreamProblem? {
+    // The driver refuses a stream whose packets don't fit in one network packet (#100)
+    if let problem = streamChannelCountProblem(stream.numChannels)
+        ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
+                             packetTimeMs: packetTimeMs, direction: direction)
+        ?? noFreeBlockProblem(count: stream.numChannels, mappings: mappings) {
+        return .refused(problem)
+    }
+    guard stream.sampleRate == UInt32(deviceRate) else {
+        return .sampleRateMismatch(streamRate: stream.sampleRate, deviceRate: deviceRate)
     }
     return nil
 }
@@ -154,10 +184,20 @@ func usedChannelCount(_ mappings: [ChannelMappingInfo]) -> Int {
     return used.count
 }
 
-/// One line for each pair of mappings that share device channels. Versions
+/// Two mappings that share device channels.
+struct MappingOverlap {
+    let text: String
+    /// The same for as long as the two streams share the same channels
+    let key: String
+}
+
+/// How to remove an overlap, shown below the list of them.
+let mappingOverlapFix = "Clear these mappings and map them again."
+
+/// One entry for each pair of mappings that share device channels. Versions
 /// before #165 was fixed could save such mappings.
-func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
-    var problems: [String] = []
+func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
+    var overlaps: [MappingOverlap] = []
     for (index, first) in mappings.enumerated() {
         for second in mappings.dropFirst(index + 1) {
             let start = max(first.deviceChannelStart, second.deviceChannelStart)
@@ -165,30 +205,23 @@ func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
                           channelRangeEnd(start: second.deviceChannelStart, count: second.deviceChannelCount))
             guard Int(start) < end else { continue }
             let range = channelRangeText(start: start, count: UInt16(end - Int(start)))
-            problems.append("\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)")
+            let streamIDs = [first.streamID.uuidString, second.streamID.uuidString].sorted()
+            overlaps.append(MappingOverlap(
+                text: "\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)",
+                key: (streamIDs + [range]).joined(separator: " ")
+            ))
         }
     }
-    return problems
+    return overlaps
 }
 
-/// Encoding, sample rate and channel count from an SDP rtpmap line. A field
-/// the line does not carry is nil.
-struct RtpmapFormat {
-    var encoding: String
-    var sampleRate: UInt32?
-    var channels: UInt16?
-}
-
-/// Parses an rtpmap line such as `a=rtpmap:97 L24/48000/8`. Returns nil when
-/// the line has no L16/L24/AM824 format.
-func parseRtpmapFormat(_ line: String) -> RtpmapFormat? {
-    guard let match = line.range(of: #"(L\d+|AM824)/(\d+)(?:/(\d+))?"#, options: .regularExpression) else {
-        return nil
-    }
-    let parts = line[match].components(separatedBy: "/")
-    let sampleRate = parts.count >= 2 ? UInt32(parts[1]) : nil
-    let channels = parts.count >= 3 ? UInt16(parts[2]) : nil
-    return RtpmapFormat(encoding: parts[0], sampleRate: sampleRate, channels: channels)
+/// The overlaps to show at launch: all of them when one is new or has changed
+/// since the last launch, otherwise none (#451). Remembers them in `defaults`.
+func overlapsToShowAtLaunch(_ mappings: [ChannelMappingInfo], defaults: UserDefaults = .standard) -> [MappingOverlap] {
+    let overlaps = mappingOverlaps(mappings)
+    let shown = Set(defaults.stringArray(forKey: "shownMappingOverlaps") ?? [])
+    defaults.set(overlaps.map(\.key), forKey: "shownMappingOverlaps")
+    return overlaps.contains { !shown.contains($0.key) } ? overlaps : []
 }
 
 /// A saved configuration with the streams and mappings the driver would

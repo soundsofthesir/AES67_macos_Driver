@@ -378,26 +378,25 @@ struct AddStreamView: View {
     }
 
     private func performAddStream(portNum: UInt16) {
-        let result = driverManager.addStream(
+        let stream = StreamInfo(
+            id: UUID(),
             name: streamName,
+            description: streamDescription.isEmpty ? nil : streamDescription,
             multicastIP: multicastIP,
             port: portNum,
-            numChannels: UInt16(numChannels),
-            sampleRate: UInt32(sampleRate),
-            encoding: encoding,
-            direction: .send,
             ttl: UInt8(ttl),
-            ptpDomain: ptpDomain,
-            description: streamDescription.isEmpty ? nil : streamDescription,
-            bypassSampleRateCheck: true
+            encoding: encoding,
+            sampleRate: UInt32(sampleRate),
+            numChannels: UInt16(numChannels),
+            ptpDomain: ptpDomain
         )
 
-        switch result {
-        case .success:
+        switch driverManager.addStream(stream, direction: .send) {
+        case nil:
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .noFreeChannels, .invalidChannelCount, .packetTooLarge:
+        case .refused, .notSaved:
             break
         }
     }

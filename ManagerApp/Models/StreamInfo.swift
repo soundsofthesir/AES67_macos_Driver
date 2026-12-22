@@ -195,6 +195,12 @@ struct DriverConfiguration: Codable {
     var mappings: [ChannelMappingInfo] = []
 }
 
+extension DriverConfiguration {
+    init(_ streams: [StreamInfo]) {
+        self.init(streams: streams.map { StreamConfig($0) }, mappings: streams.compactMap { $0.mapping })
+    }
+}
+
 struct StreamConfig: Codable {
     var id: String
     var name: String

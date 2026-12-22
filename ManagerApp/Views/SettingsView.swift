@@ -226,6 +226,7 @@ struct DriverSettings: View {
                 Button("Restart Core Audio") {
                     driverManager.restartCoreAudio()
                 }
+                .disabled(driverManager.isRestartingCoreAudio)
 
                 Button("Check Driver Installation") {
                     driverManager.checkDriverInstallation()
