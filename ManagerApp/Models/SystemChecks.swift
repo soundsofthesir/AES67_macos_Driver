@@ -24,8 +24,9 @@ func runCommand(_ path: String, _ arguments: [String]) throws -> CommandResult {
 }
 
 /// What a command prints, or nil if it can't run, fails or takes longer than
-/// `timeLimit` seconds. Reads only after the command ends, so one that prints
-/// more than a pipe holds (64 KB) also gives nil. Call it off the main thread.
+/// `timeLimit` seconds, when it is stopped. Reads only after the command ends,
+/// so one that prints more than a pipe holds (64 KB) also gives nil. Call it
+/// off the main thread.
 func commandOutput(_ path: String, _ arguments: [String], timeLimit: TimeInterval = 5) -> String? {
     let outputPipe = Pipe()
     let process = Process()
@@ -38,6 +39,10 @@ func commandOutput(_ path: String, _ arguments: [String], timeLimit: TimeInterva
     guard (try? process.run()) != nil else { return nil }
     guard ended.wait(timeout: .now() + timeLimit) == .success else {
         process.terminate()
+        // A command can ignore SIGTERM, but not SIGKILL
+        if ended.wait(timeout: .now() + 1) == .timedOut {
+            kill(process.processIdentifier, SIGKILL)
+        }
         return nil
     }
     guard process.terminationStatus == 0 else { return nil }

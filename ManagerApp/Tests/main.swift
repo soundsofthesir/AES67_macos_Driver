@@ -648,7 +648,7 @@ m=audio 5006 RTP/AVP 98
 a=rtpmap:98 L16/96000/6
 a=ptime:0.25
 
-"""
+""".replacingOccurrences(of: "\n", with: "\r\n")
 
 func testSDPExport() throws {
     var stream = StreamInfo(id: UUID(), name: "Studio A", description: "Main mix", multicastIP: "239.69.83.171",
@@ -665,7 +665,7 @@ func testSDPExport() throws {
         stream.packetTimeMs = packetTime
         try expectSameAfterExport(stream, "packet time \(packetTime)")
     }
-    expectTrue(sdpText(for: stream).contains("a=ptime:4\n"), "whole packet time")
+    expectTrue(sdpText(for: stream).contains("a=ptime:4\r\n"), "whole packet time")
 
     // A line break in a text can't add a line to the SDP
     stream.name = "Studio\r\na=ptime:1"
@@ -749,6 +749,28 @@ expectTrue(commandOutput("/nonexistent", []) == nil, "missing command has no out
 let commandStart = Date()
 expectTrue(commandOutput("/bin/sleep", ["60"], timeLimit: 0.2) == nil, "command over its time limit has no output")
 expectTrue(Date().timeIntervalSince(commandStart) < 30, "command stopped at its time limit")
+
+// #479: a command over its time limit is stopped even when it ignores SIGTERM
+func testCommandIgnoringSIGTERM() {
+    let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString).pid")
+    defer { try? FileManager.default.removeItem(at: pidFile) }
+    // sleep keeps the shell's process ID, and ignores SIGTERM as the shell does
+    let script = "trap '' TERM; echo $$ > \"$0\"; exec /bin/sleep 60"
+    expectTrue(commandOutput("/bin/sh", ["-c", script, pidFile.path]) == nil, "ignored SIGTERM gives no output")
+
+    let pidText = (try? String(contentsOf: pidFile, encoding: .utf8)) ?? ""
+    guard let pid = pid_t(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        expectTrue(false, "process ID of the command written")
+        return
+    }
+    // The process ID stays in use for a moment, until Process has read the exit status
+    let deadline = Date().addingTimeInterval(10)
+    while kill(pid, 0) == 0 && Date() < deadline { usleep(50_000) }
+    let isStopped = kill(pid, 0) != 0
+    expectTrue(isStopped, "command that ignores SIGTERM stopped")
+    if !isStopped { kill(pid, SIGKILL) }
+}
+testCommandIgnoringSIGTERM()
 
 if failures > 0 {
     exit(1)
