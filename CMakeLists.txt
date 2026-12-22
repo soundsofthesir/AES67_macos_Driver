@@ -175,6 +175,9 @@ set(NETWORK_SOURCES
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
     NetworkEngine/RTP/RtpPlacement.cpp
+    NetworkEngine/RTP/RtcpPacket.cpp
+    NetworkEngine/RTP/RtcpSession.cpp
+    NetworkEngine/RTP/RtcpReporter.cpp
     NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     NetworkEngine/Clock/RecoveredClockSource.cpp
     NetworkEngine/Clock/PtpClockControl.cpp

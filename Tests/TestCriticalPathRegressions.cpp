@@ -33,6 +33,7 @@
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
+#include "../NetworkEngine/RTP/RtcpPacket.h"
 #include "../Driver/AudioThreadPriority.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/RTP/TxContext.h"
@@ -55,6 +56,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1934,6 +1936,107 @@ void testTxThatCannotMoveIsWithdrawn() {
     CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
     CHECK(deletion != since.end() && announcedSessions(std::vector<Received>(deletion, since.end()), "SAP Move").empty(),
           "and it is no longer announced");
+}
+
+// ---------------------------------------------------------------------------
+// #174: with "rtcp" on in streams.json, a send stream sends RTCP sender reports
+// on the port after its own and hears its receivers' reports.
+// ---------------------------------------------------------------------------
+void testRtcpReportsOnSendStreams() {
+    std::cout << "#174: send streams report over RTCP, only when it is turned on" << std::endl;
+    const char* group = "239.69.110.206";
+    const uint16_t port = testPort(26920);
+    const auto rtcpPort = static_cast<uint16_t>(port + 1);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+
+    useEmptyConfig("rtcpoff");
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        const StreamID id = manager.createTxStream("No RTCP", group, port, 2, makeMapping(2, 0), kHostOnly);
+        CHECK(!id.isNull() && !manager.getRtcpStatus(id), "RTCP is off by default");
+    }
+
+    std::ofstream(useEmptyConfig("rtcpon")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    RTP::RTPSocket rtp;
+    CHECK(rtp.openReceiver(group, port), "RTP capture socket should open");
+    const int rtcp = socket(AF_INET, SOCK_DGRAM, 0);
+    const int on = 1;
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    setsockopt(rtcp, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+    const uint8_t hostOnly = 0;
+    setsockopt(rtcp, IPPROTO_IP, IP_MULTICAST_TTL, &hostOnly, sizeof(hostOnly));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(rtcpPort);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    CHECK(bind(rtcp, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "RTCP socket should bind");
+    ip_mreq join{};
+    join.imr_multiaddr.s_addr = inet_addr(group);
+    join.imr_interface.s_addr = htonl(INADDR_ANY);
+    CHECK(setsockopt(rtcp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0, "RTCP socket should join");
+    address.sin_addr = join.imr_multiaddr;
+
+    StreamManager manager(harness.context(), txContext, testSap());
+    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull() && manager.getRtcpStatus(id), "a send stream has an RTCP session once it is turned on");
+
+    // The stream's packets are read all the while, so the last one is recent
+    // when the report comes
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    std::optional<RTP::RTPHeader> lastRtp;
+    const auto readRtp = [&] {
+        while (rtp.receive(packet, buffer, sizeof(buffer)) > 0) lastRtp = packet.header;
+    };
+    const auto nextRtcp = [&](auto&& wanted) {
+        std::optional<Rtcp::Compound> found;
+        TestWait::waitUntil([&] {
+            uint8_t datagram[2048];
+            const ssize_t size = recv(rtcp, datagram, sizeof(datagram), MSG_DONTWAIT);
+            if (size > 0) {
+                auto compound = Rtcp::parse(datagram, static_cast<size_t>(size));
+                if (compound && wanted(*compound)) found = std::move(compound);
+            }
+            readRtp();
+            return found.has_value();
+        }, std::chrono::seconds(15));  // the first report comes after 1 to 3 s
+        return found;
+    };
+    const auto report = nextRtcp([](const Rtcp::Compound& c) { return c.reports[0].sender.has_value(); });
+    CHECK(report && lastRtp, "a sender report arrives on the next port, and the stream's packets on its own");
+    if (report && lastRtp) {
+        const Rtcp::SenderInfo& info = *report->reports[0].sender;
+        CHECK(report->reports[0].ssrc == lastRtp->ssrc, "it names the stream's SSRC");
+        // The counters are read while the stream runs, so one may be a packet ahead
+        const int64_t extra = static_cast<int64_t>(info.octets) - static_cast<int64_t>(info.packets) * 288;
+        CHECK(info.packets > 0 && std::abs(extra) <= 288,
+              "it counts packets and their payload (" << info.packets << " and " << info.octets << ")");
+        // The timestamps start at a random value, so a wrong mapping is far off
+        const auto apart = static_cast<int32_t>(info.rtpTimestamp - lastRtp->timestamp);
+        CHECK(std::abs(apart) < 48000, "its RTP time is the stream's (" << apart << " samples apart)");
+        const auto seconds = static_cast<int64_t>(info.ntpTimestamp >> 32) - 2208988800ll;
+        CHECK(std::abs(seconds - static_cast<int64_t>(time(nullptr))) < 15, "its wall clock is this Mac's");
+        CHECK(report->names.size() == 1 && report->names[0].cname.size() == 16, "it has a random CNAME");
+
+        Rtcp::Report receiver;
+        receiver.ssrc = lastRtp->ssrc + 1;
+        receiver.blocks.push_back({lastRtp->ssrc, 64, 3, lastRtp->sequenceNumber, 2, 0, 0});
+        const auto answer = Rtcp::build(receiver, "receiver");
+        sendto(rtcp, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        CHECK(TestWait::waitUntil([&] {
+            const auto status = manager.getRtcpStatus(id);
+            return status && status->receivers.size() == 1 && status->lossReports == 1;
+        }), "a receiver's report on the stream is heard");
+
+        const uint32_t ssrc = lastRtp->ssrc;
+        CHECK(manager.removeStream(id), "the stream is removed");
+        CHECK(nextRtcp([&](const Rtcp::Compound& c) { return c.byes == std::vector<uint32_t>{ssrc}; }).has_value(),
+              "and says goodbye");
+        CHECK(!manager.getRtcpStatus(id), "its session is over");
+    }
+    close(rtcp);
 }
 
 // ---------------------------------------------------------------------------
@@ -4786,6 +4889,7 @@ int main() {
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
     testTxThatCannotMoveIsWithdrawn();
+    testRtcpReportsOnSendStreams();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();
