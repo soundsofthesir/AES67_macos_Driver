@@ -350,6 +350,7 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(old?.streams.count == 2, "older file loads")
     let oldStream = old.flatMap { config in config.streams.first.map { StreamInfo($0, mappings: config.mappings) } }
     expectTrue(oldStream?.ttl == 32, "older file gets TTL 32")
+    expectTrue(oldStream != nil && oldStream?.direction == nil, "older file has no direction")
     expectTrue(oldStream?.packetTimeMs == 1, "older file gets a packet time of 1 ms")
     expectTrue(oldStream?.mapping?.streamName == "Good", "older file keeps its mapping")
     expectTrue(text(url) == savedConfig, "loading doesn't change the file")
@@ -392,6 +393,29 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
 }
 
+// #476: the direction is saved, and a file without a known one still opens
+func testSavedDirection(in folder: URL) throws {
+    let url = folder.appendingPathComponent("direction.json")
+    var store = ConfigurationStore(url: url)
+    let directions: [StreamDirection?] = [.send, .receive, nil]
+    let streams = directions.map { direction -> StreamInfo in
+        var stream = StreamInfo(savedStream("Stream"), mappings: [])
+        stream.direction = direction
+        return stream
+    }
+    func loadedDirections() throws -> [StreamDirection?] {
+        let saved = try store.load()?.streams ?? []
+        return saved.map { StreamInfo($0, mappings: []).direction }
+    }
+
+    try store.save(DriverConfiguration(streams))
+    expectTrue(try loadedDirections() == directions, "directions kept")
+
+    let text = try String(contentsOf: url, encoding: .utf8)
+    try text.replacingOccurrences(of: "\"send\"", with: "\"other\"").write(to: url, atomically: true, encoding: .utf8)
+    expectTrue(try loadedDirections() == [nil, .receive, nil], "direction that this app does not know")
+}
+
 // #166: a stream whose save is refused is not added, so nothing reports it as added
 func testAddRefused(in folder: URL) throws {
     let url = folder.appendingPathComponent("refused.json")
@@ -414,6 +438,7 @@ func testAddRefused(in folder: URL) throws {
 let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
 do {
     try testConfigurationStore(in: testFolder)
+    try testSavedDirection(in: testFolder)
     try testAddRefused(in: testFolder)
 } catch {
     print("FAIL configuration store: \(error)")

@@ -128,6 +128,7 @@ class DriverManager: ObservableObject {
         }
 
         var newStream = stream
+        newStream.direction = direction
         newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, mappings: mappings).map { start in
             ChannelMappingInfo(
                 streamID: stream.id,

@@ -52,7 +52,8 @@ let maxSendPayloadBytes = 1440
 /// (kMaxReceivePayloadBytes in Driver/SDPParser.h).
 let maxReceivePayloadBytes = 1500
 
-enum StreamDirection {
+/// The raw values are saved in config.json.
+enum StreamDirection: String {
     case send
     case receive
 }
