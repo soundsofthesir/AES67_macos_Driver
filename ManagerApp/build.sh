@@ -27,6 +27,7 @@ SOURCES=(
   Models/StreamInfo.swift
   Models/ChannelRange.swift
   Models/StreamValidation.swift
+  Models/ConfigurationStore.swift
   Models/DriverManager.swift
   Models/MenuBarManager.swift
   Views/ContentView.swift

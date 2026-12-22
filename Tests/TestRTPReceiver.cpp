@@ -6,6 +6,7 @@
 
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/RTP/RtpSequenceTracker.h"
+#include "../NetworkEngine/RTP/TimingStats.h"
 #include "../NetworkEngine/TroubleLog.h"
 #include "../Driver/SDPParser.h"
 #include "../NetworkEngine/StreamChannelMapper.h"
@@ -565,6 +566,39 @@ bool testSequenceTrackerSourceChange() {
     return true;
 }
 
+bool testTimingStatsSeconds() {
+    std::cout << "Test: Packet timing is reported for each second... ";
+    const uint64_t second = HostTimebase::current().nanosToTicks(1000000000);
+    TimingStats timing;
+    timing.begin(1000);
+    timing.add(2.0);
+    timing.add(-1.0);
+    timing.add(5.0);
+    timing.advance(1000 + second - 1);
+    TEST_ASSERT(!timing.lastSecond(), "Nothing is reported before the second is over");
+    timing.advance(1000 + second);
+    const auto first = timing.lastSecond();
+    TEST_ASSERT(first && first->range.smallest == -1.0f && first->range.largest == 5.0f && first->mean == 2.0f,
+                "The first second is -1 to 5 ms, mean 2");
+    timing.add(3.0);
+    TEST_ASSERT(timing.lastSecond()->range.largest == 5.0f, "It stands until the next one is over");
+    timing.advance(1000 + 2 * second);
+    const auto next = timing.lastSecond();
+    TEST_ASSERT(next && next->range.smallest == 3.0f && next->range.largest == 3.0f && next->mean == 3.0f,
+                "The next second has only its own packet");
+    timing.advance(1000 + 3 * second);
+    TEST_ASSERT(!timing.lastSecond(), "A second without packets has nothing to report");
+
+    const TimingRange taken = timing.take();
+    TEST_ASSERT(taken.smallest == -1.0f && taken.largest == 5.0f, "The log gets everything since it last asked");
+    TEST_ASSERT(timing.take().empty(), "and only once");
+    timing.add(4.0);
+    timing.begin(1000 + 4 * second);
+    TEST_ASSERT(timing.take().empty() && !timing.lastSecond(), "A restart forgets the last run");
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
 bool testTroubleLogTiming() {
     std::cout << "Test: Trouble is logged at once, then at most once a minute... ";
     TroubleLog<2> log;
@@ -638,6 +672,11 @@ int main() {
     testSequenceTrackerWrap();
     testSequenceTrackerSenderRestart();
     testSequenceTrackerSourceChange();
+    std::cout << std::endl;
+
+    std::cout << "Packet Timing Tests:" << std::endl;
+    std::cout << "-------------------" << std::endl;
+    testTimingStatsSeconds();
     std::cout << std::endl;
 
     std::cout << "Trouble Log Tests:" << std::endl;

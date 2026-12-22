@@ -272,6 +272,14 @@ a=rtpmap:96 L24/48000/8
     assert(session.has_value());
     assert(session->sessionName == "File Test");
 
+    // Exactly the size limit is read, one byte more is not (#160)
+    std::string padded = sdp + "#";
+    padded.append(SDPParser::kMaxFileBytes - padded.size(), 'x');
+    std::ofstream(testPath) << padded;
+    assert(SDPParser::parseFile(testPath).has_value());
+    std::ofstream(testPath) << padded << 'x';
+    assert(!SDPParser::parseFile(testPath).has_value());
+
     // Cleanup
     std::remove(testPath.c_str());
 

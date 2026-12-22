@@ -101,6 +101,20 @@ void testHashFollowsContent() {
           "a changed SDP gets a new hash (RFC 2974)");
 }
 
+void testOversizedSdpIsNotAnnounced() {
+    std::cout << "#160: an SDP that doesn't fit in one network packet is refused" << std::endl;
+    SAPAnnouncer::Config config;
+    config.port = kTestPort;
+    SAPAnnouncer announcer(config);
+    const StreamID id = StreamID::generate();
+    std::string largest = kSdp + "a=x-info:";
+    largest.append(SAPAnnouncer::kMaxSdpBytes - largest.size(), 'x');
+    CHECK(SAPAnnouncer::buildPacket(largest, 0, false).size() == 1472, "the largest fills a 1500-byte IPv4 packet");
+    CHECK(announcer.announce(id, largest, "127.0.0.1", 0) && announcer.sessionCount() == 1, "the largest is announced");
+    CHECK(!announcer.announce(id, largest + "x", "127.0.0.1", 0), "one byte more is refused");
+    CHECK(announcer.sessionCount() == 0, "and the session as it was before is withdrawn");
+}
+
 std::string localAddress() {
     return NetworkInterfaceDetection::getInterfaceIPAddress(NetworkInterfaceDetection::getPrimaryEthernetInterface());
 }
@@ -325,6 +339,7 @@ int main() {
     testPacketFormat();
     testDeletionPacket();
     testHashFollowsContent();
+    testOversizedSdpIsNotAnnounced();
     testAnnounceRepeatAndWithdraw();
     testDestructionWithdrawsEverything();
     testSocketsCloseWhenNoSessionUsesThem();

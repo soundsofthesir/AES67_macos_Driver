@@ -128,6 +128,18 @@ When the driver saves the file, it keeps disabled streams, entries it can't read
 
 If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
 
+The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
+
+The driver saves only where no other user can redirect the write. It logs a warning that starts `streams are not saved` and names the reason if:
+
+- `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
+- the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
+- the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
+
+To put this right for the usual directory, run `sudo aes67ctl setup` or install the driver again. If `streams.json` itself is a symlink, first replace it with a regular file.
+
+A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
+
 `version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
@@ -247,7 +259,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | `answers refused` ... `late, or the wrong sequence number` | The answers don't match the latest Delay_Req. | An overloaded master or network that answers after the next Delay_Req has gone. Another PTP program on this Mac that uses the same clock identity also causes these. |
 | `answers refused` ... `from another clock, or another port of the master's clock` | The answers to the driver's Delay_Req don't come from the port that sends the Announces. | Two active masters in one domain, or a master that answers with a different port number from its Announces. |
 | `answers refused` ... `the delay is zero or less, or far below the others` | The times in the answers can't be right against the Syncs. | A master whose Sync and Delay_Resp times disagree, a step in its time, or forged answers. |
-| `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either. |
+| `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either, or while the master answers only some of them. |
 
 Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. PTP can lock without a path delay, so the driver can be locked in any of these states. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
 
@@ -292,7 +304,7 @@ A switch with IGMP snooping sends PTP only to ports where a device has reported 
 
 Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows, or has started again because the interface went away and came back. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
 
-1. Internet Sharing. `aes67ctl doctor --interface en0` says whether the interface is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. `doctor` checks only the interface you name, so run it for each one that `ptp.json` and `streams.json` use.
+1. Internet Sharing. `aes67ctl doctor` says whether an interface that `ptp.json` or `streams.json` uses is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. For `"auto"`, `doctor` checks the interface that routes the group now.
 2. The switch's IGMP snooping and querier. With snooping on, one device on the network must be the querier. Without one, the Mac is never asked to report and the switch forgets its port. Turn the querier on, or turn snooping off.
 3. The master, the cable and the PTP VLAN, if the line comes once and PTP doesn't return.
 
@@ -315,6 +327,7 @@ Receive streams don't do this. They join their group again only when IO starts o
 `aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
+- is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
 - has a `dscp`, `kernelSendTime`, `expectedGrandmasters` or `servo` value the driver wouldn't accept

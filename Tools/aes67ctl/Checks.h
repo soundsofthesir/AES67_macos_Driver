@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include "../../NetworkEngine/PTP/PtpSettings.h"
+#include "../../NetworkEngine/StreamConfig.h"
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +20,13 @@ struct Finding {
     std::string text;
 };
 
+/// An interface that ptp.json or streams.json uses.
+struct ConfiguredInterface {
+    std::string name;
+    std::string files;   ///< which files use it: "ptp.json", "streams.json" or "ptp.json, streams.json"
+    std::string bridge;  ///< as Facts::bridge
+};
+
 /// What `doctor` looks at, gathered by System.h (or by a test).
 struct Facts {
     std::string interfaceName;
@@ -26,6 +37,7 @@ struct Facts {
     bool internetSharing{false};
     /// group -> the interface the routing table sends it to ("" if unknown)
     std::vector<std::pair<std::string, std::string>> groupRoutes;
+    std::vector<ConfiguredInterface> configured;  ///< from the files; may include interfaceName
     bool driverInstalled{false};
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
@@ -35,6 +47,18 @@ std::vector<Finding> diagnose(const Facts& facts);
 
 /// True if any finding is a failure: `setup` stops on these.
 bool hasFailure(const std::vector<Finding>& findings);
+
+/// The name of the interface an interface setting means for traffic to
+/// `destination`, or "" if there is none now.
+using ResolveInterface = std::function<std::string(const std::string& setting, const std::string& destination)>;
+
+/// The interfaces the two files use, each once. `ptp` is empty without a
+/// usable ptp.json. A setting that names an interface (or its address) counts
+/// even if PTP or the stream is off. "auto" names none, so it counts only if
+/// PTP or the stream is on, as the interface that routes its group.
+std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::Settings>& ptp,
+                                                      const std::vector<SavedStreamEntry>& streams,
+                                                      const ResolveInterface& resolve);
 
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {

@@ -23,8 +23,10 @@ struct InterfaceInfo {
 };
 InterfaceInfo interfaceInfo(const std::string& name);
 
-/// Facts for `doctor`. `groups` are checked for a route that bypasses the interface.
-Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups);
+/// Facts for `doctor`. `groups` are checked for a route that bypasses the
+/// interface, `configured` for a bridge.
+Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
+                  const std::vector<ConfiguredInterface>& configured = {});
 
 /// Where the driver reads its files when it runs inside coreaudiod. Tests
 /// redirect them with AES67_CONFIG_PATH and AES67_PTP_CONFIG_PATH.

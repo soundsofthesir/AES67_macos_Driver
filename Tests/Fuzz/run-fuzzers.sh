@@ -67,6 +67,7 @@ fuzz() {
 
 fuzz FuzzSdpParser       sdp          Tests/Fuzz/FuzzSdpParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpMessages     ptp          Tests/Fuzz/FuzzPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
+fuzz FuzzRtpPacket       rtp          Tests/Fuzz/FuzzRtpPacket.cpp NetworkEngine/RTP/RtpPacket.cpp
 fuzz FuzzSapAnnouncement sap          Tests/Fuzz/FuzzSapAnnouncement.cpp NetworkEngine/Discovery/SAPListener.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzRtspClient      rtsp         Tests/Fuzz/FuzzRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \

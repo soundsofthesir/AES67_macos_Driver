@@ -2,18 +2,17 @@
 
 #include "PtpSettings.h"
 #include "../Json.h"
+#include "../ReadFile.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <pwd.h>
-#include <sstream>
 #include <unistd.h>
 #include <utility>
 #include <variant>
@@ -377,20 +376,23 @@ Settings Settings::load(std::string* foundAt, std::string* error) {
     std::string unreadablePath;
     std::string unreadableError;
     for (const auto& path : searchPaths()) {
-        std::ifstream file(path);
-        if (!file) {
-            const int openError = errno;
-            if (openError == ENOENT || openError == ENOTDIR) continue;
+        std::string contents;
+        const int readError = readFileUpTo(path, kMaxFileBytes, contents);
+        if (readError == EFBIG) {  // found but no use, like a malformed one
+            if (foundAt) *foundAt = path;
+            if (error) *error = "cannot read: " + readErrorText(readError, kMaxFileBytes);
+            return Settings{};
+        }
+        if (readError != 0) {
+            if (readError == ENOENT || readError == ENOTDIR) continue;
             if (unreadablePath.empty()) {
                 unreadablePath = path;
-                unreadableError = std::string("cannot read: ") + std::strerror(openError);
+                unreadableError = "cannot read: " + readErrorText(readError, kMaxFileBytes);
             }
             continue;
         }
-        std::stringstream contents;
-        contents << file.rdbuf();
         if (foundAt) *foundAt = path;
-        return parse(contents.str(), error);
+        return parse(contents, error);
     }
     if (!unreadablePath.empty()) {
         if (foundAt) *foundAt = unreadablePath;

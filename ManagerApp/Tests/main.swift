@@ -88,6 +88,39 @@ do {
     failures += 1
 }
 
+// #165: a new stream takes the first free block, not the sum of all channel counts
+func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
+    let block = firstFreeChannelBlock(count: count, mappings: mappings)
+    expectTrue(block == expected, "\(name): got \(String(describing: block))")
+}
+let low = mapping(stream: 8, start: 0, count: 8)
+let second = mapping(stream: 8, start: 8, count: 8)
+let high = mapping(stream: 8, start: 120, count: 8)
+expectBlock(8, [], 0, "empty device")
+expectBlock(8, [low, second], 16, "after the last mapping")
+expectBlock(8, [second], 0, "block of a removed stream used again")
+expectBlock(9, [second], 16, "gap one channel too small")
+expectBlock(8, [mapping(stream: 8, start: 16, count: 8), low], 8, "gap between unsorted mappings")
+expectBlock(8, [mapping(stream: 32, start: 0, count: 32), second], 32, "mapping inside another")
+expectBlock(112, [low, high], 8, "gap filled exactly")
+expectBlock(113, [low, high], nil, "no gap large enough")
+expectBlock(1, [mapping(stream: 128, start: 0, count: 128)], nil, "full device")
+expectBlock(8, [mapping(stream: 0, start: 4, count: 0)], 0, "mapping of 0 channels ignored")
+expectBlock(0, [], nil, "0 channels")
+expectTrue(noFreeBlockProblem(count: 112, mappings: [low, high]) == nil, "no problem when a block is free")
+expectEqual(noFreeBlockProblem(count: 113, mappings: [low, high]) ?? "",
+            "No 113 free device channels in a row are left", "no free block text")
+expectEqual(noFreeBlockProblem(count: 1, mappings: [mapping(stream: 128, start: 0, count: 128)]) ?? "",
+            "No free device channel is left", "no free channel text")
+
+expectTrue(usedChannelCount([]) == 0, "no channels used")
+expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
+expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
+
+expectTrue(mappingOverlapProblems([low, second, high]).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlapProblems([low, mapping(stream: 8, start: 4, count: 8), high])
+    == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
+
 // #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
 let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),
                                       (176400, 2), (192000, 2), (352800, 1), (384000, 1)]
@@ -143,6 +176,101 @@ expectEqual(packetSizeProblem(channels: 17, sampleRate: 44100, encoding: "L16", 
             "17 channels don't fit in one packet at 44.1 kHz. Its packets carry 1530 bytes of audio and the " +
                 "driver receives at most 1500. The most is 16.",
             "receive packet error text")
+
+// #164: the saved configuration is never lost
+func savedStream(_ name: String, ttl: UInt8 = 32) -> StreamConfig {
+    StreamConfig(StreamInfo(id: UUID(), name: name, multicastIP: "239.1.1.1", port: 5004, ttl: ttl,
+                            encoding: "L24", sampleRate: 48000, numChannels: 2))
+}
+
+func problem(_ body: () throws -> Void) -> ConfigurationProblem? {
+    do {
+        try body()
+        return nil
+    } catch {
+        return error as? ConfigurationProblem
+    }
+}
+
+func isUnreadable(_ problem: ConfigurationProblem?) -> Bool {
+    if case .unreadable = problem { return true }
+    return false
+}
+
+func testConfigurationStore(in folder: URL) throws {
+    let url = folder.appendingPathComponent("AES67Driver/config.json")
+    func text(_ file: URL) -> String? { try? String(contentsOf: file, encoding: .utf8) }
+    func put(_ content: String) throws { try content.write(to: url, atomically: true, encoding: .utf8) }
+
+    // No file yet: loads nothing, and the first save makes the folder
+    var store = ConfigurationStore(url: url)
+    expectTrue(try store.load() == nil, "no file loads as nothing")
+    try store.save(DriverConfiguration(streams: [savedStream("First", ttl: 5)]))
+    expectTrue(text(store.backupURL) == nil, "no backup of a file that wasn't there")
+    let first = try store.load()
+    expectTrue(first?.schemaVersion == DriverConfiguration.currentSchemaVersion, "schema version saved")
+    expectTrue(first?.streams.first.map { StreamInfo($0, mappings: []).ttl } == 5, "TTL kept")
+
+    // The next save keeps the previous file as the backup
+    let firstText = text(url)
+    try store.save(DriverConfiguration(streams: [savedStream("Second")]))
+    expectTrue(firstText != nil && text(store.backupURL) == firstText, "backup is the previous file")
+
+    // A file from before the schema version loads, with the default TTL and its mapping
+    try put(savedConfig)
+    let old = try store.load()
+    expectTrue(old?.streams.count == 2, "older file loads")
+    let oldStream = old.flatMap { config in config.streams.first.map { StreamInfo($0, mappings: config.mappings) } }
+    expectTrue(oldStream?.ttl == 32, "older file gets TTL 32")
+    expectTrue(oldStream?.mapping?.streamName == "Good", "older file keeps its mapping")
+    expectTrue(text(url) == savedConfig, "loading doesn't change the file")
+
+    // A file with a missing entry stays as it is, and so does the backup
+    let backup = text(store.backupURL)
+    let damaged = savedConfig.replacingOccurrences(of: "\"payloadType\": 97, ", with: "")
+    try put(damaged)
+    expectTrue(isUnreadable(problem { _ = try store.load() }), "damaged file reported")
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "save over damaged file refused")
+    expectTrue(text(url) == damaged && text(store.backupURL) == backup, "damaged file and backup unchanged")
+
+    // Repaired while the app is open: the app hasn't loaded it, so it still stays
+    try put(savedConfig)
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "save over repaired file refused")
+    expectTrue(text(url) == savedConfig, "repaired file unchanged")
+
+    // Starting over keeps every file set aside
+    try put(damaged)
+    let aside = try store.setAside()
+    try store.save(DriverConfiguration(streams: [savedStream("New")]))
+    expectTrue(text(aside) == damaged, "damaged file kept under another name")
+    expectTrue(try store.load()?.streams.map(\.name) == ["New"], "new file saved after starting over")
+    try put("")
+    expectTrue(isUnreadable(problem { try store.save(DriverConfiguration()) }), "file damaged after loading stays")
+    let secondAside = try store.setAside()
+    expectTrue(secondAside != aside && text(aside) == damaged, "first file set aside not replaced")
+
+    // A newer file stays, also when it appears after loading or can't be decoded here
+    try store.save(DriverConfiguration())
+    _ = try store.load()
+    let newer = "{\"schemaVersion\": 99, \"streams\": {}}"
+    try put(newer)
+    expectTrue(problem { try store.save(DriverConfiguration()) } == .newerVersion(99), "save over newer file refused")
+    expectTrue(problem { _ = try store.load() } == .newerVersion(99), "newer file reported")
+    expectTrue(text(url) == newer, "newer file unchanged")
+
+    // Once the user has moved the file away, saving works again
+    try FileManager.default.removeItem(at: url)
+    expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
+}
+
+let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
+do {
+    try testConfigurationStore(in: testFolder)
+} catch {
+    print("FAIL configuration store: \(error)")
+    failures += 1
+}
+try? FileManager.default.removeItem(at: testFolder)
 
 if failures > 0 {
     exit(1)

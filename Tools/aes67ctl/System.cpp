@@ -149,7 +149,8 @@ InterfaceInfo interfaceInfo(const std::string& name) {
     return info;
 }
 
-Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups) {
+Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
+                  const std::vector<ConfiguredInterface>& configured) {
     Facts facts;
     struct stat st {};
     // AES67_DRIVER_PATH stands in for the installed driver only with the
@@ -164,14 +165,19 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     }
     facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
 
+    std::string ifconfig;
+    if (run({"/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    for (const auto& used : configured) {
+        facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name)});
+    }
+
     facts.interfaceName = interfaceName;
     if (interfaceName.empty()) return facts;
     const InterfaceInfo info = interfaceInfo(interfaceName);
     facts.interfaceExists = info.exists;
     facts.interfaceUp = info.up;
     facts.ipv4 = info.ipv4;
-    std::string ifconfig;
-    if (run({"/sbin/ifconfig", "-a"}, &ifconfig) == 0) facts.bridge = bridgeOf(ifconfig, interfaceName);
+    facts.bridge = bridgeOf(ifconfig, interfaceName);
     for (const auto& group : groups) {
         std::string route;
         run({"/sbin/route", "-n", "get", group}, &route);
@@ -216,8 +222,9 @@ bool prepareConfigDirectory(std::string* error) {
 }
 
 bool writeFile(const std::string& path, const std::string& contents, std::string* error) {
-    if (StreamConfigManager::writeFileAtomically(path, contents)) return true;
-    if (error) *error = "can't write " + path;
+    std::string reason;
+    if (StreamConfigManager::writeFileAtomically(path, contents, &reason)) return true;
+    if (error) *error = "can't write " + path + ": " + reason;
     return false;
 }
 

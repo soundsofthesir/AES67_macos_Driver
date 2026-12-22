@@ -2,6 +2,8 @@
 /// @brief `aes67ctl doctor` checks.
 
 #include "Checks.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include <algorithm>
 #include <cctype>
 #include <sstream>
 
@@ -9,6 +11,8 @@ namespace AES67 {
 namespace Ctl {
 
 namespace {
+
+constexpr const char* kPtpGroup = "224.0.1.129";  // as in Ptp::TimeReceiver::Config
 
 std::string trim(const std::string& text) {
     const size_t first = text.find_first_not_of(" \t\r\n");
@@ -19,6 +23,20 @@ std::string trim(const std::string& text) {
 
 void add(std::vector<Finding>& findings, Finding::Level level, std::string text) {
     findings.push_back({level, std::move(text)});
+}
+
+/// `label` is the interface as the finding first shows it.
+void addBridge(std::vector<Finding>& findings, const std::string& name, const std::string& label,
+               const std::string& bridge, bool internetSharing) {
+    if (!bridge.empty()) {
+        add(findings, Finding::Level::Fail,
+            label + " is a member of " + bridge +
+                ": the Mac stops answering IGMP queries and the switch drops PTP and streams after a few minutes. "
+                "Turn off Internet Sharing, then check " + name + "'s IP address");
+    } else if (internetSharing) {
+        add(findings, Finding::Level::Warn,
+            "Internet Sharing is on; if it shares " + label + ", multicast stops after a few minutes");
+    }
 }
 
 }  // namespace
@@ -60,6 +78,30 @@ std::string routeInterface(const std::string& routeGetOutput) {
     return "";
 }
 
+std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::Settings>& ptp,
+                                                      const std::vector<SavedStreamEntry>& streams,
+                                                      const ResolveInterface& resolve) {
+    std::vector<ConfiguredInterface> found;
+    const auto use = [&](const std::string& setting, const std::string& destination, bool enabled,
+                         const std::string& file) {
+        if (!enabled && NetworkInterfaceDetection::isAuto(setting)) return;
+        const std::string name = resolve(setting, destination);
+        if (name.empty()) return;
+        const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return f.name == name; });
+        if (same == found.end()) {
+            found.push_back({name, file, ""});
+        } else if (same->files.find(file) == std::string::npos) {
+            same->files += ", " + file;
+        }
+    };
+    if (ptp) use(ptp->networkInterface, kPtpGroup, ptp->enabled, "ptp.json");
+    for (const auto& entry : streams) {
+        if (!entry.config) continue;  // the driver can't run it either
+        use(entry.config->networkInterface, entry.config->sdp.connectionAddress, entry.config->enabled, "streams.json");
+    }
+    return found;
+}
+
 std::vector<Finding> diagnose(const Facts& facts) {
     using L = Finding::Level;
     std::vector<Finding> findings;
@@ -77,6 +119,11 @@ std::vector<Finding> diagnose(const Facts& facts) {
             "(sudo chown _coreaudiod:wheel \"/Library/Application Support/AES67Driver\")");
     }
 
+    for (const auto& used : facts.configured) {
+        if (used.name == facts.interfaceName) continue;  // checked below
+        addBridge(findings, used.name, used.name + " (" + used.files + ")", used.bridge, facts.internetSharing);
+    }
+
     if (facts.interfaceName.empty()) return findings;
     const std::string& name = facts.interfaceName;
     if (!facts.interfaceExists) {
@@ -89,14 +136,7 @@ std::vector<Finding> diagnose(const Facts& facts) {
     } else {
         add(findings, L::Ok, name + " " + facts.ipv4);
     }
-    if (!facts.bridge.empty()) {
-        add(findings, L::Fail,
-            name + " is a member of " + facts.bridge +
-                ": the Mac stops answering IGMP queries and the switch drops PTP and streams after a few minutes. "
-                "Turn off Internet Sharing, then check " + name + "'s IP address");
-    } else if (facts.internetSharing) {
-        add(findings, L::Warn, "Internet Sharing is on; if it shares " + name + ", multicast stops after a few minutes");
-    }
+    addBridge(findings, name, name, facts.bridge, facts.internetSharing);
     for (const auto& [group, routed] : facts.groupRoutes) {
         if (!routed.empty() && routed != name) {
             add(findings, L::Warn,

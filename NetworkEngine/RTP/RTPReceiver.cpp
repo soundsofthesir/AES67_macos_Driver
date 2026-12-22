@@ -237,6 +237,7 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
 
 void RTPReceiver::resetStatistics() {
     stats_.reset();
+    margins_.clear();
     for (auto* counter : {&lateDrops_, &earlyDrops_, &foreignDrops_, &missedPlayout_, &reanchors_, &timestampResyncs_,
                           &timestampStepDrops_}) {
         counter->store(0, std::memory_order_relaxed);
@@ -298,7 +299,10 @@ void RTPReceiver::receiveLoop() {
 
     RTP::RTPPacket packet;
 
+    margins_.begin(hostTimeNow());
     while (running_) {
+        margins_.advance(hostTimeNow());
+
         // Set up select with 1ms timeout (responsive but not spinning)
         FD_ZERO(&readfds);
         int sockfd = rtpSocket_.getFd();
@@ -439,6 +443,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         return;
     }
     publishPlacementStatistics();
+    // How far ahead of the read point the packet's end landed (samples)
+    const int64_t wholeMargin = placed.position + static_cast<int64_t>(frames) - (arrival.sample - linkOffsetFrames_);
+    const double margin = static_cast<double>(wholeMargin) - arrival.fraction;
+    if (placed.verdict != RtpPlacement::Verdict::Foreign) {
+        margins_.add(margin * 1000.0 / sdp_.sampleRate);
+    }
 #ifdef AES67_LOAD_TEST_HOOK
     if (placementObserverForTesting != nullptr) {
         placementObserverForTesting(placementContextForTesting, packet.header.timestamp, arrivalHostTime,
@@ -481,10 +491,8 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     }
 
     if (context_.clockRecovery) {
-        // How far ahead of the read point the packet's end landed (samples).
-        // The servo holds this constant, locking the device clock to the sender.
-        const int64_t wholeMargin = placed.position + static_cast<int64_t>(frames) - (arrival.sample - linkOffsetFrames_);
-        context_.clockRecovery->observe(this, arrivalHostTime, static_cast<double>(wholeMargin) - arrival.fraction);
+        // The servo holds the margin constant, locking the device clock to the sender
+        context_.clockRecovery->observe(this, arrivalHostTime, margin);
     }
 
     if (decode(packet.payload, packet.payloadSize) == frames) {
