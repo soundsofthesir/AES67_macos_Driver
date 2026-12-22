@@ -605,10 +605,12 @@ target_include_directories(TestPtpServoScenarios PRIVATE
 
 target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 
-# The servo simulations use one thread, so ThreadSanitizer has no race to find
-# in them, but at -O0 it makes them the slowest tests of the suite. The other
-# build types keep their own optimization level.
-if(AES67_SANITIZE_THREAD)
+# At -O0 the sanitizers make the servo simulations the slowest tests of the
+# suite. They use one thread, so ThreadSanitizer has no race to find in them.
+# AddressSanitizer can miss a bad read that -O1 removes because nothing uses
+# its value; TestPtpClockControl, TestPtpTimeReceiver and TestPtpClockSource
+# still run PtpServo.cpp at -O0. The other build types keep their own level.
+if(AES67_SANITIZE OR AES67_SANITIZE_THREAD)
     foreach(test TestPtpServo TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
         target_compile_options(${test} PRIVATE -O1)
     endforeach()
