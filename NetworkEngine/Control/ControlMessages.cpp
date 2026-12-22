@@ -167,6 +167,12 @@ JsonValue toJSON(const PtpStatus& ptp) {
     json.add("isGrandmaster", JsonValue::boolean(ptp.isGrandmaster));
     addIfFinite(json, "offsetSamples", ptp.offsetSamples);
     addIfFinite(json, "pathDelayNs", ptp.pathDelayNs);
+    const auto addSentence = [&json](const char* key, const std::optional<std::string>& text) {
+        if (text) json.add(key, JsonValue::string(safeText(*text, kMaxReasonBytes)));
+    };
+    addSentence("ignoredGrandmaster", ptp.ignoredGrandmaster);
+    addSentence("otherDomain", ptp.otherDomain);
+    addSentence("pathDelayReport", ptp.pathDelayReport);
     return json;
 }
 
@@ -190,7 +196,8 @@ JsonValue toJSON(const SendCounters& counters) {
     return JsonValue::object()
         .add("packetsSent", JsonValue::number(counters.packetsSent))
         .add("sendErrors", JsonValue::number(counters.sendErrors))
-        .add("bytesSent", JsonValue::number(counters.bytesSent));
+        .add("bytesSent", JsonValue::number(counters.bytesSent))
+        .add("packetsSkipped", JsonValue::number(counters.packetsSkipped));
 }
 
 JsonValue toJSON(const StreamStatus& stream) {

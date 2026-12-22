@@ -28,7 +28,9 @@ namespace AES67::Control {
 // apps read the messages again and again, and must not have to read what a
 // sender put in a name of thousands of bytes. A longer one is cut between two
 // characters and ends in an ellipsis (U+2026), which counts too. So two
-// streams can show the same name: apps tell streams apart by ID only.
+// streams can show the same name: apps tell streams apart by ID only. They
+// compare IDs as UUIDs, not as text: an entry edited by hand can have its ID in
+// capitals, and "aess" writes the same ID in small letters.
 //
 // Adding a field raises kProtocolMinor. Removing one or changing what it
 // means raises kProtocolMajor. The files in Tests/ControlMessages show each
@@ -39,7 +41,7 @@ inline constexpr int kProtocolMinor = 0;
 /// Longest text in a message, in bytes as they are in the message: after
 /// invalid bytes are replaced, and with the backslashes JSON needs.
 inline constexpr size_t kMaxTextBytes = 128;
-inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunningReason
+inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunningReason and PtpStatus's sentences
 
 /// "aesi": what this driver can do.
 struct DriverInfo {
@@ -73,6 +75,14 @@ struct PtpStatus {
     bool isGrandmaster{false};               ///< this Mac is the grandmaster
     std::optional<double> offsetSamples;     ///< PTP minus the device's clock, while the clock follows PTP
     std::optional<double> pathDelayNs;
+    // Sentences for the user, as aes67ctl status prints them from the log
+    /// While not locked: a grandmaster that expectedGrandmasters leaves out,
+    /// "grandmaster ... announced from ...: not in expectedGrandmasters"
+    std::optional<std::string> ignoredGrandmaster;
+    /// While there is no master: another domain that has one (Ptp::OtherDomain)
+    std::optional<std::string> otherDomain;
+    /// While there is a master: how measuring the path delay goes (Ptp::PathDelayMonitor::Report)
+    std::optional<std::string> pathDelayReport;
 };
 
 /// A receive stream's counters, from 0 at each start of the stream. They mean
@@ -91,11 +101,13 @@ struct ReceiveCounters {
     std::optional<uint64_t> lastPacketAgeMs;  ///< none before the first packet
 };
 
-/// A send stream's counters, as in StatisticsSnapshot.
+/// A send stream's counters, as in StatisticsSnapshot and
+/// RTPTransmitter::TransmitStatistics.
 struct SendCounters {
     uint64_t packetsSent{0};
     uint64_t sendErrors{0};
     uint64_t bytesSent{0};
+    uint64_t packetsSkipped{0};  ///< fell too far behind and were not sent
 };
 
 enum class StreamState {
