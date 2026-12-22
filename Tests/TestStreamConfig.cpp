@@ -590,6 +590,35 @@ void testLatencySetting() {
     unsetenv("AES67_CONFIG_PATH");
 }
 
+// #174: whether send streams send RTCP reports
+void testRtcpSetting() {
+    std::cout << "#174: rtcp is off unless streams.json turns it on, and is kept across saves" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(!StreamConfigManager::loadRtcpEnabled(), "off without a file");
+    const struct {
+        const char* text;
+        bool enabled;
+    } cases[] = {
+        {R"({"streams": []})", false},
+        {R"({"rtcp": false, "streams": []})", false},
+        {R"({"rtcp": 1, "streams": []})", false},
+        {R"({"rtcp": "true", "streams": []})", false},
+        {R"({"rtcp": true, "streams": [)", false},
+        {R"({"version": "2.0", "rtcp": true, "streams": []})", false},
+        {R"({"version": "1.0", "rtcp": true, "streams": []})", true},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        CHECK(StreamConfigManager::loadRtcpEnabled() == c.enabled,
+              c.text << " should turn it " << (c.enabled ? "on" : "off"));
+    }
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadRtcpEnabled(), "a save keeps it");
+    unsetenv("AES67_CONFIG_PATH");
+}
+
 void testSaveIsAtomic() {
     std::cout << "#65: a failed save leaves the old file intact" << std::endl;
     const std::string dir = testDir();
@@ -789,6 +818,7 @@ int main() {
     testEveryFieldRoundTrips();
     testFileVersion();
     testLatencySetting();
+    testRtcpSetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();

@@ -121,6 +121,11 @@ public:
     /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
 
+    /// "rtcp" from the first config file found: whether send streams send
+    /// RTCP reports. False without it, and, with a log line, if it isn't true
+    /// or false.
+    static bool loadRtcpEnabled();
+
     //
     // Save/Load Operations
     //
