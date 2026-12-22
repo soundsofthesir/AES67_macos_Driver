@@ -19,6 +19,29 @@ set -euo pipefail
 event="$1"
 may_report="$2"
 
+# Whether a file, or a file of the project that it includes, uses threads. The
+# includes count because some test helpers start a thread in their header.
+uses_threads() {
+    local files=("$1") i=0 file name dir header
+    while [ "$i" -lt "${#files[@]}" ]; do
+        file="${files[$i]}"
+        i=$((i + 1))
+        if grep -qE '<(thread|future|pthread\.h)>|std::(jthread|thread|async)|pthread_create|dispatch_|fork\(' "$file"; then
+            return 0
+        fi
+        while IFS= read -r name; do
+            for dir in "$(dirname "$file")" .; do
+                [ -f "$dir/$name" ] || continue
+                # Each file once: headers can include each other
+                header="$(cd "$(dirname "$dir/$name")" && pwd -P)/$(basename "$name")"
+                printf '%s\n' "${files[@]}" | grep -qxF -- "$header" || files+=("$header")
+                break
+            done
+        done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*"([^"]+)".*/\2/p' "$file")
+    done
+    return 1
+}
+
 changed=false
 text_only=true
 release=false
@@ -72,7 +95,8 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
             release=true; sanitizers=true ;;
 
         # Tests that start no thread and link no source that does, so
-        # ThreadSanitizer has nothing to find, unless the change adds one
+        # ThreadSanitizer has nothing to find, unless the change adds one or
+        # includes a helper that does
         Tests/PtpServoSimulation.h | Tests/TestPtpServo*.cpp | \
         Tests/TestPtpMessages.cpp | Tests/TestPtpBestMaster.cpp | Tests/TestPtpSyncPairer.cpp | \
         Tests/TestPtpDelayReqTimes.cpp | Tests/TestPtpPathDelayMonitor.cpp | Tests/TestPtpSilence.cpp | \
@@ -81,9 +105,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         Tests/TestTimestampContinuity.cpp | Tests/TestCodecBitExact.cpp | Tests/TestDoPDecoder.cpp | \
         Tests/TestStreamSetup.cpp | Tests/TestToolChecks.cpp | Tests/TestRtcp.cpp)
             release=true; sanitizers=true
-            if [ -f "$path" ] && grep -qE '<(thread|future|pthread\.h)>|std::(jthread|thread|async)|pthread_create|dispatch_|fork\(' "$path"; then
-                threads=true
-            fi ;;
+            if [ -f "$path" ] && uses_threads "$path"; then threads=true; fi ;;
 
         # The rest of what CMake builds and ctest runs
         Driver/* | NetworkEngine/* | Shared/* | Tests/* | Tools/* | Examples/* | cmake/* | CMakeLists.txt | VERSION.txt)

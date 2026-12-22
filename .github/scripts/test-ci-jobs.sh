@@ -79,18 +79,34 @@ pr "an example program" "release sanitizers" true M Examples/SimpleSDPParse.cpp
 pr "a probe" "release" false M Tools/SandboxProbe/SandboxProbe.cpp
 pr "the version" "$all" false M VERSION.txt
 
-# A listed test that starts a thread needs ThreadSanitizer. In a copy, so that
-# the checkout stays as it is.
+# A listed test that uses threads needs ThreadSanitizer. In a copy, so that the
+# checkout stays as it is.
 copy="$(mktemp -d)"
 trap 'rm -rf "$copy"' EXIT
-mkdir "$copy/Tests"
-echo 'std::thread worker([] {});' > "$copy/Tests/TestSDPParser.cpp"
-got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | head -1)"
-if [ "$got" = 'macos_jobs=["release", "sanitizers", "thread-sanitizer"]' ]; then
-    echo "ok: a listed test that now starts a thread"
-else
-    echo "FAIL: a listed test that now starts a thread: $got"
-    failures=$((failures + 1))
-fi
+cp -R Driver NetworkEngine Shared Tests Tools "$copy"
+
+# listed <what> <macOS jobs, as JSON> <line to add to TestSDPParser.cpp>
+listed() {
+    local what="$1" expected="macos_jobs=[$2]" got
+    { cat Tests/TestSDPParser.cpp; echo "$3"; } > "$copy/Tests/TestSDPParser.cpp"
+    got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | head -1)"
+    if [ "$got" = "$expected" ]; then
+        echo "ok: $what"
+    else
+        printf 'FAIL: %s\n  expected %s\n  got      %s\n' "$what" "$expected" "$got"
+        failures=$((failures + 1))
+    fi
+}
+
+with_threads='"release", "sanitizers", "thread-sanitizer"'
+listed "a listed test that now starts a thread" "$with_threads" 'std::thread worker([] {});'
+for helper in RtspTestServer.h PtpTestMaster.h RxTestSupport.h SapTestSupport.h; do
+    listed "a listed test that now includes $helper" "$with_threads" "#include \"$helper\""
+done
+echo '#include "RtspTestServer.h"' > "$copy/Tests/Wrapper.h"
+listed "a helper that includes another helper" "$with_threads" '#include "Wrapper.h"'
+printf '#include "%s"\n' LoopB.h > "$copy/Tests/LoopA.h"
+printf '#include "%s"\n' LoopA.h > "$copy/Tests/LoopB.h"
+listed "headers that include each other" '"release", "sanitizers"' '#include "LoopA.h"'
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
