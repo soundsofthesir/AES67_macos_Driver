@@ -149,7 +149,7 @@ PTP is off unless `ptp.json` turns it on:
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
 
 ### When there is no grandmaster
 
