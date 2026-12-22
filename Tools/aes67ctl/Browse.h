@@ -1,15 +1,18 @@
 /// @file Browse.h
 /// @brief aes67ctl browse: the streams announced over SAP, and finding one by
 /// name for add receive --session (#376). Only listens, apart from the mDNS
-/// queries for Dante devices (#385) and RAVENNA streams, whose SDP it asks
-/// their devices for (#379).
+/// queries for Dante devices (#385), RAVENNA streams, whose SDP it asks
+/// their devices for (#379), and NMOS registries and devices, which it asks
+/// for their senders (#384).
 
 #pragma once
 
 #include "Dante.h"
+#include "Nmos.h"
 #include "PlayCheck.h"
 #include "Ravenna.h"
 #include "../../NetworkEngine/Discovery/SAPListener.h"
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -38,18 +41,18 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 /// session's, or "will play here" if there are none.
 std::string playText(const std::vector<std::string>& problems);
 
-/// Keeps a stream found both over SAP and over RTSP from being listed twice.
+/// Keeps a stream found in several ways from being listed more than once.
 class ListedStreams {
 public:
-    enum class Over { Sap, Rtsp };
+    enum class Over { Sap, Rtsp, Nmos };
 
-    /// Whether to list `session`, just heard `over` one of the two. The same
+    /// Whether to list `session`, just heard `over` one of these. The same
     /// stream has the same address and port, and either the same o= line or
-    /// the same sender. After it is listed, the first time it comes the other
+    /// the same sender. After it is listed, the first time it comes another
     /// way is taken for the same news, unless its session version is newer.
     /// After that a change is listed whichever way it comes. SAPListener
-    /// reports only new and changed sessions. A session read over RTSP again
-    /// has changed if its SDP is another one.
+    /// reports only new and changed sessions. A session read over RTSP or
+    /// NMOS again has changed if its SDP is another one.
     bool isNews(const DiscoveredSession& session, Over over);
 
 private:
@@ -59,9 +62,8 @@ private:
         std::string group;
         uint16_t port{0};
         uint64_t version{0};
-        bool overSap{false};   ///< heard so since it was last listed
-        bool overRtsp{false};
-        size_t rtspSdp{0};     ///< hash of the SDP last read over RTSP
+        /// By Over: the hash of the SDP last heard so since it was listed
+        std::array<std::optional<size_t>, 3> sdps;
     };
     std::vector<Stream> streams_;  ///< oldest first
 };
@@ -70,12 +72,13 @@ private:
 /// it from playing here, for `duration`, or until interrupted when
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
 /// minute old. The devices `dante` finds that announce no stream are printed
-/// too, and the streams `ravenna` finds are listed with the announced ones.
+/// too, and the streams `ravenna` and `nmos` find are listed with the
+/// announced ones.
 /// Those found and not read yet when `duration` is over are still read,
-/// which may take some seconds (RavennaStreams::finish()). Returns an exit
+/// which may take some seconds (their finish()). Returns an exit
 /// code.
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
-           const MdnsFinder& dante, const MdnsFinder& ravenna);
+           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos);
 
 /// The session named `name` on `interfaceAddress`. With `group`, the first
 /// one heard on it, within `timeout`. Without, the one heard in the whole

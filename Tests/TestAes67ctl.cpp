@@ -4,6 +4,8 @@
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/Dante.h"
+#include "../Tools/aes67ctl/HttpGet.h"
+#include "../Tools/aes67ctl/Nmos.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
@@ -592,6 +594,10 @@ void testRavennaStreams() {
     }
 }
 
+NmosFinders nmosFinders(std::vector<MdnsService> registries, std::vector<MdnsService> nodes = {}) {
+    return {[registries] { return registries; }, [nodes] { return nodes; }};
+}
+
 void testBrowseEndsEarly() {
     std::cout << "#379: browse --seconds lists every RAVENNA stream found by then" << std::endl;
     // Each request gets a stream on a group of its own
@@ -606,9 +612,268 @@ void testBrowseEndsEarly() {
     std::ostringstream out;
     auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
     const int code = browse("127.0.0.1", std::chrono::seconds(1), lockedMac,
-                            [] { return std::vector<MdnsService>{}; }, [&services] { return services; });
+                            [] { return std::vector<MdnsService>{}; }, [&services] { return services; }, nmosFinders({}));
     std::cout.rdbuf(stdoutBuffer);
     CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 9, "all 9 are listed: " << out.str());
+}
+
+// An HTTP reply. `status` is as "200 OK", and `headers` are whole lines.
+RtspTest::Reply http(const std::string& body, const std::string& status = "200 OK", const std::string& headers = "") {
+    return {{}, {"HTTP/1.1 " + status + "\r\n" + headers + "Content-Length: " + std::to_string(body.size()) +
+                 "\r\n\r\n" + body}};
+}
+
+bool asksFor(const std::string& request, const std::string& path) { return request.rfind("GET " + path, 0) == 0; }
+
+// "http://127.0.0.1:<port>" of the server the request came to
+std::string serverOf(const std::string& request) {
+    const size_t at = request.find("Host: ");
+    return "http://" + request.substr(at + 6, request.find("\r\n", at) - at - 6);
+}
+
+// A sender as in IS-04's examples, with the keys browse reads. `href` is JSON.
+std::string senderJson(const std::string& label, const std::string& href, const std::string& version = "1:0",
+                       const std::string& transport = "urn:x-nmos:transport:rtp.mcast", bool active = true) {
+    return R"({"label": ")" + label + R"(", "version": ")" + version + R"(", "manifest_href": )" + href +
+           R"(, "transport": ")" + transport + R"(", "subscription": {"receiver_id": null, "active": )" +
+           (active ? "true" : "false") + "}}";
+}
+
+MdnsService nmosService(const std::string& name, uint16_t port, const std::string& version = "v1.2,v1.3") {
+    return {name, {"127.0.0.1"}, port, {{"api_proto", "http"}, {"api_ver", version}, {"api_auth", "false"}}};
+}
+
+void testHttpGet() {
+    std::cout << "#384: HTTP from addresses that devices give" << std::endl;
+    CHECK(httpHost("http://10.46.70.60/a.sdp") == "10.46.70.60" && httpHost("HTTP://node-1.example:8080") == "node-1.example",
+          "plain http addresses");
+    for (const std::string& url : std::vector<std::string>{
+             "", "http://", "https://10.0.0.1/", "ftp://10.0.0.1/", "file:///etc/passwd", "/a.sdp",
+             "http://user@10.0.0.1/", "http://10.0.0.1\\@10.0.0.2/", "http://[::1]/", "http://10.0.0.1:/",
+             "http://10.0.0.1:0/", "http://10.0.0.1:65536/", "http://10.0.0.1:80:80/", "http://10.0.0.1/a b",
+             "http://10.0.0.1/\r\nX: y", "http://10.0.0.1/\xc3\xa9", "http://10.0.0.1/" + std::string(3000, 'a')}) {
+        CHECK(!httpHost(url), "refused: " << url.substr(0, 60));
+    }
+
+    std::atomic<int> requests{0};
+    RtspTest::TestServer server([&requests](const std::string& request) {
+        ++requests;
+        if (asksFor(request, "/moved ")) return http("", "301 Moved Permanently", "Location: /moved/\r\n");
+        if (asksFor(request, "/moved/ ")) return http("here", "200 OK", "x-paging-since:  5:6 \r\n");
+        if (asksFor(request, "/loop ")) return http("", "302 Found", "Location: /loop\r\n");
+        if (asksFor(request, "/file ")) return http("", "302 Found", "Location: file:///etc/passwd\r\n");
+        if (asksFor(request, "/long ")) return http(std::string(101, 'a'));
+        if (asksFor(request, "/endless ")) return http("", "200 OK", "X: " + std::string(80000, 'a') + "\r\n");
+        if (asksFor(request, "/chunked ")) {
+            return RtspTest::Reply{{}, {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", "2\r\nde\r\n0\r\n\r\n"}};
+        }
+        if (asksFor(request, "/slow ")) return RtspTest::Reply{};
+        return http("gone", "404 Not Found");
+    });
+    const std::string base = "http://127.0.0.1:" + std::to_string(server.port());
+    const auto get = [&base](const std::string& path, const std::string& interfaceAddress = "127.0.0.1",
+                             std::chrono::milliseconds time = std::chrono::seconds(10)) {
+        return httpGet(base + path, interfaceAddress, 100, std::chrono::steady_clock::now() + time);
+    };
+    const HttpReply moved = get("/moved");
+    CHECK(moved.problem.empty() && moved.body == "here" && moved.pagingSince == "5:6" && moved.peer == "127.0.0.1",
+          "a redirect is followed: " << moved.problem);
+    CHECK(get("/chunked").body == "abcde", "a chunked body");
+    CHECK(get("/none").problem == "HTTP 404", "a 404 is a problem");
+    CHECK(get("/loop").problem == "too many redirects", "redirects end");
+    CHECK(get("/file").problem == "its address is not a plain http one", "a redirect is checked: " << get("/file").problem);
+    CHECK(get("/long").problem == "the answer is too long", "the body is limited: " << get("/long").problem);
+    CHECK(!get("/endless").problem.empty(), "so are the headers");
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(get("/slow", "127.0.0.1", std::chrono::milliseconds(300)).problem == "no answer in time", "and the time");
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(5), "which it keeps to");
+
+    // A device must not be able to make browse ask this Mac's own services
+    const int asked = requests;
+    CHECK(get("/moved", "192.0.2.10").problem == "its address is not one browse connects to", "loopback is refused");
+    const std::string port = std::to_string(server.port());
+    for (const char* host : {"localhost", "2130706433", "0.0.0.0", "239.69.1.1"}) {
+        const HttpReply reply = httpGet(std::string("http://") + host + ":" + port + "/moved", "192.0.2.10", 100,
+                                        std::chrono::steady_clock::now() + std::chrono::seconds(10));
+        CHECK(!reply.problem.empty(), "however it is written: " << host);
+    }
+    CHECK(requests == asked, "and no request is sent");
+}
+
+// Like readUntil() for RAVENNA
+NmosStreams::Found readUntil(NmosStreams& streams, size_t count, NmosStreams::Clock::time_point now) {
+    NmosStreams::Found all;
+    const auto end = NmosStreams::Clock::now() + std::chrono::seconds(20);
+    while (NmosStreams::Clock::now() < end) {
+        const auto found = streams.take(now);
+        all.sessions.insert(all.sessions.end(), found.sessions.begin(), found.sessions.end());
+        all.failures += found.failures;
+        if (all.sessions.size() >= count && !streams.waiting()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return all;
+}
+
+void testNmosRegistry() {
+    std::cout << "#384: streams listed by an NMOS registry" << std::endl;
+    CHECK(nmosApiVersion("v1.0,v1.1,v1.2,v1.3") == "v1.3" && nmosApiVersion("v1.2, v1.10,v2.0") == "v1.2" &&
+              nmosApiVersion("") == "v1.0" && nmosApiVersion("v2.0").empty(),
+          "the newest version known here");
+    const NmosStreams::Clock::time_point start{};
+    std::atomic<int> version{1};
+    std::atomic<int> described{0};
+    std::atomic<int> lists{0};
+    // Two pages, of which only two senders have an audio stream
+    RtspTest::TestServer registry([&](const std::string& request) {
+        const std::string base = serverOf(request);
+        const std::string path = "/x-nmos/query/v1.3/senders?query.downgrade=v1.0&paging.order=create&paging.limit=100";
+        if (asksFor(request, path + "&paging.until=0:15 ")) {
+            return http("[" + senderJson("Desk", "\"" + base + "/desk.sdp\"") + "]", "200 OK",
+                        "X-Paging-Limit: 4\r\nX-Paging-Since: 0:0\r\n");
+        }
+        if (asksFor(request, path + " ")) {
+            ++lists;
+            return http("[" + senderJson("Stage", "\"" + base + "/stage.sdp\"", std::to_string(version) + ":0") + "," +
+                            senderJson("Camera", "\"" + base + "/video.sdp\"") + "," + senderJson("None", "null") + "," +
+                            senderJson("Dash", "\"" + base + "/dash\"", "1:0", "urn:x-nmos:transport:dash") + ", 7]",
+                        "200 OK", "X-Paging-Limit: 4\r\nX-Paging-Since: 0:15\r\n");
+        }
+        if (asksFor(request, "/stage.sdp ")) {
+            ++described;
+            return http(RtspTest::sdpNamed("Stage"));
+        }
+        if (asksFor(request, "/desk.sdp ")) return http(RtspTest::sdpNamed("Desk"));
+        if (asksFor(request, "/video.sdp ")) {
+            return http("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Camera\r\nt=0 0\r\nm=video 5004 RTP/AVP 96\r\n");
+        }
+        return http("", "404 Not Found");
+    });
+    NmosStreams streams(nmosFinders({nmosService("Registry", registry.port())}), "127.0.0.1");
+    const auto found = readUntil(streams, 2, start);
+    CHECK(found.sessions.size() == 2 && found.failures.empty(),
+          "the audio streams of both pages: " << found.sessions.size() << found.failures);
+    for (const auto& session : found.sessions) {
+        const std::string line = sessionLine(session);
+        CHECK(line == "239.69.1.1:5004  2 ch  L24  48 kHz  1 ms  127.0.0.1  " + session.sdp.sessionName,
+              "listed like a SAP one: " << line);
+    }
+    streams.take(start + kRegistryAgainAfter - std::chrono::seconds(1));
+    CHECK(!streams.waiting(), "the registry isn't asked again at once");
+    // take() until the second list has been read
+    readUntil(streams, 0, start + kRegistryAgainAfter);
+    CHECK(lists == 2 && described == 1, "but later, and an unchanged sender isn't read again");
+    version = 2;
+    const auto changed = readUntil(streams, 1, start + 2 * kRegistryAgainAfter);
+    CHECK(changed.sessions.size() == 1 && described == 2, "a changed one is");
+
+    // One that knows neither pages nor downgrades
+    RtspTest::TestServer plain([](const std::string& request) {
+        if (request.find('?') != std::string::npos) return http("{}", "501 Not Implemented");
+        if (asksFor(request, "/x-nmos/query/v1.1/senders ")) {
+            return http("[" + senderJson("Stage", "\"" + serverOf(request) + "/stage.sdp\"") + "]");
+        }
+        return http(RtspTest::sdpNamed("Stage"));
+    });
+    NmosStreams old(nmosFinders({nmosService("Old", plain.port(), "v1.0,v1.1")}), "127.0.0.1");
+    CHECK(readUntil(old, 1, start).sessions.size() == 1, "a registry without paging");
+}
+
+void testNmosDevices() {
+    std::cout << "#384: streams listed by NMOS devices themselves" << std::endl;
+    const NmosStreams::Clock::time_point start{};
+    std::atomic<int> lists{0};
+    RtspTest::TestServer device([&lists](const std::string& request) {
+        const std::string base = serverOf(request);
+        if (asksFor(request, "/x-nmos/node/v1.3/senders ")) {
+            ++lists;
+            return http("[" + senderJson("Stage", "\"" + base + "/stage.sdp\"") + "," +
+                        senderJson("Evil\\u001b[2J", "\"" + base + "/none\"") + "," +
+                        senderJson("Off", "\"" + base + "/off\"", "1:0", "urn:x-nmos:transport:rtp", false) + "," +
+                        senderJson("File", R"("file:///etc/passwd")") + "]");
+        }
+        if (asksFor(request, "/stage.sdp ")) return http(RtspTest::sdpNamed("Stage"));
+        return http("", "404 Not Found");
+    });
+    RtspTest::TestServer silent([](const std::string&) { return RtspTest::Reply{}; });
+    RtspTest::TestServer junk([](const std::string&) { return http("{\"code\": 200}"); });
+    {
+        auto service = nmosService("Device", device.port());
+        service.addresses = {"127.0.0.2", "127.0.0.1"};  // nothing answers on the first
+        NmosStreams streams(nmosFinders({}, {service}), "127.0.0.1");
+        auto found = readUntil(streams, 1, start);
+        CHECK(found.sessions.size() == 1, "one stream read, from the device's other address");
+        CHECK(timesIn(found.failures, "\n    no stream description: ") == 2 &&
+                  timesIn(found.failures, "NMOS stream  127.0.0.1  Evil?[2J\n    no stream description: HTTP 404\n") == 1 &&
+                  timesIn(found.failures, "NMOS stream  -  File\n") == 1,
+              "senders without a description are named, but not one that is off: " << found.failures);
+        streams.take(start + std::chrono::hours(1));
+        CHECK(!streams.waiting() && lists == 1, "a device's list is read once");
+    }
+    {
+        auto secure = nmosService("Secure", device.port());
+        secure.txt["api_proto"] = "https";
+        auto locked = nmosService("Locked", device.port());
+        locked.txt["api_auth"] = "true";
+        NmosStreams streams(nmosFinders({locked}, {secure, nmosService("New", device.port(), "v2.0"),
+                                                   nmosService("Junk", junk.port()), {"Unresolved", {}, 0}}),
+                            "127.0.0.1");
+        const std::string failures = readUntil(streams, 0, start).failures;
+        CHECK(failures.find("NMOS registry  127.0.0.1  Locked\n    senders not read: it asks for a login") !=
+                      std::string::npos &&
+                  failures.find("NMOS device  127.0.0.1  Secure\n    senders not read: it uses https") !=
+                      std::string::npos &&
+                  failures.find("New\n    senders not read: it has none of the IS-04 versions") != std::string::npos &&
+                  failures.find("Junk\n    senders not read: the answer is no list of senders\n") != std::string::npos &&
+                  timesIn(failures, "senders not read") == 4 && lists == 1,
+              "devices that can't be read are named, and why: " << failures);
+        streams.take(start + kRegistryAgainAfter);
+        CHECK(readUntil(streams, 0, start + kRegistryAgainAfter).failures.empty(), "once");
+    }
+    {
+        // A list whose senders are all on a device that never answers
+        const std::string nowhere = "http://127.0.0.1:" + std::to_string(silent.port()) + "/";
+        RtspTest::TestServer many([&nowhere](const std::string&) {
+            std::string list;
+            for (int i = 0; i < 1100; ++i) {
+                list += (i ? "," : "") + senderJson("A", "\"" + nowhere + std::to_string(i) + "\"");
+            }
+            return http("[" + list + "]");
+        });
+        NmosStreams streams(nmosFinders({}, {nmosService("Many", many.port()), nmosService("Silent", silent.port())}),
+                            "127.0.0.1", std::chrono::seconds(2));
+        const auto before = NmosStreams::Clock::now();
+        std::string failures = streams.take(start).failures;
+        CHECK(NmosStreams::Clock::now() - before < std::chrono::seconds(1), "take() doesn't wait for a silent device");
+        while (failures.empty() && NmosStreams::Clock::now() - before < std::chrono::seconds(20)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            failures += streams.take(start).failures;
+        }
+        const auto ending = NmosStreams::Clock::now();
+        failures += streams.finish(std::chrono::seconds(0)).failures;
+        CHECK(NmosStreams::Clock::now() - ending < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
+        CHECK(timesIn(failures, "more than 1024 found: the others are not read\n") == 1 &&
+                  timesIn(failures, " not read before browse ended: browse for longer\n") >= 1,
+              "what was left out is said: " << failures.substr(0, 1000));
+    }
+}
+
+void testBrowseNmos() {
+    std::cout << "#384: browse lists an NMOS stream" << std::endl;
+    RtspTest::TestServer device([](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Stage", "\"" + serverOf(request) + "/stage.sdp\"") + "]");
+        }
+        return http(RtspTest::sdpNamed("Stage"));
+    });
+    RtspTest::TestServer ravenna([](int cseq) { return RtspTest::Reply{{}, {RtspTest::describeReply(cseq, "Stage")}}; });
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    const int code = browse(
+        "127.0.0.1", std::chrono::seconds(1), lockedMac, [] { return std::vector<MdnsService>{}; },
+        [&ravenna] { return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()}}; },
+        nmosFinders({}, {nmosService("Device", device.port())}));
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 1, "once, though RAVENNA has it too: " << out.str());
 }
 
 void testListedOnce() {
@@ -648,6 +913,17 @@ void testListedOnce() {
         listed.isNews(stream(1, "9", "10.46.70.50"), Over::Sap);
         CHECK(listed.isNews(stream(2, "9", "10.46.70.50"), Over::Rtsp), "a newer version of the changed session");
     }
+    {
+        // Devices write the SDP anew for each way
+        ListedStreams listed;
+        auto rewritten = first;
+        rewritten.sdpText += "a=recvonly\r\n";
+        listed.isNews(first, Over::Rtsp);
+        CHECK(!listed.isNews(rewritten, Over::Nmos), "the same stream read over NMOS in other words");
+        CHECK(!listed.isNews(first, Over::Rtsp) && !listed.isNews(rewritten, Over::Nmos), "nor when both are read again");
+        CHECK(!listed.isNews(first, Over::Sap), "or SAP brings it as well");
+        CHECK(listed.isNews(first, Over::Nmos), "another SDP over NMOS is listed");
+    }
     ListedStreams listed;
     listed.isNews(first, Over::Rtsp);
     CHECK(!listed.isNews(stream(1, "7", "169.254.1.2"), Over::Sap), "the same o= line from the device's other address");
@@ -673,6 +949,10 @@ int main() {
     testRavennaUrl();
     testRavennaStreams();
     testBrowseEndsEarly();
+    testHttpGet();
+    testNmosRegistry();
+    testNmosDevices();
+    testBrowseNmos();
     testListedOnce();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

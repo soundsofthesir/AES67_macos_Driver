@@ -7,7 +7,8 @@
 # The source lists mirror the targets in Tests/CMakeLists.txt. Add a test here
 # when it builds without Apple headers beyond the stand-ins in shim/.
 #
-# Needs the libuuid headers (Debian/Ubuntu: uuid-dev) for Shared/Types.h.
+# Needs the libuuid headers (Debian/Ubuntu: uuid-dev) for Shared/Types.h, and
+# libcurl with its headers (libcurl4-openssl-dev) for aes67ctl.
 #
 # Usage: Tests/Linux/run-portable-tests.sh [build-dir]   (CXX picks the compiler)
 #        COVERAGE=1 ... adds llvm-cov instrumentation and writes one .profraw
@@ -46,7 +47,7 @@ run() {
     local sources=()
     for source in "$@"; do sources+=("$ROOT/$source"); done
     echo "::group::$name"
-    if ! "$CXX" "${FLAGS[@]}" "${EXTRA_DEFS[@]}" "${sources[@]}" -o "$OUT/$name"; then
+    if ! "$CXX" "${FLAGS[@]}" "${EXTRA_DEFS[@]}" "${sources[@]}" -o "$OUT/$name" "${EXTRA_LIBS[@]}"; then
         echo "BUILD FAILED: $name"
         failed+=("$name (build)")
     elif ! (cd "$OUT" && LLVM_PROFILE_FILE="$OUT/$name-%p.profraw" timeout 600 "./$name"); then
@@ -56,6 +57,7 @@ run() {
     echo "::endgroup::"
 }
 
+EXTRA_LIBS=()
 EXTRA_DEFS=()
 run TestSDPParser       Tests/TestSDPParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestChannelMapper   Tests/TestChannelMapper.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
@@ -67,14 +69,16 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_LIBS=(-lcurl)
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
-                        Tools/aes67ctl/Dante.cpp \
+                        Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_LIBS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement.cpp \

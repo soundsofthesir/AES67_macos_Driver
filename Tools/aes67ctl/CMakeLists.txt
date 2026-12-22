@@ -6,7 +6,9 @@ add_executable(aes67ctl
     Browse.cpp
     Checks.cpp
     Dante.cpp
+    HttpGet.cpp
     Mdns.cpp
+    Nmos.cpp
     Ravenna.cpp
     System.cpp
     PacketProbe.cpp
@@ -26,7 +28,7 @@ add_executable(aes67ctl
 add_dependencies(aes67ctl aes67_version)
 target_include_directories(aes67ctl PRIVATE ${CMAKE_SOURCE_DIR})
 target_compile_features(aes67ctl PRIVATE cxx_std_17)
-target_link_libraries(aes67ctl PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+target_link_libraries(aes67ctl PRIVATE "-framework CoreAudio" "-framework CoreFoundation" curl)
 set_target_properties(aes67ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 install(TARGETS aes67ctl RUNTIME DESTINATION "/usr/local/bin")

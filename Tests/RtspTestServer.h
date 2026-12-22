@@ -1,7 +1,7 @@
 //
 // RtspTestServer.h
 // AES67 macOS Driver
-// An RTSP server on 127.0.0.1 that answers as a test tells it to
+// An RTSP or HTTP server on 127.0.0.1 that answers as a test tells it to
 //
 
 #pragma once
@@ -31,13 +31,18 @@ struct Reply {
     std::vector<std::string> parts;      // sent 100 ms apart
 };
 
-// An RTSP server on 127.0.0.1. Each request, on any connection, gets the
-// reply `script` gives for the request's CSeq.
+// A server on 127.0.0.1. Each request, on any connection, gets the reply
+// `script` gives for the request's CSeq, or for its text.
 class TestServer {
 public:
     using Script = std::function<Reply(int cseq)>;
+    using TextScript = std::function<Reply(const std::string& request)>;
 
-    explicit TestServer(Script script) : script_(std::move(script)) {
+    explicit TestServer(Script script)
+        : TestServer(TextScript([script = std::move(script)](const std::string& request) {
+              return script(cseqOf(request));
+          })) {}
+    explicit TestServer(TextScript script) : script_(std::move(script)) {
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
@@ -82,7 +87,7 @@ private:
             if (n <= 0) break;
             pending.append(buffer, static_cast<size_t>(n));
             for (size_t end; (end = pending.find("\r\n\r\n")) != std::string::npos;) {
-                const Reply reply = script_(cseqOf(pending.substr(0, end)));
+                const Reply reply = script_(pending.substr(0, end));
                 pending.erase(0, end + 4);
                 std::this_thread::sleep_for(reply.delay);
                 for (size_t i = 0; i < reply.parts.size(); ++i) {
@@ -99,7 +104,7 @@ private:
         return at == std::string::npos ? 0 : std::atoi(request.c_str() + at + 6);
     }
 
-    Script script_;
+    TextScript script_;
     int listener_{-1};
     uint16_t port_{0};
     std::atomic<bool> running_{true};
