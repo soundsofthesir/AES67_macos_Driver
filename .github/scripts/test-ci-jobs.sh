@@ -67,7 +67,8 @@ pr "a test without threads" "release sanitizers" true M Tests/TestSDPParser.cpp
 pr "the servo simulations" "release sanitizers" true M Tests/TestPtpServoScenarios.cpp M Tests/PtpServoSimulation.h
 pr "a shared test header" "$all" false M Tests/TestPorts.h
 pr "a new test" "$all" true A Tests/TestNew.cpp M Tests/CMakeLists.txt
-pr "the load test" "release" true M Tests/LoadTest.cpp M .github/workflows/load-test.yml
+pr "the load test" "release sanitizers" true M Tests/LoadTest.cpp M .github/workflows/load-test.yml
+pr "the IO benchmark" "release sanitizers" true M Tests/BenchmarkIOHandler.cpp
 pr "the fuzz targets" "" false M Tests/Fuzz/FuzzJson.cpp A Tests/Fuzz/corpus/json/new.json
 pr "the Linux test script" "" false M Tests/Linux/run-portable-tests.sh
 

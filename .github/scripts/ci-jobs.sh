@@ -62,13 +62,11 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         Tools/SandboxProbe/* | Tools/StorageProbe/* | \
         Tools/ClockProbe/ClockProbe.cpp | Tools/ClockProbe/Info.plist.in)
             release=true ;;
-        # Built in every job and run in none. Tests/CMakeLists.txt keeps
-        # assert() in all of them, so the release build compiles all the code.
-        Tests/LoadTest.cpp | Tests/BenchmarkIOHandler.cpp)
-            release=true ;;
 
-        # Built in every job and run in none. Only a Debug build compiles
-        # their assert()s, and sanitizers is one.
+        # Built in every job and run in none. The sanitizers job is a Debug
+        # build: it compiles the assert()s, and it links code that the Release
+        # build strips, so a missing library can show only there.
+        Tests/LoadTest.cpp | Tests/BenchmarkIOHandler.cpp | \
         Examples/*.cpp | Tools/AES67TestSender.cpp | Tools/AES67TestReceiver.cpp | \
         Tools/ClockProbe/ClockProbeClient.cpp)
             release=true; sanitizers=true ;;
