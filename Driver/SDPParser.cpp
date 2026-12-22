@@ -929,8 +929,8 @@ SDPSession SDPParser::createDefaultTxSession(
     session.numChannels = numChannels;
 
     // Calculate ptime and framecount
-    session.ptime = 1;  // 1ms packets
-    session.framecount = sampleRate / 1000;  // Samples per 1ms
+    session.ptime = standardPacketTimeMs(sampleRate);
+    session.framecount = framesPerPacket(session);
 
     session.sourceAddress = sourceIP;
     session.direction = "sendonly";

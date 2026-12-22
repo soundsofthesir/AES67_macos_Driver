@@ -4224,6 +4224,7 @@ SDPSession txSdpAt(uint32_t rate, uint16_t channels) {
     sdp.sessionName = "Wide TX";
     sdp.direction = "sendonly";
     sdp.sampleRate = rate;
+    sdp.ptime = standardPacketTimeMs(rate);
     sdp.framecount = framesPerPacket(sdp);
     return sdp;
 }
@@ -4254,6 +4255,11 @@ void testSendStreamsMustFitOnePacket() {
     CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(44100, 11)).find("at 44.1 kHz") != std::string::npos,
           "44.1 kHz is written as such (" << manager.getAddStreamError(txSdpAt(44100, 11)) << ")");
+    // AES67's packet at 44.1 kHz is 48 frames, 1.09 ms in its a=ptime (#509)
+    const StreamID cd = manager.createTxStream("CD TX", "239.69.99.160", testPort(25320), 2, makeMapping(2, 0), kHostOnly);
+    const auto cdInfo = manager.getStreamInfo(cd);
+    CHECK(cdInfo && cdInfo->framecount == 48 && cdInfo->ptime == 1090, "a new 44.1 kHz send stream has 48-frame packets");
+    CHECK(manager.removeStream(cd), "and is removed");
 
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(48000, 16)) ==
@@ -5084,9 +5090,9 @@ void testDuplicateEntryIsSavedOnce() {
 // sender into an 8-channel stream was decoded as garbage (1152 bytes is 24
 // frames of 16 channels or 48 of 8: only the RTP timestamps, stepping by 24,
 // tell them apart, so the first such packet still gets through). At 44.1 kHz
-// and 1 ms a packet is 44 or 45 frames, so both are accepted. A sender that
-// marks every packet as a timestamp jump is still dropped (#301): the marker
-// counts only once the stream has stepped correctly.
+// and 1 ms a packet is 44 or 45 frames, or AES67's 48 (#509), so all three
+// are accepted. A sender that marks every packet as a timestamp jump is still
+// dropped (#301): the marker counts only once the stream has stepped correctly.
 // ---------------------------------------------------------------------------
 void testPacketsMustMatchTheStream() {
     std::cout << "#59: packets that don't hold the stream's channels for one packet time are dropped" << std::endl;
@@ -5109,6 +5115,7 @@ void testPacketsMustMatchTheStream() {
         {"8 channels x 44 frames at 44.1 kHz", 44100, 8, 44, 0, true, 0, false},
         {"8 channels x 45 frames at 44.1 kHz", 44100, 8, 45, 0, true, 0, false},
         {"8 channels x 46 frames at 44.1 kHz", 44100, 8, 46, 0, false, 0, false},
+        {"8 channels x 48 frames at 44.1 kHz", 44100, 8, 48, 0, true, 0, false},
         {"16 channels x 24 frames, every packet marked", 48000, 16, 24, 0, false, 1, true},
     };
     constexpr int kPackets = 50;

@@ -464,6 +464,39 @@ void testPacketTimingValidation() {
     std::cout << "PASSED\n";
 }
 
+// AES67's "1 millisecond" packet at 44.1 kHz holds 48 frames, and its a=ptime
+// is 1.09 (#509). Senders that write 1 may mean 44, 45 or 48 frames.
+void testPacketsAt44100() {
+    std::cout << "Test: packets at 44.1 kHz... ";
+
+    auto accepted = [](double ptime, uint32_t sampleRate) {
+        SDPSession s;
+        s.sampleRate = sampleRate;
+        s.ptime = ptime;
+        std::vector<size_t> counts;
+        for (size_t frames = 0; frames <= kMaxFramesPerPacket; ++frames) {
+            if (acceptsPacketFrames(s, frames)) counts.push_back(frames);
+        }
+        return counts;
+    };
+    using Counts = std::vector<size_t>;
+    assert((accepted(1.0, 44100) == Counts{44, 45, 48}));
+    assert((accepted(1.088, 44100) == Counts{48}));
+    assert((accepted(1.09, 44100) == Counts{48, 49}));
+    assert((accepted(0.25, 44100) == Counts{11}));
+    assert((accepted(1.0, 48000) == Counts{48}));
+    assert((accepted(1.0, 88200) == Counts{88, 89}));
+
+    // A new send stream has the standard's packet, and says so
+    const SDPSession cd = SDPParser::createDefaultTxSession("CD", "10.0.0.5", "239.69.1.1", 5004, 2, 44100);
+    assert(cd.framecount == 48 && framesPerPacket(cd) == 48);
+    assert(SDPParser::generate(cd).find("a=ptime:1.09\r\n") != std::string::npos);
+    const SDPSession studio = SDPParser::createDefaultTxSession("48k", "10.0.0.5", "239.69.1.1", 5004, 2, 48000);
+    assert(studio.framecount == 48 && SDPParser::generate(studio).find("a=ptime:1\r\n") != std::string::npos);
+
+    std::cout << "PASSED\n";
+}
+
 // Only encodings the RTP path implements, and dynamic payload types (the RTP
 // header field is 7 bits; 96-127 are the dynamic range) are accepted (#117)
 void testEncodingAndPayloadTypeValidation() {
@@ -1040,6 +1073,7 @@ void runAllTests() {
     testFractionalPtime();
     testRtpmapWithoutChannelCount();
     testPacketTimingValidation();
+    testPacketsAt44100();
     testNumericRanges();
     testEncodingAndPayloadTypeValidation();
     testMediaAndRtpmapRequired();

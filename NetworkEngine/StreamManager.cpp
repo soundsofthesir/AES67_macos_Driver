@@ -528,6 +528,7 @@ StreamID StreamManager::createTxStream(
     sdp.sessionID = std::uniform_int_distribution<uint32_t>(1, UINT32_MAX)(sessionIdRandom_);
     sdp.sessionVersion = 1;
     sdp.ttl = options.ttl;
+    sdp.ptime = standardPacketTimeMs(sdp.sampleRate);
     sdp.framecount = framesPerPacket(sdp);
 
     warnIfOutsideDanteRange(sdp);
