@@ -637,7 +637,7 @@ struct Result {
     uint64_t ioLateCycles{0};
     uint64_t ioUnderruns{0};
     bool ioTimeConstraint{false};
-    long long kernelDrops{-1};
+    std::optional<long long> kernelDrops;
     std::optional<uint64_t> loopbackQueueDrops;
     std::optional<int> rcvqBurstLimit;  // as sysctl reports them
     std::optional<int> rcvqTrimPct;
@@ -693,7 +693,7 @@ std::string toJson(const Result& r) {
         << "  \"ioLateCycles\": " << r.ioLateCycles << ",\n"
         << "  \"ioUnderruns\": " << r.ioUnderruns << ",\n"
         << "  \"ioTimeConstraint\": " << (r.ioTimeConstraint ? "true" : "false") << ",\n"
-        << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
+        << "  \"kernelDrops\": " << textOr(r.kernelDrops, "null") << ",\n"
         << "  \"loopbackQueueDrops\": " << textOr(r.loopbackQueueDrops, "null") << ",\n"
         << "  \"rcvqBurstLimit\": " << textOr(r.rcvqBurstLimit, "null") << ",\n"
         << "  \"rcvqTrimPct\": " << textOr(r.rcvqTrimPct, "null") << ",\n"
@@ -755,7 +755,7 @@ void printResult(const Result& r) {
               << "  Re-anchors, resyncs " << r.rx.reanchors << ", " << r.rx.timestampResyncs << "\n"
               << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
               << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
-              << "  Kernel UDP drops    " << r.kernelDrops << "\n"
+              << "  Kernel UDP drops    " << textOr(r.kernelDrops, "unknown") << "\n"
               << "  Loopback queue drops " << textOr(r.loopbackQueueDrops, "unknown") << " (sysctl rcvq_burst_limit "
               << textOr(r.rcvqBurstLimit, "unknown") << ", rcvq_trim_pct " << textOr(r.rcvqTrimPct, "unknown") << ")\n"
               << "  Stream threads      " << r.options.streamPriority << ", computation "
@@ -887,11 +887,12 @@ Result run(const Options& options) {
     measuring = false;
     const TxCounts txAfter = txCounts(transmitters);
     const auto rxAfter = rxCountsEach(receivers);
-    const auto queueDropsAfter = loopbackQueueDrops();
-    result.endedUnix = unixSeconds();
     result.ioUnderruns = inputUnderruns.load() - underrunsBefore;
     result.ioCycles = io.cycles() - cyclesBefore;
     result.ioLateCycles = io.lateCycles() - lateCyclesBefore;
+    // After the IO counts, so that reading it doesn't add to their time
+    const auto queueDropsAfter = loopbackQueueDrops();
+    result.endedUnix = unixSeconds();
     const long long dropsAfter = kernelUdpDrops();
     // Counted while every stream thread runs
     result.timeConstraintThreads = countTimeConstraintThreads(io.machThread());
@@ -906,7 +907,7 @@ Result run(const Options& options) {
     result.tx = {txAfter.sent - txBefore.sent, txAfter.skipped - txBefore.skipped,
                  txAfter.restarts - txBefore.restarts};
     result.rx = rxDelta(rxBefore, rxAfter);
-    if (dropsBefore >= 0 && dropsAfter >= 0) result.kernelDrops = dropsAfter - dropsBefore;
+    if (dropsBefore >= 0 && dropsAfter >= dropsBefore) result.kernelDrops = dropsAfter - dropsBefore;
     if (queueDropsBefore && queueDropsAfter && *queueDropsAfter >= *queueDropsBefore) {
         result.loopbackQueueDrops = *queueDropsAfter - *queueDropsBefore;
     }

@@ -58,7 +58,7 @@ The JSON also has how long the receive thread took to place each packet after it
 
 ### Loopback queue drops
 
-When an interface's input queue passes `net.link.generic.system.rcvq_burst_limit` packets (8192 by default), macOS drops the oldest ones until `rcvq_trim_pct` percent of the limit is left (80 by default). At the defaults that is 1640 packets each time the queue passes the limit by one packet. The receivers count them as lost, and Kernel drops stays at 0. The load test does not subtract them from the lost count, and they don't make it fail. The two numbers can differ by packets still in the queue when measuring starts or ends.
+When an interface's input queue passes `net.link.generic.system.rcvq_burst_limit` packets (8192 by default), macOS drops the oldest ones until `rcvq_trim_pct` percent of the limit is left (80 by default). At the defaults that is 1640 packets each time the queue passes the limit by one packet. The receivers count them as lost, and Kernel drops stays at 0. This rule is the likely cause of the losses in multiples of 1640 seen in CI, but no run has confirmed it yet. The load test does not subtract them from the lost count, and they don't make it fail. The two numbers can differ by packets still in the queue when measuring starts or ends.
 
 The printout and the JSON (`rcvqBurstLimit`, `rcvqTrimPct`) have both limits as `sysctl` reports them. In Apple's published source for macOS 15 (xnu-11417.140.69), reading `rcvq_trim_pct` returns the burst limit by mistake, so expect 8192 there, not 80. A value that can't be read is `unknown`, or `null` in the JSON. The JSON's `startedUnix` and `endedUnix` are when measuring started and ended. To see the kernel's own messages for a run on a Mac:
 

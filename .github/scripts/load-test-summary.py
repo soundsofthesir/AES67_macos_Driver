@@ -28,7 +28,7 @@ COLUMNS = [
     ("TX skipped", lambda r: r["txSkipped"]),
     ("TX restarts", lambda r: r["txTimelineRestarts"]),
     ("IO underruns", lambda r: r["ioUnderruns"]),
-    ("Kernel drops", lambda r: r["kernelDrops"] if r["kernelDrops"] >= 0 else "unknown"),
+    ("Kernel drops", lambda r: known(r["kernelDrops"])),
     ("Loopback queue drops", lambda r: known(r.get("loopbackQueueDrops"))),
     ("Queue drops in the kernel log", lambda r: known(r["kernelLogQueueDrops"])),
     ("Time-constraint threads", lambda r: f'{r["timeConstraintStreamThreads"]} of {r["streamThreads"]}'),
@@ -72,8 +72,12 @@ def dropped(messages):
     return sum(int(count[1]) for count in counts) if all(counts) else None
 
 
-def print_kernel_messages(runs, messages):
-    """The two limits, then the kernel's messages by the run they fall in."""
+def print_kernel_messages(runs, messages, missing):
+    """The two limits, then the kernel's messages by the run they fall in.
+
+    The measured time of the `missing` runs, which wrote no JSON, is unknown, so
+    a message that falls in no other run may be from one of them.
+    """
     print()
     for name, key in (("rcvq_burst_limit", "rcvqBurstLimit"), ("rcvq_trim_pct", "rcvqTrimPct")):
         values = sorted({str(known(run.get(key))) for run in runs}) or ["unknown"]
@@ -82,9 +86,12 @@ def print_kernel_messages(runs, messages):
         print("- Kernel messages about a full input queue: unknown, the log could not be read")
         return
     print(f"- Kernel messages about a full input queue: {len(messages)}")
+    elsewhere = "outside the measured time"
+    if missing:
+        elsewhere = f"case unknown, may be from one with no result ({', '.join(missing)})"
     for time, text in messages:
         during = [label(run) for run in runs if run["startedUnix"] <= time <= run["endedUnix"]]
-        print(f"  - {during[0] if during else 'outside the measured time'}: `{text}`")
+        print(f"  - {during[0] if during else elsewhere}: `{text}`")
 
 
 def threads(run):
@@ -104,6 +111,7 @@ def main():
     out_path, log_path, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
     messages = kernel_messages(log_path)
     runs = []
+    missing = []
     print("| " + " | ".join(name for name, _ in COLUMNS) + " |")
     print("|" + "---|" * len(COLUMNS))
     for path in paths:
@@ -112,12 +120,13 @@ def main():
                 run = json.load(f)
         except (OSError, ValueError) as error:
             print(f"| {path}: no result ({error}) |" + " |" * (len(COLUMNS) - 1))
+            missing.append(path)
             continue
         run["kernelLogQueueDrops"] = None if messages is None else dropped(
             [m for m in messages if run["startedUnix"] <= m[0] <= run["endedUnix"]])
         runs.append(run)
         print("| " + " | ".join(str(value(run)) for _, value in COLUMNS) + " |")
-    print_kernel_messages(runs, messages)
+    print_kernel_messages(runs, messages, missing)
     errors = [f"{label(r)}: {e}" for r in runs for e in r["errors"]]
     if errors:
         print()
