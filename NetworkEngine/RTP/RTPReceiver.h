@@ -83,6 +83,7 @@ public:
 
     StatisticsSnapshot getStatistics() const;
     PlacementStatistics getPlacementStatistics() const;
+    /// Zero every counter. start() does this too, so they all cover one run.
     void resetStatistics();
 
     /// Re-anchors kept with what made each, for diagnostics (#315).
@@ -135,7 +136,8 @@ private:
     /// Decode into decodeBuffer_ (interleaved floats); returns frames, 0 if rejected.
     size_t decode(const uint8_t* payload, size_t payloadSize);
 
-    void updateStats(uint16_t sequenceNumber, size_t payloadSize);
+    void updateStats(const RTP::RTPPacket& packet);
+    void trackLoss(const RTP::RTPPacket& packet);
     void publishPlacementStatistics();
 
     /// The a=mediaclk:direct=<offset> value, or 0.
@@ -195,7 +197,6 @@ private:
 
     // Connection state
     std::atomic<bool> connected_{false};
-    std::atomic<int64_t> lastPacketTimeNs_{0};
 
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)

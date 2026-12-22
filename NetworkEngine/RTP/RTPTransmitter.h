@@ -39,7 +39,7 @@ namespace AES67 {
 class RTPTransmitter {
 public:
     struct TransmitStatistics {
-        uint64_t packetsSent{0};
+        uint64_t packetsSent{0};       // handed to the network; failed sends are not in it
         uint64_t packetsSkipped{0};    // fell too far behind and were not sent
         uint64_t timelineRestarts{0};  // media clock generation changes followed
         uint64_t timestampSteps{0};    // packets sent with the marker: the timestamps moved
@@ -77,7 +77,6 @@ public:
     //
 
     StatisticsSnapshot getStatistics() const;
-    void resetStatistics();
     TransmitStatistics getTransmitStatistics() const;
 
     /// Frames per packet: the sample rate times ptime.
@@ -125,8 +124,8 @@ private:
     void transmitLoop();
     void sendPosition(int64_t position, uint32_t timestamp);
 
-    // Send RTP packet
-    void sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker);
+    // Send RTP packet; false (and counted in sendErrors) if it did not go out
+    bool sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker);
 
     // PTP's offset for this timeline of the media clock, while PTP has the clock
     std::optional<int64_t> ptpOffsetFor(uint32_t clockGeneration) const noexcept;
@@ -155,7 +154,6 @@ private:
 
     // Statistics (atomic operations, no mutex needed for individual updates)
     Statistics stats_;
-    std::atomic<uint64_t> packetsSent_{0};
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};

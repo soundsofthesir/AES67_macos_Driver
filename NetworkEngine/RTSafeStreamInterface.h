@@ -13,7 +13,7 @@
 //
 //   - The receive routing table and media clock (input is read by timestamp)
 //   - The transmit routing table (output is written by timestamp)
-//   - Atomic counters for underrun/overrun statistics
+//   - Atomic counter for input underruns
 //
 // RULES:
 //   1. This struct must NEVER hold a reference or pointer to StreamManager.
@@ -65,15 +65,13 @@ struct RTSafeStreamInterface {
         const MediaClock& mediaClock,
         const std::atomic<int64_t>& linkOffsetFrames,
         TxRouting& txRouting,
-        std::atomic<uint64_t>& inputUnderruns,
-        std::atomic<uint64_t>& outputUnderruns
+        std::atomic<uint64_t>& inputUnderruns
     ) noexcept
         : rxRouting_(rxRouting)
         , mediaClock_(mediaClock)
         , linkOffsetFrames_(linkOffsetFrames)
         , txRouting_(txRouting)
         , inputUnderruns_(inputUnderruns)
-        , outputUnderruns_(outputUnderruns)
     {}
 
     // Non-copyable, non-movable (references cannot be reseated)
@@ -99,25 +97,9 @@ struct RTSafeStreamInterface {
     // Statistics (RT-SAFE, lock-free atomics)
     // -----------------------------------------------------------------------
 
-    // Increment input underrun counter (call when ring buffer read returns
-    // fewer samples than requested).
+    // Count one IO cycle in which a stream had no audio for part of the buffer.
     void recordInputUnderrun() noexcept {
         inputUnderruns_.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    // Increment output overrun counter (call when ring buffer write returns
-    // fewer samples than provided).
-    void recordOutputOverrun() noexcept {
-        outputUnderruns_.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    // Read current underrun/overrun counts (for diagnostics from any thread).
-    uint64_t getInputUnderrunCount() const noexcept {
-        return inputUnderruns_.load(std::memory_order_relaxed);
-    }
-
-    uint64_t getOutputOverrunCount() const noexcept {
-        return outputUnderruns_.load(std::memory_order_relaxed);
     }
 
 private:
@@ -128,7 +110,6 @@ private:
     const std::atomic<int64_t>& linkOffsetFrames_;
     TxRouting& txRouting_;
     std::atomic<uint64_t>& inputUnderruns_;
-    std::atomic<uint64_t>& outputUnderruns_;
 };
 
 } // namespace AES67

@@ -452,9 +452,8 @@ struct IOFixture {
     RxHarness harness;
     TxRouting txRouting;
     std::atomic<uint64_t> inputUnderruns{0};
-    std::atomic<uint64_t> outputOverruns{0};
     RTSafeStreamInterface rt{harness.routing, harness.clock, harness.linkOffsetFrames, txRouting,
-                             inputUnderruns, outputOverruns};
+                             inputUnderruns};
     AES67IOHandler handler{rt, kNumChannels, sizeof(float)};
 };
 
@@ -551,7 +550,28 @@ void testInputReadsByDeviceTime() {
                            later.data(), static_cast<UInt32>(later.size() * sizeof(float)));
     CHECK(std::all_of(later.begin(), later.end(), [](float v) { return v == 0.0f; }), "missing audio should read as silence");
     CHECK(io.inputUnderruns.load() == 1, "a read the stream does not cover should count one underrun");
+    base.OnReadClientInput(std::shared_ptr<aspl::Client>(), std::shared_ptr<aspl::Stream>(), 0.0, kDeviceTime + 50000,
+                           later.data(), static_cast<UInt32>(later.size() * sizeof(float)));
+    CHECK(io.inputUnderruns.load() == 1, "a second client missing the same audio is the same underrun (#115)");
+    base.OnReadClientInput(std::shared_ptr<aspl::Client>(), std::shared_ptr<aspl::Stream>(), 0.0,
+                           kDeviceTime + 50000 + 512, later.data(), static_cast<UInt32>(later.size() * sizeof(float)));
+    CHECK(io.inputUnderruns.load() == 2, "the next IO cycle without audio is another underrun");
+
+    // Positions go back when the clock starts a new timeline
+    const auto clock = io.harness.clock.snapshot();
+    io.harness.clock.reset(clock.anchorHost, clock.origin, clock.samplesPerTick);
+    base.OnReadClientInput(std::shared_ptr<aspl::Client>(), std::shared_ptr<aspl::Stream>(), 0.0, kDeviceTime + kFrames,
+                           later.data(), static_cast<UInt32>(later.size() * sizeof(float)));
+    CHECK(io.inputUnderruns.load() == 3, "underruns still count after the timeline restarts");
     io.harness.routing.unpublish(&stream);
+
+    // A stream whose sender has not started has no gaps yet (#115)
+    TimestampedAudioBuffer waiting(2, 8192);
+    CHECK(io.harness.routing.publish(&waiting, 6), "route should publish");
+    base.OnReadClientInput(std::shared_ptr<aspl::Client>(), std::shared_ptr<aspl::Stream>(), 0.0, kDeviceTime + 60000,
+                           later.data(), static_cast<UInt32>(later.size() * sizeof(float)));
+    CHECK(io.inputUnderruns.load() == 3, "silence before the first packet is not an underrun");
+    io.harness.routing.unpublish(&waiting);
 }
 
 // ---------------------------------------------------------------------------
@@ -2842,11 +2862,11 @@ void testStreamInfoReportsLiveConnectionAndStatistics() {
     manager.setIOActive(true);
     CHECK(TestWait::waitUntil([&] {
               const auto info = manager.getStreamInfo(rx);
-              return info && info->isConnected && info->stats.packetsReceived.load() > 0;
+              return info && info->isConnected && info->stats.packetsReceived > 0;
           }),
           "the receiver hearing the TX is connected and counts its packets");
     const auto txInfo = manager.getStreamInfo(tx);
-    CHECK(txInfo && txInfo->isConnected && txInfo->stats.bytesSent.load() > 0,
+    CHECK(txInfo && txInfo->isConnected && txInfo->stats.packetsSent > 0 && txInfo->stats.bytesSent > 0,
           "the running transmitter is connected and counts what it sent");
     manager.setIOActive(false);
 }
@@ -3924,6 +3944,8 @@ void testTimestampStepResyncsAfterOnePacket() {
         CHECK(stats.malformedPackets == c.malformed && placement.timestampStepDrops == c.malformed,
               c.what << ": " << c.malformed << " packet(s) dropped for the step (got " << stats.malformedPackets
                      << ", " << placement.timestampStepDrops << " for the step)");
+        CHECK(stats.packetsLost == 0, c.what << ": a packet dropped for the step is not lost (got " << stats.packetsLost
+                                             << ")");
         CHECK(placement.timestampResyncs == c.resyncs,
               c.what << ": " << c.resyncs << " step(s) followed (got " << placement.timestampResyncs << ")");
     }

@@ -145,7 +145,13 @@ public:
     // Send RTP packet
     ssize_t send(const RTPPacket& packet);
 
+    /// receive() read a datagram that is not a whole RTP packet: too short,
+    /// cut off by the buffer, or a header that does not fit its length.
+    static constexpr ssize_t kUnreadable = -2;
+
     // Receive RTP packet
+    /// @return the datagram's size, 0 if none was waiting, kUnreadable, or -1
+    ///         on a socket error.
     /// @param kernelHostTime If non-null, receives the kernel's arrival time in
     ///        host ticks (SO_TIMESTAMP_MONOTONIC), or 0 if unavailable.
     ssize_t receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize, uint64_t* kernelHostTime = nullptr);

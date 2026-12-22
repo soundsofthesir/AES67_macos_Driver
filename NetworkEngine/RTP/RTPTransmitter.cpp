@@ -290,17 +290,19 @@ void RTPTransmitter::sendPosition(int64_t position, uint32_t timestamp) {
     // off PTP time, a new PTP offset, skipped packets): a resync, not a
     // damaged stream
     const bool discontinuity = timestampSent_ && timestamp != nextTimestamp_;
-    if (discontinuity) timestampSteps_.fetch_add(1, std::memory_order_relaxed);
-    sendPacket(payload, payloadSize, timestamp, discontinuity);
+    const bool sent = sendPacket(payload, payloadSize, timestamp, discontinuity);
     nextTimestamp_ = timestamp + framesPerPacket_;
     timestampSent_ = true;
-    packetsSent_.fetch_add(1, std::memory_order_relaxed);
-    stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
+    if (sent) {
+        stats_.packetsSent.fetch_add(1, std::memory_order_relaxed);
+        stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
+        if (discontinuity) timestampSteps_.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 RTPTransmitter::TransmitStatistics RTPTransmitter::getTransmitStatistics() const {
     TransmitStatistics s;
-    s.packetsSent = packetsSent_.load(std::memory_order_relaxed);
+    s.packetsSent = stats_.packetsSent.load(std::memory_order_relaxed);
     s.packetsSkipped = packetsSkipped_.load(std::memory_order_relaxed);
     s.timelineRestarts = timelineRestarts_.load(std::memory_order_relaxed);
     s.timestampSteps = timestampSteps_.load(std::memory_order_relaxed);
@@ -333,27 +335,13 @@ StatisticsSnapshot RTPTransmitter::getStatistics() const {
     return stats_.snapshot();
 }
 
-void RTPTransmitter::resetStatistics() {
-    // Reset all atomic counters
-    stats_.packetsReceived.store(0, std::memory_order_relaxed);
-    stats_.packetsLost.store(0, std::memory_order_relaxed);
-    stats_.malformedPackets.store(0, std::memory_order_relaxed);
-    stats_.outOfOrderPackets.store(0, std::memory_order_relaxed);
-    stats_.underruns.store(0, std::memory_order_relaxed);
-    stats_.overruns.store(0, std::memory_order_relaxed);
-    stats_.jitterNs.store(0, std::memory_order_relaxed);
-    stats_.latencyNs.store(0, std::memory_order_relaxed);
-    stats_.bytesReceived.store(0, std::memory_order_relaxed);
-    stats_.bytesSent.store(0, std::memory_order_relaxed);
-}
-
 std::optional<int64_t> RTPTransmitter::ptpOffsetFor(uint32_t clockGeneration) const noexcept {
     return context_.networkTime ? context_.networkTime->fixedOffsetFor(clockGeneration) : std::nullopt;
 }
 
-void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker) {
+bool RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint32_t timestamp, bool marker) {
     if (!rtpSocket_.isOpen() || !payload || payloadSize == 0) {
-        return;
+        return false;
     }
 
     // Build RTP packet
@@ -374,8 +362,7 @@ void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
     ssize_t bytesSent = rtpSocket_.send(packet);
 
     if (bytesSent < 0) {
-        // Send failed — count via malformedPackets (repurposed as send error counter for TX)
-        uint64_t count = stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint64_t count = stats_.sendErrors.fetch_add(1, std::memory_order_relaxed) + 1;
         // Log first occurrence and then every 100th to avoid flooding
         if (count == 1 || count % 100 == 0) {
             // The sequence number just sent, as a 16-bit value: it can now be
@@ -385,7 +372,9 @@ void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
                        (unsigned long long)count, sentSequence,
                        errno, strerror(errno), sdp_.sessionName.c_str());
         }
+        return false;
     }
+    return true;
 }
 
 

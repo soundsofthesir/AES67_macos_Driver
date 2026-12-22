@@ -120,50 +120,24 @@ void Statistics::reset() {
     packetsLost.store(0, std::memory_order_relaxed);
     malformedPackets.store(0, std::memory_order_relaxed);
     outOfOrderPackets.store(0, std::memory_order_relaxed);
-    underruns.store(0, std::memory_order_relaxed);
-    overruns.store(0, std::memory_order_relaxed);
-    jitterNs.store(0, std::memory_order_relaxed);
-    latencyNs.store(0, std::memory_order_relaxed);
-    bytesReceived.store(0, std::memory_order_relaxed);
-    bytesSent.store(0, std::memory_order_relaxed);
     lastPacketTimeNs.store(0, std::memory_order_relaxed);
-}
-
-double Statistics::getPacketLossPercent() const {
-    uint64_t received = packetsReceived.load(std::memory_order_relaxed);
-    if (received == 0) {
-        return 0.0;
-    }
-    uint64_t lost = packetsLost.load(std::memory_order_relaxed);
-    return (static_cast<double>(lost) / (received + lost)) * 100.0;
-}
-
-int64_t Statistics::timeSinceLastPacketMs() const {
-    int64_t lastNs = lastPacketTimeNs.load(std::memory_order_acquire);
-    if (lastNs == 0) {
-        return -1;  // Never received
-    }
-
-    auto now = std::chrono::steady_clock::now();
-    int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count();
-    return (nowNs - lastNs) / 1000000; // ns to ms
+    bytesReceived.store(0, std::memory_order_relaxed);
+    packetsSent.store(0, std::memory_order_relaxed);
+    sendErrors.store(0, std::memory_order_relaxed);
+    bytesSent.store(0, std::memory_order_relaxed);
 }
 
 StatisticsSnapshot Statistics::snapshot() const {
-    // Create a consistent snapshot of all atomic statistics
     StatisticsSnapshot snap;
     snap.packetsReceived = packetsReceived.load(std::memory_order_relaxed);
     snap.packetsLost = packetsLost.load(std::memory_order_relaxed);
     snap.malformedPackets = malformedPackets.load(std::memory_order_relaxed);
     snap.outOfOrderPackets = outOfOrderPackets.load(std::memory_order_relaxed);
-    snap.underruns = underruns.load(std::memory_order_relaxed);
-    snap.overruns = overruns.load(std::memory_order_relaxed);
-    snap.jitterNs = jitterNs.load(std::memory_order_relaxed);
-    snap.latencyNs = latencyNs.load(std::memory_order_relaxed);
+    snap.lastPacketTimeNs = lastPacketTimeNs.load(std::memory_order_relaxed);
     snap.bytesReceived = bytesReceived.load(std::memory_order_relaxed);
+    snap.packetsSent = packetsSent.load(std::memory_order_relaxed);
+    snap.sendErrors = sendErrors.load(std::memory_order_relaxed);
     snap.bytesSent = bytesSent.load(std::memory_order_relaxed);
-    snap.lastPacketTimeNs = lastPacketTimeNs.load(std::memory_order_acquire);
     return snap;
 }
 
