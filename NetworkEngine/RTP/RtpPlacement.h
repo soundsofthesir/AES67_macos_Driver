@@ -42,6 +42,13 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// its catch-up burst (whose margins then grow by a packet each), so a
 /// transient stall drops its late packets but never moves the timeline.
 ///
+/// The first packet's sender is only a guess: anyone can send to the group.
+/// Its packets play at once, but it moves nothing other streams use until
+/// kSourceSwitchPackets of its packets have advanced plausibly. Until then
+/// another sender that manages that first takes its place, so a stray packet
+/// costs the real sender a few packets, not the anchor. A confirmed sender
+/// stays the stream's sender across reset() (#107).
+///
 /// Under PTP's fixed mapping such an anchor is the stream's own. The stream
 /// goes back to PTP's mapping after a run of its packets, as long as any run
 /// must be, all land inside PTP's window with a quarter of a link offset to
@@ -93,8 +100,13 @@ public:
     /// @param localArrival Local media position at which the packet arrived.
     Result place(uint32_t rtpTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival) noexcept;
 
-    /// Start over (receiver restarted or the local timeline changed).
+    /// Forget where the stream was placed (the local timeline changed, or PTP
+    /// fixed the mapping). A confirmed sender is kept.
     void reset() noexcept;
+
+    /// The last packet placed took the stream over from a sender that was
+    /// never confirmed, so margins may have jumped.
+    bool tookOver() const noexcept { return tookOver_; }
 
     uint64_t lateDrops() const noexcept { return lateDrops_; }
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
@@ -104,6 +116,16 @@ public:
     const Reanchor& lastReanchor() const noexcept { return lastReanchor_; }
 
 private:
+    // Packets from one sender whose timestamps advance plausibly. Duplicates
+    // and packets a little out of order neither add to it nor break it.
+    struct SenderRun {
+        int packets{0};
+        uint32_t timestamp{0};
+
+        /// @return The run is long enough to confirm the sender.
+        bool add(uint32_t networkTimestamp, uint32_t frames) noexcept;
+    };
+
     // Network time for a 32-bit timestamp: the value nearest `reference`.
     static int64_t unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept;
 
@@ -120,8 +142,16 @@ private:
     const Config config_;
     NetworkTimeMapping& mapping_;
 
-    bool haveSource_{false};
+    bool haveSource_{false};  // the stream is placed, by the packets of ssrc_
     uint32_t ssrc_{0};
+    bool confirmed_{false};   // ssrc_ is the stream's sender, not just the first heard
+    SenderRun senderRun_;     // of ssrc_, until it is confirmed
+    uint32_t rivalSsrc_{0};
+    SenderRun rivalRun_;      // of another sender, while ssrc_ is unconfirmed or not placed
+    bool tookOver_{false};
+    // The anchor an unconfirmed stream is placed by while the shared mapping
+    // has none. It becomes the shared one once the sender is confirmed.
+    int64_t ownAnchor_{NetworkTimeMapping::kUnset};
     // Which mapping this stream is placed by. followsShared_ is the state:
     // true until the stream anchors privately or re-anchors on its own, and
     // again after reset(). privateAdjust_ is added to the shared offset only

@@ -14,11 +14,26 @@ RtpPlacement::RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept
 
 void RtpPlacement::reset() noexcept {
     haveSource_ = false;
-    ssrc_ = 0;
+    senderRun_ = {};
+    rivalRun_ = {};
+    ownAnchor_ = NetworkTimeMapping::kUnset;
     privateAdjust_ = 0;
     followsShared_ = true;
     candidateCount_ = 0;
     ptpRunPackets_ = 0;
+}
+
+bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) noexcept {
+    const auto advance = static_cast<int32_t>(networkTimestamp - timestamp);
+    const int32_t most = 16 * static_cast<int32_t>(frames);
+    if (packets == 0 || advance > most || advance < -most) {
+        packets = 1;
+        timestamp = networkTimestamp;
+    } else if (advance > 0) {
+        ++packets;
+        timestamp = networkTimestamp;
+    }
+    return packets >= kSourceSwitchPackets;
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
@@ -49,17 +64,69 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // device can forget the mapping at any moment (the local timeline
     // restarted), and arithmetic with kUnset overflows (#103)
     int64_t shared = mapping_.offset();
-    if (haveSource_ && shared == NetworkTimeMapping::kUnset) {
+    if (haveSource_ && shared == NetworkTimeMapping::kUnset && ownAnchor_ == NetworkTimeMapping::kUnset) {
         reset();  // forgotten under this stream: start over
     }
+
+    // Whose stream is it? Settled once the sender is confirmed and placed
+    tookOver_ = false;
+    if (!haveSource_ || !confirmed_) {
+        if (!haveSource_ && !confirmed_) {
+            ssrc_ = ssrc;  // the first packet heard
+        }
+        if (ssrc == ssrc_) {
+            confirmed_ = senderRun_.add(networkTimestamp, frames) || confirmed_;
+        } else {
+            if (ssrc != rivalSsrc_) {
+                rivalSsrc_ = ssrc;
+                rivalRun_ = {};
+            }
+            if (!rivalRun_.add(networkTimestamp, frames)) {
+                ++foreignDrops_;
+                return {Verdict::Foreign, arrivalAnchor, false};
+            }
+            reset();
+            ssrc_ = ssrc;
+            confirmed_ = true;
+            tookOver_ = true;
+        }
+    }
+
+    if (ownAnchor_ != NetworkTimeMapping::kUnset && ssrc == ssrc_) {
+        if (shared == NetworkTimeMapping::kUnset && confirmed_) {
+            shared = mapping_.anchorIfUnset(ownAnchor_);
+        }
+        if (shared != NetworkTimeMapping::kUnset) {
+            // Anchored now. If by another stream, elsewhere, this one is
+            // placed again, as by a first packet
+            haveSource_ = shared == ownAnchor_;
+            ownAnchor_ = NetworkTimeMapping::kUnset;
+        }
+    }
+    if (ownAnchor_ != NetworkTimeMapping::kUnset) {
+        shared = ownAnchor_;
+    }
+
     if (!haveSource_) {
         // First packet: anchor the shared mapping if no stream has, then
         // follow it if this stream's timestamps fit, else anchor privately
+        const int64_t anchor = arrivalAnchor - static_cast<int64_t>(networkTimestamp);
         haveSource_ = true;
-        ssrc_ = ssrc;
         privateAdjust_ = 0;
         followsShared_ = true;
-        shared = mapping_.anchorIfUnset(arrivalAnchor - static_cast<int64_t>(networkTimestamp));
+        if (shared == NetworkTimeMapping::kUnset && !confirmed_) {
+            // One packet does not anchor what every stream is placed by
+            ownAnchor_ = mapping_.suggestAnchor(anchor);
+            const int64_t suggested = positionOf(networkTimestamp, localArrival, ownAnchor_);
+            if (inWindow(marginOf(suggested, frames, localArrival))) {
+                return {Verdict::Accepted, suggested, false};
+            }
+            ownAnchor_ = anchor;
+            return {Verdict::Accepted, arrivalAnchor, false};
+        }
+        if (shared == NetworkTimeMapping::kUnset) {
+            shared = mapping_.anchorIfUnset(anchor);
+        }
         if (shared == NetworkTimeMapping::kUnset) {
             // Forgotten again between the anchor and the read: this packet
             // has no place, and the next one starts over

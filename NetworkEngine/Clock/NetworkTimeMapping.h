@@ -42,6 +42,16 @@ public:
         return offset_.load(std::memory_order_acquire);
     }
 
+    /// Suggest an anchor for streams that start together. Nothing is placed by
+    /// it but a stream whose sender is not confirmed yet, and only if its own
+    /// packets fit: it spares streams on one network timeline a jump when the
+    /// first of them anchors the mapping (#107).
+    /// @return The suggestion in force: `offset`, or an earlier stream's.
+    int64_t suggestAnchor(int64_t offset) noexcept {
+        int64_t current = kUnset;
+        return suggested_.compare_exchange_strong(current, offset, std::memory_order_acq_rel) ? offset : current;
+    }
+
     /// Move an arrival anchor to `offset`, if it is still `expected` (the
     /// offset the caller placed by) and not PTP's. Fails when fix() or another
     /// stream's re-anchor got there first: theirs is newer (#112). One gap, as
@@ -114,6 +124,7 @@ public:
         timeline_.store(kWriting, std::memory_order_release);
         fixed_.store(false, std::memory_order_release);
         offset_.store(kUnset, std::memory_order_release);
+        suggested_.store(kUnset, std::memory_order_release);
         timeline_.store(clockGeneration, std::memory_order_release);
     }
 
@@ -129,6 +140,7 @@ private:
     static constexpr uint32_t kWriting = MediaClock::kReservedGeneration;
 
     std::atomic<int64_t> offset_{kUnset};
+    std::atomic<int64_t> suggested_{kUnset};
     std::atomic<bool> fixed_{false};
     std::atomic<uint32_t> timeline_{kAnyTimeline};  // one writer at a time (the device, under its clock lock)
 };
