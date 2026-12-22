@@ -88,6 +88,7 @@ run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPLis
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+run TestRtcp            Tests/TestRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp NetworkEngine/RTP/RtcpSession.cpp
 run TestPtpMessages     Tests/TestPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpBestMaster   Tests/TestPtpBestMaster.cpp NetworkEngine/PTP/PtpBestMaster.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpSyncPairer   Tests/TestPtpSyncPairer.cpp
