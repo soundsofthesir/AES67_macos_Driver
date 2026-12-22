@@ -126,6 +126,13 @@ for helper in RtspTestServer.h PtpTestMaster.h RxTestSupport.h SapTestSupport.h;
 done
 echo '#include "RtspTestServer.h"' > "$copy/Tests/Wrapper.h"
 listed "a helper that includes another helper" "$with_threads" '#include "Wrapper.h"'
+listed "a helper included with angle brackets" "$with_threads" '#include <Tests/RtspTestServer.h>'
+listed "a system header" '"release", "sanitizers"' '#include <sys/socket.h>'
+listed "an include that is not found" "$with_threads" '#include "NoSuchHelper.h"'
+listed "a comment before the included name" "$with_threads" '#include /* server */ "RtspTestServer.h"'
+echo > "$copy/Tests/Unreadable.h"
+chmod 000 "$copy/Tests/Unreadable.h"
+listed "a helper that can't be read" "$with_threads" '#include "Unreadable.h"'
 printf '#include "%s"\n' LoopB.h > "$copy/Tests/LoopA.h"
 printf '#include "%s"\n' LoopA.h > "$copy/Tests/LoopB.h"
 listed "headers that include each other" '"release", "sanitizers"' '#include "LoopA.h"'
