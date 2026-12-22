@@ -153,8 +153,9 @@ bool TimeReceiver::reopen() {
         stop();
         return start();
     }
-    stop();
+    closeSockets();  // not stop(): if this Mac is the grandmaster, it stays it
     if (!openSockets()) {
+        stop();
         return false;
     }
     // Called only from the thread that calls start() and stop(), never from
@@ -177,7 +178,11 @@ bool TimeReceiver::reopen() {
     servo_->holdover(nowNanos());
     scheduleDelayRequest(nowNanos());
     publish();
-    return startThread();
+    if (!startThread()) {
+        stop();
+        return false;
+    }
+    return true;
 }
 
 bool TimeReceiver::startThread() {
@@ -197,6 +202,14 @@ bool TimeReceiver::startThread() {
 }
 
 void TimeReceiver::stop() {
+    closeSockets();
+    if (ownMaster_.active()) {
+        ownMaster_.end();
+        publish();  // no longer the grandmaster, and no time of its own
+    }
+}
+
+void TimeReceiver::closeSockets() {
     running_ = false;
     if (thread_.joinable()) {
         thread_.join();

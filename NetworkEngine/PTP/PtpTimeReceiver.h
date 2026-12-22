@@ -241,11 +241,13 @@ public:
     /// Open the sockets and start the thread.
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
+    /// Close the sockets and end the thread. If this Mac was the grandmaster, it no longer is.
     void stop();
 
     /// Open the sockets again on the interface as it is now (a new index or
     /// address), keeping the servo, which holds over meanwhile, and the
-    /// master. Starts afresh if not running.
+    /// master. If this Mac is the grandmaster, it stays it, with the same
+    /// time. Starts afresh if not running.
     /// @return false, stopped, if the sockets cannot be opened.
     bool reopen();
 
@@ -306,6 +308,7 @@ public:
 
 private:
     bool openSockets();
+    void closeSockets();  // and end the thread
     bool startThread();
     void run();
     void drain(Socket& socket);
