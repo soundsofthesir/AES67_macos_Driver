@@ -62,7 +62,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, but whether the error reaches the client is **[not confirmed]**. The result of a change has to be read separately in any case.
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit. The largest status could be some hundred kilobytes. **[not confirmed]**
+- Apple gives no size limit, and that the largest texts pass is **[not confirmed]**. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 860 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - A slow getter or setter would hold up a Core Audio thread, and perhaps other apps' calls. Both must return at once.
 - A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. **[not confirmed]** that they don't leak.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver uses the default tracer, so an app that reads status once a second would fill the log. Step 2 gives the driver a tracer that skips our properties.
@@ -112,8 +112,12 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesv` | read | Exists: the version text |
 | `aesi` | read | Protocol version, the commands this driver knows, a random ID made at each load |
 | `aess` | read | Live status: PTP, clock, and the counters and state of each stream |
-| `aesl` | read | The stream list with a revision: entries as in `streams.json`, and for each one not running, why (step 1 adds what is missing for that) |
+| `aesl` | read | The stream list with a revision: entries as in `streams.json` but with long texts cut, and for each one not running, why (step 1 adds what is missing for that). A receive stream that only waits for an app to use the device shows that in `aess`, not here, so starting audio doesn't change the list |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
+
+`NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
+
+Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes, and a reason 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
 Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess`. The app reads that once a second while its window is open.
 
@@ -204,7 +208,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 | Step | Content | Needs first | Test in CI |
 |---|---|---|---|
 | 0 | [Probe](#step-0-probe) | nothing | It builds |
-| 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. A small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
+| 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. In a second PR, a small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
 | 2 | The driver publishes them, with the control thread. A tracer that skips them | 0 (items 1, 5, 7 and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |

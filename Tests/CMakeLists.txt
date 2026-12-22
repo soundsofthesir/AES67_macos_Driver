@@ -139,6 +139,27 @@ target_include_directories(TestStreamConfig PRIVATE
 
 target_compile_features(TestStreamConfig PRIVATE cxx_std_17)
 
+# Test: the driver's messages to the apps as JSON (#27)
+add_executable(TestControlMessages
+    TestControlMessages.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestControlMessages PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlMessages PRIVATE cxx_std_17)
+
+target_compile_definitions(TestControlMessages PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
+
 # Test: streams.json entries built by aes67ctl setup
 add_executable(TestStreamSetup
     TestStreamSetup.cpp
@@ -688,6 +709,7 @@ add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME DoPDecoder COMMAND TestDoPDecoder)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
+add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
 add_test(NAME ToolChecks COMMAND TestToolChecks)
