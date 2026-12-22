@@ -49,6 +49,14 @@ struct ConfigurationStore {
         loadProblem = nil
     }
 
+    /// Adds `stream` to `streams` once the longer list is saved. When the save
+    /// is refused or fails it throws, and `streams` stays as it was.
+    mutating func add(_ stream: StreamInfo, to streams: inout [StreamInfo]) throws {
+        let longer = streams + [stream]
+        try save(DriverConfiguration(longer))
+        streams = longer
+    }
+
     /// Renames the file to a free config.json.unreadable-N, so that save() can
     /// write a new one. Returns the new location.
     @discardableResult

@@ -8,21 +8,6 @@ import Foundation
 import SwiftUI
 import CoreAudio
 
-// MARK: - Pending Stream for Sample Rate Mismatch
-
-struct PendingStreamInfo {
-    let name: String
-    let multicastIP: String
-    let port: UInt16
-    let numChannels: UInt16
-    let sampleRate: UInt32
-    let encoding: String
-    let direction: StreamDirection
-    let packetTimeMs: Double
-    let ttl: UInt8
-    let ptpDomain: Int
-}
-
 // MARK: - PTP Diagnostics
 
 /// Swift representation of PTP diagnostic information
@@ -37,8 +22,6 @@ struct PTPDiagnostics {
     var offsetNs: Int64 = 0
 
     // Network diagnostics
-    var firewallBlockingPTP: Bool = false
-    var firewallBlockingRTP: Bool = false
     var lastMessageReceived: Int = -1
     var lastMessageTime: Date = Date()
 
@@ -68,13 +51,12 @@ struct PTPDiagnostics {
 class DriverManager: ObservableObject {
     @Published var streams: [StreamInfo] = []
     @Published var isDriverLoaded: Bool = false
+    @Published private(set) var isRestartingCoreAudio = false
     @Published var showAddStreamSheet: Bool = false
     @Published var totalChannelsUsed: Int = 0
 
     // Sample rate management
     @Published var currentDeviceSampleRate: Double = 48000.0
-    @Published var showSampleRateMismatchAlert: Bool = false
-    @Published var pendingStream: PendingStreamInfo?
 
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
@@ -90,71 +72,43 @@ class DriverManager: ObservableObject {
     init() {
         currentRefreshInterval = UserDefaults.standard.double(forKey: "refreshInterval")
         if currentRefreshInterval < 0.5 { currentRefreshInterval = 1.0 }
-        checkDriverStatus()
+        refreshStatus()
         loadConfiguration()
         warnAboutOverlappingMappings()
-        loadDeviceSampleRate()
         startAutoRefresh()
     }
 
     // MARK: - Driver Status
 
-    func checkDriverStatus() {
-        // Check if AES67Driver.driver exists in HAL plugins
-        let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-        isDriverLoaded = FileManager.default.fileExists(atPath: driverPath)
-    }
-
     func checkDriverInstallation() {
-        checkDriverStatus()
+        refreshStatus()
 
-        if isDriverLoaded {
+        let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
+        if !FileManager.default.fileExists(atPath: driverPath) {
+            showAlert(title: "Driver Not Found",
+                     message: "Please install the AES67 driver package first.")
+        } else if isDriverLoaded {
             showAlert(title: "Driver Installed",
                      message: "AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/")
         } else {
-            showAlert(title: "Driver Not Found",
-                     message: "Please install the AES67 driver package first.")
+            showAlert(title: "Driver Not Loaded", message: "Restart Core Audio to load it.")
         }
     }
 
     func restartCoreAudio() {
-        let task = Process()
-        // launchd starts it again. With SIP on, launchctl kickstart can't restart it.
-        task.launchPath = "/usr/bin/killall"
-        task.arguments = ["coreaudiod"]
+        guard !isRestartingCoreAudio else { return }
+        isRestartingCoreAudio = true
 
-        do {
-            try task.run()
-            task.waitUntilExit()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = restartCoreAudioDaemon()
 
-            if task.terminationStatus == 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.checkDriverStatus()
+            // Give launchd time to start coreaudiod again
+            DispatchQueue.main.asyncAfter(deadline: .now() + (outcome == .restarted ? 1.0 : 0)) {
+                self.isRestartingCoreAudio = false
+                self.refreshStatus()
+                if case .failed(let message) = outcome {
+                    self.showAlert(title: "Core Audio Not Restarted", message: message)
                 }
-            } else {
-                // Fall back to AppleScript with privilege escalation
-                restartCoreAudioWithPrivileges()
-            }
-        } catch {
-            restartCoreAudioWithPrivileges()
-        }
-    }
-
-    private func restartCoreAudioWithPrivileges() {
-        let script = NSAppleScript(source: """
-            do shell script "/usr/bin/killall coreaudiod" with administrator privileges
-            """)
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
-
-        if let error = error {
-            DispatchQueue.main.async {
-                self.showAlert(title: "Restart Failed",
-                             message: "Could not restart Core Audio: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                self.checkDriverStatus()
             }
         }
     }
@@ -168,11 +122,11 @@ class DriverManager: ObservableObject {
         case noFreeChannels(String)
         case invalidChannelCount(String)
         case packetTooLarge(String)
+        case notSaved  // showConfigurationAlert has said why
     }
 
     /// Adds a stream, checking for sample rate compatibility
     /// Returns the result indicating success or the reason for failure
-    @discardableResult
     func addStream(name: String, multicastIP: String, port: UInt16,
                    numChannels: UInt16, sampleRate: UInt32, encoding: String,
                    direction: StreamDirection, packetTimeMs: Double = 1.0,
@@ -191,20 +145,6 @@ class DriverManager: ObservableObject {
 
         // Check sample rate compatibility unless bypassed
         if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
-            // Store pending stream for later addition
-            pendingStream = PendingStreamInfo(
-                name: name,
-                multicastIP: multicastIP,
-                port: port,
-                numChannels: numChannels,
-                sampleRate: sampleRate,
-                encoding: encoding,
-                direction: direction,
-                packetTimeMs: packetTimeMs,
-                ttl: ttl,
-                ptpDomain: ptpDomain
-            )
-            showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
         }
 
@@ -237,38 +177,15 @@ class DriverManager: ObservableObject {
         var newStream = stream
         newStream.mapping = mapping
 
-        streams.append(newStream)
+        do {
+            try configStore.add(newStream, to: &streams)
+        } catch {
+            showConfigurationAlert(for: error)
+            return .notSaved
+        }
         updateTotalChannels()
-        saveConfiguration()
 
         return .success
-    }
-
-    /// Adds the pending stream after sample rate change confirmation
-    func addPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        _ = addStream(
-            name: pending.name,
-            multicastIP: pending.multicastIP,
-            port: pending.port,
-            numChannels: pending.numChannels,
-            sampleRate: pending.sampleRate,
-            encoding: pending.encoding,
-            direction: pending.direction,
-            packetTimeMs: pending.packetTimeMs,
-            ttl: pending.ttl,
-            ptpDomain: pending.ptpDomain,
-            bypassSampleRateCheck: true
-        )
-
-        pendingStream = nil
-    }
-
-    /// Cancels the pending stream addition
-    func cancelPendingStream() {
-        pendingStream = nil
-        showSampleRateMismatchAlert = false
     }
 
     func removeStream(_ stream: StreamInfo) {
@@ -278,9 +195,15 @@ class DriverManager: ObservableObject {
     }
 
     func refreshStatus() {
-        checkDriverStatus()
-        // In a real implementation, this would query the driver for current status
-        // For now, we just refresh the driver status
+        // Core Audio calls can hang while coreaudiod restarts
+        guard !isRestartingCoreAudio else { return }
+
+        // Assign only changes: each assignment redraws every view
+        let deviceID = findAES67DeviceID()
+        if isDriverLoaded != (deviceID != nil) { isDriverLoaded = deviceID != nil }
+
+        let sampleRate = deviceID.flatMap { nominalSampleRate(of: $0) } ?? 48000.0
+        if currentDeviceSampleRate != sampleRate { currentDeviceSampleRate = sampleRate }
     }
 
     // MARK: - Channel Mapping
@@ -438,7 +361,7 @@ class DriverManager: ObservableObject {
             let packetTimeMs = packetTimeLine.flatMap { parsePacketTime($0, sampleRate: sampleRate) } ?? 1.0
 
             guard !multicastIP.isEmpty else {
-                print("Failed to import SDP: no multicast address found")
+                showAlert(title: "SDP Not Imported", message: "No multicast address")
                 return
             }
 
@@ -449,12 +372,15 @@ class DriverManager: ObservableObject {
             switch result {
             case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                 showAlert(title: "SDP Not Imported", message: problem)
-            case .success, .sampleRateMismatch:
+            case .sampleRateMismatch(let streamRate, let deviceRate):
+                showAlert(title: "SDP Not Imported",
+                          message: sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate))
+            case .success, .notSaved:
                 break
             }
 
         } catch {
-            print("Failed to import SDP: \(error)")
+            showAlert(title: "SDP Not Imported", message: error.localizedDescription)
         }
     }
 
@@ -500,10 +426,8 @@ class DriverManager: ObservableObject {
     }
 
     private func saveConfiguration() {
-        let config = DriverConfiguration(streams: streams.map { StreamConfig($0) },
-                                         mappings: streams.compactMap { $0.mapping })
         do {
-            try configStore.save(config)
+            try configStore.save(DriverConfiguration(streams))
         } catch {
             showConfigurationAlert(for: error)
         }
@@ -590,38 +514,16 @@ class DriverManager: ObservableObject {
 
     // MARK: - Sample Rate Management
 
-    /// Loads the current device sample rate from CoreAudio
-    private func loadDeviceSampleRate() {
-        guard let deviceID = findAES67DeviceID() else {
-            // Fall back to default if device not found
-            currentDeviceSampleRate = 48000.0
-            return
-        }
-
+    private func nominalSampleRate(of deviceID: AudioDeviceID) -> Double? {
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-
-        var sampleRate: Float64 = 48000.0
+        var sampleRate: Float64 = 0
         var dataSize = UInt32(MemoryLayout<Float64>.size)
-
-        let status = AudioObjectGetPropertyData(
-            deviceID,
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &sampleRate
-        )
-
-        if status == noErr {
-            currentDeviceSampleRate = sampleRate
-        } else {
-            print("Failed to get device sample rate: \(status)")
-            currentDeviceSampleRate = 48000.0
-        }
+        let status = AudioObjectGetPropertyData(deviceID, &propertyAddress, 0, nil, &dataSize, &sampleRate)
+        return status == noErr && sampleRate > 0 ? sampleRate : nil
     }
 
     /// Sets the device sample rate
@@ -676,73 +578,30 @@ class DriverManager: ObservableObject {
         }
     }
 
-    /// Changes device sample rate and adds the pending stream
-    func changeSampleRateAndAddPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        if setDeviceSampleRate(Double(pending.sampleRate)) {
-            addPendingStream()
-        }
-
-        showSampleRateMismatchAlert = false
-    }
-
-    /// Finds the AES67 virtual audio device ID
+    /// Finds the driver's device by its UID, DeviceUID in Driver/AES67Device.cpp
     private func findAES67DeviceID() -> AudioDeviceID? {
         var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+        let deviceUID = "com.aes67.driver.device" as CFString
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
 
-        var dataSize: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize
-        )
-
-        guard status == noErr else { return nil }
-
-        let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var devices = [AudioDeviceID](repeating: 0, count: deviceCount)
-
-        status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &devices
-        )
-
-        guard status == noErr else { return nil }
-
-        // Find AES67 device by name
-        for device in devices {
-            var namePropertyAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceName,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
+        let status = withUnsafePointer(to: deviceUID) { uidPointer in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &propertyAddress,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPointer,
+                &dataSize,
+                &deviceID
             )
-
-            var nameSize: UInt32 = 0
-            status = AudioObjectGetPropertyDataSize(device, &namePropertyAddress, 0, nil, &nameSize)
-            guard status == noErr else { continue }
-
-            var name = [CChar](repeating: 0, count: Int(nameSize))
-            status = AudioObjectGetPropertyData(device, &namePropertyAddress, 0, nil, &nameSize, &name)
-            guard status == noErr else { continue }
-
-            let deviceName = String(cString: name)
-            if deviceName.contains("AES67") {
-                return device
-            }
         }
 
-        return nil
+        // An unknown UID is no error: the device is then kAudioObjectUnknown
+        return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
     }
 
     /// Returns a formatted string for the sample rate

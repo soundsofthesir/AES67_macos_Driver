@@ -204,8 +204,8 @@ struct StreamListView: View {
             case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                 errorMessage = "Cannot add stream: \(problem)"
                 showingErrorAlert = true
-            case .sampleRateMismatch:
-                break  // not returned when the check is bypassed
+            case .sampleRateMismatch, .notSaved:
+                break  // the first can't happen with the bypass; the second has shown its own alert
             }
         }
 
@@ -302,6 +302,8 @@ struct StreamListView: View {
                 case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                     errorMessage = "Cannot add stream: \(problem)"
                     showingErrorAlert = true
+                case .notSaved:
+                    break  // DriverManager has shown an alert
                 }
             }
 

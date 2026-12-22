@@ -311,14 +311,76 @@ func testConfigurationStore(in folder: URL) throws {
     expectTrue(problem { try store.save(DriverConfiguration()) } == nil && text(url) != nil, "save after file moved")
 }
 
+// #166: a stream whose save is refused is not added, so nothing reports it as added
+func testAddRefused(in folder: URL) throws {
+    let url = folder.appendingPathComponent("refused.json")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "damaged".write(to: url, atomically: true, encoding: .utf8)
+    var store = ConfigurationStore(url: url)
+    var streams: [StreamInfo] = []
+    let stream = StreamInfo(savedStream("Added"), mappings: [])
+
+    expectTrue(isUnreadable(problem { try store.add(stream, to: &streams) }), "refused save reported")
+    expectTrue(streams.isEmpty, "stream not added when the save is refused")
+    expectTrue(try String(contentsOf: url, encoding: .utf8) == "damaged", "file unchanged by a refused add")
+
+    try store.setAside()
+    try store.add(stream, to: &streams)
+    expectTrue(streams.map(\.name) == ["Added"], "stream added after starting over")
+    expectTrue(try store.load()?.streams.map(\.name) == ["Added"], "added stream saved")
+}
+
 let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
 do {
     try testConfigurationStore(in: testFolder)
+    try testAddRefused(in: testFolder)
 } catch {
     print("FAIL configuration store: \(error)")
     failures += 1
 }
 try? FileManager.default.removeItem(at: testFolder)
+
+// #166: a refused bind is a permission problem, never reported as a firewall
+expectTrue(PortState(bindError: 0) == .free, "bind worked")
+expectTrue(PortState(bindError: EADDRINUSE) == .inUse, "port in use")
+expectEqual(PortState(bindError: EACCES).text, "No permission", "EACCES text")
+expectTrue(PortState(bindError: EADDRNOTAVAIL) == .failed(EADDRNOTAVAIL), "other bind error")
+
+func testPortInUse() {
+    let holder = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+    defer { close(holder) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let isBound = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(holder, $0, length) == 0 && getsockname(holder, $0, &length) == 0
+        }
+    }
+    expectTrue(isBound, "test socket bound")
+    expectTrue(checkUDPPort(UInt16(bigEndian: address.sin_port)) == .inUse, "port held by another socket")
+}
+testPortInUse()
+
+// #166: what osascript says after asking for the password
+func restartResult(_ status: Int32, _ errorText: String) -> RestartOutcome {
+    restartOutcome(CommandResult(status: status, errorText: errorText))
+}
+expectTrue(restartResult(0, "") == .restarted, "restart worked")
+expectTrue(restartResult(1, "0:66: execution error: User canceled. (-128)\n") == .cancelled, "password cancelled")
+expectTrue(restartResult(1, "0:66: execution error: No matching processes were found (1)\n")
+    == .failed("No matching processes were found (1)"), "restart error text")
+expectTrue(restartResult(1, "") == .failed("Exit code 1"), "restart error without text")
+do {
+    let result = try runCommand("/bin/sh", ["-c", "echo problem >&2; exit 3"])
+    expectTrue(result.status == 3 && result.errorText == "problem\n", "command status and error text")
+} catch {
+    expectTrue(false, "command ran: \(error)")
+}
+expectTrue((try? runCommand("/nonexistent", [])) == nil, "missing command throws")
+
+expectEqual(sampleRateProblem(streamRate: 48000, deviceRate: 44100),
+            "The stream is 48 kHz and the device is 44.1 kHz", "sample rate problem text")
 
 if failures > 0 {
     exit(1)
