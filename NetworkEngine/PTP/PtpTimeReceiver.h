@@ -10,6 +10,7 @@
 #include "PtpOtherDomains.h"
 #include "PtpOwnMaster.h"
 #include "PtpPathDelayMonitor.h"
+#include "PtpPeerDelay.h"
 #include "PtpServo.h"
 #include "PtpSilence.h"
 #include "PtpSocket.h"
@@ -187,6 +188,17 @@ private:
 /// announces on our domain, also one that Config::bestMaster does not expect,
 /// but once it has started only an expected one makes it stop (#150).
 ///
+/// With Config::peerDelay on, the delay is measured peer to peer instead
+/// (PeerDelay, #349): to the neighbouring port and not to the master. No
+/// Delay_Req goes out. The transparent clocks on the way add their own link
+/// delays to the Syncs' correction fields, so only the last link is left. The
+/// servo then runs without a path delay, and publish() adds the link delay to
+/// its time. We also answer the neighbour's Pdelay_Req, always. These messages
+/// have a multicast group of their own, on two more sockets that open, leave,
+/// join and close with the others. The line is never kept for another sender
+/// of the same grandmaster: without a Delay_Req nothing shows how far its time
+/// can be above the line.
+///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
 public:
@@ -199,6 +211,8 @@ public:
         bool unicastDelayRequests{false};  // hybrid mode
         std::size_t unicastFallbackAfter{4};  // unanswered or unsent unicast Delay_Reqs before multicast; 0 never
         double unicastFallbackSeconds{4.0};   // and for at least this long
+        bool peerDelay{false};             // peer-to-peer delay, not end to end; unicastDelayRequests has no effect
+        std::string peerGroup{"224.0.0.107"};  // link-local: no router forwards it
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
         double rejoinEverySeconds{30.0};   // at least this long from joining again to the next leave
@@ -226,7 +240,7 @@ public:
         // sender counts after two Announces in a row, when the servo resets
         std::optional<ClockIdentity> grandmaster;
         bool isGrandmaster{false};  // this Mac is the grandmaster: master, grandmaster and estimate are its own
-        double pathDelayNs{0.0};
+        double pathDelayNs{0.0};  // with peerDelay, that of the link to the neighbour
         uint64_t syncs{0};
         uint64_t followUps{0};
         uint64_t delayRequests{0};
@@ -318,6 +332,7 @@ public:
 private:
     bool openSockets();
     void closeSockets();  // and end the thread
+    void closeOpenSockets();
     bool startThread();
     void run();
     // Handles the packets that wait, at most kMaxPacketsPerDrain. The rest wait
@@ -351,6 +366,10 @@ private:
     bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
+    void sendPeerDelayRequestIfDue(uint64_t nowNs);
+    void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs);
+    void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
+    void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
     void publish();
     bool isFromNetwork(const std::optional<Message>& message, uint32_t sourceAddress) const;
@@ -370,6 +389,8 @@ private:
     uint32_t selfAddress_{0};  // our interface's IPv4 address (network byte order), 0 if it has none
     Socket event_;
     Socket general_;
+    Socket peerEvent_;    // the same ports in Config::peerGroup, open only with peerDelay. They only
+    Socket peerGeneral_;  // receive: event_ and general_ send to that group too
     // The interface the PTP group is joined on. With none named in the
     // configuration it is looked up once, when the sockets open: a rejoin that
     // left it to the routing table could move to another, such as a VPN's
@@ -426,6 +447,14 @@ private:
     PathDelayMonitor pathDelayMonitor_;    // whether the path delay is being measured, for the log (#173)
     uint64_t ignoredDelayResps_{0};        // since the last log line about them
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
+    static constexpr uint64_t kPeerRequestIntervalNs = 1000000000;
+    PeerDelay peerDelay_;
+    PdelayAnswerLimit peerAnswerLimit_;
+    uint16_t peerSequence_{0};
+    uint64_t nextPeerRequestNs_{0};
+    PeerDelay::State loggedPeerState_{PeerDelay::State::Waiting};
+    std::optional<PeerDelay::Neighbour> loggedNeighbour_;
+    bool otherPeerLogged_{false};  // for this neighbour
     int8_t logDelayInterval_{0};
     uint64_t nextDelayNs_{0};
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
