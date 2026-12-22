@@ -56,6 +56,7 @@ RTPTransmitter::RTPTransmitter(
     std::random_device rd;
     ssrc_ = rd();
     nextTimestamp_ = rd();  // RFC 3550: start the RTP timeline at a random value
+    sequenceNumber_ = static_cast<uint16_t>(rd());  // and the packet numbers (#124)
 
     const size_t channels = std::max<size_t>(sdp_.numChannels, 1);
     buffer_ = std::make_unique<TimestampedAudioBuffer>(
@@ -128,7 +129,7 @@ bool RTPTransmitter::start() {
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
         rtpSocket_.close();
         startFailure_ = StartFailure::noRoute("output", mapping_.deviceChannelStart, sdp_.numChannels);
-        AES67_LOGF("RTPTransmitter::start: no route for device channels %zu-%zu: %s (stream=%s)",
+        AES67_LOGF("RTPTransmitter::start: no route for device channels %d-%d: %s (stream=%s)",
                    mapping_.deviceChannelStart, mapping_.deviceChannelStart + sdp_.numChannels - 1,
                    startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
