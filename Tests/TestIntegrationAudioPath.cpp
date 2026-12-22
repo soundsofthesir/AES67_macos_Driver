@@ -89,7 +89,8 @@ namespace {
         return std::max(arrivedLate, dropped + static_cast<size_t>(stats.missedPlayout));
     }
 
-    // What may excuse an unheard packet, read while the receiver still runs.
+    // What may excuse an unheard packet, read once the run's packets have been
+    // received. The counts stay readable after stop().
     // Packets are judged by when they arrived, as the receiver judges them, not
     // by when they were sent (#436).
     struct Excused {
@@ -768,8 +769,27 @@ bool testLatePacketsAreJudgedByArrival() {
     TEST_ASSERT(excusedPackets(3, counts) == 3, "A late packet that also missed playout is excused once");
     TEST_ASSERT(excusedPackets(2, counts) == 3, "A packet that arrived on time and missed playout is excused too");
 
+    // Up to 48 silent samples for each excused packet, and none without one
+    const auto carriesWith = [](size_t silentSamples, size_t excusedCount) {
+        SDPSession unused = createTestSDP("Not started", "239.69.69.19", testPort(15042), 2, "L16");
+        TestSupport::RxHarness context;
+        const RTPReceiver idle(unused, createTestMapping(StreamID::generate(), "Not started", 2, 0), context.context());
+        Excused excused(idle, TestSupport::SendPacer(), TestSupport::ArrivalCheck());
+        excused.packets = excusedCount;
+        std::vector<float> region(480, 0.5f);
+        std::fill_n(region.begin() + 100, silentSamples, 0.0f);
+        return carries(region, 0.5f, 0.01f, excused);
+    };
+    TEST_ASSERT(carriesWith(48, 1) && carriesWith(96, 2), "An excused packet may leave 48 silent samples");
+    TEST_ASSERT(!carriesWith(49, 1) && !carriesWith(97, 2), "An excused packet may not leave more than 48");
+    TEST_ASSERT(carriesWith(0, 0) && !carriesWith(1, 0), "With nothing excused no sample may be silent");
+
     // A stall between the first send and the pacer's first look at the clock
-    // makes every later packet late, and the pacer's schedule starts after it
+    // makes every later packet late, and the pacer's schedule starts after it.
+    // The drop point is 8 ms behind the first packet's arrival, so with 100 ms
+    // that packet may itself be 92 ms late. A longer stall can't cause a
+    // re-anchor: that takes late packets holding 50 ms of audio, however long
+    // they take to arrive, and these 15 hold 15 ms.
     const int numPackets = 16;
     SDPSession sdp = createTestSDP("Late RX", "239.69.69.19", testPort(15042), 2, "L16");
     ChannelMapping mapping = createTestMapping(StreamID::generate(), "Late RX", 2, 0);
@@ -781,7 +801,7 @@ bool testLatePacketsAreJudgedByArrival() {
     TestSupport::SendPacer pacer;
     for (int i = 0; i < numPackets; ++i) {
         sendRawRTPPacket("239.69.69.19", testPort(15042), i, i * 48, 0x77777777, PT_AES67_L16, payload.data(), payload.size());
-        if (i == 0) std::this_thread::sleep_for(std::chrono::milliseconds(12));
+        if (i == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         pacer.wait();
     }
     TEST_ASSERT(TestSupport::waitForDatagrams(receiver, numPackets), "The receiver should read every packet");
