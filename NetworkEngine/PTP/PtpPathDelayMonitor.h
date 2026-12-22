@@ -98,11 +98,14 @@ public:
     }
 
     /// A Delay_Req was due but could not be sent.
+    /// @param fallsBack It makes hybrid mode change to multicast: then the
+    /// run may only be reported as CannotSend. Whether the master answers is
+    /// for the multicast ones to show (#406).
     /// @return true if the state changed.
-    bool sendFailed(int error, uint64_t nowNs) {
+    bool sendFailed(int error, uint64_t nowNs, bool fallsBack = false) {
         report_.sendError = error;
         request_ = Request{nowNs, Cause::NotSent};
-        return finish(false, nowNs);
+        return finish(false, nowNs, fallsBack);
     }
 
     /// A Delay_Resp to us that does not count as the answer
@@ -158,7 +161,7 @@ private:
         std::array<std::size_t, kCauses> causes{};
     };
 
-    bool finish(bool used, uint64_t nowNs) {
+    bool finish(bool used, uint64_t nowNs, bool onlyCannotSend = false) {
         if (!request_) return false;
         const Request request = *request_;
         request_.reset();
@@ -173,15 +176,16 @@ private:
         if (run_.count < kRunLength || nowNs - run_.firstSentNs < kMinRunNs) return false;
         const Run done = run_;
         run_ = Run{};
-        return done.used ? become(State::Measured, report_.reason, nowNs) : becomeProblem(done, nowNs);
+        return done.used ? become(State::Measured, report_.reason, nowNs) : becomeProblem(done, nowNs, onlyCannotSend);
     }
 
-    bool becomeProblem(const Run& run, uint64_t nowNs) {
+    bool becomeProblem(const Run& run, uint64_t nowNs, bool onlyCannotSend) {
         // The most common cause; on a tie, one that says more than silence
         std::size_t most = 0;
         for (std::size_t i = 1; i < kCauses; ++i) {
             if (run.causes[i] > 0 && run.causes[i] >= run.causes[most]) most = i;
         }
+        if (onlyCannotSend && static_cast<Cause>(most) != Cause::NotSent) return false;
         // A mix of problems does not move one problem to another and back
         const bool inProblem = report_.state != State::Waiting && report_.state != State::Measured;
         if (inProblem && run.causes[most] != run.count) return false;

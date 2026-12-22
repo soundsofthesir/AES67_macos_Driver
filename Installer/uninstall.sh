@@ -155,7 +155,8 @@ if [ "$HAS_SETTINGS" = true ]; then
     read -p "Remove the AES67 Manager settings of $SUDO_USER? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        if as_user rm -f "$USER_CONFIG_DIR/config.json" &&
+        if as_user rm -f "$USER_CONFIG_DIR/config.json" "$USER_CONFIG_DIR/config.json.bak" \
+               "$USER_CONFIG_DIR"/config.json.unreadable-* &&
            { ! as_user test -f "$USER_PREFS" || as_user defaults delete "$MANAGER_ID"; }; then
             echo "Manager settings removed"
         else

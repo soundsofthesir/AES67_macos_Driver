@@ -497,7 +497,8 @@ public:
         // Sync intervals without a Sync before Locked drops to Holdover. The
         // interval is the one the master's Syncs carry (setSyncInterval), or
         // the median of the latest gaps between them if that is longer; the
-        // average over the window when they carry none
+        // average over the window when they carry none. A Sync and its
+        // repeats count once in both (#358)
         size_t syncReceiptTimeout{3};
         double minSyncReceiptTimeoutSeconds{1.0};
         double holdoverLimitSeconds{60.0};  // then the line is dropped and a new timeline begins
@@ -551,6 +552,15 @@ public:
     /// line is Locked or held over.
     std::optional<double> lockedLineDelayResidual(uint64_t hostSendNs, uint64_t masterReceiveNs,
                                                   double correctionNs) const;
+
+    /// A Sync's receive time, and its send time with the corrections added.
+    struct SyncTimes {
+        uint64_t hostReceiveNs{0};
+        uint64_t masterSendNs{0};
+    };
+    /// Whether the later Sync is the master repeating the earlier one: sent
+    /// and received within repeatGapNs of it.
+    bool repeats(const SyncTimes& later, const SyncTimes& earlier) const;
 
     /// The same grandmaster by another path (another sender): keep the line,
     /// lock and generation, but forget the Delay_Req history, which measured
@@ -783,7 +793,7 @@ private:
     double secondsSincePreviousExchange() const;  // from our own send times, at most delayMaxFallGapSeconds
     // Whether a Sync at hostNs came in the same burst as the last step candidate
     bool inBurstOfLastCandidate(uint64_t hostNs) const;
-    bool repeats(const Sample& later, const Sample& earlier) const;  // sent and received within repeatGapNs
+    bool repeats(const Sample& later, const Sample& earlier) const;
     double burstGapNs() const;  // Syncs closer together than this came in one burst. 0: too few Syncs to tell
     // Whether the line rests on a pile of unqueued Syncs spread over the
     // window, so that it is neither tilted nor resting on queued ones
@@ -810,7 +820,10 @@ private:
     void moveLine(double slope, const std::vector<Sample>& since, uint64_t remeasureFromNs);
     void releaseSlope();  // once the Syncs since a small step give a trusted line
     double syncIntervalNs() const;   // the one Syncs carry, or recentSyncGapNs if that is longer
-    double recentSyncGapNs() const;  // the median of the latest gaps between accepted Syncs
+    // The median of the latest gaps between accepted Syncs. withRepeats:
+    // those between a Sync and its repeats too
+    double recentSyncGapNs(bool withRepeats = true) const;
+    double averageSyncGapNs() const;  // over the window, counting a Sync and its repeats once
     bool settled() const;  // enough Syncs, over a long enough span, to trust the line
     bool agrees() const;   // the recent estimates all agree with the current one
     double observedQueueingNs() const;  // the most any recent accepted Sync was held up

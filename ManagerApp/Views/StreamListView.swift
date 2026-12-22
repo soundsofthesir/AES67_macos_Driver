@@ -184,7 +184,7 @@ struct StreamListView: View {
         // Change device sample rate
         if driverManager.setDeviceSampleRate(Double(pending.sampleRate)) {
             // Add the stream with bypassed check
-            _ = driverManager.addStream(
+            let result = driverManager.addStream(
                 name: pending.name,
                 multicastIP: pending.multicastIP,
                 port: pending.port,
@@ -193,11 +193,20 @@ struct StreamListView: View {
                 encoding: pending.encoding,
                 direction: .receive,
                 packetTimeMs: pending.packetTimeMs,
+                ttl: pending.ttl,
                 bypassSampleRateCheck: true
             )
 
-            successMessage = "Added stream '\(pending.name)' (\(pending.numChannels) channels, \(formatSampleRate(pending.sampleRate))). Device sample rate changed to \(formatSampleRate(pending.sampleRate))."
-            showingSuccessAlert = true
+            switch result {
+            case .success:
+                successMessage = "Added stream '\(pending.name)' (\(pending.numChannels) channels, \(formatSampleRate(pending.sampleRate))). Device sample rate changed to \(formatSampleRate(pending.sampleRate))."
+                showingSuccessAlert = true
+            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
+                errorMessage = "Cannot add stream: \(problem)"
+                showingErrorAlert = true
+            case .sampleRateMismatch:
+                break  // not returned when the check is bypassed
+            }
         }
 
         showingSampleRateMismatchAlert = false
@@ -277,6 +286,7 @@ struct StreamListView: View {
                     encoding: parsed.encoding,
                     direction: .receive,
                     packetTimeMs: parsed.packetTimeMs,
+                    ttl: parsed.ttl,
                     bypassSampleRateCheck: true
                 )
 
@@ -289,10 +299,7 @@ struct StreamListView: View {
                     // This shouldn't happen with bypass, but handle just in case
                     pendingSDPImport = parsed
                     showingSampleRateMismatchAlert = true
-                case .channelLimitExceeded:
-                    errorMessage = "Cannot add stream: would exceed \(deviceChannelLimit) channel limit"
-                    showingErrorAlert = true
-                case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+                case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
                     errorMessage = "Cannot add stream: \(problem)"
                     showingErrorAlert = true
                 }

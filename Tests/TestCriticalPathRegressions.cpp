@@ -46,6 +46,7 @@
 #include <sys/socket.h>
 #include <net/if.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -57,6 +58,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -2865,6 +2867,71 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     std::filesystem::remove(path + ".bak", ec);
 }
 
+// #120: a save used to flush the disk with the streams lock held, so the PTP
+// thread waited for the disk. A FIFO in place of the file is the slow disk
+// here: the save reads the old file first, and that read ends only when the
+// test closes its end.
+void testSlowSaveDoesNotHoldTheStreamsLock() {
+    std::cout << "#120: a slow save doesn't hold the streams lock, and the newest streams end up saved" << std::endl;
+    const std::string path = useNoConfig("slowsave");
+    CHECK(mkfifo(path.c_str(), 0644) == 0, "the FIFO should be made");
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    const auto add = [&manager](const char* name, const char* group, int port, uint16_t deviceStart) {
+        SDPSession sdp = makeRxSDP(group, testPort(port), 2);
+        sdp.sessionName = name;
+        return manager.addStream(sdp, makeMapping(2, deviceStart));
+    };
+
+    auto first = std::async(std::launch::async, [&] { return add("Slow One", "239.69.99.246", 25434, 0); });
+    // A FIFO opens for writing without waiting only once a reader has it open
+    int disk = -1;
+    const bool saving = TestWait::waitUntil([&] {
+        disk = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        return disk >= 0;
+    });
+    CHECK(saving, "the add should be saving");
+    if (!saving) return;
+
+    auto ptp = std::async(std::launch::async, [&] {
+        manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 0});
+        return manager.getActiveStreams();
+    });
+    const bool isFree = ptp.wait_for(TestWait::kDefaultTimeout) == std::future_status::ready;
+    CHECK(isFree, "the PTP thread should not wait for the save");
+    if (!isFree) {
+        close(disk);
+        return;
+    }
+    const auto streams = ptp.get();
+    CHECK(streams.size() == 1, "the stream being saved should be there");
+    const StreamID firstID = streams.empty() ? StreamID::null() : streams[0].id;
+
+    // Two more edits, whose saves wait for the first one, and a load, which
+    // must not bring back the removed stream from the file
+    auto removed = std::async(std::launch::async, [&] {
+        const bool ok = manager.removeStream(firstID);
+        return ok && readText(path).find("Slow One") == std::string::npos;
+    });
+    CHECK(TestWait::waitUntil([&] { return !manager.hasStream(firstID); }), "the stream should be removed meanwhile");
+    auto second = std::async(std::launch::async, [&] { return add("Slow Two", "239.69.99.247", 25435, 0); });
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 1; }), "another should be added meanwhile");
+    auto loaded = std::async(std::launch::async, [&] { manager.loadSavedStreams(); });
+    CHECK(std::filesystem::is_fifo(path), "nothing should be saved yet");
+
+    close(disk);
+    CHECK(!first.get().isNull(), "the first add should succeed");
+    CHECK(removed.get(), "a removal should be in the file when removeStream() returns");
+    const StreamID secondID = second.get();
+    loaded.get();
+    CHECK(manager.getStreamCount() == 1 && manager.hasStream(secondID), "only the second stream should run");
+    const auto saved = savedEntries(path);
+    CHECK(saved.size() == 1 && saved[0].config && saved[0].config->mapping.streamID == secondID,
+          "only the second stream should be in the file (" << saved.size() << " entries)");
+}
+
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");
@@ -4795,6 +4862,7 @@ int main() {
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
+    testSlowSaveDoesNotHoldTheStreamsLock();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();

@@ -25,6 +25,7 @@
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
@@ -269,25 +270,6 @@ bool restartAndWait() {
 // status
 // ---------------------------------------------------------------------------
 
-std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result) {
-    const bool send = Setup::directionOf({stream, {}}) == Setup::Direction::Send;
-    if (!result.joined) return "can't listen on the group";
-    if (result.packets == 0) {
-        return send ? "no packets (driver not loaded, or this terminal lacks Local Network permission)"
-                    : "no packets (the driver joins only while an app uses the device; check the sender)";
-    }
-    const double perSecond = result.packets * 1000.0 / static_cast<double>(kProbeTime.count());
-    char text[96];
-    if (stream.sdp.encoding == "L24" && result.peakDbfs) {
-        std::snprintf(text, sizeof(text), "%.0f packets/s, peak %.1f dBFS", perSecond, *result.peakDbfs);
-    } else if (stream.sdp.encoding == "L24") {
-        std::snprintf(text, sizeof(text), "%.0f packets/s, silent", perSecond);
-    } else {
-        std::snprintf(text, sizeof(text), "%.0f packets/s", perSecond);
-    }
-    return text;
-}
-
 int status() {
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
     std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
@@ -307,7 +289,9 @@ int status() {
             const PersistedStreamConfig& s = *streams[i];
             const std::string address = interfaceInfo(s.networkInterface).ipv4;
             if (!address.empty() && Setup::isMulticastIPv4(s.sdp.connectionAddress)) {
-                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime);
+                const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
+                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime,
+                                   send ? std::string{} : onlySender(s.sdp));
             }
         });
     }
@@ -322,8 +306,8 @@ int status() {
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << (probed ? forLog(s.networkInterface, 64) + "  " + describeProbe(s, results[i])
-                             : std::string("default interface, not probed"))
+                  << (probed ? forLog(s.networkInterface, 64) + fromText(s) + "  " + describeProbe(s, results[i], kProbeTime)
+                             : "default interface" + fromText(s) + ", not probed")
                   << std::endl;
     }
     if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
@@ -366,21 +350,40 @@ int version() {
     return kOk;
 }
 
+/// ptp.json's settings. nullopt if there is no file, or, with the reason
+/// printed, if it can't be used.
+std::optional<Ptp::Settings> loadPtpSettings() {
+    std::optional<std::string> text;
+    if (!readConfigFile(ptpPath(), text) || !text) return std::nullopt;
+    std::string error;
+    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
+    if (error.empty()) return settings;
+    std::cerr << ptpPath() << ": " << error << "; the driver leaves PTP off. Fix or remove it" << std::endl;
+    return std::nullopt;
+}
+
+/// The interface the driver would use now for a setting in its files.
+std::string interfaceFor(const std::string& setting, const std::string& destination) {
+    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
+    return state ? state->name : "";
+}
+
 int doctor(const Args& args) {
     const std::string name = args.value("--interface");
     if (!name.empty() && !checkInterface(name)) return kUsage;
     std::vector<std::string> groups = args.all("--group");
     if (!checkGroups(groups)) return kUsage;
+    // A file that can't be read is reported, and the rest still checked
+    const auto entries = loadStreams().value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) {
-        if (const auto entries = loadStreams()) {
-            for (const auto& entry : *entries) {
-                if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                    groups.push_back(entry.config->sdp.connectionAddress);
-                }
+        for (const auto& entry : entries) {
+            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
+                groups.push_back(entry.config->sdp.connectionAddress);
             }
         }
     }
-    const auto findings = diagnose(gatherFacts(name, groups));
+    const auto configured = configuredInterfaces(loadPtpSettings(), entries, interfaceFor);
+    const auto findings = diagnose(gatherFacts(name, groups, configured));
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }
@@ -704,7 +707,7 @@ int list() {
                   << "  " << s.sdp.numChannels << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << (s.networkInterface.empty() ? "default interface" : forLog(s.networkInterface, 64)) << "  "
-                  << forLog(s.sdp.sessionName, 128) << (s.enabled ? "" : "  (disabled)") << std::endl;
+                  << forLog(s.sdp.sessionName, 128) << fromText(s) << (s.enabled ? "" : "  (disabled)") << std::endl;
     }
     if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     return kOk;

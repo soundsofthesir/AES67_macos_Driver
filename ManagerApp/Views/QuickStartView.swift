@@ -563,10 +563,8 @@ struct AddStreamStep: View {
         case .success, .sampleRateMismatch:
             addError = nil
             onNext()
-        case .invalidChannelCount(let problem), .packetTooLarge(let problem):
+        case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
             addError = problem
-        case .channelLimitExceeded:
-            addError = "Adding \(numChannels) channels would exceed the \(deviceChannelLimit) channel limit"
         }
     }
 

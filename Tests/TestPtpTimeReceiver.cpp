@@ -98,6 +98,7 @@ struct TimeReceiverTestAccess {
         r.pathDelayMonitor_.syncReceived(dueNs);
         r.lastRequestUnicast_ = unicast;
         r.judgeLastDelayReq(dueNs);
+        r.delayTimes_.clear();  // the next request takes its place
     }
     static void sendDelayReq(TimeReceiver& r, uint64_t nowNs) {
         r.nextDelayNs_ = 0;
@@ -107,6 +108,7 @@ struct TimeReceiverTestAccess {
     static void forgetLastChange(TimeReceiver& r) { r.pathDelayMonitor_ = PathDelayMonitor{}; }
     static bool checkingPath(const TimeReceiver& r) { return r.pathCheck_.has_value(); }
     static bool fallenBack(const TimeReceiver& r) { return r.route_.fallenBack(); }
+    static int fallbackSendError(const TimeReceiver& r) { return r.route_.sendError(); }
     static const TimeReceiver::Status& counters(const TimeReceiver& r) { return r.counters_; }
     /// As start() leaves it, with its sockets open, without a thread (#197)
     static bool open(TimeReceiver& r, uint64_t nowNs) {
@@ -698,23 +700,33 @@ struct SyncFeed {
         uint64_t syncQueueNs{0};   // every Sync held this long on top
         uint64_t delayQueueNs{0};  // every Delay_Req held this long on top
         bool answers{true};        // the master answers Delay_Req
+        int copies{1};             // how often the master sends each Sync, kRepeatNs apart
+        int exchanges{1};          // after a Sync, kRepeatNs apart
+        uint64_t exchangeEvery{1}; // only after every so many Syncs
     };
+    static constexpr uint64_t kRepeatNs = 20000;
     // Syncs and exchanges for `seconds`
     void syncs(const PortIdentity& from, double seconds, int64_t offsetNs, const Path& path) {
         const uint64_t end = hostNs + static_cast<uint64_t>(seconds * 1e9);
         const uint64_t master = kEpochNs + static_cast<uint64_t>(offsetNs);
         for (; hostNs < end; hostNs += kIntervalNs) {
-            const uint64_t t1 = master + hostNs - path.delayNs - path.syncQueueNs;
-            TimeReceiverTestAccess::receive(receiver, buildSync(from, 0, sequence++, -3, false, timestampOf(t1)),
-                                            HostTimebase::current().nanosToTicks(hostNs), 0);
-            if (!path.answers) continue;
-            // Sent as the Sync arrives; the master's time when it gets there
-            const uint64_t t3 = hostNs;
-            const uint64_t t4 = master + t3 + path.delayNs + path.delayQueueNs;
-            TimeReceiverTestAccess::sent(receiver, delaySequence, t3, t3);
-            TimeReceiverTestAccess::receive(
-                receiver, buildDelayResp(from, 0, delaySequence, -3, timestampOf(t4), self), 0, addressOf(from));
-            ++delaySequence;
+            uint64_t t2 = hostNs;
+            for (int copy = 0; copy < path.copies; ++copy) {
+                t2 = hostNs + static_cast<uint64_t>(copy) * kRepeatNs;
+                const uint64_t t1 = master + t2 - path.delayNs - path.syncQueueNs;
+                TimeReceiverTestAccess::receive(receiver, buildSync(from, 0, sequence++, -3, false, timestampOf(t1)),
+                                                HostTimebase::current().nanosToTicks(t2), 0);
+            }
+            if (!path.answers || hostNs / kIntervalNs % path.exchangeEvery != 0) continue;
+            for (int exchange = 0; exchange < path.exchanges; ++exchange) {
+                // Sent as the Sync arrives; the master's time when it gets there
+                const uint64_t t3 = t2 + static_cast<uint64_t>(exchange) * kRepeatNs;
+                const uint64_t t4 = master + t3 + path.delayNs + path.delayQueueNs;
+                TimeReceiverTestAccess::sent(receiver, delaySequence, t3, t3);
+                TimeReceiverTestAccess::receive(
+                    receiver, buildDelayResp(from, 0, delaySequence, -3, timestampOf(t4), self), 0, addressOf(from));
+                ++delaySequence;
+            }
         }
     }
     const Servo& servo() const { return TimeReceiverTestAccess::servo(receiver); }
@@ -769,7 +781,7 @@ void testGrandmasterChangeBehindTheSameSender() {
 // exchanges show, whatever their queueing, that its time is within the lock
 // threshold of the line's and its path delay within it of the held one
 struct SameGrandmasterCase {
-    const char* name;
+    std::string name;
     SyncFeed::Path first;
     SyncFeed::Path second;
     int64_t offsetNs;  // the second's time less the first's
@@ -823,7 +835,13 @@ void testSameGrandmasterByAnotherSender() {
         // exchanges, which queueing only raises, show it
         {"300 us ahead, every Sync queued 250 us", {50000}, {50000, 250000}, 300000, false},
     };
-    for (const auto& c : cases) runSameGrandmasterCase(c);
+    for (const auto& c : cases) {
+        runSameGrandmasterCase(c);
+        SameGrandmasterCase repeated = c;
+        repeated.name += ", each Sync sent 4 times";
+        repeated.first.copies = repeated.second.copies = 4;
+        runSameGrandmasterCase(repeated);
+    }
 
     // The second never answers Delay_Req: there is no judging the line
     SyncFeed feed;
@@ -842,6 +860,52 @@ void testSameGrandmasterByAnotherSender() {
     CHECK(feed.servo().generation() == generation + 1,
           "and a new timeline after " << TimeReceiver::kPathCheckMaxSyncs << " (generation "
                                       << feed.servo().generation() << ")");
+}
+
+// #358: the check counted each repeat of a Sync. One Sync sent 4 times was
+// enough for it, and 16 used up the 64 it waits for the exchanges
+void testRepeatedSyncsCountOnceInThePathCheck() {
+    std::cout << "#358: the check of another sender counts a Sync sent 4 times once" << std::endl;
+    const PortIdentity first = SyncFeed::sender(0x01), second = SyncFeed::sender(0x02);
+    SyncFeed::Path path{50000};
+    path.copies = 4;
+    const auto changeSender = [&](SyncFeed& feed) {
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+        feed.syncs(first, 12, 0, path);
+        CHECK(feed.servo().state() == Servo::State::Locked, "locked via the first");
+        feed.announce(second, SyncFeed::grandmaster(1), 1);
+        feed.announce(second, SyncFeed::grandmaster(1), 1);
+        CHECK(TimeReceiverTestAccess::checkingPath(feed.receiver), "the second sender is being checked");
+        return feed.servo().generation();
+    };
+    constexpr double kOneSync = 0.125;  // seconds
+
+    // The network holds the first Sync and its repeats. The exchanges come
+    // faster than the Syncs, so the check waits for the Syncs alone
+    SyncFeed fast;
+    uint32_t generation = changeSender(fast);
+    SyncFeed::Path onTime = path;
+    onTime.exchanges = 4;
+    SyncFeed::Path held = onTime;
+    held.syncQueueNs = 250000;
+    fast.syncs(second, kOneSync, 0, held);
+    fast.syncs(second, 2 * kOneSync, 0, onTime);
+    CHECK(TimeReceiverTestAccess::checkingPath(fast.receiver), "3 Syncs: still checking");
+    fast.syncs(second, kOneSync, 0, onTime);
+    CHECK(!TimeReceiverTestAccess::checkingPath(fast.receiver), "the fourth Sync decides");
+    CHECK(fast.servo().generation() == generation && fast.servo().state() == Servo::State::Locked,
+          "one held Sync does not lose the line (generation " << fast.servo().generation() << ")");
+
+    // One exchange a second: the fourth comes within 32 Syncs
+    SyncFeed slow;
+    generation = changeSender(slow);
+    SyncFeed::Path rare = path;
+    rare.exchangeEvery = 8;
+    slow.syncs(second, 32 * kOneSync, 0, rare);
+    CHECK(!TimeReceiverTestAccess::checkingPath(slow.receiver), "the fourth exchange decides");
+    CHECK(slow.servo().generation() == generation && slow.servo().state() == Servo::State::Locked,
+          "the line is kept (generation " << slow.servo().generation() << ")");
 }
 
 // The decision itself, on the bounds the measurements give
@@ -917,6 +981,17 @@ void testDelayReqRoute() {
     DelayReqRoute never(0, 0);
     for (uint64_t i = 0; i < 100; ++i) never.unanswered(i * kSecond, (i + 1) * kSecond);
     CHECK(!never.fallenBack(), "a limit of 0 never falls back");
+
+    // #406: the fallback line gives the send error, but not one from before an answer
+    DelayReqRoute mixed(4, 4 * kSecond);
+    mixed.unanswered(1 * kSecond, 1 * kSecond, EHOSTUNREACH);
+    for (uint64_t i = 2; i < 5; ++i) mixed.unanswered(i * kSecond, (i + 1) * kSecond);
+    CHECK(mixed.fallenBack() && mixed.sendError() == EHOSTUNREACH, "one not sent, three unanswered: the error is kept");
+    DelayReqRoute answeredSince(4, 4 * kSecond);
+    answeredSince.unanswered(1 * kSecond, 1 * kSecond, EHOSTUNREACH);
+    answeredSince.answered();
+    for (uint64_t i = 2; i < 6; ++i) answeredSince.unanswered(i * kSecond, (i + 1) * kSecond);
+    CHECK(answeredSince.fallenBack() && answeredSince.sendError() == 0, "an answer since: no error");
 }
 
 // After the interface changes the master may be at another address: its
@@ -962,6 +1037,11 @@ void testHybridModeFallsBackToMulticast() {
     CHECK(master.unicastDelayRequests() >= 4 && master.multicastDelayRequests() > 0,
           "after unicast ones went unanswered (unicast " << master.unicastDelayRequests() << ", multicast "
                                                          << master.multicastDelayRequests() << ")");
+    // #406: the master may be reachable by unicast from the interface as it is now
+    const auto unicastBefore = master.unicastDelayRequests();
+    CHECK(receiver.reopen() && !receiver.status().multicastFallback, "opening the sockets again ends the fallback");
+    CHECK(TestWait::waitUntil([&] { return master.unicastDelayRequests() > unicastBefore; }, std::chrono::seconds(30)),
+          "and unicast is tried again");
     receiver.stop();
 }
 
@@ -1227,6 +1307,52 @@ void testUnsentUnicastFallsBackToMulticast() {
     body.grandmasterIdentity = other.clock;
     for (uint16_t i = 0; i < 2; ++i) Access::receive(receiver, buildAnnounce(other, 0, i, 0, body), 0, loopback);
     CHECK(Access::master(receiver) == other && !Access::fallenBack(receiver), "a new master: unicast again");
+}
+
+// #406: some unicast requests go unanswered and some cannot be sent (here,
+// the socket is not open), and then the multicast ones cannot be sent either
+void testMixOfUnansweredAndUnsent() {
+    std::cout << "#406: hybrid mode with some Delay_Req unanswered and some not sent" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity self{ClockIdentity{{0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x02}}, 1};
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    TimeReceiver::Config config;
+    config.unicastDelayRequests = true;
+    {
+        TimeReceiver receiver(config);
+        Access::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+        const auto& report = Access::pathDelayReport(receiver);
+        for (uint64_t i = 100; i < 103; ++i) {
+            Access::unanswered(receiver, i * kOneSecond, (i + 1) * kOneSecond, true);
+        }
+        Access::sendDelayReq(receiver, 103 * kOneSecond);
+        CHECK(!Access::fallenBack(receiver), "three unanswered and one not sent in 3 s: still unicast");
+        Access::sendDelayReq(receiver, 104 * kOneSecond);
+        CHECK(Access::fallenBack(receiver), "a second one not sent, 4 s after the first: multicast");
+        CHECK(report.state == DelayState::Waiting,
+              "without reporting a master that does not answer (state " << int(report.state) << ")");
+        CHECK(Access::fallbackSendError(receiver) == EBADF, "the send error is kept for the log");
+
+        for (uint64_t i = 105; i < 109; ++i) Access::sendDelayReq(receiver, i * kOneSecond);
+        CHECK(report.state == DelayState::Waiting, "four multicast ones not sent in 3 s: not reported yet");
+        Access::sendDelayReq(receiver, 109 * kOneSecond);
+        CHECK(report.state == DelayState::CannotSend && report.sendError == EBADF && report.runLength == 5 &&
+                  report.runMatches == 5,
+              "4 s after the first: reported, counting only the multicast ones (state "
+                  << int(report.state) << ", " << report.runMatches << " of " << report.runLength << ")");
+        CHECK(Access::fallenBack(receiver), "and it stays with multicast");
+    }
+    {
+        TimeReceiver receiver(config);
+        Access::follow(receiver, self, inet_addr("192.168.1.20"), master, inet_addr("192.168.1.10"));
+        for (uint64_t i = 100; i < 102; ++i) Access::sendDelayReq(receiver, i * kOneSecond);
+        for (uint64_t i = 102; i < 104; ++i) {
+            Access::unanswered(receiver, i * kOneSecond, (i + 1) * kOneSecond, true);
+        }
+        CHECK(Access::fallenBack(receiver), "two not sent, then two unanswered: multicast");
+        CHECK(Access::fallbackSendError(receiver) == EBADF, "with the send error, though the last one was sent");
+        CHECK(Access::pathDelayReport(receiver).state == DelayState::Waiting, "and nothing else reported");
+    }
 }
 
 // #197: PTP goes quiet, as when a switch stops forwarding the group. The
@@ -1872,6 +1998,7 @@ int main(int argc, char** argv) {
         {"announceFlood", testAnnounceFloodKeepsMasterAddressesBounded},
         {"grandmasterChange", testGrandmasterChangeBehindTheSameSender},
         {"sameGrandmaster", testSameGrandmasterByAnotherSender},
+        {"repeatedSyncsPathCheck", testRepeatedSyncsCountOnceInThePathCheck},
         {"keptPathDelay", testKeptPathDelay},
         {"syncTimeout", testSyncTimeoutFromTheSyncs},
         {"delayReqRoute", testDelayReqRoute},
@@ -1887,6 +2014,7 @@ int main(int argc, char** argv) {
         {"delayFallback", testFallbackStartsTheCountAgain},
         {"delayCannotSend", testReportsDelayReqsThatCannotBeSent},
         {"hybridUnsent", testUnsentUnicastFallsBackToMulticast},
+        {"hybridMixed", testMixOfUnansweredAndUnsent},
         {"rejoinSilence", testRejoinsAfterASilence},
         {"rejoinOwnPackets", testOurOwnPacketsDoNotHideASilence},
         {"rejoinHeard", testWhatCountsAsHeard},

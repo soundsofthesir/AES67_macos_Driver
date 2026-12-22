@@ -40,6 +40,20 @@ check "a group that isn't a multicast address is a usage error" '[ $? -eq 2 ]'
 "$CTL" doctor --group example.com 2>/dev/null >/dev/null
 check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 
+# doctor reads both files, and one it can't use doesn't stop the rest (#354)
+doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
+doctorRun
+check "doctor without a ptp.json says nothing about it" 'grep -q "driver installed" "$DIR/out" && [ ! -s "$DIR/err" ]'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+echo "not json" >"$AES67_CONFIG_PATH"
+doctorRun
+check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+rm "$AES67_PTP_CONFIG_PATH"
+
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
 "$CTL" remove 239.69.250.3 --no-restart 2>/dev/null >/dev/null
@@ -132,6 +146,12 @@ rm -f "$AES67_CONFIG_PATH"
 sed -i.orig 's/"Desk"/"Desk\\u001b[2J"/' "$AES67_CONFIG_PATH"
 "$CTL" list >"$DIR/out"
 check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
+
+# A receive stream's source address decides whose packets play (#107)
+sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
+check "list shows a receive stream's source address" '"$CTL" list | grep -q "  from 192.0.2.5$"'
+"$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
+check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
