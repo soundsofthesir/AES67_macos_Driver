@@ -74,6 +74,15 @@ struct LoadedStreamConfig {
 //
 class StreamConfigManager {
 public:
+    /// The device's receive latency, "latencyMs" next to "streams" in the
+    /// file: how far behind now received audio plays. The default is 8 of
+    /// AES67's 1 ms packets (Docs/Step2-Clocking-Plan.md, decision 1).
+    /// Lowest: a packet's first sample is a packet time old when it is sent,
+    /// so 2 ms leaves 1 ms packets 1 ms for the network and the receive thread.
+    static constexpr double kDefaultLatencyMs = 8.0;
+    static constexpr double kMinLatencyMs = 2.0;
+    static constexpr double kMaxLatencyMs = 20.0;
+
     StreamConfigManager();
     ~StreamConfigManager();
 
@@ -101,12 +110,17 @@ public:
     /// @return Path to existing config, or empty string if none found.
     static std::string findExistingConfig();
 
+    /// "latencyMs" from the first config file found. The default if there is
+    /// no file or no value, and, with a log line, if it isn't a number in range.
+    static double loadLatencyMs();
+
     //
     // Save/Load Operations
     //
 
     /// Write all stream configurations, followed by `kept` (entries from the
-    /// file that weren't loaded, written back unchanged). The file is
+    /// file that weren't loaded, written back unchanged). The file's own
+    /// settings, such as "latencyMs", stay as they are in it now. The file is
     /// replaced atomically: on any error the old file is left as it was.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {});
@@ -124,9 +138,15 @@ public:
     // JSON Serialization
     //
 
-    // Convert stream configs (and kept entries) to JSON text
+    // Convert stream configs (and kept entries) to JSON text, with
+    // `settings` (see fileSettings()) before them
     static std::string toJSON(const std::vector<PersistedStreamConfig>& configs,
-                              const std::vector<JsonValue>& kept = {});
+                              const std::vector<JsonValue>& kept = {},
+                              const JsonValue::Object& settings = {});
+
+    /// What a file's text holds besides "version" and "streams", to write
+    /// back with toJSON(). Empty if it isn't a JSON object.
+    static JsonValue::Object fileSettings(const std::string& json);
 
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"
     /// array; a bad entry only makes that entry unreadable.
