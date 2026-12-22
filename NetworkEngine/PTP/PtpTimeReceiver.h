@@ -304,6 +304,10 @@ private:
     bool openSockets();
     bool startThread();
     void run();
+    // Handles the packets that wait, at most kMaxPacketsPerDrain. The rest wait
+    // for the next pass of the thread, which follows at once: a flood can't
+    // hold up the timers (#346)
+    static constexpr size_t kMaxPacketsPerDrain = 256;
     void drain(Socket& socket);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
