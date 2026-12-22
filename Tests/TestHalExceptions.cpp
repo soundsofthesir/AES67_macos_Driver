@@ -28,9 +28,11 @@
 #include "TestPorts.h"
 #include <aspl/Context.hpp>
 #include <aspl/ControlRequestHandler.hpp>
+#include <aspl/Driver.hpp>
 #include <aspl/IORequestHandler.hpp>
 #include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioHardwareBase.h>
+#include <CoreAudio/AudioServerPlugIn.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -42,6 +44,9 @@
 
 using namespace AES67;
 using namespace AES67::TestSupport;
+
+// The plug-in's factory (Driver/PlugInMain.cpp)
+extern "C" void* Create(CFAllocatorRef allocator, CFUUIDRef requestedType);
 
 // This binary's RTP ports are 23000-23999 (the table in Tests/CMakeLists.txt). A
 // second copy running at the same time takes another lane (TestPorts.h, #254).
@@ -371,6 +376,20 @@ void testIOHandlerGoesBeforeWhatItUses() {
     CHECK(deviceWasWhole, "the handler should be gone before the device's members are");
 }
 
+void testFactoryChecksTheRequestedType() {
+    std::cout << "#123: the plug-in factory only makes an AudioServerPlugIn" << std::endl;
+    useOneStreamConfig("factory");
+    CHECK(Create(kCFAllocatorDefault, kAudioServerPlugInDriverInterfaceUUID) == nullptr,
+          "another type should be refused");
+    CHECK(Create(kCFAllocatorDefault, nullptr) == nullptr, "no type should be refused");
+    void* plugIn = Create(kCFAllocatorDefault, kAudioServerPlugInTypeUUID);
+    CHECK(plugIn != nullptr, "an AudioServerPlugIn should be made");
+    if (plugIn) {
+        // libASPL never frees it: a plug-in lives as long as coreaudiod
+        delete aspl::Driver::GetDriver(static_cast<AudioServerPlugInDriverRef>(plugIn));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rate change with every one of its allocations failing in turn. No exception
 // may escape, and a failed change must leave the HAL's nominal rate, the
@@ -570,6 +589,7 @@ int main() {
     testBaseStopIOThrow();
     testIOHandlerGoesBeforeWhatItUses();
     testSampleRateAllocationFailures();
+    testFactoryChecksTheRequestedType();
 
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

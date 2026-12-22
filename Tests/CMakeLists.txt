@@ -300,9 +300,11 @@ target_link_libraries(TestCriticalPathRegressions PRIVATE
 )
 
 # Test: no exception leaves a HAL callback (#147). Its own binary: it replaces
-# the global operator new to fail chosen allocations.
+# the global operator new to fail chosen allocations. Also the device's start,
+# stop and teardown order and the plug-in factory (#123).
 add_executable(TestHalExceptions
     TestHalExceptions.cpp
+    ../Driver/PlugInMain.cpp
     ${DRIVER_TEST_SOURCES}
 )
 
