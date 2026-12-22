@@ -52,6 +52,7 @@ add_executable(TestRTPReceiverPackets
     TestRTPReceiverPackets.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
     ../NetworkEngine/RTP/RtpPlacement.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../NetworkEngine/Clock/RecoveredClockSource.cpp
