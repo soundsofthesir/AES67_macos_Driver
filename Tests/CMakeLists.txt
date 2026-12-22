@@ -832,6 +832,7 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         DEPENDS ${MANAGER_APP_DIR}/Models/SystemChecks.swift
@@ -839,6 +840,7 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift

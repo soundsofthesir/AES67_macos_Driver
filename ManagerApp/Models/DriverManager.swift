@@ -7,6 +7,7 @@
 import Foundation
 import SwiftUI
 import CoreAudio
+import UniformTypeIdentifiers
 
 // MARK: - PTP Diagnostics
 
@@ -115,67 +116,24 @@ class DriverManager: ObservableObject {
 
     // MARK: - Stream Management
 
-    /// Result of attempting to add a stream
-    enum AddStreamResult {
-        case success
-        case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
-        case noFreeChannels(String)
-        case invalidChannelCount(String)
-        case packetTooLarge(String)
-        case notSaved  // showConfigurationAlert has said why
-    }
-
-    /// Adds a stream, checking for sample rate compatibility
-    /// Returns the result indicating success or the reason for failure
-    func addStream(name: String, multicastIP: String, port: UInt16,
-                   numChannels: UInt16, sampleRate: UInt32, encoding: String,
-                   direction: StreamDirection, packetTimeMs: Double = 1.0,
-                   ttl: UInt8 = 32, ptpDomain: Int = 0, description: String? = nil,
-                   bypassSampleRateCheck: Bool = false) -> AddStreamResult {
-
-        if let problem = streamChannelCountProblem(numChannels) {
-            return .invalidChannelCount(problem)
+    /// Maps `stream` to the first free block of device channels (#165), and
+    /// adds and saves it. Returns why it was not added, or nil when it was.
+    func addStream(_ stream: StreamInfo, direction: StreamDirection, packetTimeMs: Double = 1.0) -> AddStreamProblem? {
+        if let problem = addStreamProblem(stream, direction: direction, packetTimeMs: packetTimeMs,
+                                          mappings: mappings, deviceRate: currentDeviceSampleRate) {
+            return problem
         }
-
-        // The driver refuses a stream whose packets don't fit in one network packet (#100)
-        if let problem = packetSizeProblem(channels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                                           packetTimeMs: packetTimeMs, direction: direction) {
-            return .packetTooLarge(problem)
-        }
-
-        // Check sample rate compatibility unless bypassed
-        if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
-            return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
-        }
-
-        // Auto-assign the first free block of device channels (#165)
-        guard let deviceChannelStart = firstFreeChannelBlock(count: numChannels, mappings: mappings) else {
-            return .noFreeChannels(noFreeBlockProblem(count: numChannels, mappings: mappings) ?? "")
-        }
-
-        let stream = StreamInfo(
-            id: UUID(),
-            name: name,
-            description: description,
-            multicastIP: multicastIP,
-            port: port,
-            ttl: ttl,
-            encoding: encoding,
-            sampleRate: sampleRate,
-            numChannels: numChannels,
-            ptpDomain: ptpDomain
-        )
-
-        let mapping = ChannelMappingInfo(
-            streamID: stream.id,
-            streamName: name,
-            streamChannelCount: numChannels,
-            deviceChannelStart: deviceChannelStart,
-            deviceChannelCount: numChannels
-        )
 
         var newStream = stream
-        newStream.mapping = mapping
+        newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, mappings: mappings).map { start in
+            ChannelMappingInfo(
+                streamID: stream.id,
+                streamName: stream.name,
+                streamChannelCount: stream.numChannels,
+                deviceChannelStart: start,
+                deviceChannelCount: stream.numChannels
+            )
+        }
 
         do {
             try configStore.add(newStream, to: &streams)
@@ -184,8 +142,7 @@ class DriverManager: ObservableObject {
             return .notSaved
         }
         updateTotalChannels()
-
-        return .success
+        return nil
     }
 
     func removeStream(_ stream: StreamInfo) {
@@ -280,14 +237,95 @@ class DriverManager: ObservableObject {
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                self.parseSDP(from: url)
+                self.importSDP(from: url)
             }
         }
     }
 
-    /// Imports an SDP file directly from a URL (used for drag-and-drop)
-    func importSDPFromURL(_ url: URL) {
-        parseSDP(from: url)
+    /// Imports dropped SDP files and SDP text
+    func importDroppedSDP(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, error in
+                    if let url {
+                        self.importSDP(from: url)
+                    } else {
+                        self.showSDPProblem(error?.localizedDescription ?? "The file can't be read")
+                    }
+                }
+            } else {
+                _ = provider.loadObject(ofClass: String.self) { text, error in
+                    if let text {
+                        self.importSDP(text, fallbackName: "Imported Stream")
+                    } else {
+                        self.showSDPProblem(error?.localizedDescription ?? "The text can't be read")
+                    }
+                }
+            }
+        }
+        return !providers.isEmpty
+    }
+
+    private func importSDP(from url: URL) {
+        guard url.pathExtension.lowercased() == "sdp" else {
+            showSDPProblem("\(url.lastPathComponent) is not an SDP file")
+            return
+        }
+        do {
+            importSDP(try String(contentsOf: url, encoding: .utf8),
+                      fallbackName: url.deletingPathExtension().lastPathComponent)
+        } catch {
+            showSDPProblem(error.localizedDescription)
+        }
+    }
+
+    /// Every SDP import ends here. A drop calls it off the main thread.
+    private func importSDP(_ text: String, fallbackName: String) {
+        do {
+            let sdp = try parseSDP(text, fallbackName: fallbackName)
+            DispatchQueue.main.async { self.addImportedStream(sdp) }
+        } catch {
+            showSDPProblem(error.localizedDescription)
+        }
+    }
+
+    private func addImportedStream(_ sdp: ImportedSDP) {
+        var problem = addStream(sdp.stream, direction: .receive, packetTimeMs: sdp.packetTimeMs)
+        if case .sampleRateMismatch(let streamRate, let deviceRate) = problem,
+           Self.supportedSampleRates.contains(Double(streamRate)) {
+            guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
+            guard setDeviceSampleRate(Double(streamRate)) else {
+                showSDPProblem("The device can't be changed to \(kilohertzText(streamRate)) kHz")
+                return
+            }
+            problem = addStream(sdp.stream, direction: .receive, packetTimeMs: sdp.packetTimeMs)
+        }
+
+        switch problem {
+        case nil:
+            showAlert(title: "Stream Imported", message: sdp.stream.name)
+        case .refused(let text):
+            showSDPProblem(text)
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            showSDPProblem(sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate))
+        case .notSaved:
+            break
+        }
+    }
+
+    /// An alert rather than a view: File > Import SDP also works while the
+    /// main window is closed or Quick Start covers it
+    private func confirmSampleRateChange(streamRate: UInt32, deviceRate: Double) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Sample Rate Mismatch"
+        alert.informativeText = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        alert.addButton(withTitle: "Change Device to \(kilohertzText(streamRate)) kHz")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func showSDPProblem(_ message: String) {
+        showAlert(title: "SDP Not Imported", message: message)
     }
 
     func exportSDP(for stream: StreamInfo) {
@@ -300,87 +338,6 @@ class DriverManager: ObservableObject {
             if response == .OK, let url = panel.url {
                 self.generateSDP(for: stream, to: url)
             }
-        }
-    }
-
-    /// Parses an SDP file and adds the stream.
-    /// Uses rtpmap-based parsing for accurate codec/channel extraction.
-    private func parseSDP(from url: URL) {
-        do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            let lines = content.components(separatedBy: .newlines)
-            var name = url.deletingPathExtension().lastPathComponent
-            var multicastIP = ""
-            var port: UInt16 = 5004
-            var numChannels: UInt16 = 2
-            var sampleRate: UInt32 = 48000
-            var encoding = "L24"
-            var ttl: UInt8 = 32
-            var ptpDomain: Int = 0
-            var packetTimeLine: String?
-
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty else { continue }
-
-                if trimmed.hasPrefix("s=") {
-                    let sessionName = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                    if !sessionName.isEmpty && sessionName != "-" {
-                        name = sessionName
-                    }
-                } else if trimmed.hasPrefix("c=") {
-                    let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if parts.count >= 3 {
-                        let addrParts = parts[2].components(separatedBy: "/")
-                        multicastIP = addrParts[0]
-                        if addrParts.count >= 2, let parsedTTL = UInt8(addrParts[1]) {
-                            ttl = parsedTTL
-                        }
-                    }
-                } else if trimmed.hasPrefix("m=audio ") {
-                    let parts = trimmed.dropFirst(8).components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if let portStr = parts.first?.components(separatedBy: "/").first,
-                       let parsedPort = UInt16(portStr), parsedPort > 0 {
-                        port = parsedPort
-                    }
-                } else if trimmed.contains("rtpmap") {
-                    if let format = parseRtpmapFormat(trimmed) {
-                        encoding = format.encoding
-                        if let r = format.sampleRate { sampleRate = r }
-                        if let c = format.channels { numChannels = c }
-                    }
-                } else if trimmed.hasPrefix("a=ptime:") {
-                    packetTimeLine = trimmed  // read once the rtpmap has given the rate
-                } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
-                    if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
-                        if let d = Int(trimmed[match]) { ptpDomain = d }
-                    }
-                }
-            }
-
-            let packetTimeMs = packetTimeLine.flatMap { parsePacketTime($0, sampleRate: sampleRate) } ?? 1.0
-
-            guard !multicastIP.isEmpty else {
-                showAlert(title: "SDP Not Imported", message: "No multicast address")
-                return
-            }
-
-            let result = addStream(name: name, multicastIP: multicastIP, port: port,
-                                   numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                                   direction: .receive, packetTimeMs: packetTimeMs,
-                                   ttl: ttl, ptpDomain: ptpDomain)
-            switch result {
-            case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
-                showAlert(title: "SDP Not Imported", message: problem)
-            case .sampleRateMismatch(let streamRate, let deviceRate):
-                showAlert(title: "SDP Not Imported",
-                          message: sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate))
-            case .success, .notSaved:
-                break
-            }
-
-        } catch {
-            showAlert(title: "SDP Not Imported", message: error.localizedDescription)
         }
     }
 

@@ -553,44 +553,44 @@ struct AddStreamStep: View {
             return
         }
 
-        let result = driverManager.addStream(
+        let stream = StreamInfo(
+            id: UUID(),
             name: streamName,
             multicastIP: multicastIP,
             port: portNum,
-            numChannels: UInt16(numChannels),
-            sampleRate: 48000,
+            ttl: AppSettings().defaultTTL,
             encoding: "L24",
-            direction: .send,
-            ttl: AppSettings().defaultTTL
+            sampleRate: 48000,
+            numChannels: UInt16(numChannels)
         )
-        continueIfAdded(result)
+        continueIfAdded(driverManager.addStream(stream, direction: .send))
     }
 
-    private func continueIfAdded(_ result: DriverManager.AddStreamResult) {
-        switch result {
-        case .sampleRateMismatch(let streamRate, let deviceRate):
-            addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
-        case .success:
+    private func continueIfAdded(_ problem: AddStreamProblem?) {
+        switch problem {
+        case nil:
             addError = nil
             onNext()
-        case .invalidChannelCount(let problem), .packetTooLarge(let problem), .noFreeChannels(let problem):
-            addError = problem
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            addError = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
+        case .refused(let text):
+            addError = text
         case .notSaved:
             addError = nil  // DriverManager has shown an alert
         }
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        let result = driverManager.addStream(
+        let newStream = StreamInfo(
+            id: UUID(),
             name: stream.name,
             multicastIP: stream.multicastIP,
             port: stream.port,
-            numChannels: stream.channels,
-            sampleRate: stream.sampleRate,
             encoding: "L24",
-            direction: .receive
+            sampleRate: stream.sampleRate,
+            numChannels: stream.channels
         )
-        continueIfAdded(result)
+        continueIfAdded(driverManager.addStream(newStream, direction: .receive))
     }
 }
 
@@ -771,25 +771,9 @@ struct SDPImportContent: View {
             }
             .frame(height: 150)
             .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
-                handleDrop(providers)
+                driverManager.importDroppedSDP(providers)
             }
         }
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-
-        provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil),
-                  url.pathExtension.lowercased() == "sdp" else { return }
-
-            DispatchQueue.main.async {
-                driverManager.importSDPFromURL(url)
-            }
-        }
-
-        return true
     }
 }
 

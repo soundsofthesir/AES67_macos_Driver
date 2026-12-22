@@ -77,16 +77,7 @@ func testAppSettings() {
 }
 testAppSettings()
 
-// SDP rtpmap with /0 channels parses to 0, which import rejects (#277)
-let zeroFormat = parseRtpmapFormat("a=rtpmap:97 L24/48000/0")
-expectTrue(zeroFormat?.encoding == "L24", "rtpmap /0 encoding")
-expectTrue(zeroFormat?.sampleRate == 48000, "rtpmap /0 sample rate")
-expectTrue(zeroFormat?.channels == 0, "rtpmap /0 channels")
 expectTrue(streamChannelCountProblem(0) != nil, "0 channels rejected")
-let eightFormat = parseRtpmapFormat("a=rtpmap:96 L16/44100/8")
-expectTrue(eightFormat?.channels == 8 && eightFormat?.sampleRate == 44100, "rtpmap /8")
-expectTrue(parseRtpmapFormat("a=rtpmap:97 L24/48000")?.channels == nil, "rtpmap without channels")
-expectTrue(parseRtpmapFormat("a=rtpmap:111 opus/48000/2") == nil, "rtpmap non-PCM")
 expectTrue(streamChannelCountProblem(1) == nil, "1 channel accepted")
 expectTrue(streamChannelCountProblem(128) == nil, "128 channels accepted")
 expectTrue(streamChannelCountProblem(129) != nil, "129 channels rejected")
@@ -381,6 +372,135 @@ expectTrue((try? runCommand("/nonexistent", [])) == nil, "missing command throws
 
 expectEqual(sampleRateProblem(streamRate: 48000, deviceRate: 44100),
             "The stream is 48 kHz and the device is 44.1 kHz", "sample rate problem text")
+
+// #163: one parser for every SDP import. It keeps what the sender wrote, and
+// refuses what the driver can't play.
+let riedelSDP = """
+v=0
+o=- 1729346400 0 IN IP4 192.168.1.100
+s=Riedel Artist IFB
+i=Intercom Feed Back 8 Channels
+t=0 0
+a=clock-domain:PTPv2 0
+m=audio 5006 RTP/AVP 96
+c=IN IP4 239.69.83.171/15
+a=rtpmap:96 L16/96000/6
+a=ptime:0.25
+a=ts-refclk:ptp=IEEE1588-2008:00-1B-21-AC-B5-4F:domain-nmbr=3
+"""
+
+func testSDPFields() throws {
+    let sdp = try parseSDP(riedelSDP.replacingOccurrences(of: "\n", with: "\r\n"), fallbackName: "file")
+    // Through the saved form, as the app keeps it
+    let stream = StreamInfo(StreamConfig(sdp.stream), mappings: [])
+    expectEqual(stream.name, "Riedel Artist IFB", "SDP name")
+    expectEqual(stream.description ?? "", "Intercom Feed Back 8 Channels", "SDP description")
+    expectEqual(stream.multicastIP, "239.69.83.171", "SDP address")
+    expectTrue(stream.port == 5006, "SDP port")
+    expectTrue(stream.ttl == 15, "SDP TTL")
+    expectTrue(stream.payloadType == 96, "SDP payload type")
+    expectTrue(stream.ptpDomain == 3, "SDP PTP domain")
+    expectEqual(stream.encoding, "L16", "SDP encoding")
+    expectTrue(stream.sampleRate == 96000 && stream.numChannels == 6, "SDP rate and channels")
+    expectTrue(sdp.packetTimeMs == 0.25, "SDP packet time")
+}
+
+/// The Riedel SDP with `old` replaced by `new`
+func editedSDP(_ old: String, _ new: String) throws -> ImportedSDP {
+    expectTrue(riedelSDP.contains(old), "test SDP has \(old)")
+    return try parseSDP(riedelSDP.replacingOccurrences(of: old, with: new), fallbackName: "file")
+}
+
+func testSDPVariants() throws {
+    expectEqual(try editedSDP("s=Riedel Artist IFB", "s=-").stream.name, "file", "SDP without a name")
+    expectTrue(try editedSDP("/15", "").stream.ttl == 32, "SDP without a TTL")
+    expectTrue(try editedSDP("96000/6", "96000").stream.numChannels == 1, "no channel count means 1")
+    expectTrue(try editedSDP("a=ptime:0.25", "a=maxptime:4").packetTimeMs == 1, "SDP without a packet time")
+
+    // The format of another payload type, and later sections, are not the stream's
+    let otherFormat = try editedSDP("a=rtpmap:96", "a=rtpmap:97 L24/48000/2\na=rtpmap:96").stream
+    expectTrue(otherFormat.encoding == "L16" && otherFormat.numChannels == 6, "format of the m= line's payload type")
+    let second = "\nm=audio 6000 RTP/AVP 98\nc=IN IP4 239.9.9.9/1\na=rtpmap:98 L24/48000/2"
+    let first = try parseSDP(riedelSDP + second, fallbackName: "file").stream
+    expectTrue(first.port == 5006 && first.multicastIP == "239.69.83.171" && first.payloadType == 96,
+               "first audio section used")
+    let video = try editedSDP("m=audio", "m=video 7000 RTP/AVP 99\nc=IN IP4 239.8.8.8/2\nm=audio").stream
+    expectTrue(video.port == 5006 && video.ttl == 15, "video section skipped")
+
+    // PTP domains, as senders write them
+    let clock = "ptp=IEEE1588-2008:00-1B-21-AC-B5-4F:domain-nmbr=3"
+    let domains: [(String, Int)] = [
+        ("ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:5", 5),
+        ("ptp=IEEE1588-2019:00:1D:C1:D1:7B:F3:12", 12),
+        ("ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3", 0),
+        ("localmac=00-1B-21-AC-B5-4F", 0)
+    ]
+    for (text, domain) in domains {
+        expectTrue(try editedSDP(clock, text).stream.ptpDomain == domain, "PTP domain of \(text)")
+    }
+    let clockDomain = riedelSDP.replacingOccurrences(of: "a=ts-refclk:" + clock, with: "")
+    expectTrue(try parseSDP(clockDomain, fallbackName: "").stream.ptpDomain == 0, "PTPv2 0 is domain 0")
+    expectTrue(try parseSDP(clockDomain.replacingOccurrences(of: "PTPv2 0", with: "PTPv2 7"), fallbackName: "")
+        .stream.ptpDomain == 7, "PTPv2 7 is domain 7")
+}
+
+func expectSDPProblem(_ old: String, _ new: String, _ expected: SDPProblem) {
+    do {
+        _ = try editedSDP(old, new)
+        expectTrue(false, "SDP with \"\(new)\" refused")
+    } catch {
+        expectTrue(error as? SDPProblem == expected, "SDP with \"\(new)\": got \(error)")
+    }
+}
+expectSDPProblem(riedelSDP, " \n", .empty)
+expectSDPProblem("m=audio", "m=video", .noAudio)
+expectSDPProblem("5006", "0", .audioDisabled)
+expectSDPProblem("5006", "70000", .port("70000"))
+expectSDPProblem("AVP 96", "AVP 10", .payloadType("10"))
+expectSDPProblem("AVP 96", "AVP 97", .noFormat)
+expectSDPProblem("L16", "AM824", .encoding("AM824"))
+expectSDPProblem("L16", "opus", .encoding("opus"))
+expectSDPProblem("L16", "L20", .encoding("L20"))
+expectSDPProblem("96000", "0", .sampleRate("0"))
+expectSDPProblem("96000/6", "96000/x", .channelCount("x"))
+expectSDPProblem("c=IN IP4 239.69.83.171/15", "", .noAddress)
+expectSDPProblem("239.69.83.171", "239.69.83", .address("239.69.83"))
+expectSDPProblem("/15", "/300", .ttl("300"))
+expectSDPProblem("nmbr=3", "nmbr=300", .ptpDomain("300"))
+expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP is turned off (port 0)",
+            "SDP problem text")
+
+// #451: the rate is the last thing to stop a stream, so the app offers a new
+// device rate only when the stream can then be added
+func testAddStreamProblem() throws {
+    let sdp = try parseSDP(riedelSDP, fallbackName: "file")
+    func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double) -> AddStreamProblem? {
+        addStreamProblem(stream, direction: .receive, packetTimeMs: sdp.packetTimeMs,
+                         mappings: [mapping(stream: used, start: 0, count: used)], deviceRate: deviceRate)
+    }
+    expectTrue(problem(sdp.stream, used: 122, deviceRate: 96000) == nil, "stream fits")
+    expectTrue(problem(sdp.stream, used: 122, deviceRate: 48000)
+        == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "only the rate differs")
+    expectTrue(problem(sdp.stream, used: 123, deviceRate: 48000)
+        == .refused("No 6 free device channels in a row are left"), "no free channels, whatever the rate")
+    var empty = sdp.stream
+    empty.numChannels = 0
+    expectTrue(problem(empty, used: 8, deviceRate: 48000) == .refused("Stream has 0 channels"), "0 channels (#277)")
+    var large = sdp.stream
+    large.numChannels = 64
+    guard case .refused = problem(large, used: 8, deviceRate: 48000) else {
+        expectTrue(false, "packets too large, whatever the rate")
+        return
+    }
+}
+
+do {
+    try testSDPFields()
+    try testSDPVariants()
+    try testAddStreamProblem()
+} catch {
+    expectTrue(false, "SDP import: \(error)")
+}
 
 if failures > 0 {
     exit(1)

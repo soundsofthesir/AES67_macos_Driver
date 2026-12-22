@@ -19,6 +19,31 @@ func streamChannelCountProblem(_ count: UInt16) -> String? {
     return nil
 }
 
+/// Why a stream was not added.
+enum AddStreamProblem: Equatable {
+    case refused(String)
+    case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
+    case notSaved  // DriverManager has shown an alert
+}
+
+/// Why `stream` cannot be added next to `mappings`, or nil when it can. The
+/// rate comes last: a mismatch means that a new device rate is all it takes,
+/// so the app doesn't change the rate for a stream that fails anyway (#451).
+func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection, packetTimeMs: Double,
+                      mappings: [ChannelMappingInfo], deviceRate: Double) -> AddStreamProblem? {
+    // The driver refuses a stream whose packets don't fit in one network packet (#100)
+    if let problem = streamChannelCountProblem(stream.numChannels)
+        ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
+                             packetTimeMs: packetTimeMs, direction: direction)
+        ?? noFreeBlockProblem(count: stream.numChannels, mappings: mappings) {
+        return .refused(problem)
+    }
+    guard stream.sampleRate == UInt32(deviceRate) else {
+        return .sampleRateMismatch(streamRate: stream.sampleRate, deviceRate: deviceRate)
+    }
+    return nil
+}
+
 /// The most audio bytes a send stream puts in one packet, as the driver
 /// allows (kMaxSendPayloadBytes in Driver/SDPParser.h, #100).
 let maxSendPayloadBytes = 1440
@@ -174,26 +199,6 @@ func mappingOverlapProblems(_ mappings: [ChannelMappingInfo]) -> [String] {
         }
     }
     return problems
-}
-
-/// Encoding, sample rate and channel count from an SDP rtpmap line. A field
-/// the line does not carry is nil.
-struct RtpmapFormat {
-    var encoding: String
-    var sampleRate: UInt32?
-    var channels: UInt16?
-}
-
-/// Parses an rtpmap line such as `a=rtpmap:97 L24/48000/8`. Returns nil when
-/// the line has no L16/L24/AM824 format.
-func parseRtpmapFormat(_ line: String) -> RtpmapFormat? {
-    guard let match = line.range(of: #"(L\d+|AM824)/(\d+)(?:/(\d+))?"#, options: .regularExpression) else {
-        return nil
-    }
-    let parts = line[match].components(separatedBy: "/")
-    let sampleRate = parts.count >= 2 ? UInt32(parts[1]) : nil
-    let channels = parts.count >= 3 ? UInt16(parts[2]) : nil
-    return RtpmapFormat(encoding: parts[0], sampleRate: sampleRate, channels: channels)
 }
 
 /// A saved configuration with the streams and mappings the driver would
