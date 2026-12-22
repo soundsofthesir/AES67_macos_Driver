@@ -261,7 +261,7 @@ void PtpClockSource::step() {
 }
 
 std::string PtpClockSource::interfaceName() const {
-    return config_.receiver.networkInterface.empty() ? "primary" : config_.receiver.networkInterface;
+    return config_.receiver.networkInterface.empty() ? "auto" : config_.receiver.networkInterface;
 }
 
 } // namespace AES67
