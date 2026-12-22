@@ -185,6 +185,11 @@ extension StreamInfo {
 // MARK: - Codable Configuration
 
 struct DriverConfiguration: Codable {
+    /// Raise this when an older app would lose or misread something in the
+    /// file. Files from before the field count as 1; 2 added it and `ttl`.
+    static let currentSchemaVersion = 2
+
+    var schemaVersion: Int? = DriverConfiguration.currentSchemaVersion
     var version: String = "1.0.7"
     var streams: [StreamConfig] = []
     var mappings: [ChannelMappingInfo] = []
@@ -196,9 +201,48 @@ struct StreamConfig: Codable {
     var description: String?
     var multicastIP: String
     var port: UInt16
+    var ttl: UInt8?  // not in schema 1
     var encoding: String
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8
     var ptpDomain: Int
+}
+
+extension StreamConfig {
+    init(_ stream: StreamInfo) {
+        self.init(
+            id: stream.id.uuidString,
+            name: stream.name,
+            description: stream.description,
+            multicastIP: stream.multicastIP,
+            port: stream.port,
+            ttl: stream.ttl,
+            encoding: stream.encoding,
+            sampleRate: stream.sampleRate,
+            numChannels: stream.numChannels,
+            payloadType: stream.payloadType,
+            ptpDomain: stream.ptpDomain
+        )
+    }
+}
+
+extension StreamInfo {
+    init(_ config: StreamConfig, mappings: [ChannelMappingInfo]) {
+        let id = UUID(uuidString: config.id) ?? UUID()
+        self.init(
+            id: id,
+            name: config.name,
+            description: config.description,
+            multicastIP: config.multicastIP,
+            port: config.port,
+            ttl: config.ttl ?? 32,
+            encoding: config.encoding,
+            sampleRate: config.sampleRate,
+            numChannels: config.numChannels,
+            payloadType: config.payloadType,
+            ptpDomain: config.ptpDomain,
+            mapping: mappings.first { $0.streamID == id }
+        )
+    }
 }
