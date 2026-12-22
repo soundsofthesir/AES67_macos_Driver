@@ -385,7 +385,7 @@ struct AddStreamView: View {
         guard let portNum = UInt16(port) else { return }
 
         // Change device sample rate
-        if driverManager.setDeviceSampleRate(Double(sampleRate)) {
+        if driverManager.changeDeviceSampleRate(to: Double(sampleRate)) {
             showMismatchAlert = false
             // Now add the stream
             performAddStream(portNum: portNum)

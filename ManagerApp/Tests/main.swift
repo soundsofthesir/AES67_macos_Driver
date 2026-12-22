@@ -674,6 +674,10 @@ func testAddStreamProblem() throws {
     }
 }
 
+// #505: Add Stream, Settings and the SDP import say it when the rate can't be changed
+expectEqual(rateChangeProblem(96000), "The device can't be changed to 96 kHz", "refused rate")
+expectEqual(rateChangeProblem(44100), "The device can't be changed to 44.1 kHz", "refused rate with a fraction")
+
 // #472: an exported SDP gives the same stream back. The driver's parser gets
 // the same text in testManagerExport (Tests/TestSDPParser.cpp).
 let exportedSDP = """

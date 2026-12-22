@@ -10,6 +10,11 @@ func sampleRateProblem(streamRate: UInt32, deviceRate: Double) -> String {
               kilohertzText(streamRate), kilohertzText(UInt32(deviceRate)))
 }
 
+/// Why the device keeps its rate, when it can't be changed to `rate`.
+func rateChangeProblem(_ rate: UInt32) -> String {
+    localized("The device can't be changed to %@ kHz", kilohertzText(rate))
+}
+
 /// Why a stream with `count` channels cannot be added, or nil when it can.
 /// The driver rejects 0-channel streams, so the app must too (#277).
 func streamChannelCountProblem(_ count: UInt16) -> String? {

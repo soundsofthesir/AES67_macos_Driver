@@ -379,7 +379,6 @@
 "The file can't be read" = "The file can't be read";
 "The text can't be read" = "The text can't be read";
 "%@ is not an SDP file" = "%@ is not an SDP file";
-"The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 "Stream Imported" = "Stream Imported";
 "Change Device to %@ kHz" = "Change Device to %@ kHz";
 "SDP Not Imported" = "SDP Not Imported";
@@ -439,6 +438,7 @@
 
 // StreamValidation.swift
 "The stream is %1$@ kHz and the device is %2$@ kHz" = "The stream is %1$@ kHz and the device is %2$@ kHz";
+"The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 "Stream has 0 channels" = "Stream has 0 channels";
 "Stream has %1$@ channels, more than the device's %2$lld" = "Stream has %1$@ channels, more than the device's %2$lld";
 "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@." = "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.";

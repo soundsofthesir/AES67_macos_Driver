@@ -96,7 +96,7 @@ struct AudioSettings: View {
             Section("Device Sample Rate") {
                 Picker("Sample Rate", selection: Binding(
                     get: { driverManager.currentDeviceSampleRate },
-                    set: { driverManager.setDeviceSampleRate($0) }
+                    set: { driverManager.changeDeviceSampleRate(to: $0) }
                 )) {
                     ForEach(DriverManager.supportedSampleRates, id: \.self) { rate in
                         Text(DriverManager.formatSampleRate(rate)).tag(rate)
