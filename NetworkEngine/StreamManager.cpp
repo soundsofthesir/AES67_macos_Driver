@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <optional>
 #include <thread>
@@ -60,6 +61,33 @@ void warnIfOutsideDanteRange(const SDPSession& sdp) {
 
 constexpr size_t kMaxLoggedName = 64;
 constexpr size_t kMaxLoggedRefClock = 96;
+
+/// Receive margins for the log. `last` is the last whole second.
+std::string marginText(const TimingRange& sinceLogged, const std::optional<TimingStats::Second>& last) {
+    if (sinceLogged.empty()) return "no margins measured";
+    char text[128];
+    const int used = std::snprintf(text, sizeof(text), "margin %.2f to %.2f ms since last logged",
+                                   static_cast<double>(sinceLogged.smallest), static_cast<double>(sinceLogged.largest));
+    if (last) {
+        std::snprintf(text + used, sizeof(text) - static_cast<size_t>(used), ", %.2f to %.2f ms in the last second",
+                      static_cast<double>(last->range.smallest), static_cast<double>(last->range.largest));
+    }
+    return text;
+}
+
+/// Send lateness for the log.
+std::string latenessText(const TimingRange& sinceLogged, const std::optional<TimingStats::Second>& last) {
+    if (sinceLogged.empty()) return "no lateness measured";
+    char text[128];
+    const int used = std::snprintf(text, sizeof(text), "at worst %.2f ms late since last logged",
+                                   static_cast<double>(sinceLogged.largest));
+    if (last) {
+        std::snprintf(text + used, sizeof(text) - static_cast<size_t>(used),
+                      ", mean %.2f and worst %.2f ms in the last second", static_cast<double>(last->mean),
+                      static_cast<double>(last->range.largest));
+    }
+    return text;
+}
 
 /// A string member of a member of an entry's raw JSON ("" if absent or not a string).
 std::string rawText(const JsonValue& raw, const char* object, const char* key) {
@@ -1431,19 +1459,23 @@ void StreamManager::logTroubledStreams() {
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout}, now)) {
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
                               "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
-                              "%llu out of order",
+                              "%llu out of order, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
                               count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
-                              count(stats.outOfOrderPackets));
+                              count(stats.outOfOrderPackets),
+                              marginText(managed.receiver->takeMargins(),
+                                         managed.receiver->getMarginsLastSecond()).c_str());
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
             const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped));
+                              count(stats.sendErrors), count(skipped),
+                              latenessText(managed.transmitter->takeLateness(),
+                                           managed.transmitter->getLatenessLastSecond()).c_str());
             }
         }
     }
