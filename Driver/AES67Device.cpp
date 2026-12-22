@@ -440,7 +440,7 @@ void AES67Device::StartPtp() {
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
     AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u, t3 from %s%s", path.c_str(),
-               settings.networkInterface.empty() ? "primary" : settings.networkInterface.c_str(),
+               settings.networkInterface.empty() ? "auto" : settings.networkInterface.c_str(),
                static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast",
                static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space",
                settings.grandmaster ? ", the grandmaster if there is none" : "");

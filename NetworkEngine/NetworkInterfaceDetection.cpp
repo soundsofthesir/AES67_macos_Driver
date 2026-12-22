@@ -128,10 +128,17 @@ std::string NetworkInterfaceDetection::getInterfaceMACAddress(const std::string&
 }
 
 std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetection::currentState(
-    const std::string& setting) {
+    const std::string& setting, const std::string& destination) {
     std::string name;
     struct in_addr probe {};
-    if (setting.empty() || setting == "auto") {
+    if (isAuto(setting)) {
+        const std::string to = destination.empty() ? "239.255.255.255" : destination;
+        if (auto routed = routedInterface(to)) {
+            return routed;
+        }
+        if (inet_pton(AF_INET, to.c_str(), &probe) != 1) {
+            return std::nullopt;
+        }
         name = getPrimaryEthernetInterface();
     } else if (inet_pton(AF_INET, setting.c_str(), &probe) == 1) {
         name = getInterfaceForIPAddress(setting);
@@ -165,16 +172,18 @@ std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetecti
     return state;
 }
 
-bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting, unsigned& index,
-                                                     std::string& description) {
-    if (setting.empty() || setting == "auto") {
-        index = 0;
+bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting, const std::string& destination,
+                                                     unsigned& index, std::string& description) {
+    index = 0;
+    struct in_addr address {};
+    const bool isMulticast = inet_pton(AF_INET, destination.c_str(), &address) == 1 &&
+                             IN_MULTICAST(ntohl(address.s_addr));
+    const auto state = isAuto(setting) && !isMulticast ? std::nullopt : currentState(setting, destination);
+    if (!state && isAuto(setting)) {
         description = "default route";
         return true;
     }
-    const auto state = currentState(setting);
     if (!state) {
-        index = 0;
         description = setting + " (not present)";
         return false;
     }
@@ -214,8 +223,9 @@ std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetecti
     return state;
 }
 
-std::string NetworkInterfaceDetection::resolveIPv4Address(const std::string& interfaceSetting) {
-    const auto state = currentState(interfaceSetting);
+std::string NetworkInterfaceDetection::resolveIPv4Address(const std::string& interfaceSetting,
+                                                          const std::string& destination) {
+    const auto state = currentState(interfaceSetting, destination);
     return state ? state.value().ipv4 : std::string{};
 }
 

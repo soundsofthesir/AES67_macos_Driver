@@ -6,7 +6,6 @@
 
 #include "StreamManager.h"
 #include "LogText.h"
-#include "NetworkUtils.h"
 #include "NetworkInterfaceDetection.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
@@ -154,7 +153,10 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
-        std::move(networkConfig), [this](const std::string& networkInterface) { onInterfaceChanged(networkInterface); },
+        std::move(networkConfig),
+        [this](const std::string& networkInterface, const std::string& group) {
+            onInterfaceChanged(networkInterface, group);
+        },
         [this] { retryFailedStarts(); });
 }
 
@@ -300,7 +302,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface);
+    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
     checkRefClock(streams_[id]);
 
     // Notify callback
@@ -348,6 +350,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     mapperFor(it->second).removeMapping(id);
 
     // Remove from map
+    networkMonitor_->unwatch(it->second.networkInterface, it->second.sdp.connectionAddress);
     streams_.erase(it);
     reserveKeptChannels();
 
@@ -373,6 +376,9 @@ void StreamManager::removeAllStreams() {
             announcer_.withdraw(pair.first);
         }
         mapperFor(pair.second).removeMapping(pair.first);
+        if (networkMonitor_) {  // already gone in the destructor
+            networkMonitor_->unwatch(pair.second.networkInterface, pair.second.sdp.connectionAddress);
+        }
 
         notifyStreamRemoved(pair.second.info);
     }
@@ -493,7 +499,7 @@ StreamID StreamManager::createTxStream(
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface);
+    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
     announceTx(id, streams_[id]);
 
     // Notify callback
@@ -923,25 +929,6 @@ bool StreamManager::validateNetworkConfig(const SDPSession& sdp, std::string* er
         return false;
     }
 
-    // Check multicast routing configuration
-    // Get primary ethernet interface for the check
-    std::string primaryIface = NetworkUtils::getPrimaryEthernetInterface();
-
-    if (isMulticast && !NetworkUtils::hasMulticastRoute(primaryIface)) {
-        if (errorOut) {
-            std::string iface = primaryIface.empty() ? "en0" : primaryIface;
-            *errorOut = "WARNING: Multicast routing not configured. Audio may not flow.\n"
-                       "To fix, run: " + NetworkUtils::getMulticastRouteCommand(iface) + "\n"
-                       "Stream will be added but may not receive traffic.";
-        }
-        // Log warning but don't block stream addition
-        AES67_LOG("WARNING: Multicast routing not configured - audio may not flow");
-        if (!primaryIface.empty()) {
-            AES67_LOGF("Run: %s", NetworkUtils::getMulticastRouteCommand(primaryIface).c_str());
-        }
-        // Return true to allow stream addition with warning
-    }
-
     return true;
 }
 
@@ -1032,7 +1019,8 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
         announcer_.withdraw(id);
         return;
     }
-    std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface);
+    std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface,
+                                                                        managed.sdp.connectionAddress);
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     if (announceAddressForTesting_) {
         address = announceAddressForTesting_(managed.networkInterface);
@@ -1054,9 +1042,10 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     sdp.originAddress = address;
     // Receivers filter on the source (a=source-filter), so name it only when
     // it is known: a named interface sends from its current address (a saved
-    // one goes stale when that changes). With no interface the kernel picks
-    // the route, which can differ from `address`, so there is no filter.
-    sdp.sourceAddress = managed.networkInterface.empty() ? std::string{} : address;
+    // one goes stale when that changes). With auto the stream moves when the
+    // route does, and a filter would cut off receivers that still have the
+    // old description, so there is none.
+    sdp.sourceAddress = NetworkInterfaceDetection::isAuto(managed.networkInterface) ? std::string{} : address;
     sdp.framecount = managed.transmitter->framesPerPacket();
 
     // Our own clock reference only, whatever the saved stream held
@@ -1240,12 +1229,16 @@ namespace {
 constexpr auto kInterfaceRestartPause = std::chrono::microseconds(500);
 }
 
-void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
+void StreamManager::onInterfaceChanged(const std::string& networkInterface, const std::string& group) {
+    const auto isAffected = [&](const ManagedStream& managed) {
+        return managed.networkInterface == networkInterface &&
+               (group.empty() || managed.sdp.connectionAddress == group);
+    };
     std::vector<StreamID> affected;
     {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         for (const auto& [id, managed] : streams_) {
-            if (managed.networkInterface == networkInterface) {
+            if (isAffected(managed)) {
                 affected.push_back(id);
             }
         }
@@ -1254,14 +1247,13 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
     // One stream at a time under the lock, so StartIO and the rest wait for
     // one stream's thread joins at most, not every stream's (#71). The mutex
     // isn't fair: without a pause between streams this thread takes it back
-    // before a woken waiter runs
-    bool first = true;
+    // before a woken waiter runs. Also before the first: with auto each
+    // stream's group is reported on its own, one call after another
     for (const StreamID& id : affected) {
-        if (!first) std::this_thread::sleep_for(kInterfaceRestartPause);
-        first = false;
+        std::this_thread::sleep_for(kInterfaceRestartPause);
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
-        if (it == streams_.end() || it->second.networkInterface != networkInterface) {
+        if (it == streams_.end() || !isAffected(it->second)) {
             continue;  // removed or moved meanwhile
         }
         ManagedStream& managed = it->second;
@@ -1291,8 +1283,9 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface) {
             networkRestarts_.fetch_add(1);
         }
     }
-    AES67_LOGF("StreamManager: interface '%s' changed; its streams restarted",
-               networkInterface.empty() ? "auto" : networkInterface.c_str());
+    AES67_LOGF("StreamManager: interface '%s'%s%s changed; its streams restarted",
+               networkInterface.empty() ? "auto" : networkInterface.c_str(), group.empty() ? "" : " for ",
+               group.c_str());
 }
 
 std::optional<StatisticsSnapshot> StreamManager::getStreamStatistics(const StreamID& id) const {
@@ -1701,7 +1694,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface);
+    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
     if (streams_[id].transmitter) {
         announceTx(id, streams_[id]);
     }

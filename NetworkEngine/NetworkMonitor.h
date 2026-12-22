@@ -12,11 +12,12 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace AES67 {
 
-/// Watches interface settings ("en0", an IPv4 address, or "" for the primary
-/// interface) and calls the handler when one's state changes: a new address
+/// Watches interface settings ("en0", an IPv4 address, or "" for auto, the
+/// interface that routes a destination) and calls the handler when one's state changes: a new address
 /// (DHCP), link down or up (Wi-Fi roam, cable), a new interface index (an
 /// adapter replugged), or a different interface behind "" (auto). Polling
 /// getifaddrs once a second needs no notification API inside the sandboxed
@@ -24,8 +25,10 @@ namespace AES67 {
 class NetworkMonitor {
 public:
     using StateProvider =
-        std::function<std::optional<NetworkInterfaceDetection::InterfaceState>(const std::string& setting)>;
-    using ChangeHandler = std::function<void(const std::string& setting)>;
+        std::function<std::optional<NetworkInterfaceDetection::InterfaceState>(const std::string& setting,
+                                                                               const std::string& destination)>;
+    /// `destination` is empty for a named interface
+    using ChangeHandler = std::function<void(const std::string& setting, const std::string& destination)>;
     using PollHandler = std::function<void()>;
 
     struct Config {
@@ -43,12 +46,24 @@ public:
     NetworkMonitor(const NetworkMonitor&) = delete;
     NetworkMonitor& operator=(const NetworkMonitor&) = delete;
 
-    /// Start watching `setting`, from its current state. Watching it again is harmless.
-    void watch(const std::string& setting);
+    /// Start watching `setting`, from its current state. For auto that is the
+    /// interface that routes `destination` (a stream's group), and each
+    /// destination is watched and reported on its own. Watching the same again
+    /// reports nothing twice.
+    void watch(const std::string& setting, const std::string& destination = {});
+    /// Undo one watch() of the same; the last one stops the watching.
+    void unwatch(const std::string& setting, const std::string& destination = {});
 
 private:
+    using Key = std::pair<std::string, std::string>;  // setting, destination (empty for a named interface)
+    struct Watched {
+        std::optional<NetworkInterfaceDetection::InterfaceState> state;
+        size_t watchers{0};
+    };
+
     void run();
-    std::optional<NetworkInterfaceDetection::InterfaceState> stateOf(const std::string& setting) const;
+    static Key keyOf(const std::string& setting, const std::string& destination);
+    std::optional<NetworkInterfaceDetection::InterfaceState> stateOf(const Key& key) const;
 
     const Config config_;
     const ChangeHandler handler_;
@@ -57,7 +72,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_{false};
-    std::map<std::string, std::optional<NetworkInterfaceDetection::InterfaceState>> watched_;
+    std::map<Key, Watched> watched_;
     std::thread thread_;
 };
 

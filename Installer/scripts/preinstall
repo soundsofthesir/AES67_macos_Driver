@@ -31,16 +31,7 @@ fi
 
 log "✓ macOS version check passed"
 
-# Check architecture
-log "Checking system architecture..."
-ARCH=$(uname -m)
-log "Detected architecture: $ARCH"
-
-if [ "$ARCH" != "arm64" ]; then
-    log "WARNING: This driver is optimized for Apple Silicon (arm64)"
-    log "Your system architecture is: $ARCH"
-    log "The driver may not work on Intel Macs"
-fi
+log "Architecture: $(uname -m)"
 
 # Check for sufficient disk space (at least 50MB)
 log "Checking available disk space..."

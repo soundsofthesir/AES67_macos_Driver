@@ -197,7 +197,7 @@ jobs:
       # unsigned, so a packaging regression fails on the PR that causes it.
       - name: Package (unsigned)
         if: matrix.name == 'release'
-        run: Installer/build-installer.sh
+        run: cmake --build build --target installer
 
       - name: Check package payload
         if: matrix.name == 'release'
@@ -321,6 +321,9 @@ jobs:
 
       - name: Uninstaller test
         run: bash Tests/Installer/test-uninstall.sh
+
+      - name: Package build test
+        run: bash Tests/Installer/test-build-installer.sh
 
       - name: Whitespace
         run: |

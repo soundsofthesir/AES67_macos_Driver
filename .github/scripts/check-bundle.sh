@@ -60,4 +60,10 @@ if [ -f "$manager" ]; then
         esac
     done
     echo "Manager app architectures: $manager_archs"
+
+    manager_plist="$SOURCE/ManagerApp/AES67Manager.app/Contents/Info.plist"
+    manager_version="$(plutil -extract CFBundleShortVersionString raw "$manager_plist")-build.$(plutil -extract CFBundleVersion raw "$manager_plist")"
+    [ "$manager_version" = "$short_version-build.$build_number" ] || \
+        fail "Manager app version is $manager_version, VERSION.txt says $short_version-build.$build_number"
+    echo "Manager app version: $manager_version"
 fi

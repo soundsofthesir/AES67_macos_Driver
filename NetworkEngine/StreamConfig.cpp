@@ -722,8 +722,8 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     // Kept as written ("en0", an IPv4 address, or "auto"/""): streams
     // resolve it each time they start. Resolving it here froze the
     // address of the moment, and saving then made it permanent.
-    // No interface specified: left empty, which means the primary interface
-    // as it is when the stream starts
+    // No interface specified: left empty, which means the interface that
+    // routes the stream's group when it starts
     r.text("networkInterface", config.networkInterface);
     r.unsignedInt("dscp", config.dscp, kDscpMax);
 

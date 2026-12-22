@@ -1271,9 +1271,10 @@ void testStreamsRestartWhenTheirInterfaceChanges() {
     CHECK(loopback.has_value(), "lo0 should exist");
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(30);
-    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+    network.provider = [&](const std::string& setting, const std::string& destination)
+        -> std::optional<NetworkInterfaceDetection::InterfaceState> {
         std::lock_guard<std::mutex> lock(stateMutex);
-        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting, destination);
     };
 
     RxHarness harness;
@@ -1313,6 +1314,40 @@ void testStreamsRestartWhenTheirInterfaceChanges() {
     manager.setIOActive(false);
 }
 
+// #119: with no interface named, a stream uses the one that routes its group.
+// When a group's route changes, the streams on that group restart, no others.
+void testAutoStreamsRestartWhenTheirRouteChanges() {
+    std::cout << "#119: streams with no interface named restart when their group's route changes" << std::endl;
+    useEmptyConfig("routechange");
+    const std::string moved = "239.69.99.21";
+    std::mutex stateMutex;
+    NetworkInterfaceDetection::InterfaceState route{"en7", 9, "192.0.2.7", true};
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(30);
+    network.provider = [&](const std::string&, const std::string& destination)
+        -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        if (destination == moved) return route;
+        return NetworkInterfaceDetection::InterfaceState{"en0", 4, "192.0.2.4", true};
+    };
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    CHECK(!manager.createTxStream("Moved TX", moved, testPort(25060), 2, makeMapping(2, 0), kHostOnly).isNull(),
+          "a TX stream should be created");
+    CHECK(!manager.createTxStream("Other TX", "239.69.99.22", testPort(25062), 2, makeMapping(2, 2), kHostOnly).isNull(),
+          "a TX stream on another group should be created");
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        route.ipv4 = "192.0.2.8";  // as after DHCP on the audio interface
+    }
+    TestWait::waitUntil([&] { return manager.getNetworkRestartCount() >= 1; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a few more polls
+    CHECK(manager.getNetworkRestartCount() == 1,
+          "the stream on that group restarts, the other does not (got " << manager.getNetworkRestartCount() << ")");
+}
+
 // ---------------------------------------------------------------------------
 // Restarting the streams on a changed interface used to hold the streams lock
 // for every stream at once, so StartIO waited out all the thread joins (#71).
@@ -1326,9 +1361,10 @@ void testInterfaceRestartLetsOthersIn() {
     CHECK(loopback.has_value(), "lo0 should exist");
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(20);
-    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+    network.provider = [&](const std::string& setting, const std::string& destination)
+        -> std::optional<NetworkInterfaceDetection::InterfaceState> {
         std::lock_guard<std::mutex> lock(stateMutex);
-        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting, destination);
     };
 
     RxHarness harness;
@@ -1542,7 +1578,7 @@ void testTxStreamIsAnnounced() {
 // changes (DHCP, a cleared static IP). Receivers filter on the announced
 // source (a=source-filter), so a stream on a named interface announces that
 // interface's live address. A stream with no interface leaves the route to
-// the kernel, which may not use the announced address, so it has no filter.
+// the kernel, which can move it to another address, so it has no filter.
 void testTxAnnouncesTheLiveSourceAddress() {
     std::cout << "TX streams announce their interface's current address as the source, or none" << std::endl;
     const std::string path = useEmptyConfig("sapsource");
@@ -2251,9 +2287,10 @@ void testFailedReceiverStartsWhenItsInterfaceChanges() {
     CHECK(loopback.has_value(), "lo0 should exist");
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(30);
-    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+    network.provider = [&](const std::string& setting, const std::string& destination)
+        -> std::optional<NetworkInterfaceDetection::InterfaceState> {
         std::lock_guard<std::mutex> lock(stateMutex);
-        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting, destination);
     };
     RxHarness harness;
     TxRouting txRouting;
@@ -2774,9 +2811,10 @@ void testSavedTxThatCannotStartStartsWhenItsInterfaceChanges() {
     std::optional<NetworkInterfaceDetection::InterfaceState> loopback;
     NetworkMonitor::Config network;
     network.interval = std::chrono::milliseconds(30);
-    network.provider = [&](const std::string& setting) -> std::optional<NetworkInterfaceDetection::InterfaceState> {
+    network.provider = [&](const std::string& setting, const std::string& destination)
+        -> std::optional<NetworkInterfaceDetection::InterfaceState> {
         std::lock_guard<std::mutex> lock(stateMutex);
-        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting);
+        return setting == "lo0" ? loopback : NetworkInterfaceDetection::currentState(setting, destination);
     };
     StreamManager manager(harness.context(), txContext, testSap(), network);
     manager.failNewTransmitterStartsForTesting(true);
@@ -4609,6 +4647,7 @@ int main() {
     testInterfaceSettingSurvivesReloadAndSave();
     testFractionalPtimeSurvivesReload();
     testStreamsRestartWhenTheirInterfaceChanges();
+    testAutoStreamsRestartWhenTheirRouteChanges();
     testInterfaceRestartLetsOthersIn();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();

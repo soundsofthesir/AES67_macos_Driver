@@ -85,7 +85,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | Field | Meaning |
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
-| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the main interface. An IP address also works, but stops working when the address changes. |
+| `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
@@ -138,7 +138,7 @@ PTP is off unless `ptp.json` turns it on:
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false }
 ```
 
-- `interface` is a name, an address, or `""` for the main interface.
+- `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
@@ -263,7 +263,7 @@ What counts as something from the network:
 
 The driver misses whatever is sent in the second it is out of the group. If PTP returns just then, it waits for the master's next Announce and Sync, which can take longer than that second. On a switch port with fast leave, another device on the same port, for example behind a small unmanaged switch, also loses the group for about a second each time.
 
-With `interface` empty, the driver looks up which interface the Mac's routing table uses for 224.0.1.129 when it opens its sockets, and joins, leaves and joins again on that one, also if the route changes later. If it can't find one, it doesn't join again after a silence and doesn't log the line. Name the interface to be sure.
+With `interface` empty, the driver looks up which interface the Mac's routing table uses for 224.0.1.129 when it opens its sockets, and does everything on that one. If the route moves to another interface, it opens its sockets again there. Without a route it takes the first Ethernet or Wi-Fi interface that is up. If there is none of those either, it doesn't join again after a silence and doesn't log the line. Name the interface to be sure.
 
 Time the Mac spends asleep doesn't count. If another program on the Mac is in the same group on the same interface, the driver's leaving and joining doesn't make the Mac send anything.
 

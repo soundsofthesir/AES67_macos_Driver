@@ -48,7 +48,8 @@ else
     exit 1
 fi
 
-if ! chown -R root:wheel "$DRIVER_PATH" || ! chmod -R 755 "$DRIVER_PATH"; then
+# X: only folders and files that are already executable get the execute bit
+if ! chown -R root:wheel "$DRIVER_PATH" || ! chmod -R u=rwX,go=rX "$DRIVER_PATH"; then
     log "ERROR: Failed to set the owner and permissions of $DRIVER_PATH"
     exit 1
 fi
@@ -111,6 +112,12 @@ log "Restarting Core Audio..."
 # launchd starts it again (launchctl kickstart can't with SIP on)
 killall coreaudiod 2>/dev/null || true
 sleep 2
+# launchd can take a while to start it again
+WAITED=2
+while ! pgrep -x coreaudiod >/dev/null && [ "$WAITED" -lt 10 ]; do
+    sleep 1
+    WAITED=$((WAITED + 1))
+done
 if pgrep -x coreaudiod >/dev/null; then
     log "Core Audio restarted"
 else

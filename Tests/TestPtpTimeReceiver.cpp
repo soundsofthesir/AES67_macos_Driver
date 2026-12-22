@@ -1435,6 +1435,9 @@ void testRejoinsOnTheRoutedInterface() {
         CHECK(Access::groupInterface(receiver) == routed->index, "the receiver keeps its index");
         CHECK(SocketTestAccess::options(event).groupInterfaceIndex == routed->index, "the event socket has it");
         CHECK(SocketTestAccess::options(general).groupInterfaceIndex == routed->index, "and the general socket");
+        CHECK(SocketTestAccess::options(event).interfaceIndex == routed->index &&
+                  SocketTestAccess::options(general).interfaceIndex == routed->index,
+              "#119: and both send on it");
         CHECK(isMemberOn(event.fd(), routed->index) && isMemberOn(general.fd(), routed->index), "both joined there");
         Access::rejoinAfterSilence(receiver, start + 10 * kOneSecond);
         CHECK(!event.inGroup() && !general.inGroup(), "both leave");

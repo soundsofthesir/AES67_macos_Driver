@@ -2,8 +2,8 @@
 #
 # check-package.sh
 # Expands the unsigned .pkg built by Installer/build-installer.sh and asserts
-# what it installs, so a packaging change that drops the driver or aes67ctl
-# fails here instead of on a user's Mac.
+# what it installs, so a packaging change that drops the driver, aes67ctl or
+# the uninstaller, or shows the wrong license, fails here instead of on a user's Mac.
 #
 #   .github/scripts/check-package.sh [pkg]
 
@@ -19,14 +19,15 @@ fi
 
 version="$(sed -E 's/-build\.[0-9]+//' VERSION.txt | tr -d '[:space:]')"
 case "$(basename "$pkg")" in
-    "AES67Driver-$version-"*.pkg) ;;
-    *) fail "$(basename "$pkg") does not carry version $version from VERSION.txt" ;;
+    "AES67Driver-$version-universal.pkg") ;;
+    *) fail "$(basename "$pkg") is not AES67Driver-$version-universal.pkg, the version in VERSION.txt" ;;
 esac
 
 files="$(pkgutil --payload-files "$pkg")"
 for expected in \
     "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" \
-    "/usr/local/bin/aes67ctl"; do
+    "/usr/local/bin/aes67ctl" \
+    "/usr/local/bin/aes67driver-uninstall"; do
     grep -Fq -- "$expected" <<<"$files" || fail "package payload is missing $expected"
 done
 
@@ -35,10 +36,19 @@ expanded="$(mktemp -d "${TMPDIR:-/tmp}/aes67-pkg.XXXXXX")"
 trap 'rm -rf "$expanded"' EXIT
 pkgutil --expand "$pkg" "$expanded/pkg"
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
+# Without it Installer asks for Rosetta on Apple Silicon
+grep -q 'hostArchitectures="arm64,x86_64"' "$expanded/pkg/Distribution" ||
+    fail "Distribution does not name both architectures"
+# The license shown is LICENSE, byte for byte, then the third-party notices
+license="$expanded/pkg/Resources/license.txt"
+[ -f "$license" ] || fail "package has no license text"
+{ cat LICENSE; echo; cat Installer/third-party-licenses.txt; } | cmp - "$license" ||
+    fail "the license shown is not LICENSE and the third-party notices"
+grep -q "Victor Gaydov" "$license" || fail "libASPL's notice is missing"
 scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 [ -n "$scripts" ] || fail "expanded package has no install scripts"
 for script in preinstall postinstall configure-driver; do
     [ -f "$scripts/$script" ] || fail "install scripts are missing $script"
 done
 
-echo "package $pkg contains the driver, aes67ctl and the install scripts"
+echo "package $pkg contains the driver, aes67ctl, the uninstaller, the install scripts and the licenses"

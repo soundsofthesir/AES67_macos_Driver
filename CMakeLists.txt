@@ -270,11 +270,20 @@ if(APPLE)
 
     # Installer target (explicit only — not part of ALL)
     add_custom_target(installer
-        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Installer/build-installer.sh
+        COMMAND ${CMAKE_COMMAND} -E env
+            "DRIVER_BUILD_PATH=$<TARGET_BUNDLE_DIR:AES67Driver>"
+            "CTL_BUILD_PATH=$<TARGET_FILE:aes67ctl>"
+            ${CMAKE_CURRENT_SOURCE_DIR}/Installer/build-installer.sh
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/Installer
         COMMENT "Building .pkg installer"
-        DEPENDS AES67Driver ManagerApp
         VERBATIM
+    )
+    add_dependencies(installer AES67Driver aes67ctl)
+
+    # The .pkg installs it here too
+    install(PROGRAMS Installer/uninstall.sh
+        DESTINATION "/usr/local/bin"
+        RENAME aes67driver-uninstall
     )
 
     # Install the Manager app to /Applications
@@ -292,7 +301,7 @@ if(APPLE)
     add_subdirectory(Tools/aes67ctl)
 
     # Configure the installed driver as the .pkg does (#167). Skipped when
-    # staging into DESTDIR (CPack): the package runs it as its postinstall.
+    # staging into DESTDIR: nothing is installed on this Mac then.
     # Declared after aes67ctl so it's installed before its LaunchDaemon starts.
     install(CODE "
         if(\"\$ENV{DESTDIR}\" STREQUAL \"\")
@@ -369,33 +378,6 @@ install(DIRECTORY Docs/Examples/
     DESTINATION share/doc/AES67Driver/examples
     FILES_MATCHING PATTERN "*.sdp"
 )
-
-# ============================================================================
-# Package
-# ============================================================================
-
-set(CPACK_PACKAGE_NAME "AES67Driver")
-set(CPACK_PACKAGE_VENDOR "AES67 Driver")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "AES67 Audio Driver for macOS")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}.${VERSION_BUILD}")
-set(CPACK_PACKAGE_VERSION_MAJOR ${VERSION_MAJOR})
-set(CPACK_PACKAGE_VERSION_MINOR ${VERSION_MINOR})
-set(CPACK_PACKAGE_VERSION_PATCH ${VERSION_PATCH})
-
-if(APPLE)
-    set(CPACK_GENERATOR "productbuild")
-    set(CPACK_PACKAGING_INSTALL_PREFIX "/")
-    # Install destinations are absolute (/Library/...): stage them under
-    # DESTDIR, or CPack installs onto this Mac while packaging
-    set(CPACK_SET_DESTDIR ON)
-    # The configuration the .pkg's postinstall does (#167). productbuild
-    # takes scripts per component only: everything installs as the default
-    # component, "Unspecified"
-    set(CPACK_COMPONENTS_ALL Unspecified)
-    set(CPACK_POSTFLIGHT_UNSPECIFIED_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Installer/scripts/configure-driver")
-endif()
-
-include(CPack)
 
 # ============================================================================
 # Summary
