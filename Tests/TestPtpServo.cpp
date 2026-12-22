@@ -1461,6 +1461,30 @@ void testSyncTimeoutUsesTheAdvertisedInterval() {
     CHECK(slow.state() == Servo::State::Holdover, "3.5 s after it: holdover");
 }
 
+// #358: repeats 20 us apart made the average gap between Syncs a quarter of
+// the interval, and the median gap 20 us. A master at 1 Sync/s then went to
+// holdover 1 s after a Sync. The interval carried is none, the right one, or
+// 1/8 s, which is too short
+void testSyncTimeoutCountsRepeatedSyncsOnce() {
+    std::cout << "#358: the Sync timeout is the same when each Sync is sent 4 times" << std::endl;
+    for (const std::optional<int8_t> log :
+         {std::optional<int8_t>{}, std::optional<int8_t>{int8_t{0}}, std::optional<int8_t>{int8_t{-3}}}) {
+        for (const int copies : {4, 1}) {
+            RepeatingMaster m(Servo::Config{}, 1.0, log);
+            m.copies = copies;
+            const std::string name = "log interval " + (log ? std::to_string(*log) : std::string("none")) +
+                                     ", each sent " + std::to_string(copies) + " times";
+            m.run(40);
+            CHECK(m.servo.state() == Servo::State::Locked, name << ": locked");
+            const uint64_t lastNs = m.at - 1000000000;
+            m.servo.tick(lastNs + 2500000000ULL);
+            CHECK(m.servo.state() == Servo::State::Locked, name << ": 2.5 s after the last Sync: still locked");
+            m.servo.tick(lastNs + 3500000000ULL);
+            CHECK(m.servo.state() == Servo::State::Holdover, name << ": 3.5 s after it: holdover");
+        }
+    }
+}
+
 // #139: the same grandmaster by another sender. The locked line judges the
 // new path's Syncs without taking them, and changePath() keeps the line,
 // lock and generation while the old path's Delay_Req history goes
@@ -2173,6 +2197,7 @@ int main() {
     testImplausibleRateNeverLocks();
     testSyncTimeout();
     testSyncTimeoutUsesTheAdvertisedInterval();
+    testSyncTimeoutCountsRepeatedSyncsOnce();
     testChangePathKeepsTheLine();
     testHoldoverEnds();
     testHoldoverReturnsToLockedOnFirstSync();

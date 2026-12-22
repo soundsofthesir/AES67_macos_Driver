@@ -1435,9 +1435,45 @@ void testNaNSamplesGoOutAsSilence() {
     CHECK(fullScale, "+infinity and 2.0 should be sent as positive full scale");
 }
 
+// #320: moving the media clock on without a new timeline puts the send thread
+// behind by that much, as being kept off the CPU would
+void testReportsSendLateness() {
+    std::cout << "A send thread held up by a known time reports that lateness" << std::endl;
+    constexpr double kHeldMs = 20.0;
+    TxHarness h;
+    RTPTransmitter tx(txSdp("239.69.98.54", testPort(24088)), txMapping(0), h.context());
+    const uint64_t started = hostTimeNow();
+    CHECK(tx.start(), "transmitter should start");
+    CHECK(TestWait::waitUntil([&] { return tx.getStatistics().packetsSent >= 5; }), "packets should go out");
+
+    const MediaClock::Snapshot before = h.clock.snapshot();
+    const uint64_t now = hostTimeNow();
+    h.clock.reset(now, before.sampleAt(now) + static_cast<int64_t>(kHeldMs * kRate / 1000.0), before.samplesPerTick,
+                  0.0, before.generation);
+
+    // The packet it was waiting for was due at most one packet time (1 ms) later
+    constexpr double kLeast = kHeldMs - 1.1;
+    std::optional<TimingStats::Second> second;
+    const bool reported = TestWait::waitUntil([&] {
+        second = tx.getLatenessLastSecond();
+        return second && second->range.largest >= kLeast;
+    });
+    tx.stop();
+    const TimingRange all = tx.takeLateness();
+    // This machine can hold the thread up as well, but not for longer than the test ran
+    const double most = kHeldMs + static_cast<double>(HostTimebase::current().ticksToNanos(hostTimeNow() - started)) / 1e6;
+    CHECK(reported, "one second's worst lateness should be about 20 ms (over the run " << all.largest << ")");
+    CHECK(all.largest >= kLeast && all.largest <= most,
+          "so should the whole run's (got " << all.largest << ", at most " << most << ")");
+    CHECK(all.smallest >= 0.0f, "no packet goes out early (got " << all.smallest << ")");
+    CHECK(!reported || (second->mean >= second->range.smallest && second->mean < second->range.largest),
+          "the mean lies between the least and the worst");
+}
+
 } // namespace
 
 int main() {
+    testReportsSendLateness();
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
     testPtpTimestamps(true);

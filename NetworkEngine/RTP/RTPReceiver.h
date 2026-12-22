@@ -11,11 +11,13 @@
 #include "SimpleRTP.h"
 #include "RtpPlacement.h"
 #include "RtpSequenceTracker.h"
+#include "TimingStats.h"
 #include "RxContext.h"
 #include "../../Driver/AudioThreadPriority.h"
 #include <array>
 #include <thread>
 #include <atomic>
+#include <optional>
 #include <utility>
 #include <memory>
 #include <vector>
@@ -83,6 +85,12 @@ public:
 
     StatisticsSnapshot getStatistics() const;
     PlacementStatistics getPlacementStatistics() const;
+    /// The margins of the packets that arrived in the last whole second: how
+    /// long before its playout time each packet's end arrived, in ms. At most
+    /// 0 is too late. Late and early packets are in it, another sender's are not.
+    std::optional<TimingStats::Second> getMarginsLastSecond() const { return margins_.lastSecond(); }
+    /// The margins since the last call, for the log.
+    TimingRange takeMargins() { return margins_.take(); }
     /// Zero every counter. start() does this too, so they all cover one run.
     void resetStatistics();
 
@@ -185,6 +193,7 @@ private:
     // Statistics
     Statistics stats_;
     RtpSequenceTracker sequence_;  // receive thread only
+    TimingStats margins_;
     std::atomic<uint64_t> lateDrops_{0};
     std::atomic<uint64_t> earlyDrops_{0};
     std::atomic<uint64_t> foreignDrops_{0};
