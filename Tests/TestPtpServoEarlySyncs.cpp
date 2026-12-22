@@ -327,11 +327,33 @@ void testRepeatsCountOnce() {
     // it, the list of Syncs since the step was full before they came
     Network quiet;
     quiet.copies = 4;
-    checkRepeated({"a step 0.3 ms down", 8.0, seedsFrom(1, 6), 6.0, int8_t{-3}, -300.0}, quiet);
+    checkRepeated({"a step 0.3 ms down", 8.0, seedsFrom(1, 6), 3.0, int8_t{-3}, -300.0}, quiet);
     // The last repeat is 60 us below the line when all carry one send time.
     // The step was not looked for unless a Sync was on it
     quiet.sameSendTime = true;
-    checkRepeated({"a step 0.3 ms down, one send time", 8.0, seedsFrom(1, 6), 6.0, int8_t{-3}, -300.0}, quiet);
+    checkRepeated({"a step 0.3 ms down, one send time", 8.0, seedsFrom(1, 6), 3.0, int8_t{-3}, -300.0}, quiet);
+}
+
+// #469: a Sync 95 us early lifts the line, as it may be the first of a small
+// step up. Its repeats then come on the lifted line. They are left out with it
+// once it is 8 Sync intervals old, and don't hold the line up
+void testRepeatsOfAnEarlySyncDoNotStay() {
+    std::cout << "#469: one early Sync and its repeats do not hold the line up" << std::endl;
+    Simulation warm(Master{}, Network{}, 8.0, 5);
+    warm.runUntil(120);
+    for (const uint64_t sentAfterNs : {uint64_t{20000}, uint64_t{0}}) {  // each repeat; 0: one send time for all
+        Simulation sim = warm;
+        const double at = static_cast<double>(sim.nowNs()) / 1e9 + 0.06;  // between two Syncs
+        sim.runUntil(at);
+        const auto host = static_cast<uint64_t>(std::llround(at * 1e9));
+        for (uint64_t copy = 0; copy < 4; ++copy) {
+            sim.servo.onSync(host + copy * 20000 + 300000 - 95000, sim.master().at(host + copy * sentAfterNs), 0.0);
+        }
+        sim.runUntil(at + 12.0);
+        const Run r = sim.measure();
+        CHECK(r.state == Servo::State::Locked && std::fabs(r.phaseErrorNs) <= 30000,
+              "sent again " << sentAfterNs << " ns apart: within 30 us after 12 s (" << r.phaseErrorNs << " ns)");
+    }
 }
 
 // #469: without an interval in the Syncs, the reach of a Sync's neighbours
@@ -343,7 +365,7 @@ void testRepeatsWithoutAnInterval() {
         const bool given = log.has_value();
         Network network;
         network.copies = 4;
-        checkRepeated({given ? "rate +5 ppm, 127" : "rate +5 ppm", 1.0, seedsFrom(1, 20), 1.5, log, 0.0, 5.0}, network);
+        checkRepeated({given ? "rate +5 ppm, 127" : "rate +5 ppm", 1.0, seedsFrom(1, 20), 0.5, log, 0.0, 5.0}, network);
         network.lossFraction = 0.3;
         checkRepeated({given ? "30% lost, 127" : "30% lost", 1.0, seedsFrom(1, 20), 1.5, log}, network);
     }
@@ -564,6 +586,7 @@ int main() {
     testSmallStepUpAmongEarlySyncs();
     testEarlySyncsAreNotASmallStepUp();
     testRepeatsCountOnce();
+    testRepeatsOfAnEarlySyncDoNotStay();
     testRepeatsWithoutAnInterval();
     testSecondEarlySyncDoesNotStay();
     testSyncHardlyOverTheThreshold();
