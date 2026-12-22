@@ -285,7 +285,9 @@ public:
     /// Persist all current streams to disk.
     bool saveAllStreams();
 
-    // Enable/disable auto-save (automatically save after add/remove/update)
+    // Enable/disable auto-save (automatically save after add/remove/update).
+    // Those calls return once the save is done, but other threads can use the
+    // manager while the disk is written
     void setAutoSave(bool enabled) { autoSaveEnabled_ = enabled; }
 
     // Get auto-save state
@@ -363,11 +365,13 @@ private:
         TroubleLog<6> troubleLog;
     };
 
-    // Holds streamsMutex_ while streams are added or removed. After unlocking
-    // it calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    // Holds streamsMutex_ while streams are added, removed or moved. After
+    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, then
+    // calls compatibleRatesChangedCallback_ if the edit changed the rates.
     class StreamsEditLock {
     public:
         explicit StreamsEditLock(StreamManager& manager);
+        StreamsEditLock(StreamManager& manager, std::unique_lock<std::mutex> held);  // streamsMutex_, locked
         ~StreamsEditLock();
         StreamsEditLock(const StreamsEditLock&) = delete;
         StreamsEditLock& operator=(const StreamsEditLock&) = delete;
@@ -442,8 +446,11 @@ private:
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void releaseKeptChannels(KeptStream& kept);
     void reserveKeptChannels();  // every kept entry whose channels are free takes them
-    void autoSaveIfEnabled();
-    bool saveAllStreamsInternal();  // Internal version without locking
+    void autoSaveIfEnabled();    // the StreamsEditLock saves after unlocking
+
+    // Saving (both: caller holds fileMutex_ and not streamsMutex_)
+    void savePendingEdits();
+    bool saveAllStreamsInternal();
 
     // Data members
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
@@ -466,13 +473,19 @@ private:
     mutable std::mutex streamsMutex_;
 
     // Configuration management
-    std::unique_ptr<StreamConfigManager> configManager_;
+    // Held while streams.json is read or written, so that a slow disk doesn't
+    // hold up threads that need streamsMutex_ (#120). Lock it before
+    // streamsMutex_, never while holding that. A save copies the streams only
+    // once it has this lock, so the last of several saves writes the newest.
+    std::mutex fileMutex_;
+    std::unique_ptr<StreamConfigManager> configManager_;  // guarded by fileMutex_
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
+    bool savePending_{false};             // an edit no save has copied yet; guarded by streamsMutex_
     // The last load found a file it couldn't use, so we don't hold what is in
     // it: no save may replace it, even once it is repaired (#157). Guarded by
-    // streamsMutex_
+    // fileMutex_
     bool savedFileNotLoaded_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
