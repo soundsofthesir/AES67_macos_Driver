@@ -682,7 +682,10 @@ void testBrokenFileIsNotSavedOver() {
         CHECK(readFile(path) == text && readFile(path + ".bak") == text, "<" << text << "> should stay, with its copy in .bak");
     }
 
+    const std::string backup = readFile(path + ".bak");
     writeFile(path, "");
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Missing, "an empty file counts as none");
+    CHECK(!backup.empty() && readFile(path + ".bak") == backup, "and is not copied over the .bak");
     CHECK(manager.saveConfig({makeConfig("Fresh")}), "an empty file should be saved over");
     CHECK(manager.loadConfig().entries.size() == 1, "and load then");
     std::filesystem::remove(path);

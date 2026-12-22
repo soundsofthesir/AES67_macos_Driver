@@ -333,6 +333,12 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
     return true;
 }
 
+bool StreamConfigManager::isFileMissingOrEmpty() const {
+    std::string contents;
+    if (!readWholeFile(configPath_, contents)) return errno == ENOENT || errno == ENOTDIR;
+    return contents.empty();
+}
+
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
@@ -344,15 +350,20 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         }
         // There but unreadable (permissions, sandbox): still the user's
         // config, which must not be saved over
-        AES67_LOGF("WARNING: StreamConfigManager: Cannot read config file %s: %s",
-                   configPath_.c_str(), strerror(errno));
+        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
+                      configPath_.c_str(), strerror(errno));
         result.status = LoadedStreamConfig::Status::Corrupt;
+        return result;
+    }
+    if (json.empty()) {
+        AES67_LOGF("StreamConfigManager: Config file is empty: %s", configPath_.c_str());
         return result;
     }
 
     if (const auto version = unknownVersion(json)) {
         AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
-                      "the file is left as it is", configPath_.c_str(), version->c_str());
+                      "the file is left as it is. Restart Core Audio after replacing it",
+                      configPath_.c_str(), version->c_str());
         result.status = LoadedStreamConfig::Status::UnknownVersion;
         return result;
     }
@@ -368,8 +379,8 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
     // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
     // replace it (#157).
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_LOGF("WARNING: StreamConfigManager: Config file is corrupt, backing up to %s.bak",
-               configPath_.c_str());
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is copied to .bak. Restart Core Audio after "
+                  "fixing it", configPath_.c_str(), whyNotReplace(json).value_or("can't be used").c_str());
 
     std::error_code ec;
     std::filesystem::copy_file(configPath_, configPath_ + ".bak",

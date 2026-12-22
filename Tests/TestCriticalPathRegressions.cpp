@@ -2781,6 +2781,90 @@ void testFileOfUnknownVersionIsLeftAlone() {
     CHECK(readText(path) == broken, "the autosave should leave the broken file as it was");
 }
 
+// #157: the driver holds none of the streams of a file it couldn't load. A
+// save after the user repaired that file would drop them all.
+void testRepairedFileIsNotSavedOverUntilLoaded() {
+    std::cout << "#157: a streams.json repaired while the driver runs is not saved over until it is loaded" << std::endl;
+    const std::string path = useEmptyConfig("repairedfile");
+    SDPSession enabled = makeRxSDP("239.69.99.61", testPort(25091), 2);
+    enabled.sessionName = "Repaired One";
+    SDPSession disabled = makeRxSDP("239.69.99.62", testPort(25092), 2);
+    disabled.sessionName = "Repaired Two";
+    writeStreamsFile(path, {savedEntry(enabled, makeMapping(2, 0), true), savedEntry(disabled, makeMapping(2, 2), false)});
+    const std::string repaired = readText(path);
+
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    const auto add = [](StreamManager& manager, const char* name, const char* group, uint16_t deviceStart) {
+        SDPSession sdp = makeRxSDP(group, testPort(25093), 2);
+        sdp.sessionName = name;
+        const StreamID id = manager.addStream(sdp, makeMapping(2, deviceStart));
+        CHECK(!id.isNull(), name << " should be added");
+        return id;
+    };
+    const auto rewrite = [&path](const std::string& text) {
+        std::filesystem::remove_all(path);
+        std::ofstream(path) << text;
+    };
+
+    const struct {
+        const char* what;
+        std::string text;  // empty: a directory, whose read fails as root too
+    } unusable[] = {
+        {"malformed", repaired.substr(0, repaired.size() - 2)},
+        {"version 2.0", replaced(repaired, "\"1.0\"", "\"2.0\"")},
+        {"unreadable", ""},
+    };
+    for (const auto& c : unusable) {
+        const auto breakFile = [&] {
+            rewrite(c.text);
+            if (!c.text.empty()) return;
+            std::filesystem::remove(path);
+            std::filesystem::create_directory(path);
+        };
+        {
+            breakFile();
+            StreamManager manager(harness.context(), txContext, testSap());
+            CHECK(!manager.loadSavedStreams(), c.what << ": the file should not load");
+            const StreamID first = add(manager, "Added One", "239.69.99.63", 4);
+            CHECK(c.text.empty() ? std::filesystem::is_directory(path) : readText(path) == c.text,
+                  c.what << ": the file should stay after an add");
+
+            rewrite(repaired);
+            add(manager, "Added Two", "239.69.99.64", 6);
+            CHECK(readText(path) == repaired, c.what << ": an add should leave the repaired file alone");
+            CHECK(manager.updateMapping(first, makeMapping(2, 8)), c.what << ": the stream should move");
+            CHECK(readText(path) == repaired, c.what << ": so should a move");
+            CHECK(manager.removeStream(first), c.what << ": the stream should be removed");
+            CHECK(readText(path) == repaired, c.what << ": so should a removal");
+            CHECK(!manager.saveAllStreams() && readText(path) == repaired, c.what << ": so should saveAllStreams()");
+
+            CHECK(manager.loadSavedStreams(), c.what << ": the repaired file should load");
+            add(manager, "Added Three", "239.69.99.65", 10);
+            const std::string saved = readText(path);
+            for (const char* name : {"Repaired One", "Repaired Two", "Added Two", "Added Three"}) {
+                CHECK(saved.find(name) != std::string::npos, c.what << ": " << name << " should be saved after the reload");
+            }
+            CHECK(savedEntries(path).size() == 4, c.what << ": and nothing else");
+        }
+        for (const bool emptied : {false, true}) {
+            breakFile();
+            StreamManager manager(harness.context(), txContext, testSap());
+            CHECK(!manager.loadSavedStreams(), c.what << ": the file should not load");
+            std::filesystem::remove_all(path);
+            if (emptied) rewrite("");
+            const char* how = emptied ? "emptied" : "removed";
+            add(manager, "Added One", "239.69.99.63", 4);
+            CHECK(savedEntries(path).size() == 1, c.what << ": a save should work once the file is " << how);
+            add(manager, "Added Two", "239.69.99.64", 6);
+            CHECK(savedEntries(path).size() == 2, c.what << ": and go on working, " << how);
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(path + ".bak", ec);
+}
+
 void testStreamThatFailsToLoadIsKeptEnabled() {
     std::cout << "A stream that fails to load stays enabled in the file and loads once it can" << std::endl;
     const std::string path = useEmptyConfig("failedload");
@@ -4710,6 +4794,7 @@ int main() {
     testOldFileSurvivesLoadAndSave();
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
+    testRepairedFileIsNotSavedOverUntilLoaded();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();

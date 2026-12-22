@@ -1476,9 +1476,14 @@ bool StreamManager::loadSavedStreams() {
         releaseKeptChannels(kept);
     }
     keptEntries_.clear();
-    if (saved.status != LoadedStreamConfig::Status::Loaded) {
+    const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
+    savedFileNotLoaded_ = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
+    if (noFile) {
         AES67_LOG("StreamManager: No saved stream configurations found");
         return false;
+    }
+    if (savedFileNotLoaded_) {
+        return false;  // loadConfig() logged why
     }
 
     AES67_LOGF("StreamManager: Loading %zu saved stream configurations", saved.entries.size());
@@ -1737,6 +1742,12 @@ bool StreamManager::saveAllStreams() {
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold streamsMutex_ lock
 
+    if (savedFileNotLoaded_ && !configManager_->isFileMissingOrEmpty()) {
+        AES67_NOTICEF("WARNING: streams are not saved, because %s could not be loaded and may hold others. Fix or "
+                      "remove it, then restart Core Audio", configManager_->getConfigPath().c_str());
+        return false;
+    }
+
     std::vector<PersistedStreamConfig> configs;
     configs.reserve(streams_.size());
 
@@ -1763,6 +1774,7 @@ bool StreamManager::saveAllStreamsInternal() {
     bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
+        savedFileNotLoaded_ = false;  // the file is ours now
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
     } else {
         AES67_LOG("StreamManager: Failed to save stream configurations");

@@ -63,8 +63,8 @@ struct SavedStreamEntry {
 
 struct LoadedStreamConfig {
     enum class Status {
-        Missing,  ///< no config file
-        Corrupt,  ///< not JSON, or not shaped like streams.json (copied to .bak)
+        Missing,  ///< no config file, or an empty one
+        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the last two copied to .bak)
         UnknownVersion,  ///< of a version this driver doesn't know (see unknownVersion())
         Loaded,
     };
@@ -136,6 +136,9 @@ public:
 
     /// Read the config file. A corrupt file is copied to <path>.bak.
     LoadedStreamConfig loadConfig();
+
+    /// Whether there is nothing in the file that a save could lose.
+    bool isFileMissingOrEmpty() const;
 
     // Save a single stream configuration (append or update)
     bool saveStream(const PersistedStreamConfig& config);

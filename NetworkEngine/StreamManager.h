@@ -470,6 +470,10 @@ private:
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
+    // The last load found a file it couldn't use, so we don't hold what is in
+    // it: no save may replace it, even once it is repaired (#157). Guarded by
+    // streamsMutex_
+    bool savedFileNotLoaded_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};
