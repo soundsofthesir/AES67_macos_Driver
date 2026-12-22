@@ -2438,10 +2438,15 @@ void testRtcpReportsOnReceiveStreams() {
     }
 
     // Another unicast stream on the port after the first one's
-    CHECK(!manager.addStream(makeRxSDP(unicast, static_cast<uint16_t>(unicastPort + 1), 2), makeMapping(2, 4), "lo0")
-               .isNull(),
-          "a stream on the RTCP port of another should be added");
+    const SDPSession onRtcpPort = makeRxSDP(unicast, static_cast<uint16_t>(unicastPort + 1), 2);
+    CHECK(manager.addStream(onRtcpPort, makeMapping(2, 4), "no-such-interface").isNull(),
+          "a stream that can't start should be refused");
+    CHECK(manager.getRtcpStatus(pairs[1].rx).has_value(), "and the one whose RTCP port it wanted still reports");
+    const StreamID next = manager.addStream(onRtcpPort, makeMapping(2, 4), "lo0");
+    CHECK(!next.isNull(), "a stream on the RTCP port of another should be added");
     CHECK(!manager.getRtcpStatus(pairs[1].rx), "which gives up its reports for it");
+    CHECK(manager.removeStream(next), "it should be removed");
+    CHECK(manager.getRtcpStatus(pairs[1].rx).has_value(), "and the other reports again");
 
     manager.setIOActive(false);
     CHECK(!manager.getRtcpStatus(pairs[0].rx), "a stopped receive stream has no session");
@@ -2450,6 +2455,27 @@ void testRtcpReportsOnReceiveStreams() {
               return status && status->receivers.empty() && status->receiversLeft == 1;
           }),
           "and has said goodbye");
+}
+
+// #174: a receiver report must not name a sender heard before the last start
+void testReceptionStartsOverWithTheReceiver() {
+    std::cout << "#174: a restarted receiver has heard no sender yet" << std::endl;
+    constexpr const char* group = "239.69.99.246";
+    const uint16_t port = testPort(26968);
+    RxHarness harness;
+    RTPReceiver receiver(makeRxSDP(group, port, 2), makeMapping(2, 0), harness.context());
+    CHECK(receiver.start(), "the receiver should start");
+    CHECK(!receiver.getReception(), "nothing is heard yet");
+    LoopbackSender sender(group, port);
+    SendPacer pacer;
+    sendRun(sender, pacer, 1000, 0, 10, 0.25f, 0x12345678);
+    CHECK(waitForDatagrams(receiver, 10), "the packets should arrive");
+    const auto heard = receiver.getReception();
+    CHECK(heard && heard->ssrc == 0x12345678 && heard->address != 0, "the sender and its address are known");
+    receiver.stop();
+    CHECK(receiver.start(), "the receiver should start again");
+    CHECK(!receiver.getReception(), "and has heard nobody in this run");
+    receiver.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -5609,6 +5635,7 @@ int main() {
     testTxThatCannotMoveIsWithdrawn();
     testRtcpReportsOnSendStreams();
     testRtcpReportsOnReceiveStreams();
+    testReceptionStartsOverWithTheReceiver();
     testTimelineRestartNeverReusesPositions();
     testNoDefaultStreams();
     testUnloadedStreamsStayInTheConfig();

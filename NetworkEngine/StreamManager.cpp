@@ -325,6 +325,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
             AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
                        sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
             inputMapper_.removeMapping(id);
+            followRtcpBefore(sdp.port);
             return StreamID::null();
         }
     }
@@ -420,6 +421,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     // Remove from map
     networkMonitor_->unwatch(it->second.networkInterface, it->second.sdp.connectionAddress);
     streams_.erase(it);
+    followRtcpBefore(info.multicast.port);
     reserveKeptChannels();
 
     // Notify callback
@@ -1148,6 +1150,12 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
 
 void StreamManager::stopRtcp(const StreamID& id) {
     if (rtcp_) rtcp_->stop(id);
+}
+
+void StreamManager::followRtcpBefore(uint16_t port) {
+    for (const auto& [id, managed] : streams_) {
+        if (usesForRtcp(managed.sdp, managed.isTransmit, port)) followRtcp(id, managed);
+    }
 }
 
 std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& id) const {
@@ -1921,6 +1929,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
         managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
         if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
             mapper.removeMapping(id);
+            followRtcpBefore(config.sdp.port);
             return false;
         }
     }

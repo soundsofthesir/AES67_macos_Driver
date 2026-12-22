@@ -479,6 +479,8 @@ private:
     // (both: caller holds streamsMutex_)
     void followRtcp(const StreamID& id, const ManagedStream& managed);
     void stopRtcp(const StreamID& id);
+    // Reports again for a stream that gave its RTCP port up to one on `port`
+    void followRtcpBefore(uint16_t port);  // caller holds streamsMutex_
 
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread). With auto only those on
