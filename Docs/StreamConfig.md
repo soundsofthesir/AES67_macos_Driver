@@ -103,6 +103,20 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 
 The Mac's stereo output plays on device outputs 1 and 2 (`deviceChannelStart` 0, 2 channels). A 1-channel send stream on output 1 carries only the left channel.
 
+### Latency
+
+`latencyMs`, next to `streams`, sets how far behind the current time the device plays received audio. It is one setting for all receive streams:
+
+```json
+{ "version": "1.0", "latencyMs": 4, "streams": [] }
+```
+
+It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver logs a warning and uses 8. The log line `AES67Device: receive latency` shows the value in use. The driver's saves and `aes67ctl` keep the setting.
+
+- A packet that arrives later than this plays as silence. Lower it only on a wired network with short, even delays. Raise it if audio drops out on a busy network or Wi-Fi.
+- It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
+- The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
+
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
 
 `aes67ctl remove` on any part's address removes every part of the split. Parts are told apart from streams that are only named like them by their session IDs: setup gives each part after the first the first part's session ID plus its number, and the driver keeps session IDs when it saves the file. So "Bus 1-8" and "Bus 9-16" written by hand on neighbouring addresses stay separate. If the first part is missing, `remove` still finds the other parts from the ones left. An entry `aes67ctl` can't read counts as a part only if its name, address, port, direction and session ID can still be read; otherwise it is removed only by its own address.

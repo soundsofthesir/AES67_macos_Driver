@@ -230,6 +230,9 @@ public:
     /// @return how many loaded.
     size_t loadSavedStreamsAtDeviceRate();
 
+    /// Samples in the longest packet any send stream sends (0 with none).
+    uint32_t longestSendPacketFrames() const;
+
     /// The rate of the first enabled saved stream not running (in file
     /// order) that is at another rate than the device. nullopt if none is.
     std::optional<double> otherRateOfSavedStreams() const;

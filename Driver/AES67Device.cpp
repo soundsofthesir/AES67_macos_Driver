@@ -75,6 +75,7 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     AES67_LOGF("AES67Device constructor: Starting initialization, version %s", kVersionString);
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
     AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", currentSampleRate_.load());
+    AES67_NOTICEF("AES67Device: receive latency %g ms", latencyMs_);
 
     // NOTE: Cannot call InitializeStreams() here because shared_from_this()
     // won't work until the shared_ptr is fully constructed
@@ -134,6 +135,7 @@ void AES67Device::Initialize() {
     }
 
     StartAtSavedStreamsRate();
+    UpdateOutputLatency();
 
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
     // Last, so its thread finds the stream manager in place.
@@ -309,6 +311,7 @@ OSStatus AES67Device::SetNominalSampleRateImpl(Float64 rate) {
             if (loaded > 0) {
                 AES67_LOGF("SetNominalSampleRateImpl: %zu saved stream(s) loaded at %.0f Hz", loaded, rate);
             }
+            UpdateOutputLatency();
             return kAudioHardwareNoError;
         });
     }
@@ -486,8 +489,15 @@ UInt32 AES67Device::GetClockDomain() const {
     return aspl::Device::GetClockDomain();
 }
 
-int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) {
-    return static_cast<int64_t>(std::llround(sampleRate * kLinkOffsetSeconds));
+int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) const {
+    return static_cast<int64_t>(std::llround(sampleRate * latencyMs_ / 1000.0));
+}
+
+void AES67Device::UpdateOutputLatency() {
+    const UInt32 frames = streamManager_->longestSendPacketFrames();
+    if (outputStream_ && outputStream_->GetLatency() != frames) {
+        outputStream_->SetLatencyAsync(frames);
+    }
 }
 
 OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,

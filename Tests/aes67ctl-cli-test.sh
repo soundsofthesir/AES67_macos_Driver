@@ -133,6 +133,11 @@ sed -i.orig 's/"Desk"/"Desk\\u001b[2J"/' "$AES67_CONFIG_PATH"
 "$CTL" list >"$DIR/out"
 check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
 
+# The device's latency is set by hand in the same file (#169)
+echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null
+check "add keeps latencyMs" '[ $? -eq 0 ] && grep -q "\"latencyMs\": 4.5" "$AES67_CONFIG_PATH" && grep -q "239.69.252.2" "$AES67_CONFIG_PATH"'
+
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
 check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'
