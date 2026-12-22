@@ -815,11 +815,13 @@ if(APPLE)
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
+            ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         DEPENDS ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
+            ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
