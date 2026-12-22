@@ -350,8 +350,8 @@ Item keyFiles(const Accounts& accounts, const Values& state) {
 }
 
 void addWatch(Item& item, const char* name, const Values& values) {
-    item.add(std::string(name) + ": longest call to other devices " + values["otherms"] + " ms, to the probe " +
-             values["probems"] + " ms");
+    item.add(std::string(name) + ": longest call to other devices " + values["otherms"] + " ms (" +
+             values["othererrors"] + " errors), to the probe " + values["probems"] + " ms");
     if (values["sound"] == "yes") {
         item.add(std::string(name) + ": silence to the default output, longest wait between buffers " +
                  values["gapms"] + " ms, " + values["jumps"] + " jumps, " + values["overloads"] + " overloads");
@@ -397,6 +397,8 @@ Item slowGetter(const Accounts& accounts) {
         item.verdict = Verdict::fail;
     } else if (!inside) {
         item.add("Only a part of the slow read was during the watch, so this isn't a pass");
+    } else if (during["othererrors"] != "0") {
+        item.add("Calls to other devices failed, so their times don't count as a pass");
     } else if (before["sound"] == "yes" && during["sound"] == "yes") {
         item.verdict = Verdict::pass;
     } else {

@@ -383,8 +383,8 @@ struct Playback {
     std::atomic<uint64_t> longestGap{0};  // host ticks
     std::atomic<uint64_t> jumps{0};
     std::atomic<uint64_t> overloads{0};
+    std::atomic<uint64_t> lastCall{0};  // host ticks, 0 before the first call
     // Used by the IO thread only
-    uint64_t lastCall = 0;
     double nextSample = -1.0;
 };
 
@@ -401,13 +401,14 @@ OSStatus silentIO(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, 
         }
     }
     const uint64_t now = mach_absolute_time();
-    if (playback->lastCall != 0) {
-        const uint64_t gap = now - playback->lastCall;
+    const uint64_t lastCall = playback->lastCall.load(std::memory_order_relaxed);
+    if (lastCall != 0) {
+        const uint64_t gap = now - lastCall;
         if (gap > playback->longestGap.load(std::memory_order_relaxed)) {
             playback->longestGap.store(gap, std::memory_order_relaxed);
         }
     }
-    playback->lastCall = now;
+    playback->lastCall.store(now, std::memory_order_relaxed);
     if (outputTime && (outputTime->mFlags & kAudioTimeStampSampleTimeValid) != 0) {
         const double sample = outputTime->mSampleTime;
         if (playback->nextSample >= 0.0 && std::abs(sample - playback->nextSample) > 1.0) {
@@ -522,8 +523,10 @@ int runWatch(AudioObjectID device, double seconds) {
     print("ready", "yes");
 
     uint64_t longestOther = 0;
+    uint64_t otherErrors = 0;
     uint64_t longestProbe = 0;
     uint64_t rounds = 0;
+    const uint64_t watchStartTicks = mach_absolute_time();
     const uint64_t watchStart = nowNs();
     print("start", watchStart);
     const uint64_t end = watchStart + static_cast<uint64_t>(seconds * 1e9);
@@ -531,14 +534,16 @@ int runWatch(AudioObjectID device, double seconds) {
         uint64_t start = nowNs();
         address = globalAddress(kAudioHardwarePropertyDevices);
         size = 0;
-        AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size);
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size) != noErr) {
+            ++otherErrors;
+        }
         if (output != kAudioObjectUnknown) {
             std::string name;
-            readText(output, kAudioObjectPropertyName, name);
+            if (readText(output, kAudioObjectPropertyName, name) != noErr) ++otherErrors;
             UInt32 running = 0;
             size = sizeof(running);
             address = globalAddress(kAudioDevicePropertyDeviceIsRunningSomewhere);
-            AudioObjectGetPropertyData(output, &address, 0, nullptr, &size, &running);
+            if (AudioObjectGetPropertyData(output, &address, 0, nullptr, &size, &running) != noErr) ++otherErrors;
         }
         longestOther = std::max(longestOther, nowNs() - start);
 
@@ -551,7 +556,13 @@ int runWatch(AudioObjectID device, double seconds) {
     }
 
     const uint64_t watchEnd = nowNs();
-    const uint64_t gap = playback.longestGap;
+    // If the sound stopped and didn't come back, no callback has counted that
+    // gap. Without any callback, it is as long as the watch.
+    const uint64_t lastCall = playback.lastCall;
+    const uint64_t gapStart = lastCall != 0 ? lastCall : watchStartTicks;
+    const uint64_t endTicks = mach_absolute_time();
+    const uint64_t openGap = endTicks > gapStart ? endTicks - gapStart : 0;
+    const uint64_t gap = std::max(playback.longestGap.load(), openGap);
     const uint64_t callbacks = playback.callbacks - firstCallbacks;
     const uint64_t jumps = playback.jumps - firstJumps;
     if (io) {
@@ -566,6 +577,7 @@ int runWatch(AudioObjectID device, double seconds) {
     print("end", watchEnd);
     print("rounds", rounds);
     printMs("otherms", longestOther);
+    print("othererrors", otherErrors);
     printMs("probems", longestProbe);
     print("sound", sound);
     print("callbacks", callbacks);
