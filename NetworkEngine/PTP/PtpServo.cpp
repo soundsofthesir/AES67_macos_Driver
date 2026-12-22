@@ -62,6 +62,7 @@ void Servo::startTimeline() {
     downStep_.reset();
     upStep_.reset();
     smallDown_.reset();
+    lastTrusted_.reset();
     loneAbove_.clear();
     heldSlope_.reset();
     congestionRecoveryCooldown_ = 0;
@@ -113,8 +114,9 @@ void Servo::changePath(double pathDelayNs) {
     // The line and its Syncs are kept, so which of them are left out of the
     // hull (#337) is kept too: they were judged against this line, which
     // the path does not change. So are the rate held since a small step up
-    // (heldSlope_), which is the master's, and the count of lone Syncs above
-    // the line (loneAbove_), which tells how often timestamps come early
+    // (heldSlope_), which is the master's, the last trusted line, and the
+    // count of lone Syncs above the line (loneAbove_), which tells how often
+    // timestamps come early
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
@@ -1110,7 +1112,7 @@ bool Servo::downStepEvidence() const {
     });
 }
 
-bool Servo::trustedLine(const Fit& fit) const {
+bool Servo::trustedLine(const Fit& fit, bool allowLeftOut) const {
     // Unqueued Syncs lie within timestamp noise of the line. Queued ones
     // spread out below it, so a line that only touches a few of them has as
     // many Syncs in the next band down as in the one at the top. The pile has
@@ -1135,7 +1137,10 @@ bool Servo::trustedLine(const Fit& fit) const {
         if (i > first && nanosBetween(samples_[i].host, samples_[i - 1].host) > maxGapNs) return false;
         // With early timestamps about, the line may rest on one that has not
         // been found yet. Or the Sync left out is genuine, and the line is off
-        if (samples_[i].outlier) return false;
+        if (samples_[i].outlier) {
+            if (allowLeftOut) continue;
+            return false;
+        }
         // Repeats that all carry one send time are each a little lower, and
         // would count in the next band too (#469)
         if (samples_[i].repeated) continue;
@@ -1155,6 +1160,40 @@ bool Servo::trustedLine(const Fit& fit) const {
            newest >= config_.trustNewestSyncs;
 }
 
+bool Servo::remembersTrustedLine(uint64_t nowNs) const {
+    return lastTrusted_ && config_.trustMemorySyncs > 0.0 &&
+           nanosBetween(nowNs, lastTrusted_->atNs) <=
+               std::min(config_.trustMemorySyncs * syncIntervalNs(), config_.windowSeconds * 1e9);
+}
+
+bool Servo::confirmsLastTrusted() const {
+    if (!lastTrusted_) return false;
+    const LineSnapshot& last = lastTrusted_->line;
+    const auto isNear = [this, &last](uint64_t host) {
+        const double lastOffset = last.intercept + last.slope * nanosBetween(host, last.hostOrigin);
+        return std::fabs(envelopeOffsetAt(host) + nanosBetween(p0_, last.masterOrigin) - lastOffset) <=
+               config_.hullLiftNs;
+    };
+    return isNear(h0_) && isNear(samples_.back().host) && trustedLine(Fit{slope_, intercept_}, true);
+}
+
+std::optional<Servo::LineSnapshot> Servo::lineBelow(const Sample& sample, double error) {
+    const double windowNs = config_.windowSeconds * 1e9;
+    const LineSnapshot own{h0_, p0_, slope_, intercept_};
+    const bool isTrusted = trustedLine(Fit{slope_, intercept_});
+    if (isTrusted || confirmsLastTrusted()) lastTrusted_ = TrustedLine{own, samples_.back().host};
+    if (isTrusted && error > config_.hullLiftNs) return own;
+    // With a Sync left out, the servo's own line is never trusted. The
+    // line of the unqueued Syncs can do, but not just after the first
+    // lock: it may be that of Syncs all held for about the same time
+    std::optional<LineSnapshot> line;
+    const double span = nanosBetween(samples_.back().host, samples_.front().host);
+    if (unqueued_ && span >= kTrustedSpanFraction * windowNs) line = unqueued_->line;
+    else if (!isTrusted && remembersTrustedLine(sample.host)) line = lastTrusted_->line;
+    if (line && syncResidual(*line, sample) <= config_.hullLiftNs) line.reset();
+    return line;
+}
+
 void Servo::endUpStepSuspicion() {
     for (const auto& s : upStep_->syncs) {
         if (s.counts && s.aboveNs > config_.upStepMinNs) loneAbove_.push_back(s.sample.host);
@@ -1166,26 +1205,25 @@ void Servo::trackUpStep(const Sample& sample, double error) {
     if (config_.upStepSyncs == 0 || !lockedOnce_) return;
     const double windowNs = config_.windowSeconds * 1e9;
     while (!loneAbove_.empty() && nanosBetween(sample.host, loneAbove_.front()) > windowNs) loneAbove_.pop_front();
+    // Once too old, it stays forgotten when the Sync interval gets longer,
+    // which lost Syncs can do too: it is measured
+    if (!remembersTrustedLine(samples_.back().host)) lastTrusted_.reset();
     constexpr size_t kMaxSyncs = 512;  // a flood of Syncs does not grow the list
     if (upStep_ && (upStep_->syncs.size() >= kMaxSyncs ||
                     nanosBetween(sample.host, upStep_->syncs.front().sample.host) > windowNs / 2.0)) {
         endUpStepSuspicion();
+        lastTrusted_.reset();
     }
     if (!upStep_) {
         // Long after the newest Sync, a small error in the rate is a large
         // one in the line
-        if (nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs) return;
-        LineSnapshot line{h0_, p0_, slope_, intercept_};
-        if (error <= config_.hullLiftNs || !trustedLine(Fit{slope_, intercept_})) {
-            // With a Sync left out, the servo's own line is never trusted. The
-            // line of the unqueued Syncs can do, but not just after the first
-            // lock: it may be that of Syncs all held for about the same time
-            const double span = nanosBetween(samples_.back().host, samples_.front().host);
-            if (!unqueued_ || span < kTrustedSpanFraction * windowNs) return;
-            line = unqueued_->line;
-            if (syncResidual(line, sample) <= config_.hullLiftNs) return;
+        if (nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs) {
+            lastTrusted_.reset();
+            return;
         }
-        upStep_ = UpStep{line, {}, 0, 0, 0, false, std::nullopt};
+        const std::optional<LineSnapshot> line = lineBelow(sample, error);
+        if (!line) return;
+        upStep_ = UpStep{*line, {}, 0, 0, 0, false, std::nullopt};
     }
     UpStep& step = *upStep_;
     const double above = syncResidual(step.line, sample);
@@ -1287,6 +1325,7 @@ void Servo::moveLine(double slope, const std::vector<Sample>& since, uint64_t re
     downStep_.reset();
     upStep_.reset();
     smallDown_.reset();
+    lastTrusted_.reset();
     stepCandidates_.clear();
     heldSpike_.reset();
     gap_.reset();

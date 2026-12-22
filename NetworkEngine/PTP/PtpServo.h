@@ -375,8 +375,9 @@ public:
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step of upStepMinNs or less, and one that comes
-        // while neither line is trusted. The Syncs from before it then tilt
-        // the line until they leave the window. 0 upStepSyncs: off
+        // while neither line is trusted, nor was lately (trustMemorySyncs). The
+        // Syncs from before it then tilt the line until they leave the window.
+        // 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
         double upStepShare{0.05};
@@ -399,6 +400,19 @@ public:
         // A gap longer than this fraction of the window leaves the line
         // untrusted (#342)
         double trustMaxGapFraction{0.125};
+        // A sound line often has too few unqueued Syncs for the pile for a
+        // while, most of all at 1 Sync/s, and a Sync left out leaves it
+        // untrusted for a whole window. So when neither line can be used, a
+        // step up is measured from the last trusted one, for this many Sync
+        // intervals and at most a window. That time starts again while the
+        // servo's own line stays within hullLiftNs of it over the window, and
+        // would be trusted but for the Syncs left out. A step up that was
+        // suspected for half a window and not followed ends it: the line is
+        // then most likely wrong. So does a gap longer than
+        // trustMaxGapFraction: the rate may have changed in it. At 8 Sync/s a
+        // whole window did harm: after a rise of the path delay, more runs
+        // followed a step that was not there. 0: off
+        double trustMemorySyncs{64.0};
         // A step down under downStepThresholdNs (#367). Its Syncs look the same
         // as queued ones. A Delay_Req tells: queueing never makes one come
         // back lower than the unqueued ones before it, and a step down lowers
@@ -688,6 +702,12 @@ private:
         std::optional<double> heightNs;  // where enough of them agree
     };
 
+    // The servo's line when it was last trusted
+    struct TrustedLine {
+        LineSnapshot line;
+        uint64_t atNs;  // the newest Sync then
+    };
+
     // The unqueued Delay_Reqs, against a line
     struct UnqueuedDelays {
         double residualNs;  // the lowest that has another near it
@@ -819,8 +839,15 @@ private:
     bool repeats(const Sample& later, const Sample& earlier) const;
     double burstGapNs() const;  // Syncs closer together than this came in one burst. 0: too few Syncs to tell
     // Whether the line rests on a pile of unqueued Syncs spread over the
-    // window, so that it is neither tilted nor resting on queued ones
-    bool trustedLine(const Fit& fit) const;
+    // window, so that it is neither tilted nor resting on queued ones. False
+    // with a Sync left out, unless allowLeftOut
+    bool trustedLine(const Fit& fit, bool allowLeftOut = false) const;
+    bool remembersTrustedLine(uint64_t nowNs) const;  // lastTrusted_ is known and not too old
+    // Whether the servo's line is still the last trusted one, but for the Syncs left out
+    bool confirmsLastTrusted() const;
+    // The line to measure a Sync above it from: the servo's own, that of the
+    // unqueued Syncs, or the last trusted one. Empty when none can be used
+    std::optional<LineSnapshot> lineBelow(const Sample& sample, double error);
     void trackUpStep(const Sample& sample, double error);
     void judgeUpStep();         // whether the Syncs above the line rise, and at what height they agree
     void endUpStepSuspicion();  // not a step: its Syncs above the line came alone
@@ -868,6 +895,7 @@ private:
     std::optional<DownStep> downStep_;     // while a step down is suspected
     std::optional<UpStep> upStep_;         // while a small step up is suspected
     std::optional<SmallDownStep> smallDown_;  // while no Sync comes on the line
+    std::optional<TrustedLine> lastTrusted_;  // on this timeline, since the last small step
     std::deque<uint64_t> loneAbove_;       // host times of Syncs above the line that were no step
     std::optional<double> heldSlope_;      // after a small step: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
