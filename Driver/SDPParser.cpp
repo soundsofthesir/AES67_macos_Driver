@@ -5,6 +5,7 @@
 //
 
 #include "SDPParser.h"
+#include "../NetworkEngine/ReadFile.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -259,14 +260,11 @@ std::vector<std::string> SDPSession::getValidationErrors() const {
 // ============================================================================
 
 std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
+    std::string text;
+    if (readFileUpTo(filepath, kMaxFileBytes, text) != 0) {
         return std::nullopt;
     }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    return parseString(buffer.str());
+    return parseString(text);
 }
 
 std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {

@@ -158,8 +158,9 @@ std::string packetSizeProblem(const SDPSession& session);
 class SDPParser {
 public:
     //
-    // Parse SDP from file
+    // Parse SDP from file. nullopt too if the file is larger than kMaxFileBytes
     //
+    static constexpr size_t kMaxFileBytes = 64u << 10;  // as for a description over RTSP
     static std::optional<SDPSession> parseFile(const std::string& filepath);
 
     //

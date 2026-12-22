@@ -5,6 +5,7 @@
 
 #include "../Dscp.h"
 #include "PtpServo.h"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -41,13 +42,16 @@ struct Settings {
     bool grandmaster{false};
     Servo::Config servo;
 
+    /// Largest ptp.json that is read (#160). One with every setting is under 1 KB.
+    static constexpr size_t kMaxFileBytes = 64u << 10;
+
     /// Parse a settings file's contents. Off (defaults) if malformed.
     static Settings parse(const std::string& json, std::string* error = nullptr);
 
     /// Read the first settings file found: AES67_PTP_CONFIG_PATH if set (and
     /// then only that), otherwise the user's and then the system's
     /// Application Support/AES67Driver/ptp.json.
-    /// Off if there is none, or if it is malformed (`error` says why).
+    /// Off if there is none, or if it is malformed or over kMaxFileBytes (`error` says why).
     static Settings load(std::string* foundAt = nullptr, std::string* error = nullptr);
 
     static std::vector<std::string> searchPaths();
