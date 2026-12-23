@@ -56,6 +56,19 @@ struct ChannelMappingInfo: Codable {
     var deviceChannelCount: UInt16
 }
 
+extension ChannelMappingInfo {
+    /// Maps all channels of `stream` to the device channels from `start`
+    init(_ stream: StreamInfo, start: UInt16) {
+        self.init(
+            streamID: stream.id,
+            streamName: stream.name,
+            streamChannelCount: stream.numChannels,
+            deviceChannelStart: start,
+            deviceChannelCount: stream.numChannels
+        )
+    }
+}
+
 struct StreamStatistics {
     var packetsReceived: UInt64 = 0
     var packetsLost: UInt64 = 0
@@ -247,7 +260,8 @@ extension StreamInfo {
             id: id,
             name: config.name,
             description: config.description,
-            multicastIP: config.multicastIP,
+            // Older versions could save an address with a space after it
+            multicastIP: config.multicastIP.trimmingCharacters(in: .whitespacesAndNewlines),
             port: config.port,
             ttl: config.ttl ?? 32,
             direction: config.direction.flatMap { StreamDirection(rawValue: $0) },

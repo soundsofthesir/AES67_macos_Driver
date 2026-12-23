@@ -72,7 +72,7 @@ private struct SDPLines {
 
     init(_ text: String) {
         let lines = text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { packetTimeWithColon($0.trimmingCharacters(in: .whitespaces)) }
             .filter { !$0.isEmpty }
         session = Array(lines.prefix { !$0.hasPrefix("m=") })
         let audio = lines.drop { sdpFields($0).first != "m=audio" }
@@ -84,6 +84,15 @@ private struct SDPLines {
     func first(_ prefix: String) -> String? {
         sdpValues(media, prefix).first ?? sdpValues(session, prefix).first
     }
+}
+
+/// `a=ptime 0.125`, as Merging's guide writes it (#579), with the colon that
+/// belongs there. Any other line, also one without a number, stays as it is.
+private func packetTimeWithColon(_ line: String) -> String {
+    let fields = sdpFields(line)
+    guard fields.count == 2, fields[0] == "a=ptime",
+          let packetTime = Double(fields[1]), packetTime.isFinite, packetTime > 0 else { return line }
+    return "a=ptime:" + fields[1]
 }
 
 private func sdpValues(_ lines: [String], _ prefix: String) -> [String] {
@@ -144,13 +153,37 @@ private func parseConnection(_ line: String?) throws -> (address: String, ttl: U
     return (parts[0], ttl)
 }
 
-/// Reads `a=ptime:<milliseconds>`. 1 ms, the AES67 default, without that line.
+/// Reads `a=ptime:<milliseconds>`. 1 ms, the AES67 default, without that line,
+/// unless the sender's `a=framecount:<fewest>-<most>` has no room for it.
 private func parsePacketTime(_ lines: SDPLines, sampleRate: UInt32) throws -> Double {
-    guard let text = lines.first("a=ptime:") else { return 1.0 }
+    guard let text = lines.first("a=ptime:") else {
+        // The driver's receiver drops packets of another length, so a wrong
+        // guess would leave the stream silent
+        let counts = sdpValues(lines.session, "a=framecount:") + sdpValues(lines.media, "a=framecount:")
+        if let count = counts.last, let range = frameRange(count), !holdsOneMillisecond(range, sampleRate: sampleRate) {
+            throw SDPProblem.packetTime("a=framecount:" + count)
+        }
+        return 1.0
+    }
     guard let packetTime = parsePacketTime("ptime:" + text, sampleRate: sampleRate) else {
         throw SDPProblem.packetTime(text)
     }
     return packetTime
+}
+
+/// "1-48" as a range, or nil when `text` isn't one.
+private func frameRange(_ text: String) -> ClosedRange<Int>? {
+    let ends = text.filter { !$0.isWhitespace }.components(separatedBy: "-").map { UInt32($0) }
+    guard ends.count == 2, let first = ends[0], let second = ends[1] else { return nil }
+    return Int(min(first, second))...Int(max(first, second))
+}
+
+/// Whether a packet of 1 ms can have a number of frames in `range`: fitsRange
+/// in Driver/SDPParser.cpp. AES67's "1 ms" at 44.1 kHz is 48 frames (#522).
+private func holdsOneMillisecond(_ range: ClosedRange<Int>, sampleRate: UInt32) -> Bool {
+    let frames = packetFrameRange(sampleRate: sampleRate, packetTimeMs: 1)
+    return (frames.fewest <= range.upperBound && frames.most >= range.lowerBound)
+        || (sampleRate == 44100 && range.contains(48))
 }
 
 /// The domain in the first PTP `a=ts-refclk:` line, or else in
@@ -187,13 +220,15 @@ func sdpText(for stream: StreamInfo, address: String? = nil,
              sessionID: Int = Int(Date().timeIntervalSince1970)) -> String {
     let name = singleLine(stream.name)
     let description = singleLine(stream.description ?? "")
+    // Only a multicast address has a TTL (RFC 4566 5.7)
+    let ttl = ipv4Address(stream.multicastIP).map(isMulticast) == true ? "/\(stream.ttl)" : ""
     var packetTime = "\(stream.packetTimeMs)"
     if packetTime.hasSuffix(".0") { packetTime.removeLast(2) }
 
     var lines = ["v=0", "o=- \(sessionID) 1 IN IP4 \(address ?? "127.0.0.1")", "s=\(name.isEmpty ? "-" : name)"]
     if !description.isEmpty { lines.append("i=\(description)") }
     lines += [
-        "c=IN IP4 \(stream.multicastIP)/\(stream.ttl)",
+        "c=IN IP4 \(stream.multicastIP)\(ttl)",
         "t=0 0",
         // a=ts-refclk also needs the grandmaster, which the app doesn't know
         "a=clock-domain:PTPv2 \(stream.ptpDomain)",

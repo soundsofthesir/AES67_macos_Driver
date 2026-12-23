@@ -1247,6 +1247,21 @@ void testManagerExport() {
     assert(session->numChannels == 6);
     assert(session->ptime == 0.25);
 
+    // A unicast stream, which has no TTL (#615)
+    const auto unicast = SDPParser::parseString(
+        "v=0\r\n"
+        "o=- 1729346400 1 IN IP4 127.0.0.1\r\n"
+        "s=Studio A\r\n"
+        "c=IN IP4 192.168.1.20\r\n"
+        "t=0 0\r\n"
+        "a=clock-domain:PTPv2 0\r\n"
+        "m=audio 5004 RTP/AVP 97\r\n"
+        "a=rtpmap:97 L24/48000/2\r\n"
+        "a=ptime:1\r\n"
+        "a=recvonly\r\n");
+    assert(unicast.has_value());
+    assert(unicast->connectionAddress == "192.168.1.20");
+
     std::cout << "PASSED\n";
 }
 
