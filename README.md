@@ -256,7 +256,7 @@ An option or argument that a command doesn't have is an error: `aes67ctl` names 
 For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
 
 - `status`: no packets came from an enabled send stream while it listened, or it can't use `streams.json`. It doesn't check send streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code.
-- `doctor`: a line starts with `FAIL`. A line that starts with `warn` doesn't change the exit code, and neither does a `streams.json` or `ptp.json` that it can't use.
+- `doctor`: a line starts with `FAIL`, as for a `streams.json` or `ptp.json` that it can't use. A line that starts with `warn` doesn't change the exit code. A file that it can't read without `sudo` gets a `warn` line.
 
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 

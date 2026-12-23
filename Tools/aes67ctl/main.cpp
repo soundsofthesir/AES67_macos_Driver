@@ -332,15 +332,15 @@ int version() {
 }
 
 /// ptp.json's settings. nullopt if there is no file, or, with the reason
-/// printed, if it can't be used.
-std::optional<Ptp::Settings> loadPtpSettings() {
+/// written to `out`, if it can't be used.
+std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
-    std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText)
-              << "; the driver leaves PTP off. Fix or remove it" << std::endl;
+    out << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it"
+        << std::endl;
     return std::nullopt;
 }
 
@@ -350,13 +350,29 @@ std::string interfaceFor(const std::string& setting, const std::string& destinat
     return state ? state->name : "";
 }
 
+/// Adds a finding for a config file that couldn't be used. `reason` is what its
+/// loader wrote, or "" if nothing was wrong. A file this account may not read
+/// is only a warning: it can be a good file (#567).
+void addFileFinding(std::vector<Finding>& findings, const std::string& path, size_t maxBytes, std::string reason) {
+    if (reason.empty()) return;
+    std::string contents;
+    if (geteuid() != 0 && readFileUpTo(path, maxBytes, contents, O_NOFOLLOW) == EACCES) {
+        findings.push_back({Finding::Level::Warn, "can't read " + path + " without sudo, so it wasn't checked; run doctor with sudo"});
+        return;
+    }
+    if (reason.back() == '\n') reason.pop_back();
+    findings.push_back({Finding::Level::Fail, std::move(reason)});
+}
+
 int doctor(const Args& args) {
     const std::string name = args.value("--interface");
     if (!name.empty() && !checkInterface(name)) return kUsage;
     std::vector<std::string> groups = args.all("--group");
     if (!checkGroups(groups)) return kUsage;
-    // A file that can't be read is reported, and the rest still checked
-    const auto entries = loadStreams().value_or(std::vector<SavedStreamEntry>{});
+    // A file that can't be used is a finding, and the rest is still checked
+    std::ostringstream streamsProblem;
+    std::ostringstream ptpProblem;
+    const auto entries = loadStreams(streamsProblem).value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) {
         for (const auto& entry : entries) {
             if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
@@ -364,8 +380,10 @@ int doctor(const Args& args) {
             }
         }
     }
-    const auto configured = configuredInterfaces(loadPtpSettings(), entries, interfaceFor);
-    const auto findings = diagnose(gatherFacts(name, groups, configured));
+    const auto configured = configuredInterfaces(loadPtpSettings(ptpProblem), entries, interfaceFor);
+    auto findings = diagnose(gatherFacts(name, groups, configured));
+    addFileFinding(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
+    addFileFinding(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }
