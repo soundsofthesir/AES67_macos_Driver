@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "PtpAnswerLimit.h"
 #include "PtpBestMaster.h"
 #include "PtpDelayReqTimes.h"
 #include "PtpGrandmasterWatch.h"
@@ -465,6 +466,7 @@ private:
     uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
     uint16_t announceSequence_{0};
     uint16_t syncSequence_{0};
+    DelayAnswerLimit delayAnswers_;
     bool groupSendFailureLogged_{false};  // since we became the grandmaster
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin

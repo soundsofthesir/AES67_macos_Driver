@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "PtpAnswerLimit.h"
 #include "PtpDelayReqTimes.h"
 #include "PtpMessages.h"
 #include <algorithm>
@@ -251,24 +252,8 @@ private:
 };
 
 /// Limits how many Pdelay_Req we answer, as each makes us send two packets to
-/// the whole link: kBurst at once, for those that waited while our thread was
-/// held up, and then one every kIntervalNs.
-class PdelayAnswerLimit {
-public:
-    static constexpr uint64_t kPerSecond = 160;  // over the fastest rate PTP profiles use, 128
-    static constexpr uint64_t kBurst = 16;
-    static constexpr uint64_t kIntervalNs = 1000000000ULL / kPerSecond;
-
-    bool allow(uint64_t nowNs) {
-        const uint64_t usedUntilNs = std::max(usedUpNs_, nowNs) + kIntervalNs;
-        if (usedUntilNs - nowNs > kBurst * kIntervalNs) return false;
-        usedUpNs_ = usedUntilNs;
-        return true;
-    }
-
-private:
-    uint64_t usedUpNs_{0};  // each answer moves this on by kIntervalNs; once it is past, kBurst are free again
-};
+/// the whole link. The rate is over the fastest that PTP profiles use, 128.
+using PdelayAnswerLimit = AnswerLimit<160, 16>;
 
 } // namespace Ptp
 } // namespace AES67

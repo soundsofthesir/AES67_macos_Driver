@@ -7,6 +7,7 @@
 //
 
 #include "../NetworkEngine/PTP/PtpPeerDelay.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 
@@ -277,6 +278,46 @@ void testAnswerLimit() {
     CHECK(later == PdelayAnswerLimit::kBurst, "no more than one burst after a pause, got " << later);
 }
 
+// #553: the grandmaster's answers to Delay_Req
+void testDelayAnswerLimit() {
+    std::cout << "A flood of Delay_Req from one address leaves the others their answers" << std::endl;
+    using Limit = DelayAnswerLimit;
+    const uint64_t start = 1000 * kSecond;
+    constexpr uint32_t kFlooder = 0xFFFFFFFF;
+    constexpr uint64_t kStepNs = 100000;  // 10,000 a second from the flooder
+    constexpr uint32_t kDevices = 1800;   // each asks once a second
+    constexpr uint64_t kSteps = 3 * kSecond / kStepNs;
+    Limit limit;
+    uint64_t asked = 0, answered = 0, flooded = 0;
+    std::size_t mostShares = 0;
+    for (uint64_t i = 0; i < kSteps; ++i) {
+        const uint64_t now = start + i * kStepNs;
+        flooded += limit.allow(kFlooder, now) ? 1 : 0;
+        if (i % 5 == 0 && (i / 5) % 2000 < kDevices) {
+            ++asked;
+            answered += limit.allow(static_cast<uint32_t>((i / 5) % 2000), now) ? 1 : 0;
+        }
+        mostShares = std::max(mostShares, limit.shares());
+    }
+    CHECK(asked == 3 * kDevices && answered == asked, "all others are answered: " << answered << " of " << asked);
+    CHECK(flooded <= Limit::Share::kBurst + 3 * Limit::Share::kPerSecond,
+          "the flooder gets its share only, " << flooded);
+    CHECK(mostShares <= Limit::kMaxShares, "the table stays bounded, at " << mostShares);
+
+    std::cout << "Many addresses together get a limited number of answers" << std::endl;
+    Limit common;
+    uint64_t together = 0;
+    mostShares = 0;
+    constexpr uint32_t kRequests = 100000;
+    for (uint32_t i = 0; i < kRequests; ++i) {
+        together += common.allow(i, start + i * (kSecond / kRequests)) ? 1 : 0;
+        mostShares = std::max(mostShares, common.shares());
+    }
+    CHECK(together >= Limit::Total::kPerSecond && together <= Limit::Total::kBurst + Limit::Total::kPerSecond,
+          "the common limit holds, " << together << " in a second");
+    CHECK(mostShares <= Limit::kMaxShares, "and the table stays bounded, at " << mostShares);
+}
+
 } // namespace
 
 int main() {
@@ -290,6 +331,7 @@ int main() {
     testNeighbourStopsAnswering();
     testRequestsThatCannotBeSent();
     testAnswerLimit();
+    testDelayAnswerLimit();
 
     std::cout << "\nPTP peer delay: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

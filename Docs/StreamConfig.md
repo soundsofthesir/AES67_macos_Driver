@@ -249,7 +249,7 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 ```
 
 - It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
-- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req. The Mac's own streams use its time and name it as their grandmaster.
+- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req: up to 2000 a second, and up to 160 from one address. That is enough for 2000 devices that ask once a second, or 250 that ask 8 times. The Mac's own streams use its time and name it as their grandmaster.
 - Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
 - Streams get a new time when that happens, and also when the Mac takes over. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
