@@ -110,7 +110,7 @@ func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
         ?? streamChannelCountProblem(stream.numChannels)
         ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
                              packetTimeMs: stream.packetTimeMs, direction: direction)
-        ?? noFreeBlockProblem(count: stream.numChannels, mappings: streams.compactMap(\.mapping)) {
+        ?? noFreeBlockProblem(count: stream.numChannels, direction: direction, streams: streams) {
         return .refused(problem)
     }
     guard stream.sampleRate == UInt32(deviceRate) else {
@@ -239,12 +239,33 @@ func mappingProblem(_ mapping: ChannelMappingInfo) -> String? {
     return nil
 }
 
+/// Whether two streams with these directions use the same set of device
+/// channels. The device numbers its inputs and outputs apart (#542). A stream
+/// with an unknown direction can be on either, so it counts for both.
+func sharesDeviceChannels(_ first: StreamDirection?, _ second: StreamDirection?) -> Bool {
+    first == nil || second == nil || first == second
+}
+
+/// The mappings on the inputs (.receive), on the outputs (.send), or on both (nil).
+private func mappings(of streams: [StreamInfo], direction: StreamDirection?) -> [ChannelMappingInfo] {
+    streams.filter { sharesDeviceChannels($0.direction, direction) }.compactMap(\.mapping)
+}
+
+/// The first stream mapped to a device input (.receive) or output (.send).
+func streamOnChannel(_ channel: Int, direction: StreamDirection, streams: [StreamInfo]) -> StreamInfo? {
+    streams.first { stream in
+        guard sharesDeviceChannels(stream.direction, direction), let mapping = stream.mapping else { return false }
+        return channel >= Int(mapping.deviceChannelStart)
+            && channel < channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
+    }
+}
+
 /// The first device channel of the lowest block of `count` channels that no
-/// mapping uses, or nil when there is no such block (#165).
-func firstFreeChannelBlock(count: UInt16, mappings: [ChannelMappingInfo]) -> UInt16? {
+/// stream of this direction uses, or nil when there is no such block (#165).
+func firstFreeChannelBlock(count: UInt16, direction: StreamDirection?, streams: [StreamInfo]) -> UInt16? {
     guard count > 0 else { return nil }
     var start = 0
-    let used = mappings.filter { $0.deviceChannelCount > 0 }
+    let used = mappings(of: streams, direction: direction).filter { $0.deviceChannelCount > 0 }
         .sorted { $0.deviceChannelStart < $1.deviceChannelStart }
     for mapping in used {
         if start + Int(count) <= Int(mapping.deviceChannelStart) { break }
@@ -254,15 +275,16 @@ func firstFreeChannelBlock(count: UInt16, mappings: [ChannelMappingInfo]) -> UIn
 }
 
 /// Why `count` channels cannot be mapped, or nil when a free block is left.
-func noFreeBlockProblem(count: UInt16, mappings: [ChannelMappingInfo]) -> String? {
-    guard firstFreeChannelBlock(count: count, mappings: mappings) == nil else { return nil }
+func noFreeBlockProblem(count: UInt16, direction: StreamDirection?, streams: [StreamInfo]) -> String? {
+    guard firstFreeChannelBlock(count: count, direction: direction, streams: streams) == nil else { return nil }
     return localized("No %lld free device channels in a row are left", Int(count))
 }
 
-/// Device channels in use. A channel that two mappings share counts once.
-func usedChannelCount(_ mappings: [ChannelMappingInfo]) -> Int {
+/// Device inputs (.receive) or outputs (.send) in use. A channel that two
+/// mappings share counts once.
+func usedChannelCount(_ streams: [StreamInfo], direction: StreamDirection) -> Int {
     var used = Set<Int>()
-    for mapping in mappings {
+    for mapping in mappings(of: streams, direction: direction) {
         let end = channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
         used.formUnion(Int(mapping.deviceChannelStart)..<end)
     }
@@ -281,10 +303,12 @@ let mappingOverlapFix = localized("Clear these mappings and map them again.")
 
 /// One entry for each pair of mappings that share device channels. Versions
 /// before #165 was fixed could save such mappings.
-func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
+func mappingOverlaps(_ streams: [StreamInfo]) -> [MappingOverlap] {
     var overlaps: [MappingOverlap] = []
-    for (index, first) in mappings.enumerated() {
-        for second in mappings.dropFirst(index + 1) {
+    for (index, firstStream) in streams.enumerated() {
+        for secondStream in streams.dropFirst(index + 1) {
+            guard sharesDeviceChannels(firstStream.direction, secondStream.direction),
+                  let first = firstStream.mapping, let second = secondStream.mapping else { continue }
             let start = max(first.deviceChannelStart, second.deviceChannelStart)
             let end = min(channelRangeEnd(start: first.deviceChannelStart, count: first.deviceChannelCount),
                           channelRangeEnd(start: second.deviceChannelStart, count: second.deviceChannelCount))
@@ -303,8 +327,8 @@ func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
 
 /// The overlaps to show at launch: all of them when one is new or has changed
 /// since the last launch, otherwise none (#451). Remembers them in `defaults`.
-func overlapsToShowAtLaunch(_ mappings: [ChannelMappingInfo], defaults: UserDefaults = .standard) -> [MappingOverlap] {
-    let overlaps = mappingOverlaps(mappings)
+func overlapsToShowAtLaunch(_ streams: [StreamInfo], defaults: UserDefaults = .standard) -> [MappingOverlap] {
+    let overlaps = mappingOverlaps(streams)
     let shown = Set(defaults.stringArray(forKey: "shownMappingOverlaps") ?? [])
     defaults.set(overlaps.map(\.key), forKey: "shownMappingOverlaps")
     return overlaps.contains { !shown.contains($0.key) } ? overlaps : []

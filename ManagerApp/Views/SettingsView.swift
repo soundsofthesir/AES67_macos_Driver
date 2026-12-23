@@ -148,9 +148,16 @@ struct AudioSettings: View {
                 }
 
                 HStack {
-                    Text("Channels in use")
+                    Text("Inputs in use")
                     Spacer()
-                    Text("\(driverManager.totalChannelsUsed)")
+                    Text("\(driverManager.usedInputCount)")
+                        .foregroundColor(.secondary)
+                }
+
+                HStack {
+                    Text("Outputs in use")
+                    Spacer()
+                    Text("\(driverManager.usedOutputCount)")
                         .foregroundColor(.secondary)
                 }
             }

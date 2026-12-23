@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct ChannelMapDiagnosticView: View {
     @EnvironmentObject var driverManager: DriverManager
     @State private var selectedChannel: Int? = nil
+    @State private var gridDirection: StreamDirection = .receive
 
     // Visual grid configuration
     private let columns = 16  // 16 columns × 8 rows = 128 channels
@@ -34,12 +35,12 @@ struct ChannelMapDiagnosticView: View {
 
                 // Statistics
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(localized("Used: %lld/128", usedChannelCount))
+                    Text(localized("Inputs: %lld/128", driverManager.usedInputCount))
                         .font(.callout)
-                        .accessibilityLabel(localized("Used: %lld of 128", usedChannelCount))
-                    Text(localized("Free: %lld", 128 - usedChannelCount))
+                        .accessibilityLabel(localized("Inputs: %lld of 128", driverManager.usedInputCount))
+                    Text(localized("Outputs: %lld/128", driverManager.usedOutputCount))
                         .font(.callout)
-                        .foregroundColor(.green)
+                        .accessibilityLabel(localized("Outputs: %lld of 128", driverManager.usedOutputCount))
                 }
                 .padding(.horizontal)
 
@@ -86,6 +87,8 @@ struct ChannelMapDiagnosticView: View {
             Text("Click a channel to see details")
                 .font(.caption)
                 .foregroundColor(.secondary)
+
+            DirectionPicker(direction: $gridDirection)
 
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(channelSize), spacing: 2), count: columns), spacing: 2) {
                 ForEach(0..<128, id: \.self) { channel in
@@ -274,11 +277,7 @@ struct ChannelMapDiagnosticView: View {
     // MARK: - Helper Functions
 
     private func getStreamForChannel(_ channel: Int) -> StreamInfo? {
-        driverManager.streams.first { stream in
-            guard let mapping = stream.mapping else { return false }
-            let start = Int(mapping.deviceChannelStart)
-            return channel >= start && channel < start + Int(mapping.deviceChannelCount)
-        }
+        streamOnChannel(channel, direction: gridDirection, streams: driverManager.streams)
     }
 
     /// The colour of a stream's channels, in the grid and in the legend
@@ -294,21 +293,18 @@ struct ChannelMapDiagnosticView: View {
         driverManager.streams.contains { $0.mapping != nil && $0.direction == nil }
     }
 
-    private var usedChannelCount: Int {
-        driverManager.totalChannelsUsed
-    }
-
     private func exportChannelMap() {
         var mappingData: [String: Any] = [:]
         mappingData["totalChannels"] = 128
-        mappingData["usedChannels"] = usedChannelCount
-        mappingData["freeChannels"] = 128 - usedChannelCount
+        mappingData["usedInputs"] = driverManager.usedInputCount
+        mappingData["usedOutputs"] = driverManager.usedOutputCount
 
         var streams: [[String: Any]] = []
         for stream in driverManager.streams {
             if let mapping = stream.mapping {
                 streams.append([
                     "name": stream.name,
+                    "direction": stream.direction?.rawValue ?? "unknown",
                     "deviceChannelStart": mapping.deviceChannelStart,
                     "deviceChannelCount": mapping.deviceChannelCount,
                     "streamChannelCount": mapping.streamChannelCount

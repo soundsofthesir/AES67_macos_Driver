@@ -71,9 +71,10 @@
 // ChannelMapDiagnosticView.swift
 "Channel Mapping Diagnostic" = "Channel Mapping Diagnostic";
 "128-channel device visualization" = "128-channel device visualization";
-"Used: %lld/128" = "Used: %lld/128";
-"Used: %lld of 128" = "Used: %lld of 128";
-"Free: %lld" = "Free: %lld";
+"Inputs: %lld/128" = "Inputs: %lld/128";
+"Inputs: %lld of 128" = "Inputs: %lld of 128";
+"Outputs: %lld/128" = "Outputs: %lld/128";
+"Outputs: %lld of 128" = "Outputs: %lld of 128";
 "Export Map" = "Export Map";
 "Device Channel Map (0-127)" = "Device Channel Map (0-127)";
 "Click a channel to see details" = "Click a channel to see details";
@@ -103,16 +104,15 @@
 // ChannelMappingView.swift
 "Simple" = "Simple";
 "Advanced" = "Advanced";
-"%lld/128 channels assigned" = "%lld/128 channels assigned";
-"%lld of 128 channels assigned" = "%lld of 128 channels assigned";
+"Inputs: %1$lld/128, outputs: %2$lld/128" = "Inputs: %1$lld/128, outputs: %2$lld/128";
+"Inputs: %1$lld of 128, outputs: %2$lld of 128" = "Inputs: %1$lld of 128, outputs: %2$lld of 128";
 "View" = "View";
 "Available" = "Available";
 "Assigned" = "Assigned";
-"Channels Used" = "Channels Used";
+"Inputs" = "Inputs";
+"Outputs" = "Outputs";
 "%1$lld of %2$lld" = "%1$lld of %2$lld";
 "Streams Mapped" = "Streams Mapped";
-"channels" = "channels";
-"Utilization" = "Utilization";
 "Stream Assignments" = "Stream Assignments";
 "No Streams Added" = "No Streams Added";
 "Add streams from the Stream List to begin mapping channels." = "Add streams from the Stream List to begin mapping channels.";
@@ -301,7 +301,8 @@
 "Format Info" = "Format Info";
 "Supported encodings" = "Supported encodings";
 "Max channels" = "Max channels";
-"Channels in use" = "Channels in use";
+"Inputs in use" = "Inputs in use";
+"Outputs in use" = "Outputs in use";
 "Multicast Defaults" = "Multicast Defaults";
 "Default TTL" = "Default TTL";
 "Default port" = "Default port";

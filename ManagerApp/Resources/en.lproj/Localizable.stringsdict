@@ -130,10 +130,10 @@
 			<string>%lld Streams</string>
 		</dict>
 	</dict>
-	<key>%1$lld streams, %2$lld channels</key>
+	<key>%1$lld streams, %2$lld inputs, %3$lld outputs</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
-		<string>%1$#@streams@, %2$#@channels@</string>
+		<string>%1$#@streams@, %2$#@inputs@, %3$#@outputs@</string>
 		<key>streams</key>
 		<dict>
 			<key>NSStringFormatSpecTypeKey</key>
@@ -145,16 +145,27 @@
 			<key>other</key>
 			<string>%lld streams</string>
 		</dict>
-		<key>channels</key>
+		<key>inputs</key>
 		<dict>
 			<key>NSStringFormatSpecTypeKey</key>
 			<string>NSStringPluralRuleType</string>
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld channel</string>
+			<string>%lld input</string>
 			<key>other</key>
-			<string>%lld channels</string>
+			<string>%lld inputs</string>
+		</dict>
+		<key>outputs</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld output</string>
+			<key>other</key>
+			<string>%lld outputs</string>
 		</dict>
 	</dict>
 	<key>%lld streams not yet mapped. Click 'Auto-Map All' to assign channels automatically.</key>

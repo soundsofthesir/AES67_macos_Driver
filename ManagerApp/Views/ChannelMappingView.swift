@@ -26,8 +26,8 @@ struct ChannelMappingView: View {
     @State private var selectedStreamID: UUID? = nil
     @State private var hoveredChannel: Int? = nil
     @State private var viewMode: ChannelViewMode = .simple
+    @State private var gridDirection: StreamDirection = .receive
 
-    private let totalChannels = 128
     private let channelsPerRow = 16
     private let rows = 8
 
@@ -66,10 +66,12 @@ struct ChannelMappingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text(localized("%lld/128 channels assigned", usedChannelCount))
+                Text(localized("Inputs: %1$lld/128, outputs: %2$lld/128",
+                               driverManager.usedInputCount, driverManager.usedOutputCount))
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                    .accessibilityLabel(localized("%lld of 128 channels assigned", usedChannelCount))
+                    .accessibilityLabel(localized("Inputs: %1$lld of 128, outputs: %2$lld of 128",
+                                                  driverManager.usedInputCount, driverManager.usedOutputCount))
             }
 
             Spacer()
@@ -152,21 +154,12 @@ struct ChannelMappingView: View {
 
     private var summaryCard: some View {
         HStack(spacing: 24) {
-            // Channels Used
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Channels Used")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(usedChannelCount)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(.blue)
-                    Text("/ 128")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .voiceOver(label: localized("Channels Used"), value: localized("%1$lld of %2$lld", usedChannelCount, deviceChannelLimit))
+            usedChannelsView(localized("Inputs"), count: driverManager.usedInputCount)
+
+            Divider()
+                .frame(height: 50)
+
+            usedChannelsView(localized("Outputs"), count: driverManager.usedOutputCount)
 
             Divider()
                 .frame(height: 50)
@@ -187,47 +180,28 @@ struct ChannelMappingView: View {
             }
             .voiceOver(label: localized("Streams Mapped"), value: localized("%1$lld of %2$lld", mappedStreamCount, driverManager.streams.count))
 
-            Divider()
-                .frame(height: 50)
-
-            // Available Channels
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Available")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(availableChannelCount)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(availableChannelCount > 0 ? .green : .orange)
-                    Text("channels")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .voiceOver(label: localized("Available"), value: spokenChannelCount(availableChannelCount))
-
             Spacer()
-
-            // Visual Progress
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("Utilization")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityHidden(true)  // the bar has this label
-                ProgressView(value: Double(usedChannelCount), total: 128)
-                    .progressViewStyle(.linear)
-                    .frame(width: 120)
-                    .accessibilityLabel("Utilization")
-                    .accessibilityValue(utilizationText)
-                Text(utilizationText)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .accessibilityHidden(true)  // the bar has this value
-            }
         }
         .padding()
         .background(Color(nsColor: .textBackgroundColor))
         .cornerRadius(12)
+    }
+
+    private func usedChannelsView(_ title: String, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(count)")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .foregroundColor(.blue)
+                Text("/ 128")
+                    .font(.headline)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .voiceOver(label: title, value: localized("%1$lld of %2$lld", count, deviceChannelLimit))
     }
 
     private var streamAssignmentsSection: some View {
@@ -335,9 +309,13 @@ struct ChannelMappingView: View {
         HStack(alignment: .top, spacing: 20) {
             // Channel Grid
             VStack(alignment: .leading, spacing: 12) {
-                Text("128-Channel Device Layout")
-                    .font(.headline)
-                    .padding(.horizontal)
+                HStack {
+                    Text("128-Channel Device Layout")
+                        .font(.headline)
+                    Spacer()
+                    DirectionPicker(direction: $gridDirection)
+                }
+                .padding(.horizontal)
 
                 channelGridView
                     .padding(.horizontal)
@@ -474,6 +452,7 @@ struct ChannelMappingView: View {
                     )
                     .selectable(isSelected: selectedStreamID == stream.id) {
                         selectedStreamID = stream.id
+                        gridDirection = stream.direction ?? gridDirection
                     }
                 }
             }
@@ -536,18 +515,6 @@ struct ChannelMappingView: View {
         driverManager.streams.first { $0.id == selectedStreamID }
     }
 
-    private var usedChannelCount: Int {
-        driverManager.totalChannelsUsed
-    }
-
-    private var utilizationText: String {
-        "\(Int(Double(usedChannelCount) / 128.0 * 100))%"
-    }
-
-    private var availableChannelCount: Int {
-        totalChannels - usedChannelCount
-    }
-
     private var mappedStreamCount: Int {
         driverManager.streams.filter { $0.mapping != nil }.count
     }
@@ -559,26 +526,12 @@ struct ChannelMappingView: View {
     // MARK: - Helper Functions
 
     private func mappingForChannel(_ channel: Int) -> ChannelMappingInfo? {
-        for stream in driverManager.streams {
-            if let mapping = stream.mapping {
-                let start = Int(mapping.deviceChannelStart)
-                let end = start + Int(mapping.deviceChannelCount)
-                if channel >= start && channel < end {
-                    return mapping
-                }
-            }
-        }
-        return nil
+        streamOnChannel(channel, direction: gridDirection, streams: driverManager.streams)?.mapping
     }
 
     private func isChannelInSelectedStream(_ channel: Int) -> Bool {
-        guard let stream = selectedStream,
-              let mapping = stream.mapping else {
-            return false
-        }
-        let start = Int(mapping.deviceChannelStart)
-        let end = start + Int(mapping.deviceChannelCount)
-        return channel >= start && channel < end
+        guard let stream = selectedStream else { return false }
+        return streamOnChannel(channel, direction: gridDirection, streams: [stream]) != nil
     }
 
     private func colorForStream(_ stream: StreamInfo) -> Color {
@@ -617,6 +570,23 @@ struct ChannelMappingView: View {
                 driverManager.clearMapping(streamID: stream.id)
             }
         }
+    }
+}
+
+// MARK: - Direction Picker
+
+/// Whether a channel grid shows the device's inputs or its outputs
+struct DirectionPicker: View {
+    @Binding var direction: StreamDirection
+
+    var body: some View {
+        Picker("Direction", selection: $direction) {
+            Text("Inputs").tag(StreamDirection.receive)
+            Text("Outputs").tag(StreamDirection.send)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 180)
     }
 }
 
