@@ -13,10 +13,8 @@
 #include <netinet/in.h>
 #include <pwd.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -28,8 +26,6 @@
 #include <memory>
 #include <thread>
 
-extern char** environ;
-
 namespace AES67 {
 namespace Ctl {
 
@@ -39,6 +35,7 @@ constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
 constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
+constexpr auto kPsLimit = std::chrono::seconds(5);
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
@@ -208,41 +205,6 @@ std::optional<std::string> runningDriverVersion() {
     return device ? std::optional<std::string>(versionOf(*device)) : std::nullopt;
 }
 
-int run(const std::vector<std::string>& argv, std::string* output) {
-    int pipeFds[2];
-    if (pipe(pipeFds) != 0) return -1;
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[0]);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[1]);
-
-    std::vector<char*> args;
-    for (const auto& arg : argv) args.push_back(const_cast<char*>(arg.c_str()));
-    args.push_back(nullptr);
-
-    pid_t pid = 0;
-    const int spawned = posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(pipeFds[1]);
-    if (spawned != 0) {
-        close(pipeFds[0]);
-        return -1;
-    }
-    std::string text;
-    char buffer[4096];
-    ssize_t n = 0;
-    while ((n = read(pipeFds[0], buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) text.append(buffer, static_cast<size_t>(n));
-    }
-    close(pipeFds[0]);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (output) *output = std::move(text);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-
 InterfaceInfo interfaceInfo(const std::string& name) {
     InterfaceInfo info;
     ifaddrs* list = nullptr;
@@ -334,12 +296,15 @@ KeepAliveState keepAliveState() {
     timeval boot{};
     size_t size = sizeof(boot);
     if (sysctl(mib, 2, &boot, &size, nullptr, 0) != 0) boot.tv_sec = 0;
-    // The installer writes the file each time, just before it starts the service
-    state.secondsToStart = static_cast<long long>(std::time(nullptr)) -
-                           std::max(static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime));
+    // The installer writes the file each time, just before it starts the service. With FileVault
+    // the services may start only once the disk is unlocked, long after the kernel. When coreaudiod
+    // started is nearer to that
+    const long long started = std::max({static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime),
+                                        static_cast<long long>(coreAudioStart())});
+    state.secondsToStart = static_cast<long long>(std::time(nullptr)) - started;
 
     std::string processes;
-    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes);
+    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes, kPsLimit);
     state.isRunning = keepAliveRuns(exitStatus, processes);
     return state;
 }

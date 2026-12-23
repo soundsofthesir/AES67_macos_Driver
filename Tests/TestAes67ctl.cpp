@@ -14,6 +14,7 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/RunCommand.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
 #include "FakeInterfaces.h"
@@ -587,6 +588,18 @@ void testKeepAliveService() {
     CHECK(isQuiet(facts), "nothing if that isn't known");
     facts.keepAlive = {true, false, 5};
     CHECK(isQuiet(facts), "nothing just after the Mac started or the install");
+}
+
+void testCommandLimit() {
+    std::cout << "#620: a command that hangs doesn't stop doctor" << std::endl;
+    using std::chrono::seconds;
+    std::string output;
+    CHECK(run({"/bin/sh", "-c", "echo one; exit 3"}, &output) == 3 && output == "one\n", "without a limit: " << output);
+    CHECK(run({"/bin/sh", "-c", "echo two"}, &output, seconds(20)) == 0 && output == "two\n", "within it: " << output);
+    CHECK(run({"/no/such/command"}, &output, seconds(20)) != 0, "one that isn't there fails");
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(run({"/bin/sleep", "60"}, &output, std::chrono::milliseconds(200)) == -1 && output.empty(), "one that hangs");
+    CHECK(std::chrono::steady_clock::now() - start < seconds(30), "is left after the limit");
 }
 
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
@@ -2597,6 +2610,7 @@ int main() {
     testSeveralInterfaces();
     testDriverState();
     testKeepAliveService();
+    testCommandLimit();
     testPacketParsing();
     testPtpLog();
     testLockText();

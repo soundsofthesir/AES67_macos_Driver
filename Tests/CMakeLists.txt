@@ -262,6 +262,7 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp
     ../Tools/aes67ctl/Ravenna.cpp
+    ../Tools/aes67ctl/RunCommand.cpp
     ../Tools/aes67ctl/SendSdp.cpp
     ../NetworkEngine/ChannelAllocator.cpp
     ../NetworkEngine/SendDescription.cpp

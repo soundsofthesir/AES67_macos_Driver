@@ -14,6 +14,7 @@ add_executable(aes67ctl
     System.cpp
     PacketProbe.cpp
     PlayCheck.cpp
+    RunCommand.cpp
     KeepAlive.cpp
     SendSdp.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp

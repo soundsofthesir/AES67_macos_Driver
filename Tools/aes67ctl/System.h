@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "RunCommand.h"
 #include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
 #include <chrono>
@@ -13,9 +14,6 @@
 
 namespace AES67 {
 namespace Ctl {
-
-/// Run `argv` (no shell) and return its exit status, with stdout in `output`.
-int run(const std::vector<std::string>& argv, std::string* output = nullptr);
 
 struct InterfaceInfo {
     bool exists{false};

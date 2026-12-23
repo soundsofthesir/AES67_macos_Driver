@@ -65,7 +65,7 @@ std::string levelText(const DeviceLevel& level);
 struct KeepAliveState {
     bool isInstalled{false};       ///< its LaunchDaemon file is there. A build without it has none
     std::optional<bool> isRunning; ///< as keepAliveRuns() returns it
-    long long secondsToStart{0};   ///< how long it has had since the Mac started or it was installed
+    long long secondsToStart{0};   ///< how long it has had since the Mac or Core Audio started, or it was installed
 };
 
 /// Whether `aes67ctl keepalive` runs, from the exit status and output of
