@@ -33,7 +33,8 @@
 "foreignDrops": 6,
 "missedPlayout": 7,
 "reanchors": 8,
-"lastPacketAgeMs": 1
+"lastPacketAgeMs": 1,
+"smallestMarginMs": 2.375
 }
 },
 {

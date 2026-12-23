@@ -1,0 +1,115 @@
+import CoreAudio
+import Foundation
+
+/// Whether a device is the driver's, by its UID, as streams.json can rename
+/// the device: see Shared/DeviceIdentity.h
+func isDriverDeviceUID(_ uid: String) -> Bool {
+    let driverUID = "com.aes67.driver.device"
+    // As UTF-8: hasPrefix fails if the name starts with a combining mark
+    return uid == driverUID || uid.utf8.starts(with: (driverUID + ".").utf8)
+}
+
+private func globalAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                               mElement: kAudioObjectPropertyElementMain)
+}
+
+private let systemObject = AudioObjectID(kAudioObjectSystemObject)
+
+/// Finds the driver's device, with or without a name of its own
+func findDriverDevice() -> AudioObjectID? {
+    var address = globalAddress(kAudioHardwarePropertyDevices)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr else { return nil }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &devices) == noErr else { return nil }
+    // Fewer than before, if one has gone in between
+    return devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).first {
+        readText(kAudioDevicePropertyDeviceUID, of: $0).map(isDriverDeviceUID) ?? false
+    }
+}
+
+/// Reads one of the driver's own properties
+func driverText(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
+    var address = globalAddress(property.rawValue)
+    guard AudioObjectHasProperty(device, &address) else { return .missing }
+    guard let text = readText(property.rawValue, of: device), !text.isEmpty else { return .failed }
+    return .text(text)
+}
+
+private func readText(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> String? {
+    var address = globalAddress(selector)
+    var value: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
+    return value?.takeRetainedValue() as String?
+}
+
+/// Core Audio calls this on a thread of its own
+private let listener: AudioObjectPropertyListenerProc = { _, count, addresses, context in
+    guard let context else { return noErr }
+    let target = Unmanaged<ListenerTarget>.fromOpaque(context).takeUnretainedValue()
+    for address in UnsafeBufferPointer(start: addresses, count: Int(count)) {
+        switch address.mSelector {
+        case kAudioHardwarePropertyServiceRestarted: target.handler(.coreAudioRestarted)
+        case kAudioHardwarePropertyDevices: target.handler(.devicesChanged)
+        case DriverProperty.streams.rawValue: target.handler(.streamListChanged)
+        default: break
+        }
+    }
+    return noErr
+}
+
+private final class ListenerTarget {
+    let handler: (DriverEvent) -> Void
+    init(handler: @escaping (DriverEvent) -> Void) { self.handler = handler }
+}
+
+/// Reads the driver through Core Audio
+final class CoreAudioDriverSource: DriverSource {
+    /// Never freed: Core Audio can still be calling the listener after its
+    /// removal. There is one for each source, and the app has one source.
+    private var target: UnsafeMutableRawPointer?
+    private var listDevice: AudioObjectID?
+
+    deinit {
+        for selector in [kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertyDevices] {
+            stopListening(to: selector, of: systemObject)
+        }
+        if let listDevice { stopListening(to: DriverProperty.streams.rawValue, of: listDevice) }
+    }
+
+    func setEventHandler(_ handler: @escaping (DriverEvent) -> Void) {
+        target = Unmanaged.passRetained(ListenerTarget(handler: handler)).toOpaque()
+    }
+
+    func listenToCoreAudio() {
+        listen(to: kAudioHardwarePropertyServiceRestarted, of: systemObject)
+        listen(to: kAudioHardwarePropertyDevices, of: systemObject)
+    }
+
+    func listenToStreamList(of device: AudioObjectID) {
+        if let listDevice, listDevice != device {
+            stopListening(to: DriverProperty.streams.rawValue, of: listDevice)
+        }
+        listDevice = device
+        listen(to: DriverProperty.streams.rawValue, of: device)
+    }
+
+    func findDevice() -> AudioObjectID? { findDriverDevice() }
+
+    func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
+
+    /// Removes the listener first, so that it is never there twice
+    private func listen(to selector: AudioObjectPropertySelector, of object: AudioObjectID) {
+        stopListening(to: selector, of: object)
+        var address = globalAddress(selector)
+        let status = AudioObjectAddPropertyListener(object, &address, listener, target)
+        if status != noErr { NSLog("AES67 Manager: no notices of property %u: error %d", selector, status) }
+    }
+
+    private func stopListening(to selector: AudioObjectPropertySelector, of object: AudioObjectID) {
+        var address = globalAddress(selector)
+        AudioObjectRemovePropertyListener(object, &address, listener, target)
+    }
+}

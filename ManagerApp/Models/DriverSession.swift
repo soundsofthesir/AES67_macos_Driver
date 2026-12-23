@@ -1,0 +1,242 @@
+import CoreAudio
+import Foundation
+
+/// The driver's own Core Audio properties, each with a text
+enum DriverProperty: AudioObjectPropertySelector {
+    case version = 0x61657376  // 'aesv', see Shared/Version.h.in
+    case info = 0x61657369     // 'aesi', this and the next two in ControlMessages.h
+    case status = 0x61657373   // 'aess'
+    case streams = 0x6165736c  // 'aesl'
+}
+
+enum DriverAnswer: Equatable {
+    case text(String)
+    /// The device doesn't have the property
+    case missing
+    case failed
+
+    var text: String? {
+        if case .text(let text) = self { return text }
+        return nil
+    }
+}
+
+enum DriverEvent {
+    case coreAudioRestarted
+    case devicesChanged
+    case streamListChanged
+}
+
+/// Where the driver's texts come from. The tests have one without a device.
+/// All calls but the first are made on one queue, never the main one.
+protocol DriverSource: AnyObject {
+    /// `handler` gets the events, on any thread. Call it once, before the rest.
+    func setEventHandler(_ handler: @escaping (DriverEvent) -> Void)
+    /// Asks Core Audio for its own events, again after each restart
+    func listenToCoreAudio()
+    /// Asks for the notices of the stream list, in place of an earlier device's
+    func listenToStreamList(of device: AudioObjectID)
+    func findDevice() -> AudioObjectID?
+    func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
+}
+
+/// What the views can show
+enum DriverConnection: Equatable {
+    case notReadYet
+    case noDriver
+    /// A driver from before "aesi", with its version if it tells one
+    case tooOld(version: String?)
+    /// A driver with another major protocol number
+    case otherProtocol(major: Int, minor: Int?, version: String?)
+    /// The device is there, but gives no answer or one that can't be read
+    case noValidAnswer(version: String?)
+    case connected(DriverData)
+}
+
+struct DriverData: Equatable {
+    let version: String?
+    let info: DriverMessage.Info
+    /// Nil while nobody looks, and until there is one that isn't old
+    var status: DriverMessage.Status?
+    var streams: [StreamReading]
+}
+
+/// Reads the driver and keeps what it said. It waits for Core Audio, so use it
+/// on one queue that isn't the main one. DriverMonitor does.
+final class DriverSession {
+    /// The driver makes a status only while someone reads, so the first one
+    /// after a pause is from before it
+    static let oldestStatus: TimeInterval = 2
+    /// After so many old ones in a row the status counts as unknown
+    static let mostOldReads = 5
+
+    private(set) var connection = DriverConnection.notReadYet
+
+    private let source: DriverSource
+    private let now: () -> Date
+    private var device: AudioObjectID?
+    private var isWatched = false
+    private var loadID: String?
+    private var list = DriverMessage.StreamList(revision: 0, streams: [])
+    private var status: DriverMessage.Status?
+    private var earlierStatus: DriverMessage.Status?
+    private var oldReads = 0
+
+    init(source: DriverSource, now: @escaping () -> Date = Date.init) {
+        self.source = source
+        self.now = now
+    }
+
+    /// Whether to read the status again soon, not only at the next second
+    var wantsStatusSoon: Bool { isWatched && oldReads > 0 && oldReads < Self.mostOldReads }
+
+    func start() {
+        source.listenToCoreAudio()
+        readAll()
+    }
+
+    func handle(_ event: DriverEvent) {
+        switch event {
+        case .coreAudioRestarted:
+            // Core Audio forgot the listeners. The device may come only later,
+            // with .devicesChanged
+            source.listenToCoreAudio()
+            readAll()
+        case .devicesChanged:
+            if source.findDevice() != device || !isConnected { readAll() }
+        case .streamListChanged:
+            readStreamList()
+        }
+    }
+
+    /// Without anyone looking, nothing reads the status
+    func setWatched(_ watched: Bool) {
+        guard watched != isWatched else { return }
+        isWatched = watched
+        forgetStatus()
+        if watched { readAgain() } else { update() }
+    }
+
+    /// Call once a second while someone looks
+    func readAgain() {
+        guard isWatched else { return }
+        switch connection {
+        case .connected: readStatus()
+        case .notReadYet, .noDriver, .noValidAnswer: readAll()
+        case .tooOld, .otherProtocol: break  // until another driver is loaded
+        }
+    }
+
+    // MARK: - Reading
+
+    private var isConnected: Bool {
+        if case .connected = connection { return true }
+        return false
+    }
+
+    private func readAll() {
+        device = source.findDevice()
+        guard let device else {
+            forgetStatus()
+            connection = .noDriver
+            return
+        }
+        let version = source.read(.version, of: device).text
+        connection = connect(to: device, version: version)
+        if !isConnected { forgetStatus() }
+    }
+
+    private func connect(to device: AudioObjectID, version: String?) -> DriverConnection {
+        let infoText: String
+        switch source.read(.info, of: device) {
+        case .text(let text): infoText = text
+        case .failed: return .noValidAnswer(version: version)
+        case .missing:
+            // A device that has just gone has no properties either
+            guard source.findDevice() == device else {
+                self.device = nil
+                return .noDriver
+            }
+            return .tooOld(version: version)
+        }
+        guard let number = try? DriverMessage.decode(DriverMessage.ProtocolNumber.self, from: infoText) else {
+            return .noValidAnswer(version: version)
+        }
+        guard number.protocolMajor == DriverMessage.protocolMajor else {
+            return .otherProtocol(major: number.protocolMajor, minor: number.protocolMinor, version: version)
+        }
+        guard let info = try? DriverMessage.decode(DriverMessage.Info.self, from: infoText) else {
+            return .noValidAnswer(version: version)
+        }
+        if info.loadID != loadID {
+            // Another load: its counters began at 0
+            loadID = info.loadID
+            forgetStatus()
+        }
+
+        // Before the list is read, so that no change is missed in between
+        source.listenToStreamList(of: device)
+        guard let newList: DriverMessage.StreamList = message(.streams, of: device),
+              !isWatched || takeStatus(from: device) else { return .noValidAnswer(version: version) }
+        list = newList
+        return .connected(DriverData(version: version, info: info, status: status, streams: readings))
+    }
+
+    private func readStreamList() {
+        guard isConnected, let device, let newList: DriverMessage.StreamList = message(.streams, of: device) else {
+            readAll()
+            return
+        }
+        list = newList
+        update()
+    }
+
+    private func readStatus() {
+        // It fails if the driver has gone or was replaced: find it again
+        guard let device, takeStatus(from: device) else {
+            readAll()
+            return
+        }
+        update()
+    }
+
+    /// Returns false without a valid answer. An old status isn't kept, but is one.
+    private func takeStatus(from device: AudioObjectID) -> Bool {
+        guard let new: DriverMessage.Status = message(.status, of: device) else { return false }
+        // Either way: the clock of the Mac may have been set back meanwhile
+        guard abs(now().timeIntervalSince1970 - Double(new.madeAtMs) / 1000) <= Self.oldestStatus else {
+            oldReads += 1
+            if oldReads >= Self.mostOldReads {
+                status = nil
+                earlierStatus = nil
+            }
+            return true
+        }
+        oldReads = 0
+        // The driver makes one a second, so a read can get the same one again
+        if new.madeAtMs != status?.madeAtMs {
+            earlierStatus = status
+            status = new
+        }
+        return true
+    }
+
+    private func message<Message: Decodable>(_ property: DriverProperty, of device: AudioObjectID) -> Message? {
+        source.read(property, of: device).text.flatMap { try? DriverMessage.decode(Message.self, from: $0) }
+    }
+
+    private var readings: [StreamReading] { streamReadings(list: list, status: status, earlier: earlierStatus) }
+
+    private func update() {
+        guard case .connected(var data) = connection else { return }
+        data.status = status
+        data.streams = readings
+        connection = .connected(data)
+    }
+
+    private func forgetStatus() {
+        status = nil
+        earlierStatus = nil
+        oldReads = 0
+    }
+}

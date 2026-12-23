@@ -41,6 +41,11 @@ let package = Package(
                 "Models/StreamValidation.swift",
                 "Models/SDPImport.swift",
                 "Models/ConfigurationStore.swift",
+                "Models/DriverMessages.swift",
+                "Models/StreamReading.swift",
+                "Models/DriverSession.swift",
+                "Models/CoreAudioDriverSource.swift",
+                "Models/DriverMonitor.swift",
                 "Models/DriverManager.swift",
                 "Models/SpokenText.swift",
                 "Models/MenuBarManager.swift"
