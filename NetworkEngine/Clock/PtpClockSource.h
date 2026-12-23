@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "LockLineRepeat.h"
 #include "MediaClock.h"
 #include "PtpClockControl.h"
 #include "../PTP/PtpTimeReceiver.h"
@@ -47,6 +48,7 @@ public:
     struct Config {
         Ptp::TimeReceiver::Config receiver;
         PtpClockControl::Config control;
+        std::chrono::milliseconds lockLineInterval{LockLineRepeat::kInterval};  // shorter in tests
         std::chrono::milliseconds period{125};
         std::chrono::milliseconds retryPeriod{2000};  // receiver start attempts
         NetworkMonitor::Config monitor;               // watches the receiver's interface
@@ -110,6 +112,7 @@ private:
     bool interfaceExists() const;
     std::string interfaceName() const;  // for logs
     void restartReceiver();
+    void logLock(const Ptp::TimeReceiver::Status& received);
     void publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster);
 
     const Config config_;
@@ -125,6 +128,7 @@ private:
     std::atomic<bool> receiving_{false};
     std::atomic<uint64_t> receiverRestarts_{0};
     std::atomic<bool> interfaceChanged_{false};
+    LockLineRepeat lockLine_{config_.lockLineInterval};  // run thread only
     std::string loggedStartFailure_;  // run thread only: the last start failure logged
     std::unique_ptr<NetworkMonitor> monitor_;
     // kActiveBit plus the clock generation PTP set the offset for; 0 while not active

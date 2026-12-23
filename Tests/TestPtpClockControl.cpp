@@ -9,10 +9,12 @@
 //
 
 #include "../NetworkEngine/Clock/AnnouncedGrandmaster.h"
+#include "../NetworkEngine/Clock/LockLineRepeat.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/PTP/PtpOwnMaster.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -542,6 +544,24 @@ void testOneNewOffsetAfterSleepAsGrandmaster() {
     CHECK(std::llabs(moved - 30 * 48000) <= 1, "the streams' time moves on by 30 s (" << moved << " samples)");
 }
 
+// #613: macOS drops old log lines, and aes67ctl reads the lock from them
+void testLockLinesAreDueOnceADay() {
+    std::cout << "#613: the lines about a lock that lasts are due again once a day" << std::endl;
+    using std::chrono::hours;
+    using std::chrono::milliseconds;
+    const LockLineRepeat::Time start{hours(1000)};
+    LockLineRepeat line;
+    CHECK(!line.isDue(true, start + hours(100)), "never before the lock was logged");
+    line.logged(start);
+    CHECK(!line.isDue(true, start) && !line.isDue(true, start + hours(24) - milliseconds(1)), "not within a day");
+    CHECK(line.isDue(true, start + hours(24)), "after a day");
+    CHECK(!line.isDue(false, start + hours(24)), "not while the lock is gone");
+    CHECK(line.isDue(true, start + hours(25)), "but once it is steady again");
+    line.logged(start + hours(25));
+    CHECK(!line.isDue(true, start + hours(48)), "the next day starts at the last line");
+    CHECK(line.isDue(true, start + hours(49)), "and ends a day later");
+}
+
 } // namespace
 
 int main() {
@@ -567,6 +587,7 @@ int main() {
     testARestartThatKeepsPtpTime(200000.0);
     testTheOwnTimeAfterSleep();
     testOneNewOffsetAfterSleepAsGrandmaster();
+    testLockLinesAreDueOnceADay();
 
     std::cout << "\nPTP clock control: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
