@@ -98,29 +98,44 @@ link() {
     ifconfig "$interface" | grep -E '^[[:space:]]*(media|status):'
 }
 
-# limited SECONDS COMMAND...: stops the command, and what it runs, after that time
+# aes67ctl status and aes67ctl sdp search the log from the start of Core Audio,
+# which can be slow. How long each may take, sdp for all streams together, and
+# each of the script's own two searches:
+status_seconds=120
+sdp_seconds=60
+log_seconds=300
+
+# stop_command PID: ends the command and what it runs
+stop_command() {
+    local children
+    children=$(pgrep -P "$1")
+    kill "$1" $children 2>/dev/null
+}
+
+# limited SECONDS COMMAND...: stops the command after that time, and returns 124
 limited() {
-    local ticks=$(($1 * 5)) pid children
+    local ticks=$(($1 * 5)) pid
     shift
     "$@" &
     pid=$!
+    # A command in the background doesn't get Ctrl-C itself
+    trap 'stop_command "$pid"; exit 130' INT
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$ticks" -le 0 ]; then
-            children=$(pgrep -P "$pid")
-            kill "$pid" $children 2>/dev/null
+            stop_command "$pid"
+            wait "$pid" 2>/dev/null
+            trap - INT
             echo "stopped, because it took too long"
-            break
+            return 124
         fi
         sleep 0.2
         ticks=$((ticks - 1))
     done
+    trap - INT
     wait "$pid" 2>/dev/null
 }
 
 # The description of each send stream, without the Mac's hardware address.
-# aes67ctl sdp searches the log from the start of Core Audio, which can be
-# slow, so all of them together get this many seconds.
-sdp_seconds=60
 descriptions() {
     local end=$((SECONDS + sdp_seconds)) address
     aes67ctl list 2>/dev/null | awk '$1 == "send" && !seen[$2]++ { print $2 }' |
@@ -135,12 +150,13 @@ descriptions() {
 }
 
 # Names only, because the contents can be private. Some names end with the
-# Mac's name, which is cut off.
+# Mac's name, which can have dots in it and is cut off.
 crash_reports() {
     local reports="/Library/Logs/DiagnosticReports" names
     [ -r "$reports" ] || { echo "$reports can't be read with this account"; return 1; }
     names=$(find "$reports" -maxdepth 1 \( -iname '*coreaudiod*' -o -iname '*core*audio*driver*' \) |
-        sed -E -e 's#.*/##' -e 's/([0-9]{6})_[^.]*/\1/')
+        sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
+            -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/')
     echo "${names:-none}"
 }
 
@@ -153,7 +169,7 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     has browse || echo "This version has no aes67ctl browse and writes no Stream counters lines."
     section "aes67ctl doctor" aes67ctl doctor --interface "$interface"
     section "aes67ctl list" aes67ctl list
-    section "aes67ctl status" aes67ctl status
+    section "aes67ctl status" limited "$status_seconds" aes67ctl status
     if has sdp; then
         section "aes67ctl sdp" descriptions
     else
@@ -256,19 +272,21 @@ read_log() {
     local what="$1" from to
     from=$(stamp "$2") to=$(stamp "$3")
     shift 3
-    if /usr/bin/log show --start "$from" "$@" --style compact \
-        --predicate 'subsystem == "com.aes67driver"' >>"$folder/driver.log" 2>&1; then
-        echo "driver.log has $what from $from to $to"
-    else
-        echo "driver.log lacks $what from $from to $to: the log could not be read"
-        log_failed=1
-    fi
+    limited "$log_seconds" /usr/bin/log show --start "$from" "$@" --style compact \
+        --predicate 'subsystem == "com.aes67driver"' >>"$folder/driver.log" 2>&1
+    case $? in
+        0) echo "driver.log has $what from $from to $to" ;;
+        124) echo "driver.log can lack $what from $from to $to: the search was stopped after $log_seconds s" ;;
+        *)
+            echo "driver.log lacks $what from $from to $to: the log could not be read"
+            log_failed=1 ;;
+    esac
 }
 
 # Last, so it covers the capture too. The driver says why a stream doesn't run
 # only once, often when Core Audio starts, so its notices are read from there.
 # A search over weeks would be slow: it goes back 24 hours at most.
-echo "Reading the driver's log. This can take a few minutes."
+echo "Reading the driver's log. This can take up to 10 minutes."
 now=$(date +%s)
 recent=$((now - minutes * 60))
 oldest=$((now - 24 * 60 * 60))
@@ -293,6 +311,14 @@ echo
 echo "Saved in $folder"
 ls "$folder"
 echo
+# GitHub takes about 65,000 characters for all of an issue
+if [ "$(wc -c <"$folder/report.txt")" -gt 50000 ]; then
+    echo "report.txt is too long to paste into the form. Drag the file into the form's"
+    echo "driver.log field, and write \"attached\" in the field for report.txt."
+    echo
+fi
 echo "Nothing was uploaded. The files hold network addresses, device and stream"
-echo "names, and PTP clock names, which contain hardware addresses. Read them"
-echo "before you post them, and don't post .pcap files."
+echo "names, and PTP clock names, which contain hardware addresses. report.txt"
+echo "also has what other devices say about their streams, such as a user name, a"
+echo "description, attributes and clocks. Read the files before you post them, and"
+echo "don't post .pcap files."

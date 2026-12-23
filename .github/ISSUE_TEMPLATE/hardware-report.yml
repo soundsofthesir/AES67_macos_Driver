@@ -118,7 +118,7 @@ body:
     id: report
     attributes:
       label: report.txt
-      description: It has the driver, macOS and Mac versions, and your streams. PTP clock names in it contain hardware addresses.
+      description: It has the driver, macOS and Mac versions, and your streams, with what other devices say about theirs, such as a user name, a description, attributes and clocks. PTP clock names in it contain hardware addresses. If the script says that the file is too long, write "attached" here and drag it into the next field.
       render: text
     validations:
       required: true

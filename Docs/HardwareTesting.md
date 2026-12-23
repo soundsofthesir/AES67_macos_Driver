@@ -51,9 +51,9 @@ It makes a new folder on your Desktop each time, with:
 - `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the last lines of the keepalive service's log, and the names of Core Audio's crash reports, but not what is in them. **Newer version:** the description (SDP) of each stream you send.
 - `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440.
 
-The script can take a few minutes if Core Audio has run for days. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
+The script can take a few minutes if Core Audio has run for days. It stops a search of the log that takes too long, and `report.txt` says so. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
 
-**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address, and the Mac's own if it is the grandmaster. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
+**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address, and the Mac's own if it is the grandmaster. `streams.json` holds what other devices say about their streams, such as a user name, a description, attributes and clocks. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
 
 ## Receive test: device to Mac
 
@@ -91,6 +91,8 @@ The script can take a few minutes if Core Audio has run for days. It changes no 
    ```bash
    sudo aes67ctl add receive 239.69.1.1 --interface en7 --channels 2 --payload-type 98
    ```
+
+   Give `--port` again if you used it. If the device sends another format, add what differs: `--encoding L16`, `--rate` in Hz, such as `--rate 96000`, or `--packet-time` in ms, such as `--packet-time 0.125`.
 
    An older version can't play such a stream, so set the device to 97 if it lets you.
 
@@ -132,7 +134,7 @@ If there is no such line, check the app's Microphone permission and its input. S
 
    Add `--port` if the port isn't 5004, and `--ptp-domain` if the PTP domain isn't 0. `setup` writes the PTP settings again each time. If you used `--ptp-hybrid` before, add it here too, or hybrid mode is turned off.
 
-2. Choose "AES67 Device" as the output in your audio app, play to outputs 1 and 2, and select the Mac's stream on the device. In Dante Controller it appears among the transmitters. **Newer version:** if the device doesn't list the stream but takes a description (SDP), paste in what `aes67ctl sdp 239.69.1.2` prints. Say in the report whether the device accepted it.
+2. Choose "AES67 Device" as the output in your audio app, play to outputs 1 and 2, and select the Mac's stream on the device. In Dante Controller it appears among the transmitters. **Newer version:** if the device doesn't list the stream but takes a description (SDP), run `aes67ctl sdp 239.69.1.2 | pbcopy` and paste the description into the device. The warnings that stay in Terminal don't belong to it. If you see `no description printed`, there is nothing to paste. Say in the report whether the device accepted it.
 3. Listen for 10 minutes. Note whether it plays, and any clicks or dropouts.
 4. For a Dante receiver, set its latency to 2 ms if it offers that, and play for at least 2 minutes. That is 120,000 packets at the usual 1 ms per packet. Note any late or lost packets that Dante Controller shows.
 5. If another device on the same grandmaster can send too, play the same click through both and record both on the receiver. Measure the gap between the two clicks at the start and again after 10 minutes. The gap should not change. Report both numbers in samples.
@@ -194,7 +196,7 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 
 `aes67ctl status` shows the last state. The driver doesn't log its offset from the grandmaster, so report how often it locks and loses lock, and the path delay on each `locked` line.
 
-1. **Time to lock.** Run `sudo aes67ctl restart`. The time from `PTP: servo window` to `PTP: locked to grandmaster` is the time to lock. Up to a minute is normal. If it doesn't lock, see [the PTP messages](StreamConfig.md#path-delay-messages). Some grandmasters need `--ptp-hybrid`: run the same `setup` command again with it added.
+1. **Time to lock.** Run `sudo aes67ctl restart`. The time from `PTP: servo window` to `PTP: locked to grandmaster` is the time to lock. Up to a minute is normal. If it doesn't lock, see [the PTP messages](StreamConfig.md#path-delay-messages). Some grandmasters need `--ptp-hybrid`: run the same `setup` command again with it added. If you added the stream with `add receive`, run `sudo aes67ctl setup --interface en7 --ptp-hybrid` instead, because `setup` with `--receive` refuses to replace such a stream. Add `--ptp-domain` again if you used it.
 2. **Long run.** Leave it locked for an hour or more. Give the report script the length of the test, such as `--minutes 300`. Note every `PTP: not locked` line.
 3. **Grandmaster away for 30 seconds.** Do this with only one possible grandmaster on the network. Unplug the grandmaster's network cable, then plug it in again. Leave its power on, because starting up can take longer than the 60 seconds the Mac holds the time. Don't unplug the Mac. The Mac should keep its lock, with no `not locked` line. A `no PTP multicast from the network` line is normal here.
 4. **Grandmaster away for 3 minutes.** Unplug the same cable. The Mac should let go after about a minute, with a `not locked` line, and lock again after the grandmaster returns. Note both times.
