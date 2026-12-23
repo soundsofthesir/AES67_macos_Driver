@@ -142,8 +142,9 @@ public:
     const Reanchor& lastReanchor() const noexcept { return lastReanchor_; }
 
 private:
-    // Packets from one sender whose timestamps advance plausibly. Duplicates
-    // and packets a little out of order neither add to it nor break it.
+    // Packets from one sender whose timestamps advance plausibly. Copies and
+    // packets a little out of order (isCopyIn()) are not added: they neither
+    // lengthen the run nor break it.
     struct SenderRun {
         int packets{0};
         uint32_t timestamp{0};
@@ -154,6 +155,7 @@ private:
 
     // The packet is the last one of a run again, or one from a little before it
     bool isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) const noexcept;
+    bool isCopyIn(const SenderRun& run, uint32_t networkTimestamp, uint32_t frames) const noexcept;
 
     // Network time for a 32-bit timestamp: the value nearest `reference`.
     static int64_t unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept;
