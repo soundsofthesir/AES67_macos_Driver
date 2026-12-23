@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Steps 1 to 4 and 6 are among them: the driver publishes status and the stream list, `aes67ctl status` and the Manager app show them, and `aes67ctl reload` has the driver read `streams.json` again. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1 to 4, 6 and 8a are among them: the driver publishes status and the stream list, `aes67ctl status` and the Manager app show them, `aes67ctl reload` has the driver read `streams.json` again, and the driver adds and removes streams for a program that an administrator runs. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on two machines on 23 December 2026, and all ten items passed on both ([results](Spikes/S5-Control-Channel.md#results)). The first was a GitHub runner with macOS 15.8.3 and System Integrity Protection (SIP) off. The second was a virtual machine with macOS 27.3.1 and SIP on. "Step 0 showed" below means both, unless a version is named. Nobody has run it on macOS 26, or on macOS 13 to 15 with SIP on.
 
@@ -120,7 +120,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesd` | read | The SDP of each send stream that is announced, by stream ID, for an app that offers to copy it |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
 
-`NetworkEngine/Control/ControlMessages.h` has the fields of all but `aesv` and `aesq`, and `Tests/ControlMessages` a sample of each.
+`NetworkEngine/Control/ControlMessages.h` has the fields of all but `aesv` and `aesq`, and `Tests/ControlMessages` a sample of each. [Add and remove](#add-and-remove) has those of `aesq`.
 
 Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
@@ -148,12 +148,58 @@ Status doesn't say which apps use the device, because the driver can't know. On 
 4. The control thread checks the request, applies it through `StreamManager`, waits for the save, stores the result and notifies.
 5. The app finds its ID in the results. Without one after 10 seconds, it reads the key and the list again, as the key is new after a restart of Core Audio. It doesn't repeat the request blindly. A repeated ID gets the old result and isn't applied twice.
 
-Every command needs the key. In the order they are added: `reload`, then `add` and `remove`, then `remap`. For a receive stream, `add` takes SDP text, and the driver's `SDPParser` decides. That leaves one parser that counts. The app's own parser is then only for showing a preview.
+Every command needs the key. In the order they are added: `reload`, then `add` and `remove`, then `remap`.
 
 A request with the right key is refused, with a reason a user can read, if:
 
 - the list has changed since the revision it names, so two apps can't overwrite each other,
 - the stream runs at another rate than the device. The app offers the rate change, as it does now. The driver doesn't change the rate on its own.
+
+#### Add and remove
+
+`NetworkEngine/Control/ChangeRequests.h` has the fields of the requests. `Tests/ControlMessages` has a sample of each, `aesq-add-receive`, `aesq-add-send` and `aesq-remove`, and `aesq-results` with each kind of result. The names and numbers are those of `aesl`, so channels count from 0.
+
+| Request | Fields |
+|---|---|
+| `add`, receive | `revision`, `direction` `"receive"`, `networkInterface`, `sdp`. Can have `deviceChannelStart` |
+| `add`, send | `revision`, `direction` `"send"`, `networkInterface`, `sessionName`, `numChannels` (1 to 128). Can have `deviceChannelStart`, `connectionAddress`, `port` (5004 without it), `ptime` in ms, `sampleRate` and `ttl` (32) |
+| `remove` | `revision`, `streamIDs` with 1 to 256 IDs from `aesl`. All of them go, or none |
+
+- **The SDP.** The driver's `SDPParser` decides, so only one parser counts. The app's own parser is then only for showing a preview. The stream can be unicast.
+- **Channels.** Without `deviceChannelStart` the driver takes the first free ones in a row.
+- **Address.** Without `connectionAddress` the driver takes a free one from 239.69.0.0/16. The third number is the last number of the interface's address, so Macs on one network start in different places. Free means that no stream of this driver has the address, on any port, sent or received. The driver doesn't know what other devices send. The app can look at the announcements and choose an address itself.
+- **More than 8 channels to send** make one stream for each 8, on addresses in a row, as with `aes67ctl setup`. If one of them can't be added or doesn't start, none is.
+- **Packet time and rate.** Without them the driver takes the device's rate and the standard packet time for it, 1 ms at 48 kHz.
+- **Nothing is replaced.** A stream that is there already, with the same address, port and direction, refuses the request. To replace it, remove it first.
+- **A stream that isn't loaded** (off, failed, or with an entry that can't be read) keeps its channels, address and port. `remove` takes it out of `streams.json` and frees them. An entry without an ID that can be read can only be removed by hand.
+- **A new stream that doesn't start** is refused and leaves nothing, so the user hears of it at once. A saved one is tried again, as before.
+
+The driver refuses a request with a field that it doesn't know, or that is there twice. Ignoring one could add another stream than the user asked for. The other limits: a name of 64 bytes without control characters, an SDP of 8 KB, an interface name of 15 letters and digits, and valid UTF-8 in all of it.
+
+A result has these fields:
+
+| Field | Content |
+|---|---|
+| `id`, `applied` | The request's ID, and whether the driver did it |
+| `code`, `reason` | Why not. `reason` is for the user. `code` is for the app and stays the same when the words change. Without a `code`, the driver could not take the request at all, for example because of a full queue |
+| `saved`, `saveProblem` | After `add` and `remove`: whether `streams.json` has the change, and why not |
+| `added` | The new streams, with `streamID`, `sessionName`, `connectionAddress`, `port`, `deviceChannelStart` and `numChannels` |
+| `streams`, `needsRestart` | As after a `reload`: how many streams were kept, stopped, started and not loaded, and the settings that wait for a restart |
+
+| `code` | Meaning |
+|---|---|
+| `request` | A field is missing, unknown or out of range |
+| `listChanged` | The list has another revision. Read it again. A stream that fails to start changes the list too |
+| `fileChanged` | Someone edited `streams.json`. A `reload` takes the edit |
+| `fileBusy` | Another program is changing `streams.json`. Try again |
+| `fileNotReplaceable` | `streams.json` is damaged, from a newer version, or can't be read |
+| `interface` | The interface isn't there or has no IPv4 address |
+| `rate` | The stream has another sample rate than the device |
+| `channels` | The channels are in use, or too few are free in a row |
+| `exists` | A stream has the address and port already |
+| `stream` | The driver can't send or receive such a stream |
+| `notStarted` | The stream didn't start |
+| `notFound` | No stream has the ID |
 
 ### Who may change streams
 
@@ -161,8 +207,8 @@ A send stream can put the Mac's sound on the network. macOS asks the user before
 
 **The check.** At each load the driver writes a new random key to `/Library/Application Support/AES67Driver/control/key`. The driver compares the key in each request with its own. The installer makes the `control` directory, owned by `_coreaudiod`:
 
-- In step 6 only root can read the key (directory mode 0700, file mode 0600). That is enough for `sudo aes67ctl`.
-- In step 8a administrators can read it too, as [decided](#decisions). The directory gets group `admin` and mode 0750. The key file gets the directory's group ([`open`](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/open.2.html)) and mode 0640. Guests and standard users still can't read it.
+- Until step 6 only root could read the key (directory mode 0700, file mode 0600). That was enough for `sudo aes67ctl`.
+- Since step 8a administrators can read it too, as [decided](#decisions). The directory has group `admin` and mode 0750. The key file gets the directory's group ([`open`](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/open.2.html)) and mode 0640. Guests and standard users can't read it.
 
 What this does and doesn't give:
 
@@ -198,13 +244,13 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 - The control thread stops first in `~AES67Device`, before PTP and the streams.
 - A send stream with packets longer than the output latency that the device reports raises that latency (`UpdateOutputLatency`). The header puts latency among the changes that need [`RequestDeviceConfigurationChange`](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/requestdeviceconfigurationchange), and Core Audio may stop and restart IO for it. All apps on the device then have a short gap, of 39 to 48 ms in a virtual machine with macOS 27.3.1. The call must be made without `streamsMutex_`, because Core Audio may call `StopIO` meanwhile.
 - The owner [allows that gap](#decisions) only for a new send stream with longer packets, with a warning first. The app gives the warning before it sends `add`, and `aes67ctl` before a `reload` that adds such a stream. A `reload` that gives an existing send stream longer packets counts as adding one.
-- To know whether to warn, the app and `aes67ctl` compare the new packet length, in samples, with the output latency that the device reports now. They don't compare it with the streams in the list. Core Audio gives that latency as the output stream's latency ([`kAudioStreamPropertyLatency`](https://developer.apple.com/documentation/coreaudio/kaudiostreampropertylatency)). No `aesi`, `aess` or `aesl` message has it.
+- To know whether to warn, the app and `aes67ctl` compare the new packet length, in samples, with the output latency that the device reports now. They don't compare it with the streams in the list. Core Audio gives that latency as the output stream's latency ([`kAudioStreamPropertyLatency`](https://developer.apple.com/documentation/coreaudio/kaudiostreampropertylatency)), which `aes67ctl` reads. `aess` has the same number as `outputLatencySamples`. The packet length is `ptime` times the sample rate, divided by 1000 and rounded.
 - Removing a stream must not cause a gap. So when the send stream with the longest packets goes, the driver keeps reporting the longer latency until Core Audio restarts or the sample rate changes. The cost: until then, apps are told a delay that is too long by the difference in packet length. So a `reload` only ever raises the latency.
 
 ### `streams.json` stays the saved state
 
 - A change made in an app lasts after a restart. The driver saves each change it accepts, as `StreamManager` does now. A result says whether the change was applied and whether it was saved.
-- If the file can't be saved over (damaged, or from a newer version), the driver refuses the change before it applies it. If the write itself fails, the stream runs, and the result says that it isn't saved.
+- If the file can't be saved over (damaged, or from a newer version), the driver refuses the change before it applies it. If the write itself fails, the stream runs, and the result says that it isn't saved. The next change that can be saved saves it too. A `reload` or a restart before that goes back to what the file has.
 - The driver remembers what the file held when it last read or wrote it. If someone has edited it since, a change is refused until a `reload`, so no hand edit is lost.
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing. An entry that can't be read stops its stream, and the result counts it.
@@ -215,7 +261,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 ### Different versions of app and driver
 
 - An update replaces the driver's files, but the old driver runs until Core Audio restarts. The app must go by what the running driver says.
-- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived. Minor number 2 added `aesd`, and these fields in `aess`: the network interface that each stream and PTP use now, how long a stream has run, when a failed one is tried again, the format of the last packet refused for it, and the number of the other PTP domain that has a clock.
+- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know in a message or a result. The driver refuses an `add` or a `remove` with one. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived. Minor number 2 added `aesd`, and these fields in `aess`: the network interface that each stream and PTP use now, how long a stream has run, when a failed one is tried again, the format of the last packet refused for it, and the number of the other PTP domain that has a clock. It also has `add` and `remove`, and `outputLatencySamples` in `aess`. No release has minor number 2 yet, so step 8a didn't raise it.
 - The app offers only the commands in the driver's list. The driver refuses a command it doesn't know.
 - With another major number, the app shows both versions and what to update, and nothing else.
 - A driver without `aesi` is older than this plan. The app shows its `aesv` version and asks for an update. `aes67ctl` uses the log and a restart, as now.
@@ -249,8 +295,9 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1 to 7. Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. In step 4, `ManagerApp/Models/DriverMonitor.swift` reads the driver and `ManagerModel.swift` has what the window shows. With the window or the menu open, the app reads the status once a second. For the symbol in the menu bar alone it reads every 30 seconds, so the driver's control thread can sleep about two thirds of the time. Step 6 is in `NetworkEngine/Control/ControlKey.h` and `ControlRequests.h`, `NetworkEngine/StreamManagerReload.cpp` and `Tools/aes67ctl/Reload.h`. It ran in Core Audio in that virtual machine with SIP on: 328 reloads of 32 other streams caused no gap in a stream that didn't change. The slowest reload of such a set took 1.0 s. Nobody has tried it on a real Mac. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** step 8a and step 10. Both layouts of the key file (item 6) passed with SIP on, so step 8a doesn't wait for step 0. Steps 8b and 9 come after step 8a. No step waits for a [decision](#decisions) any more.
+- **Built:** steps 1 to 7 and 8a. Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. In step 4, `ManagerApp/Models/DriverMonitor.swift` reads the driver and `ManagerModel.swift` has what the window shows. With the window or the menu open, the app reads the status once a second. For the symbol in the menu bar alone it reads every 30 seconds, so the driver's control thread can sleep about two thirds of the time. Step 6 is in `NetworkEngine/Control/ControlKey.h` and `ControlRequests.h`, `NetworkEngine/StreamManagerReload.cpp` and `Tools/aes67ctl/Reload.h`. It ran in Core Audio in the virtual machine with SIP on: 328 reloads of 32 other streams caused no gap in a stream that didn't change. The slowest reload of such a set took 1.0 s. Nobody has tried it on a real Mac. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Step 8a** is in `NetworkEngine/Control/ChangeRequests.h`, `NetworkEngine/NewStreams.h`, `NetworkEngine/StreamManagerChange.cpp` and `Tools/aes67ctl/DriverChange.h`. `aes67ctl add` and `remove` have the driver make the change if it can do exactly that. If a stream is replaced, or the driver refuses or can't save, they write the file and use `reload`, as in step 6. It has not run in Core Audio yet. The layout of its key file passed in step 0 with SIP on (item 6).
+- **Can start now:** steps 8b and 10. Step 9 comes after step 8b. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 

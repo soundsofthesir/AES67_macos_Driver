@@ -31,6 +31,8 @@ The package keeps settings files that are there, and restarts Core Audio at its 
 
 Add your files to the folder, and don't replace the folder. The driver can keep a file of its own there, `ptp-time`, and the `control` folder with the driver's key belongs there too.
 
+The package makes `control` new each time, with owner `_coreaudiod`, group `admin` and mode 750. Any program that an administrator of the Mac runs can read the key in it, and can then add and remove streams without a password. Guests and standard users can't. Don't change the folder: with another owner, group or mode, or with an access control list, the driver takes no changes while it runs.
+
 To change the files on a Mac that has the driver, put the new ones in place and then run this at once, as root:
 
 ```bash

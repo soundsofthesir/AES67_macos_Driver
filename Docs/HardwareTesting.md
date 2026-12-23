@@ -223,7 +223,7 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
    sudo aes67ctl reload
    ```
 
-   The first command should print `1 stream started, 0 stopped, 2 unchanged`, the second `0 streams started, 1 stopped, 2 unchanged`, and the last `0 streams started, 0 stopped, 2 unchanged`. None should print `restarting coreaudiod`. The recording, and the tone on the receiving device, should have no gap. While they play, open and quit a few apps that use sound, and run the first two commands again. Then run `aes67ctl reload` without `sudo`: it should print `run with sudo`, and change nothing. Report each gap and what you did at that moment, the output if it differs, and your macOS version.
+   The first command should print `1 stream started, 0 stopped, 2 unchanged`, the second `0 streams started, 1 stopped, 2 unchanged`, and the last `0 streams started, 0 stopped, 2 unchanged`. None should print `restarting coreaudiod`. The recording, and the tone on the receiving device, should have no gap. While they play, open and quit a few apps that use sound, and run the first two commands again. Then run `aes67ctl reload` without `sudo`: it should print `run with sudo`, and change nothing. From an account that isn't an administrator, `cat "/Library/Application Support/AES67Driver/control/key"` should print `Permission denied`. From an administrator's account it prints the key: don't put that in a report. Report each gap and what you did at that moment, the output if it differs, and your macOS version.
 
 The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
 

@@ -263,13 +263,13 @@ For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and
 
 ## Restarts and the background service
 
-After a change to the streams, `add`, `remove` and `setup` have the driver reload `streams.json`. Streams that didn't change play on, and other apps' sound isn't interrupted. The commands print how many streams started, stopped and stayed. They restart Core Audio, which stops all sound on the Mac for a moment, in these cases:
+`add` and `remove` have the driver add or remove the streams and save them. If it can't do that, for example because a stream replaces another one, they change `streams.json` and have the driver reload it, as `setup` always does. Streams that didn't change play on, and other apps' sound isn't interrupted. The commands print how many streams started, stopped and stayed. They restart Core Audio, which stops all sound on the Mac for a moment, in these cases:
 
 - `setup` changed `ptp.json`.
 - No stream runs, and the new ones have another sample rate than the device.
 - The driver can't reload, or gives no result within 10 seconds. A `reload` line says why, as it does in the case above. Releases up to 0.1.0-alpha.6 can't.
 
-If a new or changed send stream has longer packets than the output latency that the device reports, the device's sound can stop for a moment at the reload. A `warning` line says so first.
+If a new or changed send stream has longer packets than the output latency that the device reports, the device's sound can stop for a moment when that stream starts. A `warning` line says so first.
 
 `reload` also applies what you changed in `streams.json` by hand. If the driver can't use the file, it says why, nothing changes and it exits with 1. If only some streams can't be loaded, or an entry can't be read, the others run, and it says how many and also exits with 1. A stream whose entry can't be read after an edit stops. It never restarts Core Audio. Changes to `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need `restart`, and `reload` names those that wait for one.
 
