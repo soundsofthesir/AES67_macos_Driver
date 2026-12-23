@@ -23,8 +23,9 @@ public:
     /// held up loses milliseconds. The limit is between the two.
     static constexpr uint64_t kLongestNs = 500000;
     /// So many Syncs in a row go without, at most. Where every sendto() is
-    /// slow, a third of the Syncs still count, 0.375 s apart.
-    static constexpr int kMostSkipped = 2;
+    /// slow, half of the Syncs still count, 0.25 s apart. That is less than
+    /// three Sync intervals, after which a receiver may give up on a master.
+    static constexpr int kMostSkipped = 1;
 
     /// @param beforeNs Host time just before the Sync's sendto(), and
     /// @param afterNs just after it.

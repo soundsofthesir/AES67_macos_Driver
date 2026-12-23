@@ -2004,7 +2004,7 @@ void testWireFieldsAsGrandmaster() {
         const uint64_t time = m.timestamp.totalNanoseconds();
         CHECK(status.estimate && time >= status.estimate->masterAnchorNs && time <= latest, "Follow_Up: when its Sync went");
     }
-    // A Sync that took too long to send has none (#602), but never three in a row
+    // A Sync that took too long to send has none (#602), but never two in a row
     int expected = syncs.empty() ? 0 : syncs[0].header.sequenceId;
     for (const Message& m : followUps) {
         const int skipped = m.header.sequenceId - expected;

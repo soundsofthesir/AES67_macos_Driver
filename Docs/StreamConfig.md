@@ -297,7 +297,7 @@ Turn on a PTP master in one of your audio devices if any can be one. Only if non
 - Each restart of Core Audio interrupts the clock of the whole network. Most `aes67ctl` changes restart it.
 - When it can't send for 2 seconds, the log says `PTP: sending as the grandmaster fails on 'en0' (REASON), still trying`, at most once a minute, and then `PTP: sending as the grandmaster works again on 'en0'`. Until that line, `aes67ctl status` shows the failure on its `sending` row.
 
-macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. If sending took over 0.5 ms, the driver leaves out the Sync's Follow_Up, and receivers skip that Sync. It leaves out at most two in a row. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
+macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. If sending took over 0.5 ms, the driver leaves out the Sync's Follow_Up, and receivers skip that Sync. It never leaves out two in a row. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
 
 ### Limiting who can be the grandmaster
 

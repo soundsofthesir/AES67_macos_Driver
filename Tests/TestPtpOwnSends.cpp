@@ -60,7 +60,7 @@ void testSlowMac() {
         skippedInARow = isSent ? 0 : skippedInARow + 1;
         if (skippedInARow > mostSkipped) mostSkipped = skippedInARow;
     }
-    CHECK(sent == 100 && mostSkipped == 2, "every third (" << sent << " of 300, " << mostSkipped << " in a row without)");
+    CHECK(sent == 150 && mostSkipped == 1, "every second one (" << sent << " of 300, " << mostSkipped << " in a row without)");
 }
 
 // Sends 8 times a second and counts the lines
