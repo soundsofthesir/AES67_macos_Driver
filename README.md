@@ -85,7 +85,7 @@ brew install cmake
 git clone https://github.com/soundsofthesir/AES67_macos_Driver.git
 cd AES67_macos_Driver
 
-# libASPL isn't in Homebrew: build it universal and install into /usr/local.
+# libASPL is not in Homebrew: build it universal and install into /usr/local.
 # The script checks that the tag is still the commit this driver was tested with.
 .github/scripts/clone-libaspl.sh v3.1.2 ../libASPL
 cmake -S ../libASPL -B ../libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
