@@ -162,8 +162,7 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     }
     return {none + "Streams run without PTP, but most AES67 devices need it to play them. Turn on a PTP master in one of "
                    "your devices, such as a mixing desk",
-            std::string("only if none of them can be the master, try this Mac. ") + kGrandmasterLimits + ": " + setup +
-                " --ptp-grandmaster"};
+            "only if none of them can be the master, try this Mac: " + setup + " --ptp-grandmaster", kGrandmasterLimits};
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the

@@ -684,6 +684,7 @@ void testNoLockAdvice() {
               has(text, "No other device has been tried") && has(text, "restart of Core Audio") &&
               has(text, "while this Mac sleeps"),
           "no master, or one whose Syncs don't arrive, as that leaves no line either: " << text);
+    CHECK(has(text, "try this Mac: " + takeOver + "\n"), "the command comes right after it and ends its line: " << text);
     CHECK(text.find("in one of your devices") < text.find("try this Mac"), "a device comes first, this Mac last: " << text);
     CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
 
