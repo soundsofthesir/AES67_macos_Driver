@@ -434,6 +434,78 @@ void testPtpFileKeepsTheOptionalSettings() {
     }
 }
 
+// #590: setup --no-ptp without a stream turns PTP off, and only that
+void testPtpFileOff() {
+    std::cout << "PTP is turned off in ptp.json, and the other fields stay" << std::endl;
+    std::string error;
+    const std::string before = R"({"interface": "en0", "enabled": true, "domain": 5, "hybrid": true, "dscp": 10,
+        "grandmaster": true, "later": ["x"], "servo": {"windowSeconds": 40.50}, "enabled": true})";
+    const auto text = ptpFileTextOff(before, &error);
+    CHECK(text.has_value(), "text for a file with PTP on (" << error << ")");
+    if (!text) return;
+    CHECK(text->find("\"enabled\"") == text->rfind("\"enabled\"") && text->find("40.50") != std::string::npos &&
+              text->find("later") != std::string::npos,
+          "a repeated \"enabled\" goes, and the rest is as written: " << *text);
+    const auto off = Ptp::Settings::parse(*text, &error);
+    CHECK(error.empty() && !off.enabled && off.networkInterface == "en0" && off.domain == 5 &&
+              off.unicastDelayRequests && off.grandmaster,
+          "the driver reads it as off, with the same settings (" << error << ")");
+    CHECK(ptpFileTextOff(*text, &error) == text, "turning it off again changes nothing");
+    for (const char* bad : {"", "not json", "[]"}) {
+        error.clear();
+        CHECK(!ptpFileTextOff(bad, &error) && error.rfind("not ", 0) == 0, "refused: " << bad << " (" << error << ")");
+    }
+}
+
+// #590: setup --receive on the group of a stream added as announced made it silent
+void testReplacedReceiveFormat() {
+    std::cout << "A receive stream with another format is noticed before it is replaced" << std::endl;
+    const PersistedStreamConfig wanted = build(receiveRequest());
+    const auto replaced = [&wanted](const PersistedStreamConfig& saved) {
+        const std::vector<SavedStreamEntry> existing{SavedStreamEntry{saved, {}}};
+        return replacedReceiveFormat(existing, wanted);
+    };
+    CHECK(replacedReceiveFormat({}, wanted).empty(), "nothing is saved");
+    PersistedStreamConfig saved = build(receiveRequest());
+    saved.sdp.sessionName = "Desk";
+    saved.sdp.sourceAddress = "192.0.2.5";
+    CHECK(replaced(saved).empty(), "the same format: " << replaced(saved));
+
+    PersistedStreamConfig announced = saved;
+    announced.sdp.numChannels = 8;
+    announced.sdp.payloadType = 98;
+    const std::string text = replaced(announced);
+    CHECK(text == "239.69.1.1:5004 has the receive stream Desk (8 ch, L24, 48 kHz, 1 ms packets, payload type 98), "
+                  "and the new one is 2 ch, L24, 48 kHz, 1 ms packets, payload type 97",
+          "both formats are named: " << text);
+
+    PersistedStreamConfig other = saved;
+    other.sdp.payloadType = 98;
+    CHECK(!replaced(other).empty(), "another payload type");
+    other = saved;
+    other.sdp.encoding = "L16";
+    CHECK(!replaced(other).empty(), "another encoding");
+    other = saved;
+    other.sdp.sampleRate = 96000;
+    CHECK(!replaced(other).empty(), "another rate");
+    other = saved;
+    other.sdp.ptime = 0.125;
+    CHECK(!replaced(other).empty(), "another packet time");
+    other = announced;
+    other.enabled = false;
+    CHECK(!replaced(other).empty(), "a disabled stream counts too");
+
+    other = announced;
+    other.sdp.port = 5006;
+    CHECK(replaced(other).empty(), "another port isn't replaced");
+    other = announced;
+    other.sdp.connectionAddress = "239.69.1.9";
+    CHECK(replaced(other).empty(), "nor another group");
+    other = announced;
+    other.sdp.direction = "sendonly";
+    CHECK(replaced(other).empty(), "nor a send stream");
+}
+
 }  // namespace
 
 void testHasEnabledSend() {
@@ -942,6 +1014,8 @@ int main() {
     testRemoveSplitFoundFromAnyPart();
     testPtpFile();
     testPtpFileKeepsTheOptionalSettings();
+    testPtpFileOff();
+    testReplacedReceiveFormat();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();
