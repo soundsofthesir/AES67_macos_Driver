@@ -21,9 +21,9 @@ private func found(_ line: SearchLine?) -> FoundStream? {
 private func testSearchLines(_ folder: String) throws {
     let lines = try String(contentsOfFile: "\(folder)/browse.txt", encoding: .utf8).split(separator: "\n")
         .map { SearchLine(Data($0.utf8)) }
-    guard lines.count == 5, let stage = found(lines[0]), let odd = found(lines[1]), let desk = found(lines[2]),
-          let console = found(lines[3]) else {
-        expectTrue(false, "five lines")
+    guard lines.count == 6, let stage = found(lines[0]), let odd = found(lines[1]), let desk = found(lines[2]),
+          let console = found(lines[3]), let latin = found(lines[4]) else {
+        expectTrue(false, "six lines")
         return
     }
     expectTrue(stage.name == "B\u{fc}hne \"Links\"" && stage.address == "239.69.1.1" && stage.port == 5004
@@ -39,7 +39,9 @@ private func testSearchLines(_ folder: String) throws {
         == .unusable("Its description can't be read: its line a=ptime:fast"), "why it can't be read")
     expectTrue(console.name == "FOH-Console" && console.details == nil
                    && console.state(among: [], deviceRate: 48000) == .unusable("Announces no AES67 streams"), "no stream")
-    expectTrue(lines[4] == .denied, "denied")
+    expectTrue(latin.name == "B\u{FFFD}hne" && latin.sdp == nil && latin.state(among: [], deviceRate: 48000)
+        == .unusable("Its description isn't valid UTF-8 text"), "an SDP that isn't text")
+    expectTrue(lines[5] == .denied, "denied")
     for other in ["", "text", "{}", "{\"new\": {}}", "{\"stream\": {\"name\": \"A\"}}", "{\"denied\": false}"] {
         expectTrue(SearchLine(Data(other.utf8)) == nil, "not a line: \(other)")
     }
@@ -61,7 +63,7 @@ private func testRounds() {
         starts.append(interface)
         (line, end) = (newLine, newEnd)
         return { stops += 1 }
-    }, pause: 0.01, retryPause: 0.01)
+    }, pause: 0.01, retryPause: 0.01, accessWait: 0.05)
     func names() -> String { search.streams.map(\.name).joined(separator: " ") }
 
     search.search(on: "en0")
@@ -87,8 +89,8 @@ private func testRounds() {
     expectTrue(search.isDenied && search.problem == nil, "no access")
     waitUntil("another try") { starts.count == 4 }
     expectTrue(search.isDenied, "still none")
+    waitUntil("a search that goes on has access") { !search.isDenied && search.isSearching }
     line(stream("B", port: 2))
-    expectTrue(!search.isDenied, "access")
     end(.failed("can't listen"))
     expectEqual(search.problem ?? "nil", "can't listen", "failed")
     waitUntil("a try after a failure") { starts.count == 5 }
@@ -98,6 +100,9 @@ private func testRounds() {
     waitUntil("the sixth search") { starts.count == 6 }
     search.search(on: "en7")
     expectTrue(stops == 1 && starts.last == "en7" && search.isSearching, "another interface")
+    for port in 1...300 { line(stream("A", port: port)) }
+    line(stream("Last", port: 256))
+    expectTrue(search.streams.count == 256 && search.streams.last?.name == "Last", "no more than 256")
     search.search(on: nil)
     expectTrue(stops == 2 && !search.isSearching, "the end")
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))

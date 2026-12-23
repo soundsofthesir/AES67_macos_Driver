@@ -22,9 +22,13 @@ struct AES67ManagerApp: App {
             appNames: namesOfApps,
             appVersion: appVersion)
         _model = StateObject(wrappedValue: model)
+        let search = NetworkSearch()
         _changes = StateObject(wrappedValue: StreamChanges(
-            model: model, settings: settings, macSound: MacSound(settings: settings), macName: computerName,
-            oldStreams: { readOldStreams() }))
+            model: model, search: search, settings: settings, macSound: MacSound(settings: settings),
+            macName: computerName, oldStreams: { readOldStreams() }))
+        // Its aes67ctl would go on for up to 40 seconds
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: .main) { _ in search.search(on: nil) }
     }
 
     var body: some Scene {

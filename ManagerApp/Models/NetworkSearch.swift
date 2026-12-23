@@ -28,15 +28,20 @@ final class NetworkSearch: ObservableObject {
     private let pause: TimeInterval
     /// Until the next try after a failure. The user may have allowed it meanwhile.
     private let retryPause: TimeInterval
+    /// macOS refuses at once. A search that goes on for longer has access.
+    private let accessWait: TimeInterval
     private var interface: String?
     private var stop: (() -> Void)?
     private var next: DispatchWorkItem?
+    private var accessCheck: DispatchWorkItem?
     private var foundNow: [FoundStream] = []
 
-    init(start: @escaping StartSearch = startBrowse, pause: TimeInterval = 30, retryPause: TimeInterval = 5) {
+    init(start: @escaping StartSearch = startBrowse, pause: TimeInterval = 30, retryPause: TimeInterval = 5,
+         accessWait: TimeInterval = 3) {
         self.start = start
         self.pause = pause
         self.retryPause = retryPause
+        self.accessWait = accessWait
     }
 
     deinit { stop?() }
@@ -48,6 +53,7 @@ final class NetworkSearch: ObservableObject {
         stop?()
         stop = nil
         next?.cancel()
+        accessCheck?.cancel()
         isSearching = false
         guard interface != nil else { return }
         isSearching = true
@@ -66,18 +72,30 @@ final class NetworkSearch: ObservableObject {
             case nil: break
             }
         }, { [weak self] end in self?.finish(end, isDenied: isDeniedNow) })
+        guard isDenied else { return }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, !isDeniedNow else { return }
+            self.isDenied = false
+            self.isSearching = true
+        }
+        accessCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + accessWait, execute: check)
     }
+
+    /// As many as aes67ctl keeps. Any device can announce more.
+    static let mostStreams = 256
 
     private func add(_ stream: FoundStream) {
         if isDenied { isDenied = false }
         if problem != nil { problem = nil }
-        foundNow = foundNow.replacing(stream)
-        let all = streams.replacing(stream)
+        foundNow = foundNow.replacing(stream, limit: Self.mostStreams)
+        let all = streams.replacing(stream, limit: Self.mostStreams)
         if all != streams { streams = all }
     }
 
     private func finish(_ end: SearchEnd, isDenied denied: Bool) {
         stop = nil
+        accessCheck?.cancel()
         isDenied = denied
         switch end {
         case .complete:
@@ -97,8 +115,9 @@ final class NetworkSearch: ObservableObject {
 }
 
 private extension [FoundStream] {
-    func replacing(_ stream: FoundStream) -> [FoundStream] {
-        contains { $0.id == stream.id } ? map { $0.id == stream.id ? stream : $0 } : self + [stream]
+    func replacing(_ stream: FoundStream, limit: Int) -> [FoundStream] {
+        if contains(where: { $0.id == stream.id }) { return map { $0.id == stream.id ? stream : $0 } }
+        return count < limit ? self + [stream] : self
     }
 }
 

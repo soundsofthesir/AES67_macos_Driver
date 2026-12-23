@@ -79,13 +79,13 @@ private struct StreamsView: View {
     }
 
     @ViewBuilder private var pane: some View {
-        switch changes.replacedStream == nil ? model.shownPane : .stream {
+        switch model.shownPane {
         case .network: NetworkPane(changes: changes, search: changes.search, isAdvanced: model.isAdvanced)
         case .other: OtherStreamPane(changes: changes)
         case .newStream: NewStreamPane(changes: changes, search: changes.search)
         case .oldStreams: OldStreamsPane(changes: changes, isAdvanced: model.isAdvanced)
         case .stream:
-            if let stream = changes.shownStream {
+            if let stream = model.selectedStream {
                 StreamPane(stream: stream, streams: model.data?.streams ?? [],
                            lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced,
                            sdp: model.selectedSDP, canChange: model.canChange, canMove: model.canMove, changes: changes,

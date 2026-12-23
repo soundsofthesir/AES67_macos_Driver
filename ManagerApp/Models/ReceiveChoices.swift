@@ -1,18 +1,9 @@
 import Foundation
 
-/// The first of `count` free channels in a row, counted from 1. Those of
-/// `except` count as free.
-func firstFreeChannel(_ count: Int, _ direction: StreamDirection, among streams: [StreamReading],
-                      except: String? = nil) -> Int? {
-    channelBlocks(streams.filter { $0.id != except }, direction: direction)
+/// The first of `count` free channels in a row, counted from 1
+func firstFreeChannel(_ count: Int, _ direction: StreamDirection, among streams: [StreamReading]) -> Int? {
+    channelBlocks(streams, direction: direction)
         .first { $0.streamID == nil && $0.channels.count >= count }?.channels.first
-}
-
-func areFree(_ channels: DeviceChannels, _ direction: StreamDirection, among streams: [StreamReading],
-             except: String?) -> Bool {
-    channelBlocks(streams.filter { $0.id != except }, direction: direction).contains {
-        $0.streamID == nil && $0.channels.first <= channels.first && $0.channels.last >= channels.last
-    }
 }
 
 /// The interface for a new stream and for the search, as the driver takes it:
@@ -70,9 +61,7 @@ struct SDPPreview: Equatable {
 
 /// The text of an SDP file, or nil if it is too long or isn't text
 func readSDPFile(_ url: URL) -> String? {
-    guard let file = try? FileHandle(forReadingFrom: url),
-          let data = try? file.read(upToCount: longestSDP + 1), data.count <= longestSDP else { return nil }
-    return String(data: data, encoding: .utf8)
+    readPlainFile(url.path, limit: longestSDP).flatMap { String(data: $0, encoding: .utf8) }
 }
 
 /// An IPv4 address, with a port or without: "239.69.20.1:5004"

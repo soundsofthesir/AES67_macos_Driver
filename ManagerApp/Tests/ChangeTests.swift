@@ -72,7 +72,9 @@ func testChanges(messagesFolder: String) {
     testAddresses()
     testAdding()
     testRemoving()
-    testCorrection()
+    testNoAnswer()
+    testNotSent()
+    testStillAnnounced()
     testSending(messagesFolder: messagesFolder)
 }
 
@@ -115,6 +117,10 @@ private func testKeyFile() throws {
     try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: file)
     expectTrue(readKeyFile(file) == key, "the key")
     expectTrue(readKeyFile(link) == nil, "not through a link")
+    let pipe = folder.appendingPathComponent("pipe")
+    expectTrue(mkfifo(pipe.path, 0o600) == 0 && readKeyFile(pipe.path) == nil && readSDPFile(pipe) == nil,
+               "nobody waits for a pipe")
+    expectTrue(readSDPFile(URL(fileURLWithPath: "/dev/zero")) == nil, "nor reads a device")
     expectTrue(readKeyFile(folder.path) == nil && readKeyFile(folder.path + "/none") == nil, "no key file")
     try (key + "\n").write(toFile: file, atomically: true, encoding: .utf8)
     expectTrue(readKeyFile(file) == nil, "a file of another length")
@@ -151,7 +157,8 @@ private func testChanger() {
     expectTrue(outcome(target(["\"applied\": false"])) == .refused("The driver gave no reason"), "refused without a reason")
 
     let silent = target([nil])
-    expectTrue(outcome(silent) == .refused("No answer from the driver"), "no answer")
+    let sent = StreamChange.receive(sdp: "v=0", interface: "en5", firstInput: nil)
+    expectTrue(outcome(silent) == .noAnswer(sent), "no answer")
     expectTrue(silent.requests.count == 1 && silent.resultReads == 100, "a change without an answer isn't sent again")
 
     let restarted = target([appliedResult]) { $0.answers = [.wrongKey, .taken]; $0.keys = [String(key.reversed()), key] }
@@ -166,7 +173,10 @@ private func testChanger() {
         expectTrue(outcome(locked) == .refused("Only administrators can change streams") && locked.requests.isEmpty,
                    "nothing is sent without a key")
     }
-    expectTrue(outcome(target([]) { $0.answers = [.failed] }) == .refused("No answer from the driver"), "Core Audio failed")
+    expectTrue(outcome(target([]) { $0.answers = [.failed] }) == .noAnswer(sent), "Core Audio failed")
+    let unreadable = target([]) { $0.answers = [.unreadable] }
+    expectTrue(outcome(unreadable) == .refused("The driver can't read the request") && unreadable.requests.count == 1,
+               "a request that the driver can't read")
     expectTrue(outcome(target([]) { $0.interfaces = [] }) == .refused("No network"), "no interface")
 }
 
@@ -179,9 +189,6 @@ private func testFreeInputs() {
     expectTrue(firstFreeChannel(128, .receive, among: []) == 1, "all of them")
     let gap = [reading("A", first: 1, count: 2), reading("B", first: 5, count: 2)]
     expectTrue(firstFreeChannel(2, .receive, among: gap) == 3 && firstFreeChannel(3, .receive, among: gap) == 7, "in a gap that is large enough")
-    expectTrue(firstFreeChannel(6, .receive, among: gap, except: "B") == 3, "without the stream that goes")
-    let own = DeviceChannels(first: 5, count: 4)!
-    expectTrue(areFree(own, .receive, among: gap, except: "B") && !areFree(own, .receive, among: gap, except: "A"), "more on its own inputs")
 }
 
 private func testInterfaceChoice() {
@@ -358,49 +365,102 @@ private func testRemoving() {
     waitUntil("another tab ends the question") { changes.askedStream == nil }
 }
 
-/// "Use 2 ch"
-private func testCorrection() {
-    let wrong = listed(Situation.faultyNow[2], removedID)  // 1 channel, on input 11
-    func window() -> TestWindow {
-        let window = TestWindow([wrong, Situation.stageBox])
-        window.model.select(wrong.id)
+/// The driver says nothing: the list tells
+private func testNoAnswer() {
+    let stream = listed(Situation.stageBox, removedID)
+    let place = ChangePlace.stream(stream.id)
+    let window = TestWindow([stream, Situation.playback])
+    let changes = window.changes
+    window.model.select(stream.id)
+    window.target.results = [nil, nil, nil, nil]
+    changes.ask(aboutRemoving: stream)
+    changes.remove(stream)
+    window.waitForDriver()
+    expectEqual(changes.reason(at: place) ?? "nil", "No answer from the driver. The stream is still there", "not removed")
+    expectTrue(window.target.requests.count == 1 && changes.askedStream == stream.id, "nothing is sent twice")
+    window.take([Situation.playback])
+    waitUntil("the driver was only late") { changes.refusal == nil }
+
+    window.take([stream, Situation.playback])
+    window.target.onTaken = { _ in window.take([Situation.playback]) }
+    changes.ask(aboutRemoving: stream)
+    changes.remove(stream)
+    window.waitForDriver()
+    expectTrue(changes.refusal == nil && changes.askedStream == nil && changes.focus == .heading, "it is removed")
+
+    let address = StreamAddress(address: "239.1.1.1", port: 5004)
+    window.target.onTaken = { _ in }
+    changes.show(.other)
+    changes.add(address, channels: 2)
+    window.waitForDriver()
+    expectEqual(changes.reason(at: .other) ?? "nil", "No answer from the driver. The stream wasn't added", "not added")
+    var otherPort = reading("Port", first: 11, count: 2).entry
+    (otherPort.address, otherPort.port) = ("239.1.1.1", 5006)
+    let others = [with(otherPort, Situation.stageBox),
+                  listed(reading("Sent", .send, first: 11, count: 2, address: "239.1.1.1"))]
+    window.take([Situation.playback] + others)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    expectTrue(changes.refusal != nil, "other streams aren't it")
+    let new = listed(reading("A", first: 13, count: 2, address: "239.1.1.1"), addedID)
+    window.target.onTaken = { _ in window.take([Situation.playback] + others + [new]) }
+    changes.add(address, channels: 2)
+    window.waitForDriver()
+    expectTrue(changes.refusal == nil && window.model.selectedStream?.id == new.id, "it is added, and shows")
+
+    let lost = TestWindow([stream])
+    lost.target.results = [nil]
+    lost.target.onTaken = { _ in lost.model.take(.noValidAnswer(version: nil), at: situationTime) }
+    lost.changes.remove(stream)
+    lost.waitForDriver()
+    expectEqual(lost.changes.reason(at: place) ?? "nil", "No answer from the driver", "without a list nobody knows")
+    lost.take([stream])
+    waitUntil("the list is back") {
+        lost.changes.reason(at: place) == "No answer from the driver. The stream is still there"
+    }
+}
+
+/// Every step that can't be sent says why
+private func testNotSent() {
+    let stream = listed(Situation.stageBox, removedID)
+    let window = TestWindow([stream])
+    let changes = window.changes
+    func reasons() -> [String?] {
+        changes.remove(stream)
+        let first = changes.reason(at: .stream(stream.id))
+        changes.add(StreamAddress(address: "239.1.1.1", port: 5004), channels: 2)
+        return [first, changes.reason(at: .other)]
+    }
+    window.model.take(.noDriver(isInstalled: true), at: situationTime)
+    expectTrue(reasons() == ["No answer from the driver", "No answer from the driver"], "no driver")
+    window.take([stream], commands: ["reload"])
+    expectTrue(reasons() == ["Driver too old", "Driver too old"], "a driver without changes")
+    var data = driverData([stream], protocolMinor: 2, commands: ["add", "remove"])
+    data.hasKey = false
+    window.model.take(.connected(data), at: situationTime)
+    let administrators = "Only administrators can change streams"
+    expectTrue(reasons() == [administrators, administrators], "no key")
+    expectTrue(!changes.isChanging && window.target.requests.isEmpty, "nothing is sent")
+}
+
+/// `stream` with another entry
+private func with(_ entry: DriverMessage.Entry, _ stream: StreamReading) -> StreamReading {
+    StreamReading(id: UUID().uuidString, entry: entry, isReadable: true, status: stream.status,
+                  activity: stream.activity, change: stream.change)
+}
+
+private func testStillAnnounced() {
+    func isAnnounced(source: String? = nil, origin: String? = nil) -> Bool {
+        let silent = Situation.faultyNow.first { $0.activity == .noPackets }!
+        var entry = silent.entry
+        (entry.address, entry.port, entry.sourceAddress, entry.originAddress) = ("239.1.1.1", 5004, source, origin)
+        let stream = with(entry, silent)
+        let window = TestWindow([stream])
+        window.model.select(stream.id)
         waitUntil("a search for the stream") { window.searched == ["en0"] }
-        return window
+        window.find("A", address: "239.1.1.1")  // from 10.0.0.9
+        return window.changes.announcement(of: stream) != nil
     }
-    let good = window()
-    expectTrue(good.changes.correction(of: wrong) == nil, "not announced")
-    good.find("Comms", address: "239.69.13.1", channels: 1)
-    expectTrue(good.changes.correction(of: wrong) == nil, "announced with the same channels")
-    good.find("Comms", address: "239.69.13.1", channels: 2)
-    guard let found = good.changes.correction(of: wrong) else {
-        expectTrue(false, "a correction")
-        return
-    }
-    let new = listed(reading("Comms", first: 11, count: 2, address: "239.69.13.1"), addedID)
-    good.target.results = [goneResult, appliedResult]
-    good.target.onTaken = { good.take($0 == 1 ? [Situation.stageBox] : [Situation.stageBox, new]) }
-    good.changes.use(found, for: wrong)
-    waitUntil("the stream is another one") { good.model.selectedStream?.id == new.id && !good.changes.isChanging }
-    expectTrue(good.target.requests.count == 2 && good.target.requests[0][2].contains("\"remove\"")
-                   && good.target.requests[1][2].contains("\"deviceChannelStart\": 10")
-                   && good.target.requests[1][2].contains("v=0 Comms"), "the old one goes, the new one takes its inputs")
-    expectTrue(good.changes.replacedStream == nil && good.changes.refusal == nil, "done")
-
-    let bad = window()
-    bad.find("Comms", address: "239.69.13.1", channels: 2)
-    let back = listed(wrong, addedID)
-    bad.target.results = [goneResult, refusedResult("No"), appliedResult]
-    bad.target.onTaken = { bad.take($0 < 3 ? [Situation.stageBox] : [Situation.stageBox, back]) }
-    bad.changes.use(found, for: wrong)
-    waitUntil("the old one is back") { bad.target.requests.count == 3 && !bad.changes.isChanging }
-    expectTrue(bad.target.requests[2][2].contains("L24/48000/1"), "as it was")
-    expectTrue(bad.changes.shownStream?.id == back.id && bad.changes.reason(at: .stream(back.id)) == "No", "and why")
-
-    let lost = window()
-    lost.find("Comms", address: "239.69.13.1", channels: 2)
-    lost.target.results = [goneResult, refusedResult("No"), refusedResult("Never")]
-    lost.target.onTaken = { _ in lost.take([Situation.stageBox]) }
-    lost.changes.use(found, for: wrong)
-    waitUntil("three requests") { lost.target.requests.count == 3 && !lost.changes.isChanging }
-    expectTrue(lost.changes.reasonOfGoneStream == "Never" && lost.changes.replacedStream == nil, "the stream has goneResult")
+    expectTrue(isAnnounced() && isAnnounced(origin: "0.0.0.0"), "of an unknown sender")
+    expectTrue(isAnnounced(source: "10.0.0.9") && isAnnounced(origin: "10.0.0.9"), "of its own sender")
+    expectTrue(!isAnnounced(source: "10.0.0.8") && !isAnnounced(origin: "10.0.0.8"), "another device's stream")
 }

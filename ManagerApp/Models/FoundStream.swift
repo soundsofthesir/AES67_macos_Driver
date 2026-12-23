@@ -57,7 +57,8 @@ enum SearchLine: Equatable {
             let sampleRate: Double
             let sender: String
             let problem: String?
-            let sdp: String
+            /// Not there if the driver could never take it
+            let sdp: String?
         }
         struct Unreadable: Decodable {
             let name: String
@@ -107,6 +108,23 @@ extension FoundStream {
     func isSame(as stream: StreamReading, _ direction: StreamDirection) -> Bool {
         address != nil && stream.entry.direction == direction && stream.entry.address == address
             && stream.entry.port == port
+    }
+}
+
+extension FoundStream {
+    /// Whether it is announced by the device that `stream` is set to, if that
+    /// is known: another one can send to the same address
+    func isFromSender(of stream: StreamReading) -> Bool {
+        guard let own = stream.entry.sourceAddress ?? stream.entry.originAddress, own != unknownSender else {
+            return true
+        }
+        return sender == own || origin == own
+    }
+
+    /// The address at the end of the SDP's "o=" line
+    private var origin: String? {
+        let line = sdp?.split(whereSeparator: \.isNewline).first { $0.hasPrefix("o=") }
+        return line?.split(separator: " ").last.map(String.init)
     }
 }
 

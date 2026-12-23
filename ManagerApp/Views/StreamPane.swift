@@ -49,12 +49,6 @@ struct StreamPane: View {
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
             FactList(facts: stream.faultFacts(among: streams) + announcedFact)
-            if canChange, let found = changes.correction(of: stream), let channels = found.channels {
-                Button(localized("Use %lld ch", channels)) { changes.use(found, for: stream) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(changes.isChanging)
-                    .padding(.top, 4)
-            }
         }
     }
 

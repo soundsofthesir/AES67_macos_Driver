@@ -283,6 +283,7 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Ravenna.cpp
     ../Tools/aes67ctl/RunCommand.cpp
     ../Tools/aes67ctl/SendSdp.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
     ../NetworkEngine/ChannelAllocator.cpp
     ../NetworkEngine/SendDescription.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
