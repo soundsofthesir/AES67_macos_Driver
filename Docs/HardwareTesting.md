@@ -32,7 +32,7 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
 
 Write these down for the report:
 
-- The device, its firmware version, and whether its AES67 mode is on. In Dante Controller that is on the AES67 Config tab of the Device View.
+- The device, its firmware version, and whether its AES67 mode is on. In Dante Controller that is on the AES67 Config tab of the Device View. To send to the Mac, the device also needs a multicast flow with AES67 on.
 - The switch model.
 - Whether IGMP snooping is on, and whether something on the network is the IGMP querier. With snooping on and no querier, audio and PTP stop after a few minutes.
 - Whether Energy Efficient Ethernet (EEE, "green Ethernet") is off on the switch. It can delay packets.
@@ -48,12 +48,12 @@ bash ~/Downloads/hardware-report.sh --interface en7
 
 It makes a new folder on your Desktop each time, with:
 
-- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state and `ptp.json`
-- `driver.log`: the driver's log for the last 60 minutes. Use `--minutes 180` for a longer test.
+- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the last lines of the keepalive service's log, and the names of Core Audio's crash reports, but not what is in them. **Newer version:** the description (SDP) of each stream you send.
+- `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440.
 
-It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
+The script can take a few minutes if Core Audio has run for days. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
 
-**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
+**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address, and the Mac's own if it is the grandmaster. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
 
 ## Receive test: device to Mac
 
@@ -71,16 +71,33 @@ It changes no settings and uploads nothing. It asks for your password only if yo
    sudo aes67ctl remove 239.1.1.1 --no-restart
    ```
 
-4. Set the stream up, with its own address and channel count:
+4. Set the stream up. **Newer version:** if `browse` lists the stream, add it with the name `browse` shows. This takes its format from the sender. Then turn PTP on:
+
+   ```bash
+   sudo aes67ctl add receive --session "NAME" --interface en7 --no-restart
+   sudo aes67ctl setup --interface en7
+   ```
+
+   If `browse` doesn't list it, or you have an older version, give the address and channel count yourself:
 
    ```bash
    sudo aes67ctl setup --interface en7 --receive 239.69.1.1 --receive-channels 2 --no-default-output
    ```
 
-   Add `--port` if the port isn't 5004, `--ptp-domain` if the PTP domain isn't 0, and `--ptp-hybrid` if the grandmaster needs it (see [PTP tests](#ptp-tests)).
-5. Choose "AES67 Device" as the input in your recording app and record for at least 10 minutes. The Mac joins the stream only while an app uses the device.
+   Add `--port` if the port isn't 5004.
+
+   This second way works only for payload type 97, L24, 48 kHz and 1 ms packets. Many devices use payload type 96 or 98, and then the recording is silent. **Newer version:** `aes67ctl status` names the payload type that arrives. Use it to replace the stream, for example:
+
+   ```bash
+   sudo aes67ctl add receive 239.69.1.1 --interface en7 --channels 2 --payload-type 98
+   ```
+
+   An older version can't play such a stream, so set the device to 97 if it lets you.
+
+   Either way, add these to `setup` if you need them: `--ptp-domain` if the PTP domain isn't 0, and `--ptp-hybrid` if the grandmaster needs it (see [PTP tests](#ptp-tests)).
+5. Choose "AES67 Device" as the input in your recording app. Allow the app to use the microphone when macOS asks, or turn it on in System Settings > Privacy & Security > Microphone. Without that it records silence, and the report looks healthy. Check that its level meter moves on the stream's inputs, and record for at least 10 minutes. The Mac joins the stream only while an app uses the device.
 6. Stop, run the report script, and listen to the recording for clicks and gaps.
-7. **Newer version:** look in `driver.log` for lines with `Stream counters:`. They appear only when something went wrong, and the numbers count up from when the Mac joined the stream. No such line means the driver counted no problems. An older version never writes these lines, so report what you heard in the recording. To count lost packets with an older version, [record the packets](#recording-network-packets) and read `Lost` in Wireshark.
+7. **Newer version:** look in `driver.log` for lines with `Stream counters:`. They appear only when something went wrong, and the numbers count up from when the Mac joined the stream. No such line is a good result only if the recording has the tone. If it is silent, look for the lines [below the table](#if-the-recording-is-silent). An older version never writes these lines, so report what you heard in the recording. To count lost packets with an older version, [record the packets](#recording-network-packets) and read `Lost` in Wireshark.
 
 | The line says | What happened |
 |---|---|
@@ -93,7 +110,17 @@ It changes no settings and uploads nothing. It asks for your password only if yo
 | `out of order` | Packets that arrived after a later one, or twice. This alone is not a fault. |
 | `input had audio missing in N IO cycles` | N times, the app got a buffer with a gap. This one counts from when the driver started. |
 
-A few hours is even more useful than 10 minutes ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)). So are 8 channels.
+A few hours is even more useful than 10 minutes ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)). Give the report script the length of the test, such as `--minutes 300`. 8 channels are more useful too.
+
+### If the recording is silent
+
+**Newer version:** these lines in `driver.log` say why:
+
+- `isn't running:`, with the reason why the driver doesn't play the stream
+- `RTP: no packet yet for`, which means that nothing has arrived since the Mac joined the stream
+- `were sent to another address`, which means that packets came to the stream's port, but not to its address
+
+If there is no such line, check the app's Microphone permission and its input. Send the report either way.
 
 ## Send test: Mac to device
 
@@ -105,7 +132,7 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
 
    Add `--port` if the port isn't 5004, and `--ptp-domain` if the PTP domain isn't 0. `setup` writes the PTP settings again each time. If you used `--ptp-hybrid` before, add it here too, or hybrid mode is turned off.
 
-2. Choose "AES67 Device" as the output in your audio app, play to outputs 1 and 2, and select the Mac's stream on the device. In Dante Controller it appears among the transmitters.
+2. Choose "AES67 Device" as the output in your audio app, play to outputs 1 and 2, and select the Mac's stream on the device. In Dante Controller it appears among the transmitters. **Newer version:** if the device doesn't list the stream but takes a description (SDP), paste in what `aes67ctl sdp 239.69.1.2` prints. Say in the report whether the device accepted it.
 3. Listen for 10 minutes. Note whether it plays, and any clicks or dropouts.
 4. For a Dante receiver, set its latency to 2 ms if it offers that, and play for at least 2 minutes. That is 120,000 packets at the usual 1 ms per packet. Note any late or lost packets that Dante Controller shows.
 5. If another device on the same grandmaster can send too, play the same click through both and record both on the receiver. Measure the gap between the two clicks at the start and again after 10 minutes. The gap should not change. Report both numbers in samples.
@@ -131,11 +158,21 @@ The driver should bring its streams back by itself. These two tests need no othe
 
 **Sleep and wake**
 
-1. Put the Mac to sleep from the Apple menu. Wake it after a minute.
-2. Note whether both streams came back, and after how many seconds. If PTP is on, also note the time to the `PTP: locked` line.
-3. If you can, do it again with a whole night of sleep, and with a USB or Thunderbolt adapter.
+A Mac that sleeps leaves the network and stops its clock. After it wakes, both directions and PTP should come back without a restart of Core Audio.
 
-If a stream is still silent after a minute, leave everything as it is and run the report script first. Then stop and start your recording app, and note whether that helps.
+1. Check that you hear both streams and that `aes67ctl status` shows PTP as locked.
+2. Put the Mac to sleep from the Apple menu. Wake it after 5 minutes and note the time. Don't restart anything.
+3. Note when you hear the received stream again, when the device plays the Mac's stream again, and when PTP locks again (the next `PTP: locked to grandmaster` line in `driver.log`). Up to a minute for the lock is normal.
+4. Listen for 5 more minutes for clicks and gaps.
+5. If you can, do it again with a whole night of sleep, and with a USB or Thunderbolt adapter. After the night, run the report script with `--minutes 720`.
+
+**If something doesn't come back**
+
+If a stream is still silent after 3 minutes, or PTP isn't locked:
+
+1. Leave everything as it is and run the report script first.
+2. Stop and start playback and recording in your apps, and note whether that helps.
+3. Only then run `sudo aes67ctl restart`, and note whether that does.
 
 After each test, run `ifconfig en7` and the report script. Look in `driver.log` for these lines, and keep them for the report:
 
@@ -158,7 +195,7 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 `aes67ctl status` shows the last state. The driver doesn't log its offset from the grandmaster, so report how often it locks and loses lock, and the path delay on each `locked` line.
 
 1. **Time to lock.** Run `sudo aes67ctl restart`. The time from `PTP: servo window` to `PTP: locked to grandmaster` is the time to lock. Up to a minute is normal. If it doesn't lock, see [the PTP messages](StreamConfig.md#path-delay-messages). Some grandmasters need `--ptp-hybrid`: run the same `setup` command again with it added.
-2. **Long run.** Leave it locked for an hour or more. Note every `PTP: not locked` line.
+2. **Long run.** Leave it locked for an hour or more. Give the report script the length of the test, such as `--minutes 300`. Note every `PTP: not locked` line.
 3. **Grandmaster away for 30 seconds.** Do this with only one possible grandmaster on the network. Unplug the grandmaster's network cable, then plug it in again. Leave its power on, because starting up can take longer than the 60 seconds the Mac holds the time. Don't unplug the Mac. The Mac should keep its lock, with no `not locked` line. A `no PTP multicast from the network` line is normal here.
 4. **Grandmaster away for 3 minutes.** Unplug the same cable. The Mac should let go after about a minute, with a `not locked` line, and lock again after the grandmaster returns. Note both times.
 5. **Another grandmaster takes over.** With two devices that can be the grandmaster, unplug the network cable of the active one. The Mac should lock to the other, and the `locked` line names it. Then plug the first one in again. Note how long each change took and what you heard.
@@ -170,17 +207,6 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 If a device plays a stream from the Mac during tests 3 to 8, note whether it clicks, goes silent or stops when the Mac lets go of PTP or locks again. The first packet after a jump in the stream's timestamps has the RTP marker bit set, and we don't know how other receivers take that. In a [capture](#recording-network-packets), the Wireshark filter `rtp.marker == 1` finds those packets, but only once Wireshark reads the stream's UDP port as RTP. [Reading a capture in Wireshark](#reading-a-capture-in-wireshark) says how to set that.
 
 Restart Core Audio as little as you can. About 20 restarts in one session have left macOS audio services using all of the CPU until logout.
-
-## Sleep and wake
-
-A Mac that sleeps leaves the network and stops its clock. After it wakes, both directions and PTP should come back without a restart of Core Audio.
-
-1. Set up a stream each way, as in the receive and send tests, and play audio on both. Check that you hear both and that `aes67ctl status` shows PTP as locked.
-2. Choose Apple menu > Sleep. Leave the Mac asleep for 5 minutes.
-3. Wake it and note the time. Don't restart anything.
-4. Note when you hear the received stream again, when the device plays the Mac's stream again, and when PTP locks again (the next `PTP: locked to grandmaster` line in `driver.log`). Up to a minute for the lock is normal.
-5. If one of them isn't back after 3 minutes, note which. Stop and start playback in the app, and note whether that helps. Only then run `sudo aes67ctl restart`, and note whether that does.
-6. Listen for 5 more minutes for clicks and gaps, then run the report script.
 
 ## Recording network packets
 
