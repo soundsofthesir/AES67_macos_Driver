@@ -1,6 +1,6 @@
 # Spike S5: what Core Audio carries between an app and the driver (#27)
 
-**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. The owner [allowed a run on a real Mac](../ControlChannel-Plan.md#decisions) on 23 December 2026, at a time they choose. [Results](#results) says what is still open.
+**The probe ran on a GitHub runner with macOS 15.8.3, and in a virtual machine with macOS 27.3.1 and System Integrity Protection (SIP) on. All ten items passed on both.** More tests in the virtual machine showed that a slow property call can stop the sound of its own device, and that the driver must check more than owner and mode of the key's directory. The probe hasn't run on a real Mac or on macOS 26. The owner [allowed a run on a real Mac](../ControlChannel-Plan.md#decisions) on 23 December 2026, at a time they choose. [Results](#results) says what is still open.
 
 CI builds the probe, and tests its scripts with stand-ins for the commands that change the system.
 
@@ -65,7 +65,7 @@ The run's summary shows the result. The artifact `control-probe` has these files
 |---|---|
 | `control-probe-result.txt` | The result. Missing or empty if Core Audio didn't load the probe |
 | `messages.txt` | What the program said meanwhile, and why there is no result |
-| `runner.txt` | The macOS version, whether System Integrity Protection (SIP) is on, the groups of the account, the sound devices, and the process ID of `coreaudiod` before the install, after it and after the removal |
+| `runner.txt` | The macOS version, whether SIP is on, the groups of the account, the sound devices, and the process ID of `coreaudiod` before the install, after it and after the removal |
 | `driver-host.log` | The log lines of the driver host and about the probe, and the errors of `coreaudiod` |
 
 The run is green when at least one item passed or failed and the probe is gone again. So a green run can have failed items and items that were not tested. Read the items.
@@ -123,7 +123,8 @@ The numbers follow the plan. The test program runs as root, but starts a new pro
 
 Limits of the test:
 
-- `nobody` stands for a standard user. It isn't logged in, so a real standard account could behave differently.
+- `nobody` stands for a standard user. It isn't logged in, so a real standard account could behave differently. It didn't in the [virtual machine](#23-december-2026-virtual-machine-with-sip-on).
+- Item 7 says nothing about sound on the slow device itself, because the probe's device can't play. [Sound during a slow call](#sound-during-a-slow-call) tests that.
 - Item 7 tests sound only if there is a default output, and not if that is the AES67 device, or an aggregate or multi-output device that contains it: playing to it would make the real driver join its multicast groups. It turns the inputs of the default output off first, so it needs no microphone permission. If that fails, it doesn't play.
 - Items 5 and 7 also depend on what else the Mac is doing. If one fails, run the test again before you believe it.
 
@@ -148,7 +149,93 @@ The last column follows the table [above](#on-a-github-runner). "Yes" means for 
 | 9 | Pass. The other client never saw a written value, with or without a notification | Yes, as item 2 |
 | 10 | Pass. The driver host got an answer from the service | **Not yet**, because SIP was off |
 
-Still open:
+### 23 December 2026, virtual machine with SIP on
 
-- Items 6 and 10, and the sound part of item 7, on a real Mac with SIP on.
-- All ten items on macOS 26.
+All ten items passed, in two runs. The machine was a new virtual machine on a Mac with an Apple processor, with macOS 27.3.1 (26C91). `csrutil status` said that SIP was **on**. The probe was built from `main` at fbd8df5e and signed ad hoc. The machine had a virtual sound device that led nowhere.
+
+The last column is about a real Mac with macOS 27.3.1.
+
+| Item | Result | Counts for a real Mac? |
+|---|---|---|
+| 1 | Pass. 1 KB, 64 KB and 1 MB arrived whole, read and written. Reading 1 MB took 5 to 6 ms | Yes, but not the time |
+| 2 | Pass. The administrator and `nobody` could both read and write. So could a real standard account | Yes |
+| 3 | Pass. The driver saw the client's own process ID, and its error code reached the client. The same for the standard account | Yes |
+| 4 | Pass. The listener got one notification, then read the new value | Yes |
+| 5 | Pass. The driver host had 12.7 MB before and after 10,000 reads, and before and after 10,000 writes. `coreaudiod` grew by at most 0.1 MB | Yes |
+| 6 | Pass, for both layouts. The [next section](#the-key-file) has more cases | Yes, because the driver's process [has the same rights](#the-sandbox-of-the-drivers-process) there |
+| 7 | Pass. During a read of 2 seconds, no call to another device took longer than 13.4 ms, and the silence played without a gap | **Only in part.** The calls count. The sound went to a virtual device |
+| 8 | Pass. 57 and 59 reads in 12 seconds, and none was old | Yes |
+| 9 | Pass. The other client never saw a written value | Yes |
+| 10 | Pass. The driver host got an answer from the service | Yes, as item 6 |
+
+#### The sandbox of the driver's process
+
+On macOS 27.3.1 the process that runs a driver had no sandbox. The system call `sandbox_check` said so for the probe in the virtual machine. It said the same for the AES67 driver on a real Mac with the same macOS build and SIP on. `coreaudiod` had a sandbox on both. For the same list of files, services and network calls, the answers were the same on both, except for files that existed on only one of them. Apple's programs for the driver host were identical, byte for byte.
+
+So account and file permissions decide what the driver can do there, and the virtual machine's answers for items 6 and 10 count for a real Mac with this macOS version. They don't count for other versions. Apple's text still says that the host is sandboxed.
+
+#### The key file
+
+These tests used a second test driver, which isn't in the repository. When it loads, it writes a random key into each of several directories, and it accepts a request only with the right key. The standard account was a real one, logged in over SSH.
+
+| Layout | Driver | root | Administrator | Standard account and `nobody` |
+|---|---|---|---|---|
+| Step 6: directory `_coreaudiod:wheel` 0700, file 0600 | Writes and reads it | Reads it, request accepted | Can't read it, request refused | Can't read it, request refused |
+| Step 8a: directory `_coreaudiod:admin` 0750, file 0640 | Writes and reads it. The file gets the group `admin` | Reads it, request accepted | Reads it, request accepted. Can't change or delete it | Can't read it, request refused |
+
+After a restart of Core Audio both keys were new, and the new ones worked.
+
+The driver opened the directory without following a link, compared owner and mode, deleted the old key and created a new file. With that, these cases gave:
+
+| Case | Result |
+|---|---|
+| Directory missing, a link, or owned by root | Refused |
+| Directory with mode 0755 or 0777 | Refused |
+| A link or a hard link in place of the key | Replaced by a new file. The file it pointed to didn't change |
+| A key file of root with mode 0644 | Replaced, with the right owner and mode |
+| A directory in place of the key | Refused |
+| Directory with mode 0750 and the group `staff` | **Accepted, and the standard account could read the key** |
+| Directory with mode 0700 and an access control list (ACL) that lets everyone read | **Accepted, and the standard account could read the key**, although its mode was 0600 |
+| The same ACL, but the driver clears the new file's ACL | The standard account couldn't read the key |
+
+A driver that opened the existing name without these checks wrote through a link into another file.
+
+So the driver must also check the group, and refuse an ACL. [The plan](../ControlChannel-Plan.md#checks-before-the-driver-writes-the-key) has the full list.
+
+#### Sound during a slow call
+
+The second test driver has a device that plays and records: what one app plays, another records. Its getters and setters take 0, 0.1 or 2 seconds. The signal had its position in every sample, so each gap could be counted and compared with the times of the calls. A second copy of the driver, in a process of its own, was the "other device".
+
+Slow calls alone, 24 seconds for each run:
+
+| Calls | Runs | Gaps |
+|---|---|---|
+| Fast ones, for comparison | 4 | 0 |
+| Getter or setter of 2 s on the playing device | 4 | 0 |
+| Getter or setter of 0.1 s on the playing device | 4 | 0 |
+| Getter or setter of 2 s on the other device | 4 | 1, of 13 ms |
+
+One short gap in 16 runs can come from the virtual machine itself.
+
+The same with small programs that had only read the name of the default output, and then quit one after another. Each run had 15 seconds of recording:
+
+| Calls | Runs | Gaps | Sound lost in a run |
+|---|---|---|---|
+| Fast ones, for comparison | 3 | 0 | none |
+| Getter of 2 s on the playing device | 2 | 4 and 4 | 3.8 and 4.0 s |
+| Setter of 2 s on the playing device | 2 | 4 and 5 | 3.9 and 3.9 s |
+| Getter of 0.1 s on the playing device | 1 | 6 | 0.7 s |
+| Setter of 0.1 s on the playing device | 1 | 5 | 0.6 s |
+| Getter of 2 s on the other device | 1 | 0 | none |
+
+The sound stopped when a program quit during a slow call, and came back when that call returned. The default output played on. It had one short jump in all these runs.
+
+A program that started during a call of 2 seconds waited for the rest of it, about 1.8 seconds, before it could open any device. Without a slow call that took about 0.05 seconds. This also happened when it wanted the default output, and when the slow call was on the other device.
+
+These gaps are far longer than those of the virtual machine, and none came with fast calls. Real hardware wasn't tested.
+
+### Still open
+
+- Sound on real hardware during a slow call. The rule that getters and setters return at once doesn't depend on it.
+- All ten items on macOS 26, and items 6 and 10 on macOS 13 to 15 with SIP on. On macOS 26.0.1, [spike S4](S4-Config-Storage.md) showed that the driver can write to a directory it owns in `/Library/Application Support`.
+- Intel Macs.
