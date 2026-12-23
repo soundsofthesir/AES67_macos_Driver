@@ -80,10 +80,12 @@ This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-un
 
 ### Updating
 
-A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, check two things:
+A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, read these points:
 
 - Run `sudo aes67ctl list`. If it shows "Test AES67 Stream" on 239.1.1.1 and you don't use that group, run `sudo aes67ctl remove 239.1.1.1`. Those versions added the stream themselves.
 - If you have edited `streams.json` by hand, run `grep sampleRate "/Library/Application Support/AES67Driver/streams.json"`. Streams at other rates than 48000 didn't run before, and now they can. If no 48 kHz stream loads, the device starts at the other rate and its send streams go on air at once. Set `enabled` to `false` for each stream you don't want to run.
+- The driver starts at 0 dB and not muted each time Core Audio restarts, also at the end of the update, and now asks Core Audio not to restore an earlier volume or mute. If you turned "AES67 Device" down or muted it, turn down the receiving equipment first. For a level that stays, set [`trimDb`](Docs/StreamConfig.md#level-trim) on the stream.
+- If a receive stream goes silent after the update, check its `sourceAddress` and `connectionAddress` under `sdp` in `streams.json`. The driver now ignores packets that come from another sender or were sent to another address. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the exact rules.
 
 ## Building
 
