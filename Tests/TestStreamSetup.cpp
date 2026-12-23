@@ -281,6 +281,9 @@ void testReplacingKeepsTheSessionID() {
           "and keep theirs when the split is added again");
     CHECK(sessionIDs(addSendStream(split.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
           "one stream in its place has the first part's");
+    const auto single = addSendStream(split.value_or(file), mono, kAddress, nullptr);
+    CHECK(sessionIDs(addSendStream(single.value_or(file), wide, kAddress, nullptr)) == (IDs{1000, 1001, 1002}),
+          "and split again, the parts have the same IDs as before");
 
     // Another send stream has the ID that the second part would get
     StreamRequest neighbour = sendRequest("239.69.1.40");
@@ -292,6 +295,19 @@ void testReplacingKeepsTheSessionID() {
     CHECK(ids.size() == 4 && ids[0] == 1001 && ids[1] != 1000 && ids[1] != 1001 && ids[2] != 1001 && ids[3] != 1001,
           "the split gets new IDs rather than one in use");
     CHECK(sessionIDs(addSendStream(both, mono, kAddress, nullptr)) == (IDs{1001, 1000}), "which one stream needs not");
+
+    // An entry that can't be read holds its ID too, as a newer version may run it
+    const auto unreadable = StreamConfigManager::fromJSON(R"({"version": "1.0", "streams": [
+        {"enabled": true, "sdp": {"sessionName": "Odd", "port": "not a number", "sessionID": 1001,
+         "connectionAddress": "239.69.1.50", "direction": "sendonly"}, "mapping": {}}
+    ]})");
+    CHECK(unreadable && unreadable->size() == 1 && !(*unreadable)[0].config, "the entry can't be read");
+    const auto withOdd = addStream(unreadable.value_or(std::vector<SavedStreamEntry>{}), saved, nullptr);
+    const auto fresh = sessionIDs(addSendStream(withOdd.value_or(file), wide, kAddress, nullptr));
+    CHECK(fresh.size() == 3 && fresh[0] != 1000 && fresh[0] != 1001 && fresh[1] != 1001 && fresh[2] != 1001,
+          "so the split gets new IDs");
+    CHECK(sessionIDs(addSendStream(withOdd.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
+          "and one stream keeps its own");
 }
 
 void testReplacingKeepsTheSourceAddress() {
