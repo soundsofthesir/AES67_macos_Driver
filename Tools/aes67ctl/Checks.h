@@ -71,8 +71,8 @@ struct PtpLog {
 
 /// From `log show --style compact` output holding the driver's PTP messages.
 /// Left out, as it says nothing about now: a path delay message from before
-/// the log says there is no master, or from before a lock to another master,
-/// and a "no master on domain" message from before the log shows there is one.
+/// the log says there is no master or no usable interface, or from before a
+/// lock to another master, and a "no master on domain" message from before the log shows there is one.
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// parsePtpLog() of what `log show` printed, unless it failed: it exits with

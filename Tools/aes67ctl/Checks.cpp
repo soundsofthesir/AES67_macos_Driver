@@ -179,9 +179,10 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             log.ignored = message.substr(kIgnoring.size()) + logged;
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
-            if (message.rfind("not locked (no master)", 0) == 0) {
-                log.pathDelay.clear();
-            } else {
+            const bool noMaster = message.rfind("not locked (no master)", 0) == 0;
+            // Without its interface the driver hears no master on any domain (#563)
+            if (noMaster || message.rfind("not locked (interface not usable)", 0) == 0) log.pathDelay.clear();
+            if (!noMaster) {
                 log.otherDomain.clear();
             }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date
