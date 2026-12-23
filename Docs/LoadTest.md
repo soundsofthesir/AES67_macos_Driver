@@ -24,7 +24,7 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 | `--stream-priority` | `time-constraint` | `precedence` gives the stream threads the high-precedence fallback instead of the time-constraint policy. `send-precedence` and `receive-precedence` give it to the send threads only or the receive threads only. The IO thread keeps time-constraint |
 | `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their 1 ms period. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
 
-Run it as root, or from a terminal app that has Local Network permission (System Settings > Privacy & Security > Local Network). Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
+Run it as root, or from Terminal, which macOS allows without asking. Another terminal app needs Local Network permission on macOS 15 or later: turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
 The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 nothing leaves the Mac. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
 

@@ -75,6 +75,8 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
+This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
+
 ## Building
 
 ```bash
@@ -112,7 +114,7 @@ jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 
 ## Setting up a stream
 
-`aes67ctl` sets up streams without editing JSON. To send the Mac's audio to an AES67 receiver:
+`aes67ctl` sets up streams without editing JSON. `en0` in these examples is often Wi-Fi on a MacBook: run `networksetup -listallhardwareports` and use the `Device:` name under your AES67 network's port instead. To send the Mac's audio to an AES67 receiver:
 
 ```bash
 aes67ctl doctor --interface en0
@@ -123,7 +125,7 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 
 `setup` does these steps in order:
 
-1. Runs the same checks, and stops on a failure.
+1. Checks the driver and the interface you give it, as `doctor` does, and stops on a failure. It doesn't check the other interfaces that `ptp.json` and `streams.json` use.
 2. Writes a 2-channel send stream carrying the Mac's stereo output, and turns PTP on for that interface.
 3. Restarts Core Audio once.
 4. Makes "AES67 Device" the default output.
@@ -139,7 +141,7 @@ Options:
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
-Running `setup` again with the same group replaces that stream; other streams stay. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
+Running `setup` again with the same group replaces that stream; other streams stay. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
@@ -250,7 +252,7 @@ While a send stream is configured, a background service (`com.aes67driver.keepal
 
 Receive streams join their multicast group only while an app is using the device. A switch with IGMP snooping won't forward the stream until then. Send streams start when the driver loads and send silence when nothing is playing.
 
-`status`, `browse` and the tests need the terminal app to have Local Network permission (System Settings > Privacy & Security > Local Network).
+On macOS 15 or later, `status`, `browse` and the tests need Local Network permission when you run them from a terminal app other than Terminal. If the app is listed in System Settings > Privacy & Security > Local Network, turn it on there. macOS allows Terminal without asking.
 
 ## Configuration
 
@@ -269,7 +271,7 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
-- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
+- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `/usr/bin/log stream --info` with the same predicate to watch live. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
 
 ## Project layout
 
