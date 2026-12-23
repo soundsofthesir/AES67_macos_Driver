@@ -187,7 +187,8 @@ bool checkGroups(const std::vector<std::string>& groups) {
 }
 
 /// open() flags to read a config file as the driver does, through a symlink. A
-/// link can also lead to a pipe, and opening one must not wait for a writer.
+/// link can also lead to a pipe: opening one must not wait for a writer, and
+/// readFileUpTo() then refuses it.
 constexpr int kAsDriver = O_NONBLOCK;
 
 /// Reads a config file into `text`, which has no value if there is no file.
@@ -338,7 +339,7 @@ std::string interfaceFor(const std::string& setting, const std::string& destinat
 /// Whether a file can't be read only because this account may not.
 bool needsSudoToRead(const std::string& path, size_t maxBytes) {
     std::string contents;
-    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents) == EACCES;
+    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents, kAsDriver) == EACCES;
 }
 
 /// ptp.json for status, which leaves the details of a problem to doctor.

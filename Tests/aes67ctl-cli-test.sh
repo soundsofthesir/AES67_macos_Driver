@@ -114,6 +114,10 @@ check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 linkRun doctor
 check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
+mkfifo "$DIR/pipe"
+ln -s "$DIR/pipe" "$DIR/pipe-link.json"
+AES67_CONFIG_PATH="$DIR/pipe-link.json" "$CTL" doctor >"$DIR/out" 2>"$DIR/err"
+check "doctor fails for a symlink to a pipe, and doesn't wait (#629)" '[ $? -eq 1 ] && grep -q "^FAIL  .*pipe-link.json: it isn.t a regular file" "$DIR/out"'
 linkRun list
 check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
 
@@ -490,10 +494,13 @@ keepalive=$!
 ln -sf "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
 AES67_CONFIG_PATH="$DIR/streams-link.json" "$CTL" keepalive >/dev/null 2>"$DIR/link-err" &
 linked=$!
+AES67_CONFIG_PATH="$DIR/pipe-link.json" "$CTL" keepalive >/dev/null 2>"$DIR/pipe-err" &
+piped=$!
 sleep 12
-kill "$keepalive" "$linked"
-wait "$keepalive" "$linked" 2>/dev/null
+kill "$keepalive" "$linked" "$piped"
+wait "$keepalive" "$linked" "$piped" 2>/dev/null
 check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
+check "keepalive says once that a pipe isn't a regular file" '[ "$(grep -c "it isn.t a regular file" "$DIR/pipe-err")" -eq 1 ]'
 check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
 
 # shellcheck disable=SC2034  # used through check's eval below

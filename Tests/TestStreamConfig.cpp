@@ -2,6 +2,7 @@
 /// @brief The JSON reader/writer and streams.json save/load (#65, #66, #67).
 
 #include "../NetworkEngine/Json.h"
+#include "../NetworkEngine/ReadFile.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "../Shared/DeviceIdentity.h"
 #include "TestPorts.h"
@@ -10,6 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <clocale>
 #include <cmath>
 #include <csignal>
@@ -888,6 +890,30 @@ void testRepeatedStreamsListIsNotSavedOver() {
     CHECK(!StreamConfigManager::whyNotLoad(text), "nothing keeps it from being read");
 }
 
+// #629: the keepalive service opens the file without waiting, and a pipe
+// without a writer then reads like an empty file
+void testPipeIsNotAnEmptyFile() {
+    std::cout << "#629: a pipe is not read as an empty file" << std::endl;
+    const std::string dir = testDir();
+    const std::string pipe = dir + "/pipe";
+    const std::string link = dir + "/link";
+    CHECK(mkfifo(pipe.c_str(), 0644) == 0, "the pipe should be made");
+    std::filesystem::create_symlink(pipe, link);
+    std::string contents = "old";
+    CHECK(readFileUpTo(link, 100, contents, O_NONBLOCK) == kNotRegularFile && contents.empty(),
+          "a link to a pipe is refused");
+    CHECK(readErrorText(kNotRegularFile, 100) == "it isn't a regular file", "got: " << readErrorText(kNotRegularFile, 100));
+    CHECK(readFileUpTo(dir, 100, contents, O_NONBLOCK) == EISDIR, "and so is a directory");
+
+    std::filesystem::remove(link);
+    writeFile(dir + "/file", "text");
+    std::filesystem::create_symlink(dir + "/file", link);
+    CHECK(readFileUpTo(link, 100, contents, O_NONBLOCK) == 0 && contents == "text", "a link to a file is read");
+    std::filesystem::remove(link);
+    std::filesystem::remove(pipe);
+    std::filesystem::remove(dir + "/file");
+}
+
 void testDirectoryIsCheckedBeforeSaving() {
     std::cout << "#160: no save in a directory every user can write in; symlinks on the way there are fine" << std::endl;
     const std::string dir = testDir();
@@ -1047,6 +1073,7 @@ int main() {
     testBrokenFileIsNotSavedOver();
     testSymlinkedFileLoadsButIsNotSavedOver();
     testRepeatedStreamsListIsNotSavedOver();
+    testPipeIsNotAnEmptyFile();
     testDirectoryIsCheckedBeforeSaving();
     testFileSizeLimit();
     testByteOrderMarkIsIgnored();
