@@ -1002,6 +1002,73 @@ void testJumpThatLooksLikeDriftSettles() {
     }
 }
 
+// Pushed out from a place near the edge of its window, a stream must not go
+// back there: a little more jitter would take its packets outside
+void testStreamNearTheEdgeIsPlacedAnew() {
+    std::cout << "A stream that is pushed out from the edge of its window is placed anew (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // it arrives late, or early
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream b(f, mapping, kSsrcB, 1000000);
+            const int64_t link = f.linkOffset;
+            const int jumpAt = 20;
+            const int settled = jumpAt + 3 * f.runPackets();
+            for (int i = 0; i < settled + 4 * f.runPackets(); ++i) {
+                const int64_t now = 1000000 + int64_t{i} * f.frames;
+                if (i == jumpAt) {
+                    CHECK(b.refused == 0 && !b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup (" << b << ")");
+                    a.timestamp += static_cast<uint32_t>(side * link * 3 / 2);
+                }
+                if (i == settled) b.startCounting();
+                a.send(now);
+                // 1/16 to 3/16 of a link offset from the edge, and at last over it
+                const int64_t off = link * 13 / 16 + (i * 7 % 5) * link / 32 + (i >= settled ? link / 8 : 0);
+                b.send(now + side * off);
+            }
+            CHECK(b.placement.hasOwnAnchor() && b.placement.reanchors() == 1,
+                  f.name << ", side " << side << ": it gets its own anchor once (" << b << ")");
+            const int64_t after = b.placement.lastReanchor().marginAfter;
+            CHECK(after == link, f.name << ", side " << side << ": in the middle of its window (" << after << ")");
+            CHECK(b.refused == 0 && b.jumps == 0, f.name << ", side " << side << ": and loses no more packets (" << b << ")");
+        }
+    }
+}
+
+// A stream with its own anchor drifts out of its window, at a moment when its
+// packets happen to fit the shared mapping. A late packet or two on the way
+// must not pass for a jump of its timestamps, or it would go over to the
+// mapping of another clock
+void testLatePacketOfADriftingStreamIsNoJump() {
+    std::cout << "A late packet doesn't take a drifting stream to the shared mapping (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // its packets come later and later, or earlier
+            for (const int late : {1, 2}) {
+                NetworkTimeMapping mapping;
+                const int64_t link = f.linkOffset;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                // Out of the shared window by half a link offset, until it has drifted
+                SharedStream b(f, mapping, kSsrcB, 1000000 + static_cast<uint32_t>(side * link * 3 / 2));
+                int refusedAt = -1;
+                const auto packets = static_cast<int>(3 * link * 240 / f.frames / 2);
+                for (int i = 0; i < packets; ++i) {
+                    const int64_t now = 1000000 + int64_t{i} * f.frames;
+                    a.send(now);
+                    if (i == 10) CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup");
+                    const bool isLate = refusedAt >= 0 && (i == refusedAt + 10 || (late == 2 && i == refusedAt + 30));
+                    b.send(now + side * int64_t{i} * f.frames / 240 + (isLate ? link * 3 / 4 : 0));
+                    if (refusedAt < 0 && b.refused > 0) refusedAt = i;
+                }
+                CHECK(refusedAt > 0 && b.placement.reanchors() == 1,
+                      f.name << ", side " << side << ": it drifts out once (" << b << ")");
+                CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ", " << late << " late: it keeps its own anchor");
+                CHECK(b.last.verdict == RtpPlacement::Verdict::Accepted && a.undisturbed(),
+                      f.name << ", side " << side << ": both play on (" << a << ")");
+            }
+        }
+    }
+}
+
 // The streams of one sender restart with it. They were aligned and must be
 // again, also if one of them restarts after the first has moved the mapping
 void testStreamsThatRestartTogetherStayAligned() {
@@ -1884,6 +1951,8 @@ int main() {
     testOwnAnchorStaysWhenAnotherStreamDrifts();
     testRestartLeavesOtherStreamsAlone();
     testJumpThatLooksLikeDriftSettles();
+    testStreamNearTheEdgeIsPlacedAnew();
+    testLatePacketOfADriftingStreamIsNoJump();
     testStreamsThatRestartTogetherStayAligned();
     testRestartThatLosesTheRaceLeavesOthersAlone();
     testDriftIsBounded();
