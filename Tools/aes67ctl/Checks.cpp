@@ -176,6 +176,21 @@ bool runsOtherVersion(const std::string& installed, const std::string& running) 
     return !installed.empty() && !running.empty() && running.rfind(installed + " (", 0) != 0;
 }
 
+std::string toolProblem(const std::string& installed, const std::string& tool) {
+    if (!runsOtherVersion(installed, tool)) return "";
+    return "aes67ctl is " + tool + ", but the installed driver is " + installed +
+           ". Install the package again, so that both have one version";
+}
+
+std::string receiptVersion(const std::string& pkgInfo) {
+    static const std::string kVersionLabel = "version: ";
+    std::istringstream lines(pkgInfo);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind(kVersionLabel, 0) == 0) return trim(line.substr(kVersionLabel.size()));
+    }
+    return "";
+}
+
 std::string driverProblem(const DriverState& state) {
     static const std::string kRestart = "run sudo aes67ctl restart (it interrupts all sound)";
     if (!state.loaded) return "";
@@ -228,6 +243,8 @@ std::vector<Finding> diagnose(const Facts& facts) {
         // An older version still plays, so that is only a warning
         const std::string problem = driverProblem(facts.driver);
         if (!problem.empty()) add(findings, *facts.driver.loaded ? L::Warn : L::Fail, "driver " + problem);
+        const std::string tool = toolProblem(facts.driver.installedVersion, facts.toolVersion);
+        if (!tool.empty()) add(findings, L::Warn, tool);
     } else {
         add(findings, L::Fail, "driver not installed in /Library/Audio/Plug-Ins/HAL");
     }

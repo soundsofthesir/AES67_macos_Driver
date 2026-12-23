@@ -277,6 +277,7 @@ public:
         std::optional<OwnTime> ownTime;
         // Another domain with Announces, while ours has had no master but this Mac for otherDomainAfterSeconds
         std::optional<OtherDomain> otherDomain;
+        std::optional<std::string> ignoredGrandmaster;  // GrandmasterWatch::ignoredNow()
     };
 
     explicit TimeReceiver(Config config);

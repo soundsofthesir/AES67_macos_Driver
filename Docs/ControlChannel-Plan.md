@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Step 1 is one of them, but the driver doesn't use its messages yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1 and 2 are among them: the driver publishes status and the stream list, but no app reads them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on two machines on 23 December 2026, and all ten items passed on both ([results](Spikes/S5-Control-Channel.md#results)). The first was a GitHub runner with macOS 15.8.3 and System Integrity Protection (SIP) off. The second was a virtual machine with macOS 27.3.1 and SIP on. "Step 0 showed" below means both, unless a version is named. Nobody has run it on macOS 26, or on macOS 13 to 15 with SIP on.
 
@@ -66,7 +66,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
 - Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - **A getter and a setter must return at once.** A slow one holds up other calls to its device, but not a running app's calls to other devices. Step 0 also showed two worse effects, on macOS 27.3.1 in a virtual machine, with [a second test driver](Spikes/S5-Control-Channel.md#sound-during-a-slow-call):
-  - **The device's sound can stop.** If any app that uses Core Audio quits during the slow call, playing and recording on that device stop until the call returns. That app doesn't have to use the device. Calls of 0.1 seconds had this effect too. Other devices played on. Without an app that quit, the slow calls alone caused no gaps on their own device.
+  - **The device's sound can stop.** If any app that uses Core Audio quits during the slow call, playing and recording on that device stop until the call returns. That app doesn't have to use the device. Calls of 0.1 seconds had this effect too. Other devices played on. Without an app that quit, there was one gap of 13 ms on the slow device in all runs, and it may come from the virtual machine.
   - **An app that starts has to wait.** Its first Core Audio calls wait for the end of the slow call, even if it wants another device.
 - A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. Step 0 showed on macOS 15.8.3 that they don't leak in the driver host: it didn't grow in 10,000 reads and 10,000 writes of 4 KB. `coreaudiod` stayed at 6.4 MB over the reads and grew from 6.4 to 6.9 MB over the writes. On macOS 27.3.1 the driver host didn't grow either. The probe doesn't judge `coreaudiod`, because other apps use `coreaudiod` too.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver's tracer writes nothing ([#595](https://github.com/soundsofthesir/AES67_macos_Driver/issues/595)), so an app that reads status once a second doesn't fill the log.
@@ -129,7 +129,9 @@ Status and list are separate because the list changes seldom. The driver notifie
 
 The getter must not wait for `streamsMutex_`, which is held while streams start and stop. A getter that waits can stop the device's sound ([Limits](#custom-device-properties)). So a control thread builds the text and the getter returns a copy of the last one, under a lock held only for that copy. The control thread never holds that lock while it builds a text or waits.
 
-The control thread sleeps unless someone reads. A read wakes it, and it refreshes the text once a second until 10 seconds after the last read. Every status has the time it was made, so an app can tell that the first one after a pause is old and read again.
+The control thread sleeps unless someone reads. A read wakes it, and it refreshes the text once a second until 10 seconds after the last read. Every status has the time it was made, so an app can tell that the first one after a pause is old and read again. The driver makes the first texts while it loads, so there is a text from the first read on.
+
+The thread also wakes for one pass when the list may have changed: a stream was added, removed or edited, a saved one was loaded or not, or the reason why one doesn't run changed. Otherwise an app that waits for the notice on `aesl`, without reading, would never get one. `StreamManager` has a callback for the reason, `setStreamReasonCallback()`. The thread notifies only if the new list differs from the last one.
 
 Status holds only what any user can read in `streams.json` today, plus counters and clock state. It never holds the key described below.
 
@@ -178,10 +180,10 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 1. It opens the directory without following a link, and makes all later calls relative to that open directory.
 2. It refuses the directory unless the owner is its own account, the mode is exactly the planned one, the group is the planned one (`wheel` in step 6, `admin` in step 8a), and there is no ACL. With mode 0750 and the group `staff`, every standard user could read the key.
 3. It deletes the old key and creates a new file that must not exist yet (`O_EXCL` and `O_NOFOLLOW`). This replaces a link, a hard link or a file of another owner without touching what it pointed to. Opening the existing name instead wrote through a link.
-4. It clears the ACL of the new file before it writes the key.
+4. It creates that file with mode 0600, clears its ACL and sets the final mode with `fchmod`. Then it checks the file's owner, group and mode, and only after that writes the key.
 5. If any of this fails, it has no key and refuses every change.
 
-The update to step 8a has to change the group and mode of a directory that step 6 made. Until then the driver refuses it.
+**The installer repairs the directory on every install**, not only when it is missing. It replaces a link at `control` with a directory, sets owner, group and mode, removes the ACL (`chmod -N`), and then checks all four. Otherwise the driver would refuse a directory with an ACL for good. The same goes for a change of build: step 8a needs another group and mode than step 6, and going back to a step 6 build needs the old ones again.
 
 ### No work on audio threads
 
@@ -222,7 +224,7 @@ When Core Audio restarts, clients lose their listeners. The app listens for [`kA
 
 ## Steps
 
-Each step is one PR unless it says otherwise. CI doesn't install the driver, but the tests already create a real `AES67Device` in the test process. They can call `GetPropertyData` and `SetPropertyData` on it, which covers everything except Core Audio and the sandbox. Those two get a check in the [hardware test guide](HardwareTesting.md).
+Each step is one PR unless it says otherwise. CI doesn't install the driver, but the tests already create a real `AES67Device` in the test process. They can call `GetPropertyData` and `SetPropertyData` on it, which covers everything except Core Audio and the sandbox. Those two get a check in the [hardware test guide](HardwareTesting.md). The check for step 2 comes with step 3, which has the first command that reads the messages.
 
 | Step | Content | Needs first | Test in CI |
 |---|---|---|---|
@@ -232,7 +234,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
 | 5 | #141 part 1 (saved file), then #141 part 3 (start, stop, retry): two PRs | [#464](https://github.com/soundsofthesir/AES67_macos_Driver/pull/464) | Existing tests pass unchanged, and each part gets its own |
-| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can, and warns before a `reload` that adds a send stream with longer packets | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. A write returns while `streamsMutex_` is held. Installer tests check owner, group and mode. A directory with a wrong owner, group or mode, with an ACL, or that is a link gives no key, and a link in place of the key file is replaced. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses. The reported latency stays when the send stream with the longest packets goes. `aes67ctl` warns when a new or changed send stream has longer packets than the reported latency, and not when they are equal or shorter |
+| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can, and warns before a `reload` that adds a send stream with longer packets | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. A write returns while `streamsMutex_` is held. Installer tests check owner, group, mode and that there is no ACL, on a new install and over a link, an ACL and the directory of a step 8a build. A directory with a wrong owner, group or mode, with an ACL, or that is a link gives no key, and a link in place of the key file is replaced. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses. The reported latency stays when the send stream with the longest packets goes. `aes67ctl` warns when a new or changed send stream has longer packets than the reported latency, and not when they are equal or shorter |
 | 7 | #141 part 2 (channels) | 5 | As step 5 |
 | 8a | `add` and `remove`. The key readable by administrators | 6, 7 | Old revision, file edited meanwhile, failed save, no free channels, wrong rate. ThreadSanitizer with changes during IO. Installer tests for the new mode |
 | 8b | `remap` | 8a | Move a stream during IO, to free channels and to taken ones. A failed move leaves it on its old channels |
@@ -241,9 +243,9 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1, 5 and 7.
-- **Can start now:** step 2. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once. Steps 3 and 4 need only step 2.
-- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 6 can start once step 2 is in, and step 8a once step 6 is. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
+- **Built:** steps 1, 2, 5 and 7. Step 2 is in `NetworkEngine/Control/ControlChannel.h`. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Can start now:** steps 3 and 4, which need only step 2.
+- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 6 can start now, and step 8a once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 

@@ -155,11 +155,13 @@ All ten items passed, in two runs. The machine was a new virtual machine on a Ma
 
 The last column is about a real Mac with macOS 27.3.1.
 
+The output of both runs was kept, and so was that of most tests below. Results marked **(not kept)** were seen during the session, but their output wasn't saved, so nobody can check them again without a new run.
+
 | Item | Result | Counts for a real Mac? |
 |---|---|---|
 | 1 | Pass. 1 KB, 64 KB and 1 MB arrived whole, read and written. Reading 1 MB took 5 to 6 ms | Yes, but not the time |
-| 2 | Pass. The administrator and `nobody` could both read and write. So could a real standard account | Yes |
-| 3 | Pass. The driver saw the client's own process ID, and its error code reached the client. The same for the standard account | Yes |
+| 2 | Pass. The administrator and `nobody` could both read and write. So could a real standard account (not kept) | Yes |
+| 3 | Pass. The driver saw the client's own process ID, and its error code reached the client. The same for the standard account (not kept) | Yes |
 | 4 | Pass. The listener got one notification, then read the new value | Yes |
 | 5 | Pass. The driver host had 12.7 MB before and after 10,000 reads, and before and after 10,000 writes. `coreaudiod` grew by at most 0.1 MB | Yes |
 | 6 | Pass, for both layouts. The [next section](#the-key-file) has more cases | Yes, because the driver's process [has the same rights](#the-sandbox-of-the-drivers-process) there |
@@ -170,33 +172,34 @@ The last column is about a real Mac with macOS 27.3.1.
 
 #### The sandbox of the driver's process
 
-On macOS 27.3.1 the process that runs a driver had no sandbox. The system call `sandbox_check` said so for the probe in the virtual machine. It said the same for the AES67 driver on a real Mac with the same macOS build and SIP on. `coreaudiod` had a sandbox on both. For the same list of files, services and network calls, the answers were the same on both, except for files that existed on only one of them. Apple's programs for the driver host were identical, byte for byte.
+All answers in this section are **(not kept)**. On macOS 27.3.1 the process that runs a driver had no sandbox. The system call `sandbox_check` said so for the probe in the virtual machine. It said the same for the AES67 driver on a real Mac with the same macOS build and SIP on. `coreaudiod` had a sandbox on both. For the same list of files, services and network calls, the answers were the same on both, except for files that existed on only one of them. Apple's programs for the driver host were identical, byte for byte.
 
 So account and file permissions decide what the driver can do there, and the virtual machine's answers for items 6 and 10 count for a real Mac with this macOS version. They don't count for other versions. Apple's text still says that the host is sandboxed.
 
 #### The key file
 
-These tests used a second test driver, which isn't in the repository. When it loads, it writes a random key into each of several directories, and it accepts a request only with the right key. The standard account was a real one, logged in over SSH.
+These tests used a second test driver, which isn't in the repository. When it loads, it writes a random key into each of several directories, and it accepts a request only with the right key. The standard account was a real one, and the test ran as that account through `sudo -u`, without a login. A repeat with a login over SSH gave the same answers (not kept).
 
 | Layout | Driver | root | Administrator | Standard account and `nobody` |
 |---|---|---|---|---|
 | Step 6: directory `_coreaudiod:wheel` 0700, file 0600 | Writes and reads it | Reads it, request accepted | Can't read it, request refused | Can't read it, request refused |
 | Step 8a: directory `_coreaudiod:admin` 0750, file 0640 | Writes and reads it. The file gets the group `admin` | Reads it, request accepted | Reads it, request accepted. Can't change or delete it | Can't read it, request refused |
 
-After a restart of Core Audio both keys were new, and the new ones worked.
+After a restart of Core Audio both keys were new, and the new ones worked (not kept).
 
 The driver opened the directory without following a link, compared owner and mode, deleted the old key and created a new file. With that, these cases gave:
 
 | Case | Result |
 |---|---|
-| Directory missing, a link, or owned by root | Refused |
+| Directory missing, or a link | Refused |
+| Directory owned by root, with mode 0700 | Refused, because the driver couldn't open it. So this didn't test the driver's own check of the owner |
 | Directory with mode 0755 or 0777 | Refused |
 | A link or a hard link in place of the key | Replaced by a new file. The file it pointed to didn't change |
 | A key file of root with mode 0644 | Replaced, with the right owner and mode |
 | A directory in place of the key | Refused |
-| Directory with mode 0750 and the group `staff` | **Accepted, and the standard account could read the key** |
+| Directory with mode 0750 and the group `staff` | **Accepted, and the standard account could read the key** (not kept) |
 | Directory with mode 0700 and an access control list (ACL) that lets everyone read | **Accepted, and the standard account could read the key**, although its mode was 0600 |
-| The same ACL, but the driver clears the new file's ACL | The standard account couldn't read the key |
+| The same ACL, but the driver clears the new file's ACL | The standard account couldn't read the key (not kept) |
 
 A driver that opened the existing name without these checks wrote through a link into another file.
 
@@ -215,7 +218,9 @@ Slow calls alone, 24 seconds for each run:
 | Getter or setter of 0.1 s on the playing device | 4 | 0 |
 | Getter or setter of 2 s on the other device | 4 | 1, of 13 ms |
 
-One short gap in 16 runs can come from the virtual machine itself.
+In two more runs of 21 seconds, a third program opened, started and stopped the playing device again and again. With fast calls there was no gap. With a getter of 2 s on the playing device (run `getA-2s+start`) there was one, of 13 ms, during a call.
+
+So there were two gaps of 13 ms, both during slow calls, and one of them on the slow device itself. They can come from the virtual machine, but these runs are too few to rule out the slow calls.
 
 The same with small programs that had only read the name of the default output, and then quit one after another. Each run had 15 seconds of recording:
 
@@ -230,9 +235,9 @@ The same with small programs that had only read the name of the default output, 
 
 The sound stopped when a program quit during a slow call, and came back when that call returned. The default output played on. It had one short jump in all these runs.
 
-A program that started during a call of 2 seconds waited for the rest of it, about 1.8 seconds, before it could open any device. Without a slow call that took about 0.05 seconds. This also happened when it wanted the default output, and when the slow call was on the other device.
+A program that started during a call of 2 seconds waited for the rest of it, about 1.8 seconds, before it could open any device. Without a slow call that took about 0.05 seconds. This also happened when it wanted the default output, and when the slow call was on the other device (both not kept).
 
-These gaps are far longer than those of the virtual machine, and none came with fast calls. Real hardware wasn't tested.
+The gaps when a program quit are far longer than 13 ms with calls of 2 s, and none came with fast calls. Real hardware wasn't tested.
 
 ### Still open
 

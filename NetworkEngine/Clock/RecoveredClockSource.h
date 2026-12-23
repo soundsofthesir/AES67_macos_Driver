@@ -90,6 +90,7 @@ public:
     /// `sampleRate`; its time constant and damping stay the same in seconds.
     void reset(double sampleRate);
 
+    /// The stream the clock follows, or null. Lock-free.
     const void* reference() const;
     double ratio() const;
 

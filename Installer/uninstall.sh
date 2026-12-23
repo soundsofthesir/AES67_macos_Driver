@@ -4,8 +4,41 @@
 # AES67 macOS Driver Uninstaller
 # Removes the AES67 audio driver from the system
 #
+#   aes67driver-uninstall                          asks before it removes anything
+#   aes67driver-uninstall --yes                    asks nothing, keeps the settings
+#                                                  and the Manager app
+#   aes67driver-uninstall --yes --remove-settings  removes the settings too
+#
+# Exit codes: 0 done, cancelled or nothing installed, 1 not complete or not run
+# as root, 2 an option it doesn't have.
 
 set -e
+
+usage() {
+    cat <<'TEXT'
+usage: aes67driver-uninstall [--yes [--remove-settings]]
+
+  --yes              ask nothing. The configuration, the Manager app and its
+                     settings stay
+  --remove-settings  with --yes: also remove the configuration, and the Manager
+                     app's settings and config backups of the user who runs sudo
+TEXT
+}
+
+# Before anything else, so a mistyped option changes nothing
+ASSUME_YES=false
+SETTINGS_ANSWER=n  # with --yes, to the questions about settings
+for option in "$@"; do
+    case "$option" in
+        --yes) ASSUME_YES=true ;;
+        --remove-settings) SETTINGS_ANSWER=y ;;
+        *) echo "unknown option: $option" >&2; usage >&2; exit 2 ;;
+    esac
+done
+if [ "$SETTINGS_ANSWER" = y ] && [ "$ASSUME_YES" = false ]; then
+    echo "--remove-settings needs --yes" >&2
+    exit 2
+fi
 
 echo "===================================="
 echo "AES67 Driver Uninstaller"
@@ -28,6 +61,7 @@ MANAGER_APP="/Applications/AES67Manager.app"
 KEEPALIVE_PLIST="/Library/LaunchDaemons/com.aes67driver.keepalive.plist"
 KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"  # from versions up to 0.1.0 alpha 5
 CTL_PATH="/usr/local/bin/aes67ctl"
+REPORT_PATH="/usr/local/bin/aes67driver-report"
 UNINSTALLER_PATH="/usr/local/bin/aes67driver-uninstall"
 INSTALL_LOG="/var/log/aes67driver_install.log"
 DOC_DIR="/usr/local/share/doc/AES67Driver"  # from cmake --install
@@ -53,6 +87,7 @@ HAS_CONFIG=false; [ -d "$CONFIG_DIR" ] && HAS_CONFIG=true
 HAS_MANAGER=false; [ -d "$MANAGER_APP" ] && HAS_MANAGER=true
 HAS_KEEPALIVE=false; [ -f "$KEEPALIVE_PLIST" ] && HAS_KEEPALIVE=true
 HAS_CTL=false; [ -f "$CTL_PATH" ] && HAS_CTL=true
+HAS_REPORT=false; [ -f "$REPORT_PATH" ] && HAS_REPORT=true
 HAS_UNINSTALLER=false; [ -f "$UNINSTALLER_PATH" ] && HAS_UNINSTALLER=true
 HAS_DOCS=false; [ -d "$DOC_DIR" ] && HAS_DOCS=true
 HAS_LOGS=false; { [ -f "$KEEPALIVE_LOG" ] || [ -f "$INSTALL_LOG" ]; } && HAS_LOGS=true
@@ -67,7 +102,7 @@ if [ -n "$USER_HOME" ]; then
 fi
 HAS_RECEIPT=false; pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && HAS_RECEIPT=true
 
-case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_UNINSTALLER$HAS_DOCS$HAS_LOGS$HAS_SETTINGS$HAS_RECEIPT" in
+case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_REPORT$HAS_UNINSTALLER$HAS_DOCS$HAS_LOGS$HAS_SETTINGS$HAS_RECEIPT" in
 *true*) ;;
 *)
     echo "AES67 Driver is not installed."
@@ -77,22 +112,39 @@ case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_UNINSTALLER$H
     ;;
 esac
 
+# ask <question> <answer with --yes>: sets REPLY
+ask() {
+    if [ "$ASSUME_YES" = true ]; then
+        REPLY="$2"
+        echo "$1 $2 (--yes)"
+        return
+    fi
+    read -p "$1 (y/N): " -n 1 -r
+    echo
+}
+
+# listed <answer with --yes>: whether to name a piece that has its own question
+ASKS=" (asks first)"
+[ "$ASSUME_YES" = false ] || ASKS=""
+listed() { [ "$ASSUME_YES" = false ] || [ "$1" = y ]; }
+
 echo "This will remove:"
 [ "$HAS_DRIVER" = true ] && echo "  - Audio driver: $DRIVER_PATH"
 [ "$HAS_KEEPALIVE" = true ] && echo "  - Keepalive service: $KEEPALIVE_PLIST"
 [ "$HAS_CTL" = true ] && echo "  - Command-line tool: $CTL_PATH"
+[ "$HAS_REPORT" = true ] && echo "  - Report command: $REPORT_PATH"
 [ "$HAS_UNINSTALLER" = true ] && echo "  - Uninstaller: $UNINSTALLER_PATH"
 [ "$HAS_DOCS" = true ] && echo "  - Documentation: $DOC_DIR"
 [ -f "$KEEPALIVE_LOG" ] && echo "  - Log: $KEEPALIVE_LOG"
 [ -f "$INSTALL_LOG" ] && echo "  - Log: $INSTALL_LOG"
-[ "$HAS_CONFIG" = true ] && echo "  - Configuration (asks first): $CONFIG_DIR"
-[ "$HAS_MANAGER" = true ] && echo "  - Manager App (asks first): $MANAGER_APP"
-[ "$HAS_SETTINGS" = true ] && echo "  - Manager App settings and config backups of $SUDO_USER (asks first)"
+[ "$HAS_CONFIG" = true ] && listed "$SETTINGS_ANSWER" && echo "  - Configuration$ASKS: $CONFIG_DIR"
+[ "$HAS_MANAGER" = true ] && listed n && echo "  - Manager App$ASKS: $MANAGER_APP"
+[ "$HAS_SETTINGS" = true ] && listed "$SETTINGS_ANSWER" &&
+    echo "  - Manager App settings and config backups of $SUDO_USER$ASKS"
 [ "$HAS_RECEIPT" = true ] && echo "  - Installer receipt: $PKG_ID"
 
 echo ""
-read -p "Continue with uninstallation? (y/N): " -n 1 -r
-echo
+ask "Continue with uninstallation?" y
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     echo "Uninstallation cancelled."
     exit 0
@@ -133,6 +185,10 @@ if [ "$HAS_CTL" = true ]; then
     remove "aes67ctl" -f "$CTL_PATH"
 fi
 
+if [ "$HAS_REPORT" = true ]; then
+    remove "aes67driver-report" -f "$REPORT_PATH"
+fi
+
 if [ "$HAS_DOCS" = true ]; then
     remove "Documentation" -rf "$DOC_DIR"
 fi
@@ -144,8 +200,7 @@ fi
 # Remove configuration (ask first)
 if [ "$HAS_CONFIG" = true ]; then
     echo ""
-    read -p "Remove configuration files? (y/N): " -n 1 -r
-    echo
+    ask "Remove configuration files?" "$SETTINGS_ANSWER"
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         remove "Configuration" -rf "$CONFIG_DIR"
     else
@@ -156,8 +211,7 @@ fi
 # Remove Manager app (ask first)
 if [ "$HAS_MANAGER" = true ]; then
     echo ""
-    read -p "Remove AES67 Manager application? (y/N): " -n 1 -r
-    echo
+    ask "Remove AES67 Manager application?" n
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         remove "Manager application" -rf "$MANAGER_APP"
     else
@@ -169,8 +223,7 @@ fi
 # folder goes only if that leaves it empty.
 if [ "$HAS_SETTINGS" = true ]; then
     echo ""
-    read -p "Remove the AES67 Manager settings and config backups of $SUDO_USER? (y/N): " -n 1 -r
-    echo
+    ask "Remove the AES67 Manager settings and config backups of $SUDO_USER?" "$SETTINGS_ANSWER"
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         if as_user rm -f "$USER_CONFIG_DIR/config.json" "$USER_CONFIG_DIR/config.json.bak" \
                "$USER_CONFIG_DIR"/config.json.unreadable-* &&

@@ -156,6 +156,7 @@ StreamManager::~StreamManager() {
         setStreamAddedCallback(nullptr);
         setStreamRemovedCallback(nullptr);
         setStreamStatusCallback(nullptr);
+        setStreamReasonCallback(nullptr);
     };
     clearStreamCallbacks();
     networkMonitor_->stop();
@@ -597,6 +598,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     }
 
     managed.lifecycle.noteMoved(previous, managed.sdp.numChannels);
+    reportReason(managed);
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
@@ -808,6 +810,7 @@ void StreamManager::setIOActive(bool active) {
             if (managed.receiver()) {
                 managed.lifecycle.stop();
                 stopRtcp(id);
+                reportReason(managed);  // without IO a failed start is no reason
             }
         }
     }
@@ -1465,7 +1468,15 @@ void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
     queueStreamEvent(&StreamManager::streamRemovedCallback_, info);
 }
 
+void StreamManager::reportReason(ManagedStream& managed) {
+    std::optional<std::string> reason = managed.lifecycle.notRunningReason(ioActive_.load());
+    if (managed.reportedReason == reason) return;
+    managed.reportedReason = std::move(reason);
+    queueStreamEvent(&StreamManager::streamReasonCallback_, liveInfo(managed));
+}
+
 void StreamManager::reportLastStart(ManagedStream& managed) {
+    reportReason(managed);
     // A stream that could not start is kept (and saved), but is not reported
     // as active (#151)
     if (managed.info.isActive == managed.lifecycle.isActive()) return;
@@ -1802,6 +1813,52 @@ std::vector<Control::ListedStream> StreamManager::listStreams() const {
     return result;
 }
 
+std::vector<Control::StreamStatus> StreamManager::streamStatuses() const {
+    std::vector<Control::StreamStatus> result;
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    result.reserve(streams_.size());
+    for (const auto& [id, managed] : streams_) {
+        if (!managed.receiver() && !managed.transmitter()) continue;
+        const StreamInfo info = liveInfo(managed);
+        const StatisticsSnapshot& stats = info.stats;
+        Control::StreamStatus status;
+        status.id = id;
+        status.connected = info.isConnected;
+        if (managed.lifecycle.isRunning()) {
+            status.state = Control::StreamState::Running;
+        } else if (managed.lifecycle.notRunningReason(ioActive_.load())) {
+            status.state = Control::StreamState::StartFailed;
+        }
+        if (const RTPReceiver* receiver = managed.receiver()) {
+            const RTPReceiver::PlacementStatistics placed = receiver->getPlacementStatistics();
+            Control::ReceiveCounters counters;
+            counters.packetsReceived = stats.packetsReceived;
+            counters.packetsLost = stats.packetsLost;
+            counters.malformedPackets = stats.malformedPackets;
+            counters.outOfOrderPackets = stats.outOfOrderPackets;
+            counters.bytesReceived = stats.bytesReceived;
+            counters.lateDrops = placed.lateDrops;
+            counters.earlyDrops = placed.earlyDrops;
+            counters.foreignDrops = placed.foreignDrops;
+            counters.missedPlayout = placed.missedPlayout;
+            counters.reanchors = placed.reanchors;
+            if (const int64_t age = stats.timeSinceLastPacketMs(); age >= 0) {
+                counters.lastPacketAgeMs = static_cast<uint64_t>(age);
+            }
+            status.counters = counters;
+        } else {
+            Control::SendCounters counters;
+            counters.packetsSent = stats.packetsSent;
+            counters.sendErrors = stats.sendErrors;
+            counters.bytesSent = stats.bytesSent;
+            counters.packetsSkipped = managed.transmitter()->getTransmitStatistics().packetsSkipped;
+            status.counters = counters;
+        }
+        result.push_back(std::move(status));
+    }
+    return result;
+}
+
 void StreamManager::dropKeptCopiesOf(const SDPSession& sdp) {
     // NOTE: Caller must hold streamsMutex_ lock
 
@@ -1939,6 +1996,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.framecount = config.sdp.framecount;
     managed.info.ptp.domain = config.sdp.ptpDomain;
     managed.info.isActive = started;
+    managed.reportedReason = managed.lifecycle.notRunningReason(ioActive_.load());
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
 

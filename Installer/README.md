@@ -1,10 +1,11 @@
 # Installer
 
-Builds `output/AES67Driver-<version>-universal.pkg`. The package installs:
+Builds `output/AES67Driver-<version>-build.<number>-universal.pkg`. The package installs:
 
 - `/Library/Audio/Plug-Ins/HAL/AES67Driver.driver`
 - `/usr/local/bin/aes67ctl`
 - `/usr/local/bin/aes67driver-uninstall`, a copy of `uninstall.sh`
+- `/usr/local/bin/aes67driver-report`, a copy of `Tools/hardware-report.sh`
 - the `com.aes67driver.keepalive` LaunchDaemon, written and started by `scripts/configure-driver`
 
 The Manager app isn't in the package until it controls the driver. `sudo cmake --install build` still installs it.
@@ -15,7 +16,7 @@ The Manager app isn't in the package until it controls the driver. `sudo cmake -
 Installer/build-installer.sh --build
 ```
 
-`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory. The script stops if either one is not built for both arm64 and x86_64, or if its minimum macOS is not 13.0.
+`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`: `0.1.0-build.25` gives the package version `0.1.0.25`. macOS counts that as newer than `0.1.0`, the package version of all releases up to 0.1.0-alpha.6. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory. The script stops if either one is not built for both arm64 and x86_64, or if its minimum macOS is not 13.0.
 
 The license the installer shows is the repository's `LICENSE` followed by `third-party-licenses.txt`, which holds the notices of libASPL. Update that file, and the commit in `.github/scripts/clone-libaspl.sh`, when `ASPL_VERSION` changes in the workflows.
 
@@ -47,7 +48,7 @@ REQUIRE_SIGNING=1 NOTARY_PROFILE=aes67-notary Installer/build-installer.sh --bui
 
 Raise the build number in `VERSION.txt`, then push the tag and let the workflow make the draft release. Don't create the release on GitHub first. The workflow stops at the start if the tag already has a release, also a draft, or if another `v*` tag has the same `VERSION.txt`.
 
-Pushing a tag that matches `VERSION.txt` runs `.github/workflows/release.yml`. For `VERSION.txt` containing `0.1.0-build.19`, either `v0.1.0` or a prerelease such as `v0.1.0-alpha.2` is accepted. The workflow builds the universal driver, signs and notarizes it with the same script as above, verifies the signature with `pkgutil` and `spctl`, and attaches the `.pkg` and its SHA-256 to a draft GitHub Release, marked as a prerelease when the tag has a suffix. Publish the draft from the Releases page once its notes are written.
+Pushing a tag that matches `VERSION.txt` runs `.github/workflows/release.yml`. For `VERSION.txt` containing `0.1.0-build.19`, either `v0.1.0` or a prerelease such as `v0.1.0-alpha.2` is accepted. The workflow builds the universal driver, signs and notarizes it with the same script as above, verifies the signature with `pkgutil` and `spctl`, and attaches the `.pkg` and its SHA-256 to a draft GitHub Release, marked as a prerelease when the tag has a suffix. The driver and `aes67ctl` name the tag in their version, because the workflow builds them from the tagged commit. A build of a commit with no release tag, or with local changes, names only the commit. Publish the draft from the Releases page once its notes are written.
 
 It needs these repository secrets:
 
@@ -73,7 +74,7 @@ Add a `release` environment in the repository settings with required reviewers i
 ## Install
 
 ```bash
-sudo installer -pkg Installer/output/AES67Driver-<version>-universal.pkg -target /
+sudo installer -pkg Installer/output/AES67Driver-<version>-build.<number>-universal.pkg -target /
 ```
 
 The package is built to replace the installed driver and `aes67ctl`, also when they are newer. To go back to an earlier release, install its package. Nobody has tried going back on a Mac yet.
@@ -102,6 +103,8 @@ Core Audio restarts at the end. The install log is `/var/log/aes67driver_install
 sudo aes67driver-uninstall
 ```
 
+It asks before it removes anything. `--yes` asks nothing and keeps the settings and the Manager app. `--yes --remove-settings` also removes the settings.
+
 It is in `/usr/local/bin` and not in the config directory, because the driver's user can write there and this script runs as root.
 
 ## Scripts
@@ -111,4 +114,4 @@ It is in `/usr/local/bin` and not in the config directory, because the driver's 
 | `scripts/preinstall` | Checks for macOS 13 or later and 50 MB free |
 | `scripts/postinstall` | Runs `configure-driver` |
 | `scripts/configure-driver` | Gives the driver its config directory, starts the keepalive service, restarts Core Audio. `cmake --install` runs it too. |
-| `uninstall.sh` | Removes the driver, `aes67ctl`, the keepalive service, the documentation `cmake --install` copies, the logs, the package receipt and itself. Asks before removing the config, the Manager app and the settings and config backups the app keeps for the user who runs `sudo`. If something can't be removed it warns, carries on, and keeps itself so it can be run again. |
+| `uninstall.sh` | Removes the driver, `aes67ctl`, `aes67driver-report`, the keepalive service, the documentation `cmake --install` copies, the logs, the package receipt and itself. Asks before removing the config, the Manager app and the settings and config backups the app keeps for the user who runs `sudo`. If something can't be removed it warns, carries on, and keeps itself so it can be run again. |

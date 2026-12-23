@@ -454,6 +454,11 @@ void testGrandmasterWatch() {
         CHECK(!watch.ignored(forged.announce, "192.168.1.66", now), "not again while it keeps announcing");
     }
     CHECK(watch.ignored(candidate(3).announce, "192.168.1.67", now).has_value(), "another one is logged");
+    const std::string shown = "grandmaster 00-1D-C1-FF-FE-00-00-02 announced from 192.168.1.66 (priority1 0, "
+                              "clockClass 6): not in expectedGrandmasters";
+    CHECK(watch.ignoredNow(now) == shown, "of the two, the first is shown: " << watch.ignoredNow(now).value_or("none"));
+    CHECK(watch.ignoredNow(now + 58 * kSecond) == shown && !watch.ignoredNow(now + 59 * kSecond),
+          "until it hasn't announced for a minute");
     CHECK(!watch.ignored(candidate(4).announce, "192.168.1.67", now + 59 * kSecond), "but not within a minute");
     CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 60 * kSecond).has_value(), "only after it");
     CHECK(watch.ignored(candidate(4).announce, "192.168.1.67", now + 120 * kSecond).has_value(),

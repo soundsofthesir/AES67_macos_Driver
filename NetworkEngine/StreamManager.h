@@ -324,6 +324,9 @@ public:
     /// the reason of its last try. A receiver that only waits for IO has none.
     std::vector<Control::ListedStream> listStreams() const;
 
+    /// The loaded streams' states and counters, for the "aess" message.
+    std::vector<Control::StreamStatus> streamStatuses() const;
+
     /// Persist all current streams to disk.
     bool saveAllStreams();
 
@@ -348,7 +351,7 @@ public:
     //
     // Callbacks
     //
-    // The added, removed and status callbacks run without the streams lock,
+    // The added, removed, status and reason callbacks run without the streams lock,
     // one at a time and in the order of the changes. Each gets a copy of the
     // stream's info from when it changed; the manager may have moved on since.
     //
@@ -401,6 +404,13 @@ public:
         setStreamCallback(streamStatusCallback_, std::move(callback));
     }
 
+    /// Set the callback for a loaded stream that has another reason in
+    /// listStreams() than before, or none any more. With the callback for
+    /// edited streams, this covers every change to what listStreams() gives.
+    void setStreamReasonCallback(StreamCallback callback) {
+        setStreamCallback(streamReasonCallback_, std::move(callback));
+    }
+
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     /// Tests only, not compiled into the driver: replace the interface
     /// address lookup TX announcements use (empty: no address) and the NTP
@@ -416,6 +426,7 @@ public:
         std::lock_guard<std::mutex> lock(streamsMutex_);
         groupRejoin_ = GroupRejoin(times);
     }
+    std::mutex& streamsMutexForTesting() { return streamsMutex_; }
     void interfaceChangedForTesting(const std::string& networkInterface) { onInterfaceChanged(networkInterface, {}); }
 #endif
 
@@ -437,6 +448,7 @@ private:
         std::string networkInterface;  // as configured (saved with the stream)
         uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
         PersistedStreamConfig saved;   // the stream's entry in the file: its description, times and unknown fields
+        std::optional<std::string> reportedReason;  // why it isn't running, as last told to streamReasonCallback_
         std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
         // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
         // reports of packets that never came.
@@ -514,6 +526,7 @@ private:
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
     void reportLastStart(ManagedStream& managed);  // caller holds streamsMutex_
+    void reportReason(ManagedStream& managed);     // caller holds streamsMutex_
     static StreamInfo liveInfo(const ManagedStream& managed);  // caller holds streamsMutex_
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
@@ -622,6 +635,7 @@ private:
     StreamCallback streamAddedCallback_;
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
+    StreamCallback streamReasonCallback_;
     std::deque<StreamEvent> streamEvents_;  // not delivered yet, oldest first
     bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
     std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered

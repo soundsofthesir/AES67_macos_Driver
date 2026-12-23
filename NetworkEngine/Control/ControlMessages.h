@@ -39,6 +39,11 @@ namespace AES67::Control {
 inline constexpr int kProtocolMajor = 1;
 inline constexpr int kProtocolMinor = 0;
 
+/// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
+inline constexpr uint32_t kInfoPropertySelector = 0x61657369;     ///< 'aesi'
+inline constexpr uint32_t kStatusPropertySelector = 0x61657373;   ///< 'aess'
+inline constexpr uint32_t kStreamsPropertySelector = 0x6165736c;  ///< 'aesl'
+
 /// Longest text in a message, in bytes as they are in the message: after
 /// invalid bytes are replaced, and with the backslashes JSON needs.
 inline constexpr size_t kMaxTextBytes = 128;

@@ -54,6 +54,13 @@ struct DriverState {
 /// Whether the running driver isn't the installed one. False if either version is empty.
 bool runsOtherVersion(const std::string& installed, const std::string& running);
 
+/// That aes67ctl and the installed driver have different builds, and what to do,
+/// or "". `tool` is as DriverState::runningVersion. "" if either is empty.
+std::string toolProblem(const std::string& installed, const std::string& tool);
+
+/// The version in the output of `pkgutil --pkg-info`, or "" if it has none.
+std::string receiptVersion(const std::string& pkgInfo);
+
 /// What is wrong with the driver and what to do, to follow "driver ", or "".
 std::string driverProblem(const DriverState& state);
 
@@ -93,6 +100,7 @@ struct Facts {
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
     DriverState driver;  ///< left empty by gatherFacts(): setup restarts Core Audio anyway
+    std::string toolVersion;  ///< aes67ctl's own, for toolProblem(); left empty by gatherFacts()
     bool hasEnabledSend{false};  ///< as Setup::hasEnabledSend(); left empty by gatherFacts(), as keepAlive
     KeepAliveState keepAlive;
 };
