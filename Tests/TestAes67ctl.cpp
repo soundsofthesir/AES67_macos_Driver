@@ -444,16 +444,21 @@ void testLockText() {
     PtpFile file;
     CHECK(textFor(file) == "no lock since coreaudiod started", "a file that can't be read as this user says nothing");
     file.state = PtpFile::State::None;
-    CHECK(textFor(file) == "off: no ptp.json", "got: " << textFor(file));
+    CHECK(textFor(file) == "no lock since coreaudiod started; no ptp.json now", "got: " << textFor(file));
     CHECK(lockText(log, {}, ptpFileProblem(file, resolve)) == log.lock, "a lock counts more than the file");
+    const std::string unread = lockText(ptpLogFrom(77, ""), {}, ptpFileProblem(file, resolve));
+    CHECK(unread.rfind("lock unknown: ", 0) == 0 && unread.find("; no ptp.json now") != std::string::npos,
+          "the file doesn't show that there is no lock: " << unread);
     CHECK(lockText({}, mac, ptpFileProblem(file, resolve)).rfind("off: \"clockSource\"", 0) == 0, "clockSource first");
     file.state = PtpFile::State::Unusable;
-    CHECK(textFor(file).rfind("off: ptp.json can't be used", 0) == 0, "got: " << textFor(file));
+    CHECK(textFor(file).rfind("no lock since coreaudiod started; ptp.json can't be used now", 0) == 0,
+          "got: " << textFor(file));
     file.state = PtpFile::State::Read;
     file.settings.networkInterface = "en9";
-    CHECK(textFor(file) == "off: ptp.json doesn't turn it on", "got: " << textFor(file));
+    CHECK(textFor(file) == "no lock since coreaudiod started; ptp.json now leaves PTP off", "got: " << textFor(file));
     file.settings.enabled = true;
-    CHECK(textFor(file) == "no lock: interface en9 in ptp.json not found", "got: " << textFor(file));
+    CHECK(textFor(file) == "no lock since coreaudiod started; interface en9 in ptp.json not found",
+          "got: " << textFor(file));
     for (const char* setting : {"en1", "", "auto"}) {
         file.settings.networkInterface = setting;
         CHECK(textFor(file) == "no lock since coreaudiod started", "'" << setting << "' got: " << textFor(file));
@@ -462,7 +467,7 @@ void testLockText() {
     const std::string failed = "2026-12-15 12:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] "
                                "PTP: cannot start on 'en9', retrying: no such interface\n";
     log = parsePtpLog(failed);
-    CHECK(log.cannotStart == "cannot start on 'en9', retrying: no such interface, logged 2026-12-15 12:00:00",
+    CHECK(log.cannotStart == "last failed on 'en9': no such interface, logged 2026-12-15 12:00:00",
           "a failed start is kept: " << log.cannotStart);
     CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
           "until a later line shows that it started");
@@ -716,6 +721,11 @@ void testStatusText() {
               "got: " << statusText(send, heard, duration));
     }
     CHECK(statusText(send, {}, duration) == "auto  can't listen on the group", "a failed join is still said");
+    const ProbeResult nothing{true, 0, std::nullopt, ""};
+    CHECK(statusText(send, nothing, duration).rfind("auto  no packets (driver not loaded, or", 0) == 0,
+          "got: " << statusText(send, nothing, duration));
+    CHECK(statusText(send, nothing, duration, false) == "auto  no packets",
+          "the driver row has said that it isn't loaded: " << statusText(send, nothing, duration, false));
     send.networkInterface = "gone0";
     CHECK(statusText(send, {}, duration) == "gone0  interface not found", "got: " << statusText(send, {}, duration));
     send.networkInterface = "auto";

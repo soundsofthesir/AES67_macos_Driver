@@ -97,7 +97,7 @@ struct PtpLog {
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
     std::string ignored;  ///< while not locked: the last "ignoring grandmaster" message, without "ignoring ", and when
-    std::string cannotStart;  ///< the "cannot start on" message and when, if no other came after it
+    std::string cannotStart;  ///< the last failed start and when, if no other message came after it
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.
@@ -121,13 +121,14 @@ struct PtpFile {
     Ptp::Settings settings;  ///< if Read
 };
 
-/// Why there can be no lock with this ptp.json: it leaves PTP off, or names
-/// an interface that this Mac doesn't have. "" if neither is known.
+/// Why there can be no lock with ptp.json as it is now: it leaves PTP off, or
+/// names an interface that this Mac doesn't have. "" if neither is known. The
+/// running driver may have started with another ptp.json.
 std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve);
 
 /// What status says of the PTP lock. A lock in the log counts more than
-/// `clockSource` and `fileProblem` (from ptpFileProblem()): the driver hasn't
-/// read a file changed since it started.
+/// `clockSource`: the driver hasn't read a file changed since it started.
+/// `fileProblem` (from ptpFileProblem()) follows what the log says.
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
 
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".

@@ -308,7 +308,7 @@ if pgrep -x coreaudiod >/dev/null; then
 fi
 rm -f "$AES67_PTP_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
-check "status says that PTP is off without a ptp.json (#576)" '[ $? -eq 0 ] && grep -q "^ptp      off: no ptp.json$" "$DIR/out"'
+check "status says that there is no ptp.json (#576)" '[ $? -eq 0 ] && grep -q "^ptp      .*; no ptp.json now$" "$DIR/out"'
 sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'

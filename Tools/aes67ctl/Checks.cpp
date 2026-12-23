@@ -185,6 +185,17 @@ std::vector<Finding> diagnose(const Facts& facts) {
     return findings;
 }
 
+static const std::string kCannotStart = "cannot start on ";
+
+/// "cannot start on 'en9', retrying: reason" as "last failed on 'en9': reason",
+/// because the driver may have started since.
+static std::string failedStartText(const std::string& message) {
+    static const std::string kRetrying = "', retrying: ";
+    std::string text = "last failed on " + message.substr(kCannotStart.size());
+    const size_t at = text.find(kRetrying);
+    return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
@@ -202,8 +213,9 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
-        // The driver logs the other messages only once it has started
-        log.cannotStart = message.rfind("cannot start on ", 0) == 0 ? message + logged : "";
+        // Any other message here shows that it started since. A start alone doesn't show: the
+        // driver logs it at info level, which isn't searched, so this row only tells the past
+        log.cannotStart = message.rfind(kCannotStart, 0) == 0 ? failedStartText(message) + logged : "";
         if (message.rfind(kPathDelay, 0) == 0) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master
@@ -248,27 +260,27 @@ std::string ptpOffText(const ClockSourceSetting& clockSource) {
 std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve) {
     switch (file.state) {
         case PtpFile::State::None:
-            return "off: no ptp.json";
+            return "no ptp.json now";
         case PtpFile::State::Unusable:
-            return "off: ptp.json can't be used, and aes67ctl doctor says why";
+            return "ptp.json can't be used now, and aes67ctl doctor says why";
         case PtpFile::State::Unknown:
             return "";
         case PtpFile::State::Read:
             break;
     }
-    if (!file.settings.enabled) return "off: ptp.json doesn't turn it on";
+    if (!file.settings.enabled) return "ptp.json now leaves PTP off";
     const std::string& setting = file.settings.networkInterface;
     if (NetworkInterfaceDetection::isAuto(setting) || !resolve(setting, kPtpGroup).empty()) return "";
-    return "no lock: interface " + forLog(setting, kMaxSettingText) + " in ptp.json not found";
+    return "interface " + forLog(setting, kMaxSettingText) + " in ptp.json not found";
 }
 
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem) {
     if (!log.lock.empty()) return log.lock;
     const std::string off = ptpOffText(clockSource);
     if (!off.empty()) return off;
-    if (!fileProblem.empty()) return fileProblem;
-    if (!log.readable) return "lock unknown: can't read the log (is this an administrator account?)";
-    return "no lock since coreaudiod started";
+    const std::string text = log.readable ? "no lock since coreaudiod started"
+                                          : "lock unknown: can't read the log (is this an administrator account?)";
+    return fileProblem.empty() ? text : text + "; " + fileProblem;
 }
 
 std::string lockedGrandmaster(const std::string& lock) {

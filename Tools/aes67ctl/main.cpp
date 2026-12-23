@@ -353,7 +353,7 @@ int status() {
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << statusText(s, results[i], kProbeTime) << std::endl;
+                  << statusText(s, results[i], kProbeTime, driver.loaded.value_or(true)) << std::endl;
     }
     if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     if (driver.isDefaultOutput) {
