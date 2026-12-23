@@ -6,6 +6,7 @@
 #include "NewStreams.h"
 #include "ChannelAllocator.h"
 #include "LogText.h"
+#include "NetworkInterfaceDetection.h"
 #include "StreamAddress.h"
 #include "StreamSetup.h"
 #include "../Driver/SDPParser.h"
@@ -116,6 +117,13 @@ std::optional<Refusal> otherRate(uint32_t streamRate, uint32_t deviceRate) {
                                     Setup::rateText(deviceRate)};
 }
 
+Refusal noInterface(const std::string& setting) {
+    if (NetworkInterfaceDetection::isAuto(setting)) {
+        return {Code::kInterface, "This Mac has no network interface with an IPv4 address for the stream"};
+    }
+    return {Code::kInterface, "The network interface " + setting + " isn't there or has no IPv4 address"};
+}
+
 using Plan = std::variant<std::vector<PersistedStreamConfig>, Refusal>;
 
 Plan planReceive(const Control::AddRequest& request, const Control::NewReceive& stream,
@@ -129,6 +137,7 @@ Plan planReceive(const Control::AddRequest& request, const Control::NewReceive& 
                                           forLog(sdp->connectionAddress, kMaxShownName)};
     }
     sdp->connectionAddress = plainAddress(sdp->connectionAddress);
+    if (site.addressFor(sdp->connectionAddress).empty()) return noInterface(request.networkInterface);
     if (auto refusal = otherRate(sdp->sampleRate, site.deviceRate)) return *refusal;
     if (auto refusal = takenBy(existing, Direction::Receive, sdp->connectionAddress, sdp->port)) return *refusal;
     const Place place = placeFor(existing, Direction::Receive, sdp->numChannels, request.firstDeviceChannel);
@@ -148,8 +157,10 @@ Plan planSend(const Control::AddRequest& request, const Control::NewSend& stream
     Setup::StreamRequest whole;
     whole.direction = Setup::Direction::Send;
     whole.group = stream.group ? plainAddress(*stream.group)
-                               : freeSendGroup(existing, (stream.channels + kPart - 1) / kPart, site.interfaceAddress);
+                               : freeSendGroup(existing, (stream.channels + kPart - 1) / kPart, site.addressFor(""));
     if (whole.group.empty()) return Refusal{Code::kExists, "No multicast address is free for the stream"};
+    const std::string interfaceAddress = site.addressFor(whole.group);
+    if (interfaceAddress.empty()) return noInterface(request.networkInterface);
     whole.port = stream.port;
     whole.channels = stream.channels;
     whole.firstDeviceChannel = place.first;
@@ -168,7 +179,7 @@ Plan planSend(const Control::AddRequest& request, const Control::NewSend& stream
         if (auto refusal = takenBy(existing, Direction::Transmit, part.group, part.port, eitherWay)) return *refusal;
     }
     // Nothing is replaced, so the new ones are at the end
-    const auto all = Setup::addSendStream(existing, whole, site.interfaceAddress, &problem);
+    const auto all = Setup::addSendStream(existing, whole, interfaceAddress, &problem);
     if (!all) return Refusal{Code::kStream, "The stream can't be added: " + forLog(problem, kMaxShownProblem)};
     std::vector<PersistedStreamConfig> added;
     std::transform(all->end() - static_cast<std::ptrdiff_t>(parts->size()), all->end(), std::back_inserter(added),
@@ -200,10 +211,6 @@ std::string freeSendGroup(const std::vector<SavedStreamEntry>& existing, uint32_
 
 std::variant<std::vector<PersistedStreamConfig>, Control::Refusal> planStreams(
     const Control::AddRequest& request, const std::vector<SavedStreamEntry>& existing, const AddSite& site) {
-    if (site.interfaceAddress.empty()) {
-        return Refusal{Code::kInterface, "The network interface " + request.networkInterface +
-                                             " isn't there or has no IPv4 address"};
-    }
     if (const auto* const send = std::get_if<Control::NewSend>(&request.stream)) {
         return planSend(request, *send, existing, site);
     }
