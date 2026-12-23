@@ -906,13 +906,16 @@ endif()
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
 #   TestTxMediaClock             239.69.98.x                 24000-24299
-#   TestHalExceptions            239.69.97.x                 23000-23299
+#   TestHalExceptions            239.69.97.x                 23000-23299           9875 (lo0)
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
+#
+# TestHalExceptions runs the whole device, which announces its send stream over
+# SAP on the real port, 9875. It does so on lo0 only, so no other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
