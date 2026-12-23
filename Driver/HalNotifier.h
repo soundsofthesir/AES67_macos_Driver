@@ -5,6 +5,7 @@
 
 #include "../NetworkEngine/ThreadGuard.h"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -26,10 +27,15 @@ namespace AES67 {
 /// A change made before post() is always followed by a call.
 class HalNotifier {
 public:
+    /// Times a call that throws is made again, kThreadFaultBackoff apart,
+    /// before the notice is dropped. Posting it again starts the count again.
+    static constexpr int kMaxRetries = 5;
+
     /// @param call Makes the call for one notice, on the notifier's thread. If
-    ///        it throws, that is logged and the call is made again later.
+    ///        it throws, that is logged and the call is made again later. Other
+    ///        notices don't wait for that.
     HalNotifier(std::size_t notices, std::function<void(std::size_t notice)> call)
-        : call_(std::move(call)), marked_(notices), thread_([this] { run(); }) {}
+        : call_(std::move(call)), marked_(notices), failures_(notices), thread_([this] { run(); }) {}
     ~HalNotifier() { stop(); }
     HalNotifier(const HalNotifier&) = delete;
     HalNotifier& operator=(const HalNotifier&) = delete;
@@ -58,53 +64,78 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
-    /// Every call for what this thread has posted has returned. For tests.
+    /// Every call for what was posted has returned, and none is to be made
+    /// again. For tests, and only once no other thread posts: a post() marks
+    /// first and counts here a moment later, so one under way may be missed.
     bool idle() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return !pending_ && !calling_;
+        return !pending_ && !calling_ && !retrying_;
     }
 
 private:
     void run() {
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point retryAt{};
+        const auto woken = [this] { return pending_ || stopping_; };
         std::unique_lock<std::mutex> lock(mutex_);
         while (true) {
-            wake_.wait(lock, [this] { return pending_ || stopping_; });
+            if (retrying_) {
+                wake_.wait_until(lock, retryAt, woken);
+            } else {
+                wake_.wait(lock, woken);
+            }
             if (stopping_) return;
+            const bool retryNow = retrying_ && Clock::now() >= retryAt;
+            const bool newWait = !retrying_ || retryNow;
             pending_ = false;
             calling_ = true;
             lock.unlock();
-            const bool allMade = makeCalls();
+            const bool failed = makeCalls(retryNow);
             lock.lock();
             calling_ = false;
-            if (!allMade) {
-                pending_ = true;
-                wake_.wait_for(lock, kThreadFaultBackoff, [this] { return stopping_.load(); });
-            }
+            retrying_ = failed;
+            if (failed && newWait) retryAt = Clock::now() + kThreadFaultBackoff;
         }
     }
 
-    bool makeCalls() {
-        bool allMade = true;
+    /// Makes the calls for what is marked and, with `retryNow`, those that
+    /// failed before. Returns whether any is to be made again.
+    bool makeCalls(bool retryNow) {
+        bool failed = false;
         for (std::size_t notice = 0; notice < marked_.size() && !stopping_; ++notice) {
             // Cleared before the call, so a change during it gets another call
-            if (!marked_[notice].exchange(false, std::memory_order_acq_rel)) continue;
-            if (!runGuarded("HAL notifier", [&] { call_(notice); })) {
-                marked_[notice].store(true, std::memory_order_release);
-                allMade = false;
+            if (marked_[notice].exchange(false, std::memory_order_acq_rel)) {
+                failures_[notice] = 0;
+            } else if (failures_[notice] == 0) {
+                continue;
+            } else if (!retryNow) {
+                failed = true;
+                continue;
+            }
+            if (runGuarded("HAL notifier", [&] { call_(notice); })) {
+                failures_[notice] = 0;
+            } else if (failures_[notice] == kMaxRetries) {
+                AES67_LOGF("HAL notifier: notice %zu dropped after %d attempts", notice, kMaxRetries + 1);
+                failures_[notice] = 0;
+            } else {
+                ++failures_[notice];
+                failed = true;
             }
         }
-        return allMade;
+        return failed;
     }
 
     const std::function<void(std::size_t)> call_;
     std::vector<std::atomic<bool>> marked_;
+    std::vector<int> failures_;  // in a row, for each notice; the thread's own
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
-    bool pending_{false};              // something was marked since the last look
+    bool pending_{false};                // something was marked since the last look
     bool calling_{false};
+    bool retrying_{false};               // a failed call is to be made again
     std::atomic<bool> stopping_{false};  // set with mutex_ held
-    std::thread thread_;               // last: it uses the rest
+    std::thread thread_;                 // last: it uses the rest
 };
 
 } // namespace AES67

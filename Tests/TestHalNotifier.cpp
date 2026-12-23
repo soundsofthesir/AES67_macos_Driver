@@ -131,6 +131,35 @@ void testFailedCallIsMadeAgain() {
     check(waitUntilIdle(notifier), "the notices don't end");
 }
 
+void testFailingNoticeDoesNotHoldUpTheOthers() {
+    std::cout << "A notice that keeps throwing is dropped in the end, and the others don't wait for it" << std::endl;
+    std::atomic<int> failing{0};
+    std::atomic<int> others{0};
+    HalNotifier notifier(2, [&](std::size_t notice) {
+        if (notice == 0) {
+            ++failing;
+            throw std::runtime_error("test");
+        }
+        ++others;
+    });
+    notifier.post(0);
+    check(TestWait::waitUntil([&] { return failing > 0; }), "the failing notice is not tried");
+    constexpr int kRounds = 4 * HalNotifier::kMaxRetries;
+    const auto start = std::chrono::steady_clock::now();
+    for (int round = 1; round <= kRounds; ++round) {
+        notifier.post(1);
+        check(TestWait::waitUntil([&] { return others == round; }), "a notice waits for the failing one");
+    }
+    check(std::chrono::steady_clock::now() - start < kRounds * kThreadFaultBackoff / 2,
+          "each notice waited for the failing one");
+    check(TestWait::waitUntil([&] { return notifier.idle(); }, std::chrono::seconds(20)), "the retries don't end");
+    check(failing == 1 + HalNotifier::kMaxRetries, "the failing notice was tried " + std::to_string(failing.load()) +
+                                                       " times");
+    notifier.post(0);
+    check(TestWait::waitUntil([&] { return failing > 1 + HalNotifier::kMaxRetries; }),
+          "a dropped notice is not tried again when posted");
+}
+
 void testNoCallAfterStop() {
     std::cout << "stop() waits for the call being made, and none follows" << std::endl;
     std::atomic<bool> calling{false};
@@ -161,6 +190,7 @@ int main() {
     testChangesDuringACallBecomeOneCall();
     testNoChangeIsLost();
     testFailedCallIsMadeAgain();
+    testFailingNoticeDoesNotHoldUpTheOthers();
     testNoCallAfterStop();
     return TestReport::finish();
 }
