@@ -111,15 +111,31 @@ void testReceiveStream() {
 
 void testReceiveFormat() {
     std::cout << "#580: a receive stream added by its group can have another format" << std::endl;
-    const PersistedStreamConfig plain = build(receiveRequest());
-    PersistedStreamConfig expected = plain;
-    expected.sdp = SDPSession{};
-    expected.sdp.sessionName = "239.69.1.1";
-    expected.sdp.connectionAddress = "239.69.1.1";
-    expected.sdp.payloadType = 97;
-    expected.sdp.framecount = 48;
-    CHECK(StreamConfigManager::configToJSON(plain).dump() == StreamConfigManager::configToJSON(expected).dump(),
-          "without a format it is saved as before: 97, L24, 48 kHz, 1 ms");
+    const JsonValue plain = StreamConfigManager::configToJSON(build(receiveRequest()));
+    const JsonValue* const saved = plain.find("sdp");
+    const std::string text = saved ? saved->dump() : "";
+    CHECK(text == R"({
+  "sessionName": "239.69.1.1",
+  "sessionInfo": "",
+  "sessionID": 0,
+  "sessionVersion": 0,
+  "originUsername": "-",
+  "originAddress": "",
+  "connectionAddress": "239.69.1.1",
+  "ttl": 32,
+  "port": 5004,
+  "payloadType": 97,
+  "encoding": "L24",
+  "sampleRate": 48000,
+  "numChannels": 2,
+  "ptime": 1,
+  "framecount": 48,
+  "sourceAddress": "",
+  "ptpDomain": 0,
+  "ptpMasterMAC": "",
+  "mediaClockType": "direct=0",
+  "direction": "recvonly"
+})", "without a format it is saved as before: " << text);
 
     StreamRequest request = receiveRequest();
     request.payloadType = 98;
