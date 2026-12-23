@@ -7,6 +7,7 @@ func testWindow(messagesFolder: String) {
     testStreamTexts()
     testClockTexts()
     testNetworkTexts()
+    testAppNames()
     testStats()
     testProblems()
     do {
@@ -80,6 +81,37 @@ private func testStreamTexts() {
     let mixed = [reading("C", first: 9, count: 1), reading("S", .send, first: 1, count: 1),
                  reading("None", first: 500, count: 1), reading("A", first: 1, count: 1)]
     expectEqual(StreamGroups(mixed).all.map(\.name).joined(separator: " "), "A C None S", "order of the sidebar")
+}
+
+private func testAppNames() {
+    func name(_ path: String?, _ listed: String? = nil, isInDock: Bool = false, _ bundleID: String? = nil) -> String {
+        appName(ProcessFacts(path: path, listedName: listed, isInDock: isInDock, bundleID: bundleID),
+                openApps: ["Safari", "Safari Technology Preview", "Mail"], bundleName: { "<\($0)>" }) ?? "nil"
+    }
+    expectEqual(name("/Applications/REAPER.app/Contents/MacOS/REAPER", "REAPER", isInDock: true), "REAPER", "an app")
+    expectEqual(name("/Applications/Google Chrome.app/Contents/Frameworks/F.framework/Helpers/Google Chrome Helper.app"
+                        + "/Contents/MacOS/Google Chrome Helper", "Google Chrome Helper"),
+                "</Applications/Google Chrome.app>", "a helper inside its app")
+    expectEqual(name("/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+                     "Simulator", isInDock: true), "Simulator", "an app inside another")
+    let gpu = "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+    expectEqual(name(gpu, "Safari Graphics and Media", "com.apple.WebKit.GPU"), "Safari", "Safari's helper")
+    expectEqual(name(gpu, "Safari Technology Preview Graphics and Media", "com.apple.WebKit.GPU"),
+                "Safari Technology Preview", "the longer name")
+    expectEqual(name(gpu, "Notes Graphics and Media", "com.apple.WebKit.GPU"), "Notes Graphics and Media", "app not known")
+    expectEqual(name("/opt/tool", "Mail Merge", "org.example"), "Mail Merge", "only WebKit's names are cut")
+    expectEqual(name("/usr/local/bin/aes67ctl"), "nil", "the keepalive service")
+    expectEqual(name("/Users/me/build/aes67ctl"), "nil", "the same from a build folder")
+    expectEqual(name("/usr/sbin/coreaudiod"), "nil", "a part of macOS")
+    expectEqual(name(gpu), "nil", "a part of macOS that isn't listed")
+    expectEqual(name("/opt/homebrew/bin/ffplay"), "ffplay", "a command")
+    expectEqual(name(nil), "nil", "a process that has ended")
+    expectTrue(sortedNames(["safari", "REAPER", "safari", "", "A\nB"]) == ["A B", "REAPER", "safari"], "each name once")
+
+    // This process and launchd, which belongs to another user
+    expectTrue(processFacts(getpid()).path?.hasSuffix("/TestManagerAppHelpers") == true, "path of this process")
+    expectEqual(processFacts(1).path ?? "nil", "/sbin/launchd", "path of another user's process")
+    expectTrue(processFacts(-1) == ProcessFacts(), "no such process")
 }
 
 private func text(_ facts: [Fact]) -> String { facts.map { "\($0.label): \($0.value)" }.joined(separator: "; ") }

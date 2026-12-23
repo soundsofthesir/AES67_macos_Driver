@@ -1204,6 +1204,7 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Models/ClockHistory.swift
         ${MANAGER_APP_DIR}/Models/Stats.swift
         ${MANAGER_APP_DIR}/Models/DriverProblem.swift
+        ${MANAGER_APP_DIR}/Models/AppNames.swift
         ${MANAGER_APP_DIR}/Models/ManagerModel.swift
         ${MANAGER_APP_DIR}/Models/SystemChecks.swift
         ${MANAGER_APP_DIR}/Tests/Situations.swift
