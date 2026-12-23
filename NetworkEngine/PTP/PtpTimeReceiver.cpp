@@ -1026,7 +1026,8 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
     if (ownMaster_.announceDue(nowNs)) {
         const Candidate own = ownMaster_.candidate(self_);
         sendToGroup(general_, config_.generalPort,
-                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce));
+                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce),
+                    SendFailures::Kind::Announce);
     }
     if (ownMaster_.syncDue(nowNs)) {
         const uint16_t sequence = syncSequence_++;
@@ -1042,10 +1043,11 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
     }
 }
 
-bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes) {
+bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                               SendFailures::Kind kind) {
     const bool isSent = socket.sendTo(config_.group, port, bytes.data(), bytes.size());
     const int error = isSent ? 0 : errno;
-    if (const auto change = groupSendFailures_.sent(isSent, nowNanos())) {
+    if (const auto change = groupSendFailures_.sent(kind, isSent, nowNanos())) {
         AES67_NOTICEF("PTP: %s", describe(*change, interfaceName_, std::strerror(error)).c_str());
     }
     return isSent;

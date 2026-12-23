@@ -382,7 +382,8 @@ private:
     void decideGrandmaster(uint64_t nowNs);
     void followSleep(uint64_t asleepNs);
     void sendAsGrandmaster(uint64_t nowNs);
-    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
+    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                     SendFailures::Kind kind = SendFailures::Kind::Other);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
     void sendPeerDelayRequestIfDue(uint64_t nowNs);

@@ -46,7 +46,8 @@ private:
 /// Says when to log that our sends to the PTP group fail, and that they work
 /// again. A failure counts once it has lasted for kLastsNs, so a single lost
 /// packet gives no line. It is over when a send works and none has failed for
-/// kQuietNs. Failures are logged at least kLogEveryNs apart: one that starts
+/// kQuietNs. The Announces are counted apart: they are few, and the Syncs
+/// between them say nothing about them. Failures are logged at least kLogEveryNs apart: one that starts
 /// sooner is logged when that time is over, if it still goes on. The end is
 /// logged at once, but only for a failure that was.
 ///
@@ -58,16 +59,19 @@ public:
     static constexpr uint64_t kLogEveryNs = 60000000000ULL;
 
     enum class Change { Fails, WorksAgain };
+    enum class Kind { Announce, Other };
 
     /// This Mac becomes the grandmaster: forget all but when the last failure was logged.
     void begin() {
         sinceNs_.reset();
+        isAnnounceFailing_ = false;
         isLogged_ = false;
     }
 
     /// Call after each send. @param isSent Whether it worked.
     /// @return what to log now, if anything.
-    std::optional<Change> sent(bool isSent, uint64_t nowNs) {
+    std::optional<Change> sent(Kind kind, bool isSent, uint64_t nowNs) {
+        if (kind == Kind::Announce) isAnnounceFailing_ = !isSent;
         if (!isSent) {
             if (!sinceNs_) sinceNs_ = nowNs;
             latestNs_ = nowNs;
@@ -77,7 +81,7 @@ public:
             loggedNs_ = nowNs;
             return Change::Fails;
         }
-        if (!sinceNs_ || nowNs < latestNs_ + kQuietNs) return std::nullopt;
+        if (!sinceNs_ || isAnnounceFailing_ || nowNs < latestNs_ + kQuietNs) return std::nullopt;
         sinceNs_.reset();
         if (!isLogged_) return std::nullopt;
         isLogged_ = false;
@@ -87,6 +91,7 @@ public:
 private:
     std::optional<uint64_t> sinceNs_;   // the first failed send of this failure
     uint64_t latestNs_{0};              // and the latest one
+    bool isAnnounceFailing_{false};     // the last Announce was not sent
     bool isLogged_{false};              // this failure
     std::optional<uint64_t> loggedNs_;  // when a failure was last logged
 };

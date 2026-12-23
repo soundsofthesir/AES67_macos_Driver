@@ -71,14 +71,17 @@ struct Run {
     int fails{0};
     int worksAgain{0};
 
+    void count(std::optional<Change> change) {
+        if (change == Change::Fails) ++fails;
+        if (change == Change::WorksAgain) ++worksAgain;
+    }
     void send(double seconds, bool works) {
         for (int i = 0; i < static_cast<int>(seconds * 8); ++i) {
             nowNs += kSyncInterval;
-            const auto change = failures.sent(works, nowNs);
-            if (change == Change::Fails) ++fails;
-            if (change == Change::WorksAgain) ++worksAgain;
+            count(failures.sent(SendFailures::Kind::Other, works, nowNs));
         }
     }
+    void announce(bool works) { count(failures.sent(SendFailures::Kind::Announce, works, nowNs)); }
     bool logged(int failed, int worked) const { return fails == failed && worksAgain == worked; }
 };
 
@@ -116,6 +119,24 @@ void testShortFailures() {
         r.send(0.125, true);
     }
     CHECK(r.logged(1, 0), "every second one, for 10 s: one failure (" << r.fails << " lines)");
+}
+
+void testAnnouncesAlone() {
+    std::cout << "Only the Announces fail, one every 2 s, and the Syncs between them work" << std::endl;
+    Run r;
+    r.announce(false);
+    r.send(2, true);
+    r.announce(true);
+    r.send(2, true);
+    CHECK(r.logged(0, 0), "a single one gives no line");
+    for (int i = 0; i < 10; ++i) {
+        r.announce(false);
+        r.send(2, true);
+    }
+    CHECK(r.logged(1, 0), "a failure that lasts is logged (" << r.fails << " and " << r.worksAgain << " lines)");
+    r.announce(true);
+    r.send(2, true);
+    CHECK(r.logged(1, 1), "and its end, once one was sent");
 }
 
 void testLogLimit() {
@@ -166,6 +187,7 @@ int main() {
     testSlowMac();
     testStartAndEnd();
     testShortFailures();
+    testAnnouncesAlone();
     testLogLimit();
     testNewTerm();
     testText();
