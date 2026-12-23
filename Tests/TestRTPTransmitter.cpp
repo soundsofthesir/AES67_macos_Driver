@@ -407,9 +407,9 @@ constexpr int64_t kCodes = 32767;
 int32_t codeAt(int64_t position) { return 1 + static_cast<int32_t>(position % kCodes); }
 
 // #536: each sample in the packets, for one format. Channel 0 has the code of
-// its position, channel 1 the same below zero. Nothing here depends on how
-// fast the machine is: a sample written too late may go out as silence, and a
-// held-up transmitter may skip packets.
+// its position, channel 1 the same below zero. A busy machine doesn't fail it: a
+// sample written too late may go out as silence, a held-up transmitter may skip
+// packets, and only one packet in 200 ms has to leave at its time.
 bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
     std::cout << "Test: " << encoding << " at " << sampleRate << " Hz, " << ptime << " ms: the samples sent... ";
 
@@ -444,14 +444,18 @@ bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
     int64_t written = now() + sampleRate / 100;
     bool writtenLate = false;
 
-    constexpr int kWanted = 200;
+    constexpr int kWanted = 200;    // packets, and more if they don't last kMeasured
+    constexpr int kSettling = 100;  // the packets before soonest is measured
+    const int64_t kMeasured = sampleRate / 5;  // 200 ms of audio, well above a hold of the threads (64 ms seen)
+    int64_t measuredFrom = 0;
+    bool done = false;
     int whole = 0;    // packets with every sample in place
     int silent = 0;   // packets with silence in them, after the first whole one
     int wrong = 0;    // samples that are neither right nor silence
     int badSize = 0;
     int jumps = 0;    // timestamps that don't go on where the packet before ended
     int early = 0;    // packets sent before their last sample's time
-    int64_t soonest = INT64_MAX;  // least time from there to the read, in the second half
+    int64_t soonest = INT64_MAX;  // least time from there to the read, after kSettling
     uint32_t firstTimestamp = 0;
     int64_t firstCode = 0;
     uint32_t lastTimestamp = 0;
@@ -469,7 +473,7 @@ bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
             });
             writtenLate = writtenLate || written < now() + frames;
         }
-        for (ssize_t size; whole < kWanted && (size = destination.read(packet, sizeof(packet))) >= 0;) {
+        for (ssize_t size; !done && (size = destination.read(packet, sizeof(packet))) >= 0;) {
             if (size != 12 + frames * 2 * bytes) {
                 ++badSize;
                 continue;
@@ -515,22 +519,25 @@ bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
             const int64_t position = readAt - ((readAt - at) % kCodes + kCodes) % kCodes;
             const int64_t since = readAt - (position + frames);
             if (since < -(static_cast<int64_t>(sampleRate) / 10000 + 1)) ++early;  // it may wake 100 us early
-            if (whole > kWanted / 2) soonest = std::min(soonest, since);
+            if (whole == kSettling) measuredFrom = at + frames;
+            if (whole > kSettling) soonest = std::min(soonest, since);
+            done = whole >= kWanted && at + frames - measuredFrom >= kMeasured;
         }
         writtenLate = writtenLate || written < now() + frames;  // held up while it read
-        return whole >= kWanted || wrong > 0 || badSize > 0;
+        return done || wrong > 0 || badSize > 0;
     }, std::chrono::seconds(10));
     transmitter.stop();
 
     TEST_ASSERT(badSize == 0, "Each packet should hold " << frames << " frames of 2 channels in " << bytes << " bytes");
     TEST_ASSERT(wrong == 0, wrong << " samples are not the ones written for their position");
-    TEST_ASSERT(whole == kWanted, kWanted << " packets should carry the audio (got " << whole << ", and " << silent
-                                          << " with silence)");
+    TEST_ASSERT(done, "At least " << kWanted << " packets should carry the audio, over 200 ms (got " << whole
+                                  << ", and " << silent << " with silence)");
     TEST_ASSERT(silent == 0 || writtenLate, silent << " packets had silence, though all audio was written in time");
     TEST_ASSERT(jumps == 0 || transmitter.getTransmitStatistics().packetsSkipped > 0,
                 jumps << " timestamps jumped, though no packet was skipped");
     TEST_ASSERT(early == 0, early << " packets left before their last sample's time");
-    // The least of 100 packets, so one hold-up doesn't count
+    // The least over 200 ms of packets, so a hold-up of some of them doesn't
+    // count. All of them late by 20 ms or more is the transmitter's own doing
     TEST_ASSERT(soonest < sampleRate / 50, "Packets should leave at their time (the best was " << soonest << " frames late)");
 
     std::cout << "PASS" << std::endl;
