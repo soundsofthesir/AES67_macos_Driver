@@ -139,6 +139,7 @@ bool hangs = false;  // set and read by the main thread only
 
 DriverState driverState() {
     if (driverStandIn()) return {};  // what runs isn't the stand-in
+    if (hangs) return {};            // one wait is enough: status asks twice when the log is cut off
     // A Core Audio call can wait for ever while coreaudiod hangs
     const auto answer = std::make_shared<std::promise<DriverState>>();
     auto result = answer->get_future();

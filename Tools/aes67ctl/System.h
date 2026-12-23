@@ -54,7 +54,8 @@ bool restartCoreAudio(std::string* error);
 std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
 
 /// The driver as Core Audio has it now. Waits a few seconds at most: empty if
-/// Core Audio doesn't answer by then, see coreAudioHangs().
+/// Core Audio doesn't answer by then, see coreAudioHangs(). After that it is
+/// empty at once.
 DriverState driverState();
 
 /// The installed keepalive service, for `doctor`. Works without root.
