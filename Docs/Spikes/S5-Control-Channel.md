@@ -1,6 +1,8 @@
 # Spike S5: what Core Audio carries between an app and the driver (#27)
 
-**Nothing here has run on a real Mac yet.** CI builds the probe, and tests its scripts with stand-ins for the commands that change the system.
+**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. [Results](#results) says what is still open.
+
+CI builds the probe, and tests its scripts with stand-ins for the commands that change the system.
 
 This is step 0 of [the control channel plan](../ControlChannel-Plan.md#step-0-probe). That plan sends status and changes through custom Core Audio properties. The probe tests the ten things that this depends on.
 
@@ -51,7 +53,7 @@ The scripts and the program take `--yes` for a run without a person. They then a
 
 ## On a GitHub runner
 
-The workflow [Control channel probe](../../.github/workflows/control-probe.yml) does steps 1 to 4 on a `macos-15` runner, a virtual machine that GitHub throws away afterwards. It starts only by hand, and only once it is on `main`:
+The workflow [Control channel probe](../../.github/workflows/control-probe.yml) does steps 1 to 4 on a `macos-15` runner, a virtual machine that GitHub throws away afterwards. It starts only by hand:
 
 ```bash
 gh workflow run control-probe.yml --ref main
@@ -68,13 +70,13 @@ The run's summary shows the result. The artifact `control-probe` has these files
 
 The run is green when at least one item passed or failed and the probe is gone again. So a green run can have failed items and items that were not tested. Read the items.
 
-What is different there, as far as we know before the first run:
+What is different there, as the [first run](#results) showed. Another image can differ, so read `runner.txt`:
 
-- **Sound.** There is no real output. GitHub's images can have a virtual one, the "Null Audio Device", which is [sometimes missing](https://github.com/actions/runner-images/issues/13668). Without an output, item 7 can only fail or say "Not tested". With the virtual one the program plays to it, so item 7 can say "PASS", but that says nothing about a real sound device.
-- **Account.** `sudo` comes from the account `runner` and asks for no password. The program stops if that account isn't an administrator.
-- **Core Audio.** `sudo killall coreaudiod` [has loaded a new driver on a runner](https://github.com/actions/runner-images/issues/11746). The script fails if `coreaudiod` isn't running, so the workflow lists the sound devices first, which should start it.
+- **Sound.** There is no real output. The default output was the "Apple Virtual Sound Device". The "Null Audio Device" was there too, but it is [sometimes missing](https://github.com/actions/runner-images/issues/13668). The program plays to the default output, so item 7 can say "PASS", but that says nothing about a real sound device. Without an output, item 7 can only fail or say "Not tested".
+- **Account.** `sudo` comes from the account `runner`, which is an administrator, and asks for no password.
+- **Core Audio.** `coreaudiod` was running before the install. It restarted after the install, loaded the probe, and restarted again after the removal.
 - **Signing.** The build signs the driver ad hoc on the machine that runs it, the same as in step 1 above.
-- **SIP.** It has been off on [some images](https://github.com/actions/runner-images/issues/8162). With SIP off, macOS may allow more than on a user's Mac.
+- **SIP.** It was off. macOS may then allow more than on a user's Mac.
 - **macOS.** The answers are for macOS 15. Spikes S1, S2 and S4 ran on macOS 26, and nobody knows yet whether this part of Core Audio differs.
 
 | Item | Does a runner's answer count for a real Mac with the same macOS? |
@@ -85,7 +87,7 @@ What is different there, as far as we know before the first run:
 | 8 | Yes |
 | 5 | Yes for a pass. Run it again after a fail, because the machine is shared. "Not tested" can mean that it was too slow for 10,000 calls in 2 minutes |
 | 6 | Yes if SIP is on. If it is off, a fail counts, and a pass needs a real Mac |
-| 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. The sound part never counts, so item 7 still needs a real Mac |
+| 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. If they didn't wait, that counts too. The sound part never counts, so item 7 still needs a real Mac |
 | 10 | As item 6 |
 
 If the probe doesn't load on a runner, that says nothing about a real Mac.
@@ -127,4 +129,26 @@ Limits of the test:
 
 ## Results
 
-None yet.
+### 23 December 2026, GitHub runner
+
+All ten items passed in [this run](https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/51303083688), from `main` at e1007adf. The machine was a `macos-15` runner, a virtual machine with macOS 15.8.3 (24H241) and an Apple processor (arm64). SIP was **off**.
+
+The last column follows the table [above](#on-a-github-runner). "Yes" means for a real Mac with macOS 15.
+
+| Item | Result | Counts for a real Mac? |
+|---|---|---|
+| 1 | Pass. 1 KB, 64 KB and 1 MB arrived whole, read and written. Reading 1 MB took 13 ms | Yes, but not the time |
+| 2 | Pass. The administrator and `nobody` could both read and write | Yes. `nobody` isn't a real standard account |
+| 3 | Pass. The driver saw the client's own process ID on reads and writes, and its error code reached the client | Yes, as item 2 |
+| 4 | Pass. The listener got one notification, then read the new value | Yes, as item 2 |
+| 5 | Pass. The driver host had 4.2 MB before and after 10,000 reads, and again before and after 10,000 writes. `coreaudiod` went from 6.4 to 6.9 MB over the writes, which the probe doesn't judge because other apps use it too | Yes, for the driver host |
+| 6 | Pass. Only root read the key file with mode 0600. Root and the administrator read the one with mode 0640, and `nobody` read neither | **Not yet**, because SIP was off |
+| 7 | Pass. During a read of 2 seconds, no call to another device took longer than 0.8 ms. A call to the probe itself waited almost 2 seconds. The silence played without a gap | **Only in part.** The calls to other devices count. The sound doesn't, because the output was a virtual one |
+| 8 | Pass. 50 reads in 12 seconds gave 13 different values, and none was old | Yes |
+| 9 | Pass. The other client never saw a written value, with or without a notification | Yes, as item 2 |
+| 10 | Pass. The driver host got an answer from the service | **Not yet**, because SIP was off |
+
+Still open:
+
+- Items 6 and 10, and the sound part of item 7, on a real Mac with SIP on.
+- All ten items on macOS 26.
