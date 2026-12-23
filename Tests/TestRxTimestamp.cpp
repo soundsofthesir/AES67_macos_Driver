@@ -60,10 +60,10 @@ struct Format {
     int64_t linkOffset;
     int64_t switchFrames;  // 50 ms
 
-    int runPackets() const { return static_cast<int>(switchFrames / frames); }
-    // How old a copy can be and still leave a run as it is: 16 ms, which is
-    // also 16 of the longest packets here
-    int copyPackets() const { return static_cast<int>(switchFrames * 16 / 50 / frames); }
+    // Rounded up: at 44.1 kHz 50 ms is no whole number of packets
+    int runPackets() const { return static_cast<int>((switchFrames + frames - 1) / frames); }
+    // How old a copy can be and still leave a run as it is: 16 packets or 16 ms
+    int copyPackets() const { return std::max(16, static_cast<int>(switchFrames * 16 / 50 / frames)); }
     RtpPlacement::Config config() const {
         RtpPlacement::Config c;
         c.linkOffsetFrames = linkOffset;
@@ -74,6 +74,8 @@ struct Format {
 constexpr Format kFormats[] = {
     {"48 kHz, 1 ms", 48, 384, 2400},
     {"48 kHz, 125 us", 6, 384, 2400},
+    {"44.1 kHz, 1 ms", 48, 353, 2205},
+    {"44.1 kHz, 125 us", 6, 353, 2205},
     {"96 kHz, 1 ms", 96, 768, 4800},
     {"96 kHz, 125 us", 12, 768, 4800},
 };
@@ -371,7 +373,7 @@ void testChangeIsFollowedWhenEveryPacketArrivesTwice() {
     for (const Format& format : kFormats) {
         const int runPackets = format.runPackets();
         for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
-            for (const int copyAge : {0, 3, 16, 17, 40, 128}) {  // packets between a packet and its copy
+            for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {  // packets between a packet and its copy
                 if (copyAge > format.copyPackets()) continue;
                 NetworkTimeMapping mapping;
                 RtpPlacement stream(format.config(), mapping);
@@ -446,17 +448,17 @@ void testSenderThatJumpsBackIsFollowed() {
     }
 }
 
-// #526: with 125 us packets a jump back of up to 16 ms looks like copies. The
-// sender is followed after at most that much longer, and a longer jump back
-// starts a new run at once
+// #526: with 125 us packets a jump back of up to 16 ms and one packet looks
+// like copies. The sender is followed after at most that much longer, and a
+// longer jump back starts a new run at once
 void testSenderThatJumpsBackIsFollowedInEveryFormat() {
-    std::cout << "A sender that jumps back by up to 16 ms or more is still followed in every format" << std::endl;
+    std::cout << "A sender that jumps back once, by less or more than 16 ms, is still followed in every format" << std::endl;
 
     for (const Format& format : kFormats) {
         const int runPackets = format.runPackets();
         const int jumpAt = runPackets * 3 / 5;  // 30 ms into the run
         for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
-            for (const int back : {1, 16, 17, 18, 40, 129, 130, 320}) {
+            for (const int back : {1, 16, 17, 18, 40, 118, 119, 129, 130, 320}) {
                 NetworkTimeMapping mapping;
                 RtpPlacement stream(format.config(), mapping);
                 uint32_t ts = 5000;
@@ -1163,7 +1165,7 @@ void testPtpMappingIsRejoinedInEveryFormat() {
 void testPtpMappingIsLeftAndRejoinedWithCopies() {
     std::cout << "PTP mapping: a stream leaves and goes back after 50 ms when every packet arrives twice" << std::endl;
     for (const Format& format : kFormats) {
-        for (const int copyAge : {0, 3, 16, 17, 40, 128}) {  // packets between a packet and its copy
+        for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {  // packets between a packet and its copy
             if (copyAge > format.copyPackets()) continue;
             const int runPackets = format.runPackets();
             const int64_t frames = format.frames;
