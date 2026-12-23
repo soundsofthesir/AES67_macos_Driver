@@ -111,6 +111,7 @@ std::string onlySender(const SDPSession& sdp) {
 std::string fromText(const PersistedStreamConfig& stream) {
     const std::string& source = stream.sdp.sourceAddress;
     if (Setup::directionOf({stream, {}}) == Setup::Direction::Send || source.empty()) return "";
+    if (source == "0.0.0.0") return "";  // any sender, as the driver reads it; alpha.5's test stream has it (#554)
     if (!onlySender(stream.sdp).empty()) return "  from " + source;
     return "  from any sender (its source address, " + forLog(source, 64) + ", can't be used)";
 }
