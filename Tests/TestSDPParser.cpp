@@ -1079,7 +1079,8 @@ void testManagerExport() {
         "a=clock-domain:PTPv2 3\r\n"
         "m=audio 5006 RTP/AVP 98\r\n"
         "a=rtpmap:98 L16/96000/6\r\n"
-        "a=ptime:0.25\r\n");
+        "a=ptime:0.25\r\n"
+        "a=recvonly\r\n");
     assert(session.has_value());
     assert(session->sessionName == "Studio A");
     assert(session->sessionInfo == "Main mix");

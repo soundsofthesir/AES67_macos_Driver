@@ -349,7 +349,8 @@ class DriverManager: ObservableObject {
 
     private func writeSDP(for stream: StreamInfo, to url: URL) {
         do {
-            try sdpText(for: stream).write(to: url, atomically: true, encoding: .utf8)
+            let address = senderAddress(of: stream, macAddresses: localNetworkAddresses().map { $0.address })
+            try sdpText(for: stream, address: address).write(to: url, atomically: true, encoding: .utf8)
         } catch {
             showAlert(title: localized("SDP Not Exported"), message: error.localizedDescription)
         }

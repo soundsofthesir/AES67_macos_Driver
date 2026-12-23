@@ -182,13 +182,15 @@ private func ptpDomain(_ text: String) throws -> Int {
 
 /// The SDP of `stream`. parseSDP reads the same stream from it, and the
 /// driver's parser accepts it (testManagerExport in Tests/TestSDPParser.cpp).
-func sdpText(for stream: StreamInfo, sessionID: Int = Int(Date().timeIntervalSince1970)) -> String {
+/// `address` is the one that the stream is sent from, or nil when it isn't known.
+func sdpText(for stream: StreamInfo, address: String? = nil,
+             sessionID: Int = Int(Date().timeIntervalSince1970)) -> String {
     let name = singleLine(stream.name)
     let description = singleLine(stream.description ?? "")
     var packetTime = "\(stream.packetTimeMs)"
     if packetTime.hasSuffix(".0") { packetTime.removeLast(2) }
 
-    var lines = ["v=0", "o=- \(sessionID) 1 IN IP4 127.0.0.1", "s=\(name.isEmpty ? "-" : name)"]
+    var lines = ["v=0", "o=- \(sessionID) 1 IN IP4 \(address ?? "127.0.0.1")", "s=\(name.isEmpty ? "-" : name)"]
     if !description.isEmpty { lines.append("i=\(description)") }
     lines += [
         "c=IN IP4 \(stream.multicastIP)/\(stream.ttl)",
@@ -197,9 +199,17 @@ func sdpText(for stream: StreamInfo, sessionID: Int = Int(Date().timeIntervalSin
         "a=clock-domain:PTPv2 \(stream.ptpDomain)",
         "m=audio \(stream.port) RTP/AVP \(stream.payloadType)",
         "a=rtpmap:\(stream.payloadType) \(stream.encoding)/\(stream.sampleRate)/\(stream.numChannels)",
-        "a=ptime:\(packetTime)"
+        "a=ptime:\(packetTime)",
+        "a=recvonly"  // what a receiver does with the stream, as the driver announces it
     ]
     return lines.map { $0 + "\r\n" }.joined()  // CRLF, as RFC 4566 asks
+}
+
+/// The address that `stream` is sent from, when it is certain: this Mac sends
+/// it and has one address. The app doesn't know which interface the driver uses.
+func senderAddress(of stream: StreamInfo, macAddresses: [String]) -> String? {
+    guard stream.direction == .send, macAddresses.count == 1 else { return nil }
+    return macAddresses[0]
 }
 
 /// A line break in a name would start a new SDP line, and the driver refuses NUL

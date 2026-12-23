@@ -854,6 +854,7 @@ a=clock-domain:PTPv2 3
 m=audio 5006 RTP/AVP 98
 a=rtpmap:98 L16/96000/6
 a=ptime:0.25
+a=recvonly
 
 """.replacingOccurrences(of: "\n", with: "\r\n")
 
@@ -863,6 +864,19 @@ func testSDPExport() throws {
                             payloadType: 98, packetTimeMs: 0.25, ptpDomain: 3)
     expectEqual(sdpText(for: stream, sessionID: 1729346400), exportedSDP, "exported SDP")
     try expectSameAfterExport(stream, "all fields")
+
+    // #581: the Mac's address, only when it is certain that the stream comes from it
+    let withAddress = exportedSDP.replacingOccurrences(of: "127.0.0.1", with: "192.168.1.20")
+    expectEqual(sdpText(for: stream, address: "192.168.1.20", sessionID: 1729346400), withAddress, "sender's address")
+    expectTrue(senderAddress(of: stream, macAddresses: ["192.168.1.20"]) == nil, "direction not known")
+    stream.direction = .receive
+    expectTrue(senderAddress(of: stream, macAddresses: ["192.168.1.20"]) == nil, "another device sends it")
+    stream.direction = .send
+    expectEqual(senderAddress(of: stream, macAddresses: ["192.168.1.20"]) ?? "", "192.168.1.20", "one address")
+    expectTrue(senderAddress(of: stream, macAddresses: ["192.168.1.20", "10.0.0.5"]) == nil, "two addresses")
+    expectTrue(senderAddress(of: stream, macAddresses: []) == nil, "no address")
+    expectEqual(ipv4Text(0xC0A8_0114), "192.168.1.20", "address as text")
+    stream.direction = nil
 
     stream.description = nil
     stream.encoding = "L24"
