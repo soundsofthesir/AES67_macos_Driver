@@ -30,7 +30,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button(action: { driverManager.showAddStreamSheet = true }) {
-                    Label("Add Stream", systemImage: "plus")
+                    Label("Add Send Stream", systemImage: "plus")
                 }
 
                 Button(action: { driverManager.importSDPFile() }) {
@@ -118,7 +118,7 @@ struct EmptyStateView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Add Manually") {
+                Button("Add Send Stream") {
                     driverManager.showAddStreamSheet = true
                 }
             }

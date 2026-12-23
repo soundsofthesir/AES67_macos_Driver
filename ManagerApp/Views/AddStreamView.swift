@@ -110,7 +110,7 @@ struct AddStreamView: View {
             VStack(spacing: 0) {
                 // Header
                 HStack {
-                    Text("Add AES67 Stream")
+                    Text("Add Send Stream")
                         .font(.title2)
                         .fontWeight(.bold)
                     Spacer()

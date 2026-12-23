@@ -70,7 +70,7 @@ class MenuBarManager: NSObject, ObservableObject {
 
         // Quick actions
         menu.addItem(NSMenuItem(title: localized("Open Manager"), action: #selector(openMainWindow), keyEquivalent: "o"))
-        menu.addItem(NSMenuItem(title: localized("Add Stream..."), action: #selector(addStream), keyEquivalent: "n"))
+        menu.addItem(NSMenuItem(title: localized("Add Send Stream..."), action: #selector(addStream), keyEquivalent: "n"))
 
         menu.addItem(NSMenuItem.separator())
 

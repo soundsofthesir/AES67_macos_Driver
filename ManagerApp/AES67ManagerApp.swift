@@ -58,7 +58,7 @@ struct AES67ManagerApp: App {
             }
 
             CommandGroup(after: .newItem) {
-                Button("Add Stream Manually...") {
+                Button("Add Send Stream...") {
                     openWindow(id: "main")
                     driverManager.showAddStreamSheet = true
                 }
