@@ -1188,6 +1188,22 @@ func testCommandIgnoringSIGTERM() {
 }
 testCommandIgnoringSIGTERM()
 
+// #616: the arrow keys choose a channel in a grid 16 wide, or a stream in a list
+func expectMove(_ index: Int?, _ offset: Int, _ count: Int, _ expected: Int?, _ name: String) {
+    let moved = movedIndex(from: index, by: offset, count: count)
+    expectTrue(moved == expected, "\(name): got \(String(describing: moved))")
+}
+expectMove(nil, 16, 128, 0, "first key selects the first channel")
+expectMove(17, 1, 128, 18, "right")
+expectMove(17, -1, 128, 16, "left")
+expectMove(17, 16, 128, 33, "down")
+expectMove(17, -16, 128, 1, "up")
+expectMove(3, -16, 128, 3, "up in the first row")
+expectMove(125, 16, 128, 125, "down in the last row")
+expectMove(127, 1, 128, 127, "right at the last channel")
+expectMove(0, -1, 128, 0, "left at the first channel")
+expectMove(nil, 1, 0, nil, "no streams")
+
 if failures > 0 {
     exit(1)
 }

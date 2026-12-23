@@ -72,6 +72,8 @@ struct AES67ManagerApp: App {
                 .keyboardShortcut("r", modifiers: .command)
             }
 
+            SelectedStreamCommands()
+
             CommandGroup(replacing: .help) {
                 Button("Quick Start Guide...") {
                     openWindow(id: "main")

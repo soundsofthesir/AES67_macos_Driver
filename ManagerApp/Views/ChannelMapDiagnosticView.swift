@@ -100,6 +100,9 @@ struct ChannelMapDiagnosticView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Device Channel Map")
+            .arrowKeySelection(selected: selectedChannel, count: deviceChannelLimit, columns: columns) {
+                selectedChannel = $0
+            }
 
             // Legend
             HStack(spacing: 20) {
