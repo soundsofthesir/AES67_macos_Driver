@@ -160,6 +160,23 @@ void testSetupPlan() {
         CHECK(setupProblem(setup({"--send", send, option, "4"})).empty(), option << " is accepted with one");
     }
 
+    std::cout << "#591: the options for the grandmaster, and more than 8 channels in" << std::endl;
+    for (const std::string option : {"--ptp-grandmaster", "--no-ptp-grandmaster"}) {
+        CHECK(setupProblem(setup({option})).empty() && setupProblem(setup({"--send", send, option})).empty(),
+              option << " works with and without a stream");
+        CHECK(setupProblem(setup({option, "--no-ptp"})) == option + " can't be used with --no-ptp" &&
+                  !setupProblem(setup({"--send", send, option, "--no-ptp"})).empty(),
+              option << " needs PTP");
+    }
+    CHECK(!setupProblem(setup({"--ptp-grandmaster", "--no-ptp-grandmaster"})).empty(), "on and off at once");
+    const std::string wide = setupProblem(setup({"--receive", receive, "--receive-channels", "32"}));
+    CHECK(wide.rfind("--receive-channels must be 1 to 8", 0) == 0 &&
+              wide.find("sudo aes67ctl add receive GROUP --interface IF --channels 8") != std::string::npos,
+          "32 channels in: how to go on (" << wide << ")");
+    CHECK(setupProblem(setup({"--receive", receive, "--receive-channels", "8"})).empty(), "8 channels are fine");
+    CHECK(setupProblem(setup({"--receive", receive, "--receive-channels", "x"})).empty(),
+          "what isn't a number is refused where numbers are read");
+
     std::cout << "#590: remove says when the Mac plays to a device that sends nothing" << std::endl;
     const auto entry = [](const std::string& direction, bool isEnabled) {
         PersistedStreamConfig config;
@@ -423,6 +440,83 @@ void testLockText() {
     CHECK(lockText(log, {}) == "no lock since coreaudiod started", "a log without PTP lines was read");
     log.lock = "locked to grandmaster G via M";
     CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
+}
+
+void testGrandmasterText() {
+    std::cout << "#591: setup says when this Mac may become the grandmaster, and how to stop that" << std::endl;
+    Ptp::Settings settings;
+    settings.enabled = true;
+    settings.networkInterface = "en9";
+    settings.domain = 5;
+    Args given;
+    given.flags.insert("--ptp-grandmaster");
+    CHECK(grandmasterText(settings, {}, {}).empty(), "nothing while it is off");
+    settings.grandmaster = true;
+    const std::string on = grandmasterText(settings, given, {});
+    CHECK(on.rfind("\"grandmaster\" is on in ptp.json", 0) == 0 && on.find("if domain 5 has none") != std::string::npos &&
+              on.find("isn't tested on a real network") != std::string::npos &&
+              on.find("sudo aes67ctl setup --interface en9 --no-ptp-grandmaster") != std::string::npos,
+          "got: " << on);
+    CHECK(grandmasterText(settings, {}, {}).rfind("\"grandmaster\" is still on", 0) == 0,
+          "a later setup without the option says that it stays on");
+    const std::string off = grandmasterText(settings, given, {ClockSourceSetting::Kind::Mac, {}});
+    CHECK(off.find("but PTP is off: \"clockSource\"") != std::string::npos && off.find("becomes") == std::string::npos,
+          "no promise when clockSource keeps PTP off: " << off);
+}
+
+void testNoLockAdvice() {
+    std::cout << "#591: what setup says when the wait ends without a PTP lock" << std::endl;
+    Ptp::Settings settings;
+    settings.enabled = true;
+    settings.networkInterface = "en9";
+    const std::string prefix = "2026-12-15 10:00:05.123 Df coreaudiod[123:4567] [com.aes67driver:driver] PTP: ";
+    const auto advice = [&](const std::string& lines) {
+        std::string joined;
+        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings)) joined += (joined.empty() ? "" : "\n") + line;
+        return joined;
+    };
+    const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    const std::string noMaster = "the driver's log shows no PTP master";
+    const std::string takeOver = "sudo aes67ctl setup --interface en9 --ptp-grandmaster";
+
+    std::string text = advice("");
+    CHECK(has(text, noMaster) && has(text, takeOver) && has(text, "Streams run without one") &&
+              has(text, "isn't tested on a real network"),
+          "no master: " << text);
+    CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
+
+    const std::string delay = prefix + "path delay: M has not answered any of 4 Delay_Req\n";
+    text = advice(delay);
+    CHECK(has(text, "has heard a PTP master") && !has(text, noMaster) && !has(text, takeOver), "not locked yet: " << text);
+    CHECK(advice(prefix + "not locked (acquiring); PTP lets go of the clock\n") == text, "also after a lost lock");
+
+    const std::string other = prefix + "no master on domain 0; Announces on domain 12 from grandmaster G, and on 2 more domains\n";
+    text = advice(other);
+    CHECK(text == "to use the master on domain 12: sudo aes67ctl setup --interface en9 --ptp-domain 12",
+          "another domain: " << text);
+    settings.unicastDelayRequests = true;
+    CHECK(advice(other) == text + " --ptp-hybrid", "setup would turn hybrid off without it");
+    settings.unicastDelayRequests = false;
+
+    const std::string ignoring = prefix + "ignoring grandmaster B announced from 192.0.2.66 (priority1 128, clockClass 6): "
+                                          "not in expectedGrandmasters\n";
+    text = advice(ignoring);
+    CHECK(has(text, "\"expectedGrandmasters\"") && has(text, "sudo aes67ctl restart") && !has(text, takeOver) &&
+              !has(text, "192.0.2.66"),
+          "an ignored one, without what the ignored row shows: " << text);
+    CHECK(has(advice(ignoring + other), "\"expectedGrandmasters\"") && has(advice(ignoring + other), "--ptp-domain 12"),
+          "both");
+
+    settings.grandmaster = true;
+    text = advice("");
+    CHECK(has(text, "this Mac isn't the grandmaster yet") && !has(text, takeOver), "the option is on already: " << text);
+    CHECK(advice(prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n").empty(),
+          "nothing once this Mac is the grandmaster: status shows it");
+    settings.grandmaster = false;
+    CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
+    CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
+          "nor without the interface, where no master can be heard");
+    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings).empty(), "nor if the log can't be read");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
@@ -1226,6 +1320,8 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testLockText();
+    testGrandmasterText();
+    testNoLockAdvice();
     testBrowseLines();
     testPlayCheckPtp();
     testPlayCheckFormat();

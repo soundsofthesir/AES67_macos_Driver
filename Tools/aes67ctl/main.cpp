@@ -62,6 +62,7 @@ const char* kUsageText = R"(usage:
   aes67ctl setup   --interface IF [--send G] [--receive G]
                    [--send-channels N] [--receive-channels N] [--port P] [--ttl T]
                    [--ptp-domain D] [--ptp-hybrid] [--no-ptp]
+                   [--ptp-grandmaster | --no-ptp-grandmaster]
                    [--no-default-output] [--no-restart]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
@@ -94,6 +95,11 @@ by an entry it can't read. remove on any part's group removes every part.
 
 setup without --send and --receive turns PTP on, or off with --no-ptp, and
 leaves the streams alone. Only --send makes the device the default output.
+
+--ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
+none. This isn't tested on a real network. It stays on in later runs of
+setup until --no-ptp-grandmaster. Both turn PTP on, and keep the domain and
+the other PTP settings that ptp.json has, unless you give new ones.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -327,17 +333,27 @@ int status() {
     return allSending ? kOk : kFailed;
 }
 
-/// After a restart: wait for PTP to lock (if the driver runs it), then report.
-int statusAfterRestart(bool ptpOn) {
-    if (ptpOn) {
+/// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
+/// setup wrote, or empty if the driver doesn't run PTP with it.
+int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
+    bool isLocked = false;
+    if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
-        while (std::chrono::steady_clock::now() < deadline && lastPtpLog(started).lock.rfind("locked", 0) != 0) {
+        while (std::chrono::steady_clock::now() < deadline) {
+            isLocked = lastPtpLog(started).lock.rfind("locked", 0) == 0;
+            if (isLocked) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
-    return status();
+    const int code = status();
+    if (ptp && !isLocked) {
+        for (const auto& advice : noLockAdvice(lastPtpLog(coreAudioStartTime()), *ptp)) {
+            std::cout << "next     " << advice << std::endl;
+        }
+    }
+    return code;
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +544,7 @@ int setup(const Args& args) {
     Setup::StreamRequest send = baseRequest(Setup::Direction::Send, sendGroup, name);
     Setup::StreamRequest receive = baseRequest(Setup::Direction::Receive, receiveGroup, name);
     uint8_t ptpDomain = 0;
+    const bool isGrandmasterGiven = args.has("--ptp-grandmaster") || args.has("--no-ptp-grandmaster");
     if (!readNumber(args, "--send-channels", 1, StreamChannelMapper::kMaxDeviceChannels, send.channels) ||
         !readNumber(args, "--receive-channels", 1, Setup::kMaxStreamChannels, receive.channels) ||
         !readCommonOptions(args, send) || !readCommonOptions(args, receive) ||
@@ -580,9 +597,15 @@ int setup(const Args& args) {
     std::optional<std::string> existing;
     if ((ptpOn || ptpOnly) && !readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
     // Without a file PTP is off, so there is nothing to turn off
+    std::optional<Ptp::Settings> ptp;  // as written, if it turns PTP on
     if (ptpOn || existing) {
-        const auto text = ptpOn ? Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error)
-                                : Setup::ptpFileTextOff(*existing, &error);
+        const bool hybrid = args.has("--ptp-hybrid");
+        const auto domain = args.value("--ptp-domain").empty() ? std::nullopt : std::optional<uint8_t>(ptpDomain);
+        const auto text = !ptpOn ? Setup::ptpFileTextOff(*existing, &error)
+                          : isGrandmasterGiven
+                              ? Setup::ptpFileTextGrandmaster(existing, name, domain, hybrid,
+                                                              args.has("--ptp-grandmaster"), &error)
+                              : Setup::ptpFileText(existing, name, ptpDomain, hybrid, &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
@@ -591,6 +614,7 @@ int setup(const Args& args) {
             std::cerr << error << std::endl;
             return kFailed;
         }
+        if (ptpOn) ptp = Ptp::Settings::parse(*text);
     }
     if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
@@ -598,8 +622,10 @@ int setup(const Args& args) {
     }
     lock.reset();
     for (const auto& request : added) printAdded(request, *entries);
-    if (ptpOn) {
-        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+    if (ptp) {
+        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain) << std::endl;
+        const std::string grandmaster = grandmasterText(*ptp, args, clockSource);
+        if (!grandmaster.empty()) std::cout << "ptp      " << grandmaster << std::endl;
     } else if (ptpOnly) {
         std::cout << "ptp      off" << std::endl;
     } else {
@@ -623,7 +649,7 @@ int setup(const Args& args) {
             return kFailed;
         }
     }
-    return statusAfterRestart(ptpOn && clockSource.usesPtp());
+    return statusAfterRestart(clockSource.usesPtp() ? ptp : std::nullopt);
 }
 
 /// This Mac's side of the check browse and add receive --session make (#383)

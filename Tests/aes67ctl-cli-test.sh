@@ -239,6 +239,29 @@ check "a stream's option without a stream is a usage error" '[ $? -eq 2 ] && gre
 ptpOnlyRun --send ""
 check "so is an empty group" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
 
+# The grandmaster setting (#591)
+ptpOnlyRun --ptp-grandmaster --no-ptp
+check "--ptp-grandmaster with --no-ptp is a usage error" '[ $? -eq 2 ] && grep -q "with --no-ptp" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+ptpOnlyRun --ptp-grandmaster
+check "--ptp-grandmaster turns PTP and the grandmaster on, and keeps the domain" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "^ptp      lo0, domain 5$" "$DIR/out"'
+ptpOnlyRun --ptp-domain 5
+check "a later setup keeps it, and names the command that turns it off" '[ $? -eq 0 ] && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "still on .*sudo aes67ctl setup --interface lo0 --no-ptp-grandmaster$" "$DIR/out"'
+ptpOnlyRun --no-ptp-grandmaster
+check "which it does" '[ $? -eq 0 ] && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH" && ! grep -q "grandmaster" "$DIR/out"'
+cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
+
+# 32 channels both ways, as in the README (#591)
+mv "$AES67_CONFIG_PATH" "$DIR/kept.json"
+setupRun --receive 239.69.248.1 --receive-channels 32
+check "setup refuses 32 channels in one receive stream, and says how to go on" '[ $? -eq 2 ] && grep -q "sudo aes67ctl add receive" "$DIR/err" && [ ! -e "$AES67_CONFIG_PATH" ]'
+for part in "1 1-8" "2 9-16" "3 17-24" "4 25-32"; do
+    "$CTL" add receive "239.69.248.${part% *}" --interface lo0 --channels 8 --name "Desk ${part#* }" --no-restart >/dev/null
+done
+setupRun --send 239.69.247.1 --send-channels 32
+"$CTL" list >"$DIR/out"
+check "the README's commands give 32 channels each way" '[ "$(grep -c "^send .* 8 ch" "$DIR/out")" -eq 4 ] && [ "$(grep -c "^receive .* 8 ch" "$DIR/out")" -eq 4 ] && grep -q "^receive  239.69.248.4:5004  8 ch  inputs 25-32  lo0  Desk 25-32" "$DIR/out" && grep -q "^send     239.69.247.4:5004  8 ch  outputs 25-32" "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+
 # setup doesn't replace a receive stream of another format (#590)
 "$CTL" add receive 239.69.251.71 --interface lo0 --channels 8 --name "Desk" --no-restart >/dev/null
 cp "$AES67_CONFIG_PATH" "$DIR/before.json"
