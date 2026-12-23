@@ -12,9 +12,10 @@
 # build dir, crashes to <build-dir>/crashes. When a crash is fixed, add its
 # input to Tests/Fuzz/corpus/<target>/.
 #
-# Needs clang with the libFuzzer runtime (the clang package on Linux; Xcode's
-# clang or Homebrew LLVM on macOS) and, on Linux, the libuuid and
-# libcurl headers.
+# Needs clang with the libFuzzer runtime and, on Linux, the libuuid and
+# libcurl headers. On Linux that is the clang package. Apple's clang has no
+# libFuzzer, so on a Mac use LLVM from Homebrew (not tried yet):
+#   CXX="$(brew --prefix llvm)/bin/clang++" Tests/Fuzz/run-fuzzers.sh
 
 set -euo pipefail
 
