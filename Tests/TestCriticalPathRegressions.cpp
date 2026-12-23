@@ -5228,16 +5228,25 @@ void testOtherStreamWithTheSameIDIsKept() {
         RxHarness harness;
         TxRouting txRouting;
         StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
-        const auto reason = [&manager]() -> std::string {
-            const auto kept = manager.getStreamsNotLoaded();
+        const auto reasonIn = [](const StreamManager& from) -> std::string {
+            const auto kept = from.getStreamsNotLoaded();
             return kept.size() == 1 && kept[0].name == "Copy" ? kept[0].reason : "(not listed)";
         };
+        const auto reason = [&] { return reasonIn(manager); };
         CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "only the first stream should run");
         CHECK(reason() == "A running stream has the same ID in streams.json", "the copy says why: " << reason());
         CHECK(manager.saveAllStreams(), "and save");
         const auto saved = savedEntries(path);
         CHECK(saved.size() == 2 && saved[1].config && saved[1].config->sdp.sessionName == "Copy",
               "the file should still hold the copy (holds " << saved.size() << ")");
+        {
+            RxHarness nextHarness;
+            TxRouting nextRouting;
+            StreamManager next(nextHarness.context(), TxContext{nextHarness.clock, nextRouting}, testSap());
+            CHECK(next.loadSavedStreams() && next.getStreamCount() == 1 &&
+                      reasonIn(next) == "A running stream has the same ID in streams.json",
+                  "the next start reads the saved file the same way: " << reasonIn(next));
+        }
         CHECK(manager.removeStream(mapping.streamID), "the running stream is removed");
         CHECK(reason() == "Another stream had the same ID when it was loaded", "the copy stays: " << reason());
     }
