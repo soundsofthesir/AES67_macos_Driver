@@ -74,6 +74,10 @@ Channels are 1-based in output: a 2-channel send stream from channel 1
 carries the Mac's stereo output. Without --first-channel, add places the
 stream on the first free channels in its direction.
 
+The device runs at one sample rate, and new streams are 48 kHz unless
+announced otherwise. setup and add refuse, and write nothing, if saved
+streams at another rate would stop playing.
+
 An AES67 send stream carries at most 8 channels. setup writes a wider one
 as streams of 8: for 12 channels, "HOST out 1-8" on G and outputs 1-8,
 then "HOST out 9-12" on the next address and outputs 9-12, same port.
