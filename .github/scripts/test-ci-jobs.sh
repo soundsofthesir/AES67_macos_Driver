@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # test-ci-jobs.sh
-# Runs ci-jobs.sh on lists of changed files and compares the jobs it chooses.
+# Runs ci-jobs.sh on lists of changed files and compares the jobs it chooses,
+# and last-tested-commit.sh on made-up runs of main.
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -109,7 +110,9 @@ cp -R Driver NetworkEngine Shared Tests Tools "$copy"
 listed() {
     local what="$1" expected="macos_jobs=[$2]" got
     { cat Tests/TestSDPParser.cpp; echo "$3"; } > "$copy/Tests/TestSDPParser.cpp"
-    got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | head -1)"
+    # sed reads to the end. head would close the pipe while ci-jobs.sh still
+    # writes, and that broken pipe would stop this test.
+    got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | sed -n 1p)"
     if [ "$got" = "$expected" ]; then
         echo "ok: $what"
     else
@@ -125,8 +128,72 @@ for helper in RtspTestServer.h PtpTestMaster.h RxTestSupport.h SapTestSupport.h;
 done
 echo '#include "RtspTestServer.h"' > "$copy/Tests/Wrapper.h"
 listed "a helper that includes another helper" "$with_threads" '#include "Wrapper.h"'
+listed "a helper included with angle brackets" "$with_threads" '#include <Tests/RtspTestServer.h>'
+listed "a system header" '"release", "sanitizers"' '#include <sys/socket.h>'
+listed "an include that is not found" "$with_threads" '#include "NoSuchHelper.h"'
+listed "a comment before the included name" "$with_threads" '#include /* server */ "RtspTestServer.h"'
+echo > "$copy/Tests/Unreadable.h"
+chmod 000 "$copy/Tests/Unreadable.h"
+listed "a helper that can't be read" "$with_threads" '#include "Unreadable.h"'
 printf '#include "%s"\n' LoopB.h > "$copy/Tests/LoopA.h"
 printf '#include "%s"\n' LoopA.h > "$copy/Tests/LoopB.h"
 listed "headers that include each other" '"release", "sanitizers"' '#include "LoopA.h"'
+
+# last-tested-commit.sh, with a gh that prints files instead of asking GitHub
+mkdir "$copy/bin" "$copy/api"
+cat > "$copy/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$2" in
+    */workflows/ci.yml/runs*) cat "$FAKE_API/runs" ;;
+    */jobs*) id="${2%/jobs*}"; cat "$FAKE_API/${id##*/}" ;;
+    *) exit 1 ;;
+esac
+GH
+chmod +x "$copy/bin/gh"
+
+# run <id> <conclusion> [job=conclusion]...: a run in which the other jobs passed
+run() {
+    local id="$1" conclusion="$2" name result change
+    shift 2
+    echo "{\"id\": $id, \"conclusion\": \"$conclusion\", \"head_sha\": \"commit$id\"}" >> "$copy/api/list"
+    for name in "macOS (release)" "macOS (sanitizers)" "macOS (thread-sanitizer)" \
+        "Linux portable tests (g++)" "Linux portable tests (clang++)" "PTP servo scenarios" \
+        "Portable coverage" "Lint" "clang-tidy (changed lines)"; do
+        result=success
+        for change in "$@"; do [ "${change%=*}" != "$name" ] || result="${change##*=}"; done
+        [ "$result" = missing ] || echo "{\"name\": \"$name\", \"conclusion\": \"$result\"}"
+    done | jq -s '{jobs: .}' > "$copy/api/$id"
+}
+
+# base <what> <expected commit>: checks the runs listed since the last base
+base() {
+    local what="$1" expected="$2" got
+    jq -s '{workflow_runs: .}' "$copy/api/list" > "$copy/api/runs"
+    rm "$copy/api/list"
+    got="$(PATH="$copy/bin:$PATH" FAKE_API="$copy/api" GITHUB_REPOSITORY=o/r .github/scripts/last-tested-commit.sh)" || got="exit code $?"
+    if [ "$got" = "$expected" ]; then
+        echo "ok: $what"
+    else
+        printf 'FAIL: %s\n  expected %s\n  got      %s\n' "$what" "$expected" "$got"
+        failures=$((failures + 1))
+    fi
+}
+
+run 2 success; run 1 success
+base "the newest run that passed" commit2
+run 2 failure "macOS (release)=failure"; run 1 success
+base "a failed macOS job is no base" commit1
+run 2 failure "macOS (thread-sanitizer)=failure"; run 1 success
+base "nor is a failed thread-sanitizer" commit1
+run 3 cancelled; run 2 failure "macOS (sanitizers)=cancelled"; run 1 success
+base "nor is a cancelled run or a cancelled macOS job" commit1
+run 2 success "macOS (release)=missing"; run 1 success
+base "nor is a run without one of the checks" commit1
+run 2 failure "Portable coverage=failure" "Lint=failure" "clang-tidy (changed lines)=failure"; run 1 success
+base "an optional job that failed doesn't matter" commit2
+run 2 success "PTP servo scenarios=skipped" "Portable coverage=skipped"; run 1 success
+base "a text-only run" commit2
+run 1 failure "PTP servo scenarios=failure"
+base "no run that passed" ""
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
