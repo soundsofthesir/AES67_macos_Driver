@@ -121,4 +121,4 @@ Report other problems in [issues](https://github.com/soundsofthesir/AES67_macos_
 
 [MIT](LICENSE). Releases made before the change from GPL-3.0 stay under GPL-3.0. Uses [libASPL](https://github.com/gavv/libASPL) (MIT).
 
-Thanks to the author of [this fork](https://github.com/marcnnn/AES67_macos_Driver), whose testing with a Behringer WING led to the SAP support and several fixes.
+Thanks to [marcnnn's fork](https://github.com/marcnnn/AES67_macos_Driver), whose testing with a Behringer WING led to the SAP support and several fixes.
