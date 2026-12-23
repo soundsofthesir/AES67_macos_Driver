@@ -15,6 +15,9 @@ struct SettingsView: View {
         .fixedSize()
         // System Settings can change it too
         .onAppear { opensAtLogin = LaunchAtLogin.isEnabled }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            opensAtLogin = LaunchAtLogin.isEnabled
+        }
     }
 
     private func setOpensAtLogin(_ isOn: Bool) {

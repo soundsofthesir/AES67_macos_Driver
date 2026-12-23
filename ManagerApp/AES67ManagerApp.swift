@@ -12,7 +12,7 @@ struct AES67ManagerApp: App {
     @StateObject private var model = ManagerModel(
         monitor: DriverMonitor(),
         settings: AppSettings(defaults: .standard),
-        system: .init(isDriverInstalled: { DeviceControl.isDriverInstalled }, interfaceNames: networkInterfaceNames),
+        interfaceNames: networkInterfaceNames,
         appVersion: appVersion)
     @StateObject private var device = DeviceControl()
 

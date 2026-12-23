@@ -10,6 +10,7 @@ private let sampleTime: UInt64 = 1_766_400_000_123
 /// Stands in for the driver. Its device is number 7.
 private final class FakeDriver: DriverSource {
     var device: AudioObjectID? = 7
+    var installed = true
     var texts: [DriverProperty: String] = [:]
     var failing: Set<DriverProperty> = []
     var reads: [DriverProperty: Int] = [:]
@@ -24,6 +25,7 @@ private final class FakeDriver: DriverSource {
     func listenToCoreAudio() { coreAudioListens += 1 }
     func listenToStreamList(of device: AudioObjectID) { listDevices.append(device) }
     func findDevice() -> AudioObjectID? { device }
+    func isInstalled() -> Bool { installed }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         if Thread.isMainThread { readOnMainThread = true }
@@ -297,13 +299,13 @@ private func testConnections(_ samples: Samples) {
     expectTrue(connected?.version == version && connected?.info.protocolMinor == 1 &&
                    connected?.status?.madeAtMs == sampleTime && connected?.streams.count == 4, "connected")
 
-    expectTrue(connection { $0.device = nil } == .noDriver, "no driver")
+    expectTrue(connection { $0.device = nil } == .noDriver(isInstalled: true), "no driver")
     expectTrue(connection { $0.texts[.info] = nil } == .tooOld(version: version), "driver without aesi")
     expectTrue(connection { $0.texts = [:] } == .tooOld(version: nil), "driver without a version")
     expectTrue(connection { driver in
         driver.texts[.info] = nil
         driver.onRead = { if $0 == .info { driver.device = nil } }
-    } == .noDriver, "device gone meanwhile")
+    } == .noDriver(isInstalled: true), "device gone meanwhile")
     expectTrue(connection { $0.texts[.info] = "{\"protocolMajor\": 2, \"new\": {}}" } ==
                    .otherProtocol(major: 2, minor: nil, version: version), "another major number")
     expectTrue(connection { $0.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 1", with: "Minor\": 9") }
@@ -411,7 +413,7 @@ private func testStatusReads(_ samples: Samples) {
     session.setWatched(true)
     driver.device = nil
     session.readAgain()
-    expectTrue(session.connection == .noDriver, "driver gone")
+    expectTrue(session.connection == .noDriver(isInstalled: true), "driver gone")
     driver.device = 9
     session.readAgain()
     expectTrue(data(session.connection)?.status != nil && driver.listDevices.last == 9, "driver back")
@@ -436,7 +438,7 @@ private func testDriverEvents(_ samples: Samples) {
     // Core Audio restarts: the device is gone, and then there with a new load
     driver.device = nil
     session.handle(.coreAudioRestarted)
-    expectTrue(session.connection == .noDriver && driver.coreAudioListens == 2, "restart")
+    expectTrue(session.connection == .noDriver(isInstalled: true) && driver.coreAudioListens == 2, "restart")
     now += 1000
     driver.device = 7
     driver.texts[.streams] = samples.list

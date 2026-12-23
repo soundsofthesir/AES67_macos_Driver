@@ -37,13 +37,15 @@ protocol DriverSource: AnyObject {
     /// Asks for the notices of the stream list, in place of an earlier device's
     func listenToStreamList(of device: AudioObjectID)
     func findDevice() -> AudioObjectID?
+    /// Whether the driver's files are there, which Core Audio may not have loaded
+    func isInstalled() -> Bool
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
 }
 
 /// What the views can show
 enum DriverConnection: Equatable {
     case notReadYet
-    case noDriver
+    case noDriver(isInstalled: Bool)
     /// A driver from before "aesi", with its version if it tells one
     case tooOld(version: String?)
     /// A driver with another major protocol number
@@ -59,6 +61,8 @@ struct DriverData: Equatable {
     /// Nil while nobody looks, and until there is one that isn't old
     var status: DriverMessage.Status?
     var streams: [StreamReading]
+    /// When the app first read this load of the driver
+    var loadSeenAt: Date?
 }
 
 /// Reads the driver and keeps what it said. It waits for Core Audio, so use it
@@ -84,6 +88,7 @@ final class DriverSession {
     private var device: AudioObjectID?
     private var isWatched = false
     private var loadID: String?
+    private var loadSeenAt: Date?
     private var list = DriverMessage.StreamList(revision: 0, streams: [])
     private var status: DriverMessage.Status?
     private var earlierStatus: DriverMessage.Status?
@@ -151,7 +156,7 @@ final class DriverSession {
         device = source.findDevice()
         guard let device else {
             forgetStatus()
-            connection = .noDriver
+            connection = .noDriver(isInstalled: source.isInstalled())
             return
         }
         let version = source.read(.version, of: device).text
@@ -168,7 +173,7 @@ final class DriverSession {
             // A device that has just gone has no properties either
             guard source.findDevice() == device else {
                 self.device = nil
-                return .noDriver
+                return .noDriver(isInstalled: source.isInstalled())
             }
             return .tooOld(version: version)
         }
@@ -184,6 +189,7 @@ final class DriverSession {
         if info.loadID != loadID {
             // Another load: its counters began at 0
             loadID = info.loadID
+            loadSeenAt = now()
             forgetStatus()
         }
 
@@ -192,7 +198,8 @@ final class DriverSession {
         guard let newList: DriverMessage.StreamList = message(.streams, of: device),
               !isWatched || takeStatus(from: device) else { return .noValidAnswer(version: version) }
         list = newList
-        return .connected(DriverData(version: version, info: info, status: status, streams: readings))
+        return .connected(DriverData(version: version, info: info, status: status, streams: readings,
+                                     loadSeenAt: loadSeenAt))
     }
 
     private func readStreamList() {

@@ -119,10 +119,10 @@ private extension StreamReading {
 }
 
 /// The lines beside the graph of the clock
-func clockFacts(_ status: DriverMessage.Status) -> [Fact] {
+func clockFacts(_ data: DriverData) -> [Fact] {
     var facts: [Fact] = []
-    if let state = ClockState(status) { facts.append(Fact(label: localized("State"), value: state.text)) }
-    guard let ptp = status.ptp else { return facts }
+    if let state = data.clockState { facts.append(Fact(label: localized("State"), value: state.text)) }
+    guard let ptp = data.status?.ptp else { return facts }
     if let clock = ptp.grandmaster { facts.append(Fact(label: localized("Clock ID"), value: clock)) }
     facts.append(Fact(label: localized("PTP domain"), value: "\(ptp.domain)"))
     if let delay = ptp.pathDelayNs {
@@ -138,8 +138,8 @@ func statsReport(_ data: DriverData, history: FaultHistory, appVersion: String, 
         "\(localized("AES67 Manager"))\t\(appVersion)",
         "\(localized("Driver"))\t\(data.version ?? "")"
     ]]
-    if let status = data.status {
-        parts.append([localized("Clock")] + clockFacts(status).map { "\($0.label)\t\($0.value)" })
+    if data.status != nil {
+        parts.append([localized("Clock")] + clockFacts(data).map { "\($0.label)\t\($0.value)" })
     }
     let groups = StreamGroups(data.streams)
     let receive = groups.receive.map(ReceiveStats.init)

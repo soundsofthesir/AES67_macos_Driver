@@ -13,7 +13,7 @@ struct StatsView: View {
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 32) {
                     if let status = data.status {
-                        ClockStats(status: status, history: model.clock, report: { model.report })
+                        ClockStats(data: data, status: status, history: model.clock, report: { model.report })
                     }
                     if !groups.receive.isEmpty { ReceiveTable(rows: groups.receive.map(ReceiveStats.init)) }
                     if !groups.send.isEmpty { SendTable(rows: groups.send.map(SendStats.init)) }
@@ -29,6 +29,7 @@ struct StatsView: View {
 }
 
 private struct ClockStats: View {
+    let data: DriverData
     let status: DriverMessage.Status
     let history: ClockHistory
     let report: () -> String
@@ -41,8 +42,8 @@ private struct ClockStats: View {
                 CopyButton(title: localized("Copy report"), text: report)
             }
             HStack(alignment: .top, spacing: 32) {
-                FactList(facts: clockFacts(status))
-                if ClockState(status) != ClockState.none && history.points.count > 1 {
+                FactList(facts: clockFacts(data))
+                if data.clockState?.isBad == false && history.points.count > 1 {
                     ClockGraph(history: history, now: Date(timeIntervalSince1970: Double(status.madeAtMs) / 1000))
                 }
             }

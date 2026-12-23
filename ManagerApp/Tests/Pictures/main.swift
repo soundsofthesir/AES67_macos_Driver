@@ -20,7 +20,7 @@ func model(_ connection: DriverConnection, tab: ManagerTab = .streams, selected:
            isAdvanced: Bool = false) -> ManagerModel {
     let names = ["en0": "Ethernet"]
     let model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil),
-                             system: .init(isDriverInstalled: { true }, interfaceNames: { names }), appVersion: "0.1.0")
+                             interfaceNames: { names }, appVersion: "0.1.0")
     model.isAdvanced = isAdvanced
     model.take(connection, at: situationTime)
     model.select(selected)
@@ -152,8 +152,9 @@ if #available(macOS 14, *) {
     drawWindow("02-fault", history(Situation.faulty, isAdvanced: false, tab: .streams, selected: "FOH Mix"))
     drawWindow("03-fault-advanced", model(.connected(faulty), selected: "Reaper stems", isAdvanced: true))
     drawWindow("04-no-clock", model(.connected(driverData(Situation.running, ptp: noClock))))
+    drawWindow("16-ptp-no-network", model(.connected(driverData(Situation.running, ptp: noNetwork))))
     drawWindow("05-waiting-for-app", model(.connected(driverData(Situation.waiting))))
-    drawWindow("06-no-driver", model(.noDriver))
+    drawWindow("06-no-driver", model(.noDriver(isInstalled: true)))
     drawWindow("07-driver-too-old", model(.tooOld(version: "0.1.0 build 24 (abc1234)")))
     drawWindow("08-no-streams", model(.connected(driverData([]))))
     drawWindow("09-channels", model(.connected(running), tab: .channels))
@@ -166,7 +167,8 @@ if #available(macOS 14, *) {
     drawWindow("15-long-list-stats", model(.connected(driverData(Situation.many)), tab: .stats, isAdvanced: true))
     draw("20-menu", MenuPanel(model: model(.connected(running))) {})
     draw("21-menu-fault", MenuPanel(model: history(Situation.faulty)) {})
-    draw("22-menu-no-driver", MenuPanel(model: model(.noDriver)) {})
+    draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})
+    draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(driverData(Situation.running, ptp: noNetwork)))) {})
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
     draw("24-settings", SettingsView(model: model(.connected(running))))
 }

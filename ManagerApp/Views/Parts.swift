@@ -84,16 +84,19 @@ struct FactList: View {
 /// Says when its window can be seen: not while it is closed, in the Dock, or
 /// covered by others
 struct WindowVisibility: NSViewRepresentable {
-    let changed: (Bool) -> Void
+    /// Gets an ID that each view has of its own: SwiftUI can make the next one
+    /// before the last one goes
+    let changed: (UUID, Bool) -> Void
 
     func makeNSView(context: Context) -> VisibilityView { VisibilityView(changed: changed) }
     func updateNSView(_ view: VisibilityView, context: Context) {}
 
     final class VisibilityView: NSView {
-        private let changed: (Bool) -> Void
+        private let id = UUID()
+        private let changed: (UUID, Bool) -> Void
         private var observer: NSObjectProtocol?
 
-        init(changed: @escaping (Bool) -> Void) {
+        init(changed: @escaping (UUID, Bool) -> Void) {
             self.changed = changed
             super.init(frame: .zero)
         }
@@ -101,21 +104,31 @@ struct WindowVisibility: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { nil }
 
-        deinit { stop() }
+        deinit {
+            stop()
+            reportGone()
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
-            if let window {
-                observer = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-                ) { [weak self] _ in self?.report() }
+            guard let window else {
+                reportGone()
+                return
             }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.report() }
             // Not while SwiftUI is updating the views
             DispatchQueue.main.async { [weak self] in self?.report() }
         }
 
-        private func report() { changed(window?.occlusionState.contains(.visible) ?? false) }
+        private func report() { changed(id, window?.occlusionState.contains(.visible) ?? false) }
+
+        /// Without self, which may be freed before this runs
+        private func reportGone() {
+            DispatchQueue.main.async { [changed, id] in changed(id, false) }
+        }
 
         private func stop() {
             if let observer { NotificationCenter.default.removeObserver(observer) }

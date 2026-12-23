@@ -7,7 +7,7 @@ enum FaultSubject: Hashable {
 }
 
 enum FaultKind: Equatable {
-    case noClock, noPackets, wrongFormat, couldNotStart
+    case noClock, noNetwork, noPackets, wrongFormat, couldNotStart
 }
 
 /// A fault that the app saw
@@ -25,6 +25,8 @@ struct FaultRecord: Identifiable, Equatable {
     var text: String {
         switch (kind, seconds) {
         case (.noClock, let seconds?): return localized("Lost for %@", durationText(seconds))
+        case (.noNetwork, let seconds?): return localized("No network for %@", durationText(seconds))
+        case (.noNetwork, nil): return localized("No network")
         case (.noClock, nil): return start == nil ? localized("None") : localized("Lost")
         case (.noPackets, let seconds): return StreamFault.noPackets(seconds: seconds).text
         case (.wrongFormat, _): return StreamFault.wrongFormat.text
@@ -40,7 +42,7 @@ struct FaultRecord: Identifiable, Equatable {
         case (.noPackets, nil): what = localized("no packets")
         case (.wrongFormat, _): what = localized("wrong format")
         case (.couldNotStart, _): what = localized("could not start")
-        case (.noClock, _): what = text
+        case (.noClock, _), (.noNetwork, _): what = text
         }
         return start.map { localized("%1$@, %2$@", timeText($0), what) } ?? what
     }
@@ -76,13 +78,13 @@ struct FaultHistory: Equatable {
     }
 
     mutating func add(_ data: DriverData, at now: Date) {
-        guard let status = data.status else { return }
+        guard data.status != nil else { return }
         let gap = lastReading.map { now.timeIntervalSince($0) } ?? .infinity
         let isNext = gap >= 0 && gap <= Self.longestGap
         let wasSound = isNext ? sound : []
         sound = []
 
-        look(at: .clock, name: localized("Clock"), fault: ClockState(status).map { $0 == .none ? .noClock : nil },
+        look(at: .clock, name: localized("Clock"), fault: data.clockState.map(\.fault),
              wasSound: wasSound, gap: gap, now: now)
         for stream in data.streams {
             look(at: .stream(stream.id), name: stream.name, fault: stream.knownFault, silence: stream.silence,
@@ -130,7 +132,7 @@ struct FaultHistory: Equatable {
     private func seconds(of record: FaultRecord, silence: Int?, now: Date) -> Int? {
         switch record.kind {
         case .noPackets: return silence
-        case .noClock: return record.start.map { max(0, Int(now.timeIntervalSince($0))) }
+        case .noClock, .noNetwork: return record.start.map { max(0, Int(now.timeIntervalSince($0))) }
         case .wrongFormat, .couldNotStart: return nil
         }
     }
@@ -140,6 +142,16 @@ struct FaultHistory: Equatable {
         guard let seconds = records[index].seconds else { return }
         let isExact = gap <= Self.exactGap || (gap <= Self.longestGap && gap * 4 <= Double(seconds))
         if !isExact { records[index].seconds = nil }
+    }
+}
+
+private extension ClockState {
+    var fault: FaultKind? {
+        switch self {
+        case .none: return .noClock
+        case .noNetwork: return .noNetwork
+        default: return nil
+        }
     }
 }
 

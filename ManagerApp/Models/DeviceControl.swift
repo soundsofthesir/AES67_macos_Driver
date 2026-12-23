@@ -7,10 +7,6 @@ final class DeviceControl: ObservableObject {
 
     @Published private(set) var isRestarting = false
 
-    static var isDriverInstalled: Bool {
-        FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
-    }
-
     func restartCoreAudio() {
         guard !isRestarting else { return }
         isRestarting = true

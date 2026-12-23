@@ -86,10 +86,10 @@ private func text(_ facts: [Fact]) -> String { facts.map { "\($0.label): \($0.va
 
 private func testClockTexts() {
     func clock(_ ptp: DriverMessage.Ptp?, _ source: DriverMessage.Clock.Source = .ptp,
-        isStable: Bool = true) -> String {
-        guard let status = driverData([], ptp: ptp, source: source, isStable: isStable).status else { return "" }
-        let fault = NetworkFault(status)
-        return [ClockState(status)?.text ?? "nil", fault?.text, fault?.detail].compactMap { $0 }.joined(separator: " | ")
+               isStable: Bool = true, interfaces: [String] = [], loadSeenAt: Date? = nil) -> String {
+        let data = driverData([], ptp: ptp, source: source, isStable: isStable, loadSeenAt: loadSeenAt)
+        let fault = NetworkFault(data, interfaces: interfaces)
+        return [data.clockState?.text ?? "nil", fault?.text, fault?.detail].compactMap { $0 }.joined(separator: " | ")
     }
     expectEqual(clock(ptp()), "Locked", "locked")
     expectEqual(clock(ptp(.acquiring)), "Locking", "a clock is there")
@@ -104,7 +104,20 @@ private func testClockTexts() {
     expectEqual(clock(nil, .internal), "Off", "PTP is off")
     expectEqual(clock(nil, .stream), "From a stream", "a stream sets the rate")
     expectEqual(clock(nil, .stream, isStable: false), "Locking", "not yet")
-    expectTrue(NetworkFault(nil) == nil, "no status")
+    expectTrue(NetworkFault(nil, interfaces: []) == nil, "no status")
+
+    expectEqual(clock(noNetwork, interfaces: ["Ethernet"]), "None | PTP can't use Ethernet.", "PTP can't listen")
+    expectEqual(clock(noNetwork), "None | PTP can't use the network.", "on an interface without a name")
+    expectEqual(clock(noNetwork, interfaces: ["Ethernet", "USB LAN"]), "None | PTP can't use the network.", "one of two")
+    expectEqual(ClockState.noNetwork.menuText, "No network", "the same in the menu")
+
+    // Just after the driver started
+    for ptp in [noClock, noNetwork] {
+        expectEqual(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(-7)), "nil", "not known yet")
+        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(-9)).hasPrefix("None | "), "known by now")
+        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(3600)).hasPrefix("None | "), "clock set back")
+    }
+    expectEqual(clock(ptp(), loadSeenAt: situationTime), "Locked", "a lock counts at once")
     expectTrue(noClock.otherDomainNumber == 3 &&
                    ptp(otherDomain: "Announces on domain 99999999999999999999").otherDomainNumber == nil, "domain number")
 }
@@ -112,8 +125,8 @@ private func testClockTexts() {
 private func testNetworkTexts() {
     let names = ["en0": "Ethernet", "en7": "USB LAN", "10.0.0.5": "Ethernet"]
     func network(_ interfaces: [String?], _ isAdvanced: Bool = false) -> String {
-        networkText(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }, names: names,
-            isAdvanced: isAdvanced)
+        interfaceTexts(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }, names: names,
+                       isAdvanced: isAdvanced).joined(separator: ", ")
     }
     expectEqual(network(["en0", "en0", nil]), "Ethernet", "one network")
     expectEqual(network(["en0"], true), "Ethernet (en0)", "advanced")
@@ -155,8 +168,7 @@ private func testStats() {
                           new: .send(.init(packetsSent: 0, sendErrors: 5, packetsSkipped: 1)))
     expectEqual(send(failing), "0 0.0 10 !4 (+1) !6 (+5)", "sends that fail")
 
-    guard let status = driverData([]).status else { return }
-    expectEqual(text(clockFacts(status)),
+    expectEqual(text(clockFacts(driverData([]))),
                 "State: Locked; Clock ID: 00-1D-C1-FF-FE-D1-7B-F3; PTP domain: 0; Path delay: 84.2 \u{b5}s", "clock facts")
 
     var history = FaultHistory()
@@ -169,15 +181,15 @@ private func testStats() {
 }
 
 private func testProblems() {
-    func problem(_ connection: DriverConnection, isInstalled: Bool = true) -> String {
-        guard let problem = DriverProblem(connection, isInstalled: isInstalled, appVersion: "1.0") else { return "nil" }
+    func problem(_ connection: DriverConnection) -> String {
+        guard let problem = DriverProblem(connection, appVersion: "1.0") else { return "nil" }
         return ([problem.title] + problem.facts.map { "\($0.label) \($0.value)" } + (problem.action == nil ? [] : ["restart"]))
             .joined(separator: " | ")
     }
     expectEqual(problem(.notReadYet), "nil", "not read yet")
     expectEqual(problem(.connected(driverData([]))), "nil", "connected")
-    expectEqual(problem(.noDriver), "Driver not loaded | restart", "not loaded")
-    expectEqual(problem(.noDriver, isInstalled: false), "Driver not installed", "not installed")
+    expectEqual(problem(.noDriver(isInstalled: true)), "Driver not loaded | restart", "not loaded")
+    expectEqual(problem(.noDriver(isInstalled: false)), "Driver not installed", "not installed")
     expectEqual(problem(.tooOld(version: "0.1.0 build 24")), "Driver too old | Version 0.1.0 build 24", "old driver")
     expectEqual(problem(.tooOld(version: nil)), "Driver too old", "old driver without a version")
     expectEqual(problem(.otherProtocol(major: 2, minor: 0, version: "3.0")),
@@ -203,9 +215,11 @@ private func testSampleFiles(_ folder: String) throws {
     expectEqual(text(groups.other[0].faultFacts(among: streams)), "Reason: Can't read the entry", "sample, reason")
     expectEqual(text(groups.send[0].networkFacts), "Address: 239.69.1.2:5004; Format: L24, 48 kHz, 0.125 ms",
         "sample, facts")
-    expectTrue(ClockState(status) == .locked && NetworkFault(status) == nil, "sample, clock")
+    expectTrue(ClockState(status) == .locked, "sample, clock")
 
     let withoutClock = try DriverMessage.decode(DriverMessage.Status.self, from: read("aess-no-master"))
-    expectTrue(NetworkFault(withoutClock)?.text == "No clock on domain 0." &&
-                   NetworkFault(withoutClock)?.detail == "Domain 1 has one.", "sample without a clock")
+    let data = DriverData(version: nil, info: .init(protocolMajor: 1, protocolMinor: 1, commands: [], loadID: ""),
+                          status: withoutClock, streams: [])
+    let fault = NetworkFault(data, interfaces: [])
+    expectTrue(fault?.text == "No clock on domain 0." && fault?.detail == "Domain 1 has one.", "sample without a clock")
 }

@@ -9,17 +9,17 @@ struct DriverProblem: Equatable {
     var action: Action?
 
     /// Nil while there is none, and until the first answer
-    init?(_ connection: DriverConnection, isInstalled: Bool, appVersion: String) {
+    init?(_ connection: DriverConnection, appVersion: String) {
         func version(_ version: String?) -> [Fact] {
             version.map { [Fact(label: localized("Version"), value: singleLine($0))] } ?? []
         }
         switch connection {
         case .notReadYet, .connected:
             return nil
-        case .noDriver where isInstalled:
+        case .noDriver(isInstalled: true):
             title = localized("Driver not loaded")
             action = .restartCoreAudio
-        case .noDriver:
+        case .noDriver(isInstalled: false):
             title = localized("Driver not installed")
         case .tooOld(let driver):
             title = localized("Driver too old")

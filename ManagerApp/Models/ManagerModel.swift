@@ -5,16 +5,10 @@ enum ManagerTab: CaseIterable {
     case streams, channels, stats
 }
 
-/// Something on the screen that shows the status
-enum StatusViewer: Hashable {
-    case window, menu
-}
-
 /// What the window and the menu bar item show. It collects the driver's
 /// readings, as DriverMonitor has only the last two. Used on the main thread.
 final class ManagerModel: ObservableObject {
     @Published private(set) var connection = DriverConnection.notReadYet
-    @Published private(set) var isDriverInstalled = false
     @Published private(set) var faults = FaultHistory()
     @Published private(set) var clock = ClockHistory()
     /// The names of the network interfaces, as System Settings has them
@@ -40,22 +34,23 @@ final class ManagerModel: ObservableObject {
 
     private let settings: AppSettings
     private let monitor: DriverMonitor?
-    private let system: System
-    private var watches: [StatusViewer: DriverWatch] = [:]
+    private let readInterfaceNames: () -> [String: String]
+    private let longestLiveAge: TimeInterval
+    private var visibleViews: Set<UUID> = []
+    private var liveWatch: DriverWatch?
     private var menuBarWatch: DriverWatch?
     private var subscription: AnyCancellable?
     private var expiry: DispatchWorkItem?
+    private var statusTakenAt: DispatchTime?
+    private var namesReadAt: Date?
 
-    /// What the model asks the Mac for, apart from the driver
-    struct System {
-        var isDriverInstalled: () -> Bool
-        var interfaceNames: () -> [String: String]
-    }
-
-    init(monitor: DriverMonitor?, settings: AppSettings, system: System, appVersion: String) {
+    /// While someone looks, a status older than `longestLiveAge` isn't shown any more
+    init(monitor: DriverMonitor?, settings: AppSettings, interfaceNames: @escaping () -> [String: String],
+         appVersion: String, longestLiveAge: TimeInterval = 5) {
         self.monitor = monitor
         self.settings = settings
-        self.system = system
+        readInterfaceNames = interfaceNames
+        self.longestLiveAge = longestLiveAge
         self.appVersion = appVersion
         isAdvanced = settings.isAdvanced
         isInMenuBar = settings.isInMenuBar
@@ -66,10 +61,15 @@ final class ManagerModel: ObservableObject {
     // MARK: - Reading
 
     /// Reads the status once a second while one of them is visible
-    func setVisible(_ viewer: StatusViewer, _ isVisible: Bool) {
-        guard isVisible != (watches[viewer] != nil) else { return }
-        watches[viewer] = isVisible ? monitor?.watch(.live) : nil
-        if isVisible && data?.status != nil { limitAge() }
+    func setVisible(_ view: UUID, _ isVisible: Bool) {
+        guard isVisible != visibleViews.contains(view) else { return }
+        if isVisible { visibleViews.insert(view) } else { visibleViews.remove(view) }
+        if visibleViews.isEmpty {
+            liveWatch = nil
+        } else if liveWatch == nil {
+            liveWatch = monitor?.watch(.live)
+        }
+        limitAge()
     }
 
     private func updateMenuBarWatch() {
@@ -78,34 +78,47 @@ final class ManagerModel: ObservableObject {
     }
 
     func take(_ new: DriverConnection, at now: Date) {
-        if new.data?.streams.map(\.entry.networkInterface) != connection.data?.streams.map(\.entry.networkInterface) {
-            interfaceNames = system.interfaceNames()
-        }
-        if new == .noDriver { isDriverInstalled = system.isDriverInstalled() }
+        updateInterfaceNames(for: new, at: now)
         connection = new
-
-        expiry?.cancel()
+        statusTakenAt = new.data?.status == nil ? nil : .now()
+        limitAge()
         guard let data = new.data, let status = data.status else { return }
         faults.add(data, at: now)
         clock.add(status)
-        limitAge()
+    }
+
+    private static let namesPause: TimeInterval = 5
+
+    /// Again while one has no name: its adapter can be plugged in later
+    private func updateInterfaceNames(for new: DriverConnection, at now: Date) {
+        let used = usedInterfaces(new.data?.streams ?? [])
+        let isNew = used != usedInterfaces(data?.streams ?? [])
+        let isMissing = used.contains { interfaceNames[$0] == nil }
+        let isDue = namesReadAt.map { abs(now.timeIntervalSince($0)) >= Self.namesPause } ?? true
+        guard isNew || (isMissing && isDue) else { return }
+        namesReadAt = now
+        let names = readInterfaceNames()
+        if names != interfaceNames { interfaceNames = names }
     }
 
     /// A Core Audio call can hang. The last reading then stays, and is no
-    /// longer true.
+    /// longer true. Counted from that reading, also when a view opens or closes.
     private func limitAge() {
         expiry?.cancel()
+        guard let statusTakenAt else { return }
         let work = DispatchWorkItem { [weak self] in self?.forgetStatus() }
         expiry = work
-        let longest = watches.isEmpty ? FaultHistory.longestGap : Self.longestLiveAge
-        DispatchQueue.main.asyncAfter(deadline: .now() + longest, execute: work)
+        let longest = visibleViews.isEmpty ? FaultHistory.longestGap : longestLiveAge
+        // A view that opens gets a moment for its first reading
+        let soonest = DispatchTime.now() + min(longest, Self.firstReadingTime)
+        DispatchQueue.main.asyncAfter(deadline: max(statusTakenAt + longest, soonest), execute: work)
     }
 
-    /// While someone looks, an older status isn't shown any more
-    private static let longestLiveAge: TimeInterval = 5
+    private static let firstReadingTime: TimeInterval = 2
 
     func forgetStatus() {
         guard case .connected(var data) = connection else { return }
+        statusTakenAt = nil
         data.status = nil
         data.streams = data.streams.map(\.withoutStatus)
         connection = .connected(data)
@@ -115,9 +128,17 @@ final class ManagerModel: ObservableObject {
 
     var data: DriverData? { connection.data }
     var groups: StreamGroups { StreamGroups(data?.streams ?? []) }
-    var networkFault: NetworkFault? { NetworkFault(data?.status) }
+    var networkFault: NetworkFault? { NetworkFault(data, interfaces: interfaces) }
+    /// The networks that the streams use
+    var interfaces: [String] {
+        interfaceTexts(data?.streams ?? [], names: interfaceNames, isAdvanced: isAdvanced)
+    }
+    var hasDevice: Bool {
+        if case .noDriver = connection { return false }
+        return true
+    }
     var problem: DriverProblem? {
-        DriverProblem(connection, isInstalled: isDriverInstalled, appVersion: appVersion)
+        DriverProblem(connection, appVersion: appVersion)
     }
 
     /// The streams with a fault now, in the sidebar's order

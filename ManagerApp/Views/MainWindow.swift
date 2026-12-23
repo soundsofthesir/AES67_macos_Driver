@@ -13,7 +13,7 @@ struct MainWindow: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: Self.smallestSize.width, minHeight: Self.smallestSize.height)
-        .background(WindowVisibility { model.setVisible(.window, $0) })
+        .background(WindowVisibility(changed: model.setVisible))
         .toolbar { MainToolbar(model: model) }
         .navigationTitle("AES67 Manager")
     }
@@ -76,7 +76,7 @@ private struct MainToolbar: ToolbarContent {
             HStack(spacing: 16) {
                 if !network.isEmpty { ToolbarFact(label: localized("Network"), value: network) }
                 if let clock { ToolbarFact(label: localized("Clock"), value: clock.text, detail: domain,
-                    isBad: clock == .none) }
+                    isBad: clock.isBad) }
             }
             .padding(.horizontal, 8)
         }
@@ -93,10 +93,10 @@ private struct MainToolbar: ToolbarContent {
     }
 
     private var network: String {
-        networkText(model.data?.streams ?? [], names: model.interfaceNames, isAdvanced: model.isAdvanced)
+        model.interfaces.joined(separator: ", ")
     }
 
-    private var clock: ClockState? { model.data?.status.flatMap { ClockState($0) } }
+    private var clock: ClockState? { model.data?.clockState }
 
     private var domain: String {
         guard model.isAdvanced, let ptp = model.data?.status?.ptp else { return "" }

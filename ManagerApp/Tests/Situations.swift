@@ -43,10 +43,10 @@ func silent(_ name: String, seconds: UInt64?, first: Int, count: Int, address: S
             new: .receive(.init()))
 }
 
-func ptp(_ state: DriverMessage.Ptp.State = .locked, domain: Int = 0, isGrandmaster: Bool = false,
+func ptp(_ state: DriverMessage.Ptp.State = .locked, domain: Int = 0, isGrandmaster: Bool = false, isReceiving: Bool = true,
          grandmaster: String? = "00-1D-C1-FF-FE-D1-7B-F3", offset: Double? = 0.05,
          otherDomain: String? = nil) -> DriverMessage.Ptp {
-    .init(state: state, domain: domain, receiving: true, grandmaster: grandmaster, isGrandmaster: isGrandmaster,
+    .init(state: state, domain: domain, receiving: isReceiving, grandmaster: grandmaster, isGrandmaster: isGrandmaster,
           offsetSamples: offset, pathDelayNs: grandmaster == nil ? nil : 84_200, ignoredGrandmaster: nil,
           otherDomain: otherDomain, pathDelayReport: nil)
 }
@@ -54,13 +54,18 @@ func ptp(_ state: DriverMessage.Ptp.State = .locked, domain: Int = 0, isGrandmas
 let noClock = ptp(.acquiring, grandmaster: nil, offset: nil,
                   otherDomain: "no master on domain 0; Announces on domain 3 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3")
 
+/// Its interface is down, as the driver then says it
+let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: nil)
+
 func driverData(_ streams: [StreamReading], ptp: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
-                source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true) -> DriverData {
+                source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true,
+                loadSeenAt: Date? = nil) -> DriverData {
     let clock = DriverMessage.Clock(source: source, sampleRate: 48000, stable: isStable, domain: 0)
     let status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
                                       streams: streams.compactMap(\.status))
     let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: 1, commands: [], loadID: "1")
-    return DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams)
+    return DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
+                      loadSeenAt: loadSeenAt)
 }
 
 enum Situation {

@@ -28,7 +28,7 @@ struct ManagerCommands: Commands {
                     ))
                 }
             }
-            .disabled(model.connection == .noDriver)
+            .disabled(!model.hasDevice)
 
             Button("Restart Core Audio") { device.restartCoreAudio() }
                 .disabled(device.isRestarting)

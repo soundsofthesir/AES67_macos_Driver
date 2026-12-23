@@ -63,6 +63,8 @@ private func testFaultsUnseen() {
     expectEqual(records([(0, playing, locked), (30, silence(12), locked), (60, silence(42), locked),
                          (180, silence(162), locked), (210, playing, locked)]),
                 "18 A No packets for 2 min over", "but a long fault can be told")
+    expectEqual(records([(0, playing, locked), (1, playing, noNetwork), (4, playing, noNetwork), (5, playing, noClock)]),
+                "5 Clock Lost for 0 s now; 1 Clock No network for 3 s over", "PTP can't listen, then has no clock")
     // Nobody looked for an hour
     expectEqual(records([(0, playing, locked), (3600, silence(20), locked)]), "? A No packets for 20 s now",
                 "the start isn't known after a pause")

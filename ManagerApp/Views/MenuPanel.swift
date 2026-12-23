@@ -22,15 +22,15 @@ struct MenuPanel: View {
         }
         .padding(16)
         .frame(width: 292, alignment: .leading)
-        .background(WindowVisibility { model.setVisible(.menu, $0) })
+        .background(WindowVisibility(changed: model.setVisible))
     }
 
     private var summary: some View {
         let groups = model.groups
-        let clock = model.data?.status.flatMap { ClockState($0) }
+        let clock = model.data?.clockState
         return VStack(spacing: 4) {
             if let clock {
-                line(localized("Clock"), Figure(text: clock.text, isBad: clock == .none))
+                line(localized("Clock"), Figure(text: clock.menuText, isBad: clock.isBad))
             }
             line(localized("Receive"), Figure(text: localized("%lld streams", groups.receive.count)))
             line(localized("Send"), Figure(text: localized("%lld streams", groups.send.count)))
