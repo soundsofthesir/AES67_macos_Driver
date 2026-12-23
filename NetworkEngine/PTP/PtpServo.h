@@ -190,11 +190,13 @@ public:
         // wrong, and all of them after a missed step, until its older Syncs
         // have left the window (#339, #356). In simulation, with one low reply
         // around a step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the
-        // reply moved the path delay by more than 55 us in 16 of 30,720 runs
-        // at 8 Sync/s and 292 of 30,720 at 1 Sync/s, by up to 294 us. Without
-        // early Syncs it is rare: 10 of 61,440 at 1 Sync/s. With a rate change
-        // after a gap instead it was 75 of 17,280 at 1 Sync/s and 1,529 of
-        // 17,280 at 0.5 Sync/s. No bound is known.
+        // reply moved the path delay by more than 55 us while Locked in 16 of
+        // 30,720 runs at 8 Sync/s and 292 of 30,720 at 1 Sync/s, by up to
+        // 294 us. Without early Syncs it is rare: 10 of 61,440 runs at
+        // 1 Sync/s, counting new seeds and those the rule was chosen on. With
+        // a rate change after a gap instead it was 75 of 17,280 at 1 Sync/s
+        // and 1,529 of 17,280 at 0.5 Sync/s, also while Locked. No bound is
+        // known.
         //
         // Half the default lock threshold. It stays the same when ptp.json
         // changes the threshold: at the lowest one, 50 us, it is all of it
