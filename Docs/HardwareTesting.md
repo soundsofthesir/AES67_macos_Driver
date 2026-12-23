@@ -6,7 +6,7 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
 
 ## Before you start
 
-1. Install the latest [release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or [build](../README.md#building) current `main`. Then see whether it has the newer features:
+1. Install the latest [release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or [build](../CONTRIBUTING.md#build) current `main`. Then see whether it has the newer features:
 
    ```bash
    aes67ctl help | grep "aes67ctl browse"
@@ -208,7 +208,7 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
    /usr/bin/log show --last 14d --style compact --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: locked"' | head -n 3
    ```
 
-The package doesn't have the Manager app. If you [built](../README.md#building) it, check these too:
+The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
 
 1. Click Open Firewall Settings in the PTP panel. Report which pane opens, and your macOS version.
 2. Without the mouse, choose channels and streams in the Advanced view of Channel Mapping and in Diagnostic.

@@ -10,7 +10,7 @@ The probe of step 0 ran on 23 December 2026 on a GitHub runner with macOS 15.8.3
 
 The Manager app and `aes67ctl` run as a user. The driver runs as `_coreaudiod` in Apple's sandboxed driver host. How can the apps read live status from the driver, and change its streams, without a restart of Core Audio?
 
-Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, about 20 in one session left system audio daemons using all CPU until logout ([README](../README.md)).
+Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, about 20 in one session left system audio daemons using all CPU until logout ([Setting up streams](StreamSetup.md#restarts-and-the-background-service)).
 
 ## Recommendation
 
