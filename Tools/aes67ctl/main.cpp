@@ -257,7 +257,7 @@ bool restartAndWait() {
     }
     if (!waitForDevice(kDeviceTimeout)) {
         std::cerr << "AES67 Device did not appear within " << kDeviceTimeout.count()
-                  << " s; see: log show --last 2m --info --predicate 'subsystem == \"com.aes67driver\"'" << std::endl;
+                  << " s; see: /usr/bin/log show --last 2m --info --predicate 'subsystem == \"com.aes67driver\"'" << std::endl;
         return false;
     }
     return true;

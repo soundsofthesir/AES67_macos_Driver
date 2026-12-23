@@ -462,6 +462,18 @@ jobs:
       - name: Rules for the jobs to run
         run: .github/scripts/test-ci-jobs.sh
 
+      # zsh has a log command of its own, so the one from macOS needs its path
+      # or sudo. Comments and design documents are left out.
+      - name: Commands that read the log
+        run: |
+          found=0
+          git grep -nP '^(?!\s*//).*(?<!sudo )(?<![\w/])log (show|stream)\b' -- \
+            '*.md' '*.html' '*.sh' '*.cpp' '*.h' '*.swift' \
+            ':!Docs/Spikes' ':!Docs/ControlChannel-Plan.md' || found=$?
+          # 1 is no match. Anything above that is an error of git grep.
+          if [ "$found" = 0 ]; then echo "Write /usr/bin/log in the lines above" >&2; fi
+          [ "$found" = 1 ]
+
       # Only the lines this change adds: about ten older files still have
       # trailing whitespace. HEAD^1 is the base branch on a PR, and the commit
       # before on main.
