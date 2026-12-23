@@ -13,7 +13,8 @@ RtpPlacement::RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept
     , copyReachFrames_(std::llround(static_cast<double>(config.sourceSwitchFrames) * kCopyReachSeconds /
                                     kSourceSwitchSeconds))
     , mapping_(mapping)
-    , lastMargin_(config.linkOffsetFrames)
+    , recentMargin_(config.linkOffsetFrames)
+    , olderMargin_(config.linkOffsetFrames)
 {
 }
 
@@ -26,7 +27,7 @@ void RtpPlacement::reset() noexcept {
     followsShared_ = true;
     placedShared_ = NetworkTimeMapping::kUnset;
     pushedFrom_ = NetworkTimeMapping::kUnset;
-    lastMargin_ = config_.linkOffsetFrames;
+    restartMargins(config_.linkOffsetFrames);
     candidateCount_ = 0;
     ptpRunPackets_ = 0;
 }
@@ -71,6 +72,22 @@ bool RtpPlacement::inWindow(int64_t margin) const noexcept {
 
 bool RtpPlacement::isRestart(int64_t step) const noexcept {
     return std::llabs(step) > 2 * config_.linkOffsetFrames;
+}
+
+void RtpPlacement::addMargin(int64_t margin, uint32_t frames) noexcept {
+    if (recentMarginFrames_ >= config_.sourceSwitchFrames) {
+        olderMargin_ = recentMargin_;
+        recentMargin_ = margin;
+        recentMarginFrames_ = 0;
+    }
+    recentMargin_ = std::max(recentMargin_, margin);
+    recentMarginFrames_ += frames;
+}
+
+void RtpPlacement::restartMargins(int64_t margin) noexcept {
+    recentMargin_ = margin;
+    olderMargin_ = margin;
+    recentMarginFrames_ = 0;
 }
 
 void RtpPlacement::followSharedMove(uint32_t networkTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival,
@@ -255,7 +272,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     if (ssrc == ssrc_ && inWindow(margin)) {
         candidateCount_ = 0;
         pushedFrom_ = NetworkTimeMapping::kUnset;
-        lastMargin_ = margin;
+        addMargin(margin, frames);
         return {Verdict::Accepted, position, false};
     }
 
@@ -314,7 +331,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     pushedFrom_ = NetworkTimeMapping::kUnset;
     if (inWindow(margin)) {
         // New SSRC on the same timeline (e.g. a PTP-locked sender restarted)
-        lastMargin_ = margin;
+        restartMargins(margin);
         return {Verdict::Accepted, position, false};
     }
 
@@ -341,23 +358,28 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         }
         placedShared_ = shared + (arrivalAnchor - position);
     } else {
-        // Where the packet goes by another shared offset, if it can be played there
-        const auto fitsAt = [&](int64_t offset) {
+        // Where the packet goes by another shared offset, if it can be played
+        // there with `spare` frames left at both ends of the window
+        const auto fitsAt = [&](int64_t offset, int64_t spare) {
             const int64_t at = unwrapNear(networkTimestamp, localArrival - offset) + offset;
-            return inWindow(marginOf(at, frames, localArrival)) ? std::optional<int64_t>(at) : std::nullopt;
+            const int64_t marginAt = marginOf(at, frames, localArrival);
+            return marginAt > spare && marginAt <= 2 * config_.linkOffsetFrames - spare ? std::optional<int64_t>(at)
+                                                                                        : std::nullopt;
         };
         // Drift moves the margins bit by bit, and a jump of the timestamps at once
-        const bool jumped = std::llabs(candidateFirstMargin_ - lastMargin_) > config_.linkOffsetFrames / 2;
+        const bool jumped = std::llabs(candidateFirstMargin_ - std::max(recentMargin_, olderMargin_)) >
+                            config_.linkOffsetFrames / 2;
         std::optional<int64_t> onShared;
         std::optional<int64_t> asBefore;
         if (!why.ptpFixed && !followsShared_ && jumped) {
             // As with a first packet: another stream of its sender may have
             // moved the shared mapping there
-            onShared = fitsAt(shared);
+            onShared = fitsAt(shared, 0);
         } else if (!why.ptpFixed && pushedFrom != NetworkTimeMapping::kUnset) {
             // Its sender changed nothing: back where it was. Streams that were
-            // pushed out together stay aligned
-            asBefore = fitsAt(pushedFrom);
+            // pushed out together stay aligned. Not if it was near an edge of the
+            // window there: jitter would go on taking packets outside
+            asBefore = fitsAt(pushedFrom, marginTolerance);
         }
         followsShared_ = onShared.has_value();
         if (onShared) {
@@ -375,7 +397,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     ++reanchors_;
     why.marginAfter = marginOf(placedAt, frames, localArrival);
     why.offsetAfter = placedShared_ + privateAdjust_;
-    lastMargin_ = why.marginAfter;
+    restartMargins(why.marginAfter);
     lastReanchor_ = why;
     return {Verdict::Accepted, placedAt, true};
 }

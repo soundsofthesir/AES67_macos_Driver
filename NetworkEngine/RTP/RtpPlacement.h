@@ -175,6 +175,10 @@ private:
     // any rate and latency. The limit is the window's width: beyond it no
     // packet fits both before and after, so one packet tells which it is on
     bool isRestart(int64_t step) const noexcept;
+    // A packet of the stream landed inside the window
+    void addMargin(int64_t margin, uint32_t frames) noexcept;
+    // The stream was placed anew: margins from before don't count
+    void restartMargins(int64_t margin) noexcept;
     // `shared` differs from the offset the stream was placed by: go along, or
     // keep the stream where it is. `ssrc` and the rest are the packet's
     void followSharedMove(uint32_t networkTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival,
@@ -217,9 +221,13 @@ private:
     // The shared offset the stream was on before another stream's move put it
     // outside its window. kUnset again once a packet lands inside.
     int64_t pushedFrom_{NetworkTimeMapping::kUnset};
-    // Of the last packet of ssrc_ inside the window. A first packet anchored to
-    // its arrival has a margin of one link offset.
-    int64_t lastMargin_;
+    // The largest margin of the last packets of ssrc_ inside the window, in two
+    // halves of 50 ms of audio each. The largest, as a packet can be late but
+    // not early: one that is late is then not taken for a jump. A first packet
+    // anchored to its arrival has a margin of one link offset.
+    int64_t recentMargin_;
+    int64_t olderMargin_;
+    int64_t recentMarginFrames_{0};
 
     int candidateCount_{0};
     uint32_t candidateSsrc_{0};
