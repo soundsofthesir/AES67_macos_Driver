@@ -12,6 +12,7 @@
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "SocketFaults.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -239,6 +240,7 @@ bool testSDPStringGeneration() {
 // Critical wait (#201)
 //
 
+#ifdef __APPLE__
 static uint64_t ticksFromNanos(uint64_t ns) {
     mach_timebase_info_data_t tb{};
     mach_timebase_info(&tb);
@@ -290,6 +292,7 @@ bool testCriticalWaitInBackgroundBand() {
     std::cout << "PASS" << std::endl;
     return true;
 }
+#endif  // __APPLE__
 
 //
 // Sending Tests (#154)
@@ -493,8 +496,12 @@ int main() {
 
     std::cout << "Critical Wait Tests:" << std::endl;
     std::cout << "-------------------" << std::endl;
+#ifdef __APPLE__
     testCriticalWaitHonoursDeadline();
     testCriticalWaitInBackgroundBand();
+#else
+    TestSkip::skip("they test a kqueue timer, which only macOS has");
+#endif
     std::cout << std::endl;
 
     std::cout << "========================================" << std::endl;
@@ -503,5 +510,5 @@ int main() {
     std::cout << "  Failed: " << testsFailed << std::endl;
     std::cout << "========================================" << std::endl;
 
-    return testsFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(testsFailed);
 }
