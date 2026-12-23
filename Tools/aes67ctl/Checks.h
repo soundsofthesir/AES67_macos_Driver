@@ -5,6 +5,8 @@
 
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/StreamConfig.h"
+#include <chrono>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
@@ -99,6 +101,8 @@ std::vector<std::string> groupsOn(const std::string& interfaceName, const std::v
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {
     bool readable{true};    ///< false: `log show` failed, so nothing below is known
+    bool hasStart{false};   ///< the log has a line the driver writes once, when it starts
+    bool isCutOff{false};   ///< from ptpLogFrom(): the log has no word of the lock, and has lost the driver's start
     std::string lock;       ///< the last lock change ("locked to grandmaster ...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
@@ -117,7 +121,14 @@ PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// parsePtpLog() of what `log show` printed, unless it failed: it exits with
 /// 77 for an account that isn't an administrator.
-PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput);
+/// @param sinceStart How long ago Core Audio started. Less than 0 if the
+///        Mac's clock was set back since.
+PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput,
+                  std::chrono::seconds sinceStart = std::chrono::seconds(0));
+
+/// The time from `start`, a local time as `log show --start` takes it
+/// ("2026-11-18 15:08:16"), to `now`. 0 if `start` can't be read.
+std::chrono::seconds timeSince(const std::string& start, std::time_t now);
 
 /// Why the driver doesn't run PTP with this "clockSource", whatever ptp.json
 /// says: `off: "clockSource" in streams.json is "mac"`. "" if it can.

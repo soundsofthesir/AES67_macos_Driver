@@ -35,6 +35,7 @@ std::string ptpProblem(const SDPSession& sdp, const std::optional<PtpHere>& ptp)
     }
     if (!ptp->enabled) return theirs + ", and PTP is off here";
     if (!ptp->lockKnown) return theirs + ", and the lock of this Mac is unknown: can't read the log";
+    if (ptp->isLogCutOff) return theirs + ", and the lock of this Mac is unknown: the log no longer has it";
     if (ptp->grandmaster.empty()) {
         return theirs + ", and this Mac has no PTP lock on domain " + std::to_string(ptp->domain);
     }
@@ -112,6 +113,12 @@ std::string interfaceProblem(const PersistedStreamConfig& stream, const LookUpIn
 }
 
 }  // namespace
+
+void readLock(const PtpLog& log, PtpHere& ptp) {
+    ptp.grandmaster = lockedGrandmaster(log.lock);
+    ptp.lockKnown = log.readable;
+    ptp.isLogCutOff = log.isCutOff;
+}
 
 std::string onlySender(const SDPSession& sdp) {
     in_addr sender{};
