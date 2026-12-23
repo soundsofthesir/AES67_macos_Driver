@@ -136,7 +136,7 @@ struct WelcomeStep: View {
 
             // Description
             VStack(spacing: 8) {
-                Text("This wizard will help you set up your first AES67 audio stream in just a few steps.")
+                Text("This wizard adds your first AES67 stream to the app.")
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
 
@@ -615,26 +615,25 @@ struct FinishStep: View {
             Spacer()
 
             // Icon
-            ZStack {
-                Circle()
-                    .fill((hasStreams ? Color.green : Color.secondary).opacity(0.1))
-                    .frame(width: 80, height: 80)
+            Image(systemName: "waveform.circle")
+                .font(.system(size: 50))
+                .foregroundColor(.secondary)
+                .accessibilityHidden(true)
 
-                Image(systemName: hasStreams ? "checkmark.circle.fill" : "waveform.circle")
-                    .font(.system(size: 50))
-                    .foregroundColor(hasStreams ? .green : .secondary)
-            }
-            .accessibilityHidden(true)
+            // Title. The app doesn't control the driver yet (#27).
+            VStack(spacing: 8) {
+                Text(hasStreams ? localized("Saved in the App") : localized("No Streams Added"))
+                    .font(.title)
+                    .fontWeight(.semibold)
 
-            // Title
-            Text(hasStreams ? localized("You're All Set!") : localized("No Streams Added"))
-                .font(.title)
-                .fontWeight(.semibold)
+                if hasStreams {
+                    Text(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", driverManager.streams.count,
+                                   driverManager.usedInputCount, driverManager.usedOutputCount))
+                        .foregroundColor(.secondary)
 
-            if hasStreams {
-                Text(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", driverManager.streams.count,
-                               driverManager.usedInputCount, driverManager.usedOutputCount))
-                    .foregroundColor(.secondary)
+                    Text("Set up streams in the driver with aes67ctl.")
+                        .foregroundColor(.secondary)
+                }
             }
 
             // Quick settings
