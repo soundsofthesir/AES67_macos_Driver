@@ -71,9 +71,12 @@ struct StreamDetailView: View {
                 if let mapping {
                     GroupBox("Channel Mapping") {
                         InfoRow(label: localized("Device Channels"),
-                               value: channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount),
-                               spokenValue: spokenChannelRange(start: mapping.deviceChannelStart,
-                                                               count: mapping.deviceChannelCount))
+                               value: directedRangeText(mapping, direction: stream.direction)
+                                   ?? channelRangeText(start: mapping.deviceChannelStart,
+                                                       count: mapping.deviceChannelCount),
+                               spokenValue: spokenDirectedRange(mapping, direction: stream.direction)
+                                   ?? spokenChannelRange(start: mapping.deviceChannelStart,
+                                                         count: mapping.deviceChannelCount))
                         InfoRow(label: localized("Stream Channels"), value: channelRangeText(start: 0, count: mapping.streamChannelCount),
                                spokenValue: spokenChannelRange(start: 0, count: mapping.streamChannelCount))
 

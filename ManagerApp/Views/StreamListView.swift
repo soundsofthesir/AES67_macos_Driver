@@ -147,8 +147,9 @@ struct StreamRowView: View {
             .foregroundColor(.secondary)
 
             if let mapping {
-                Text(localized("Channels %@", channelRangeText(start: mapping.deviceChannelStart,
-                                                               count: mapping.deviceChannelCount)))
+                Text(directedRangeText(mapping, direction: stream.direction)
+                     ?? localized("Channels %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                  count: mapping.deviceChannelCount)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

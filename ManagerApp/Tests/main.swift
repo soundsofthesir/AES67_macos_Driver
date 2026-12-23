@@ -90,8 +90,12 @@ func testSpokenRows() {
                 "Connected, 8 channels, 44.1 kilohertz, L24, Device channels 8 to 15",
                 "connected, with a mapping")
 
-    expectEqual(spokenMappingRow(channels: 8, mapping: mapping), "8 channels, Device channels 8 to 15", "mapped row")
-    expectEqual(spokenMappingRow(channels: 1, mapping: nil), "1 channel, Not mapped", "row without a mapping")
+    expectEqual(spokenMappingRow(channels: 8, mapping: mapping, direction: nil), "8 channels, Device channels 8 to 15",
+                "mapped row")
+    expectEqual(spokenMappingRow(channels: 8, mapping: mapping, direction: .send), "8 channels, Outputs 8 to 15",
+                "mapped row of a send stream")
+    expectEqual(spokenMappingRow(channels: 1, mapping: nil, direction: .receive), "1 channel, Not mapped",
+                "row without a mapping")
 
     expectEqual(spokenDeviceChannel(streamName: nil, selectedStreamName: nil), "Available", "free channel")
     expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: nil), "Stage", "assigned channel")
@@ -99,6 +103,15 @@ func testSpokenRows() {
                 "channel of the selected stream")
     expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: "Choir"), "Choir, selected stream",
                 "channel where the selected stream overlaps another")
+
+    // #542: a range says which side of the device it is on, when that is known
+    expectEqual(directedRangeText(mapping, direction: .receive) ?? "nil", "In 8 - 15", "range of a receive stream")
+    expectEqual(directedRangeText(mapping, direction: .send) ?? "nil", "Out 8 - 15", "range of a send stream")
+    expectTrue(directedRangeText(mapping, direction: nil) == nil, "range without a known direction")
+    stream.direction = .receive
+    expectEqual(spokenStreamStatus(stream), "Connected, 8 channels, 44.1 kilohertz, L24, Inputs 8 to 15",
+                "connected receive stream")
+    stream.direction = nil
 
     // #476: the direction is read only when it is known
     expectEqual(spokenDiagnosticChannel(nil), "Unassigned", "channel without a stream")
@@ -296,7 +309,8 @@ func testChannelsPerDirection() {
         firstFreeChannelBlock(count: 8, direction: direction, streams: streams)
     }
     let full = AddStreamProblem.refused("No 8 free device channels in a row are left")
-    for (used, other) in [(StreamDirection.receive, StreamDirection.send), (.send, .receive)] {
+    let directions: [(StreamDirection, StreamDirection)] = [(.receive, .send), (.send, .receive)]
+    for (used, other) in directions {
         expectTrue(newStreamProblem(other, next: mapped([all], used)) == nil, "\(other) stream when \(used) is full")
         expectTrue(newStreamProblem(used, next: mapped([all], used)) == full, "\(used) stream when \(used) is full")
         expectTrue(newStreamProblem(used, next: mapped([all], nil)) == full, "\(used) stream, unknown one uses all")

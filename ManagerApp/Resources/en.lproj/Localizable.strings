@@ -56,6 +56,8 @@
 "No Signal" = "No Signal";
 "Present" = "Present";
 "None" = "None";
+"In %@" = "In %@";
+"Out %@" = "Out %@";
 "Audio Levels" = "Audio Levels";
 "%1$lld/%2$lld active" = "%1$lld/%2$lld active";
 "No audio data available" = "No audio data available";
@@ -416,6 +418,8 @@
 "peak %@" = "peak %@";
 "clipping" = "clipping";
 "%1$@ to %2$@" = "%1$@ to %2$@";
+"Inputs %@" = "Inputs %@";
+"Outputs %@" = "Outputs %@";
 "Device channels %@" = "Device channels %@";
 "%@ kilohertz" = "%@ kilohertz";
 "%@, selected stream" = "%@, selected stream";

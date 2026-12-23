@@ -199,11 +199,13 @@ struct ChannelMapDiagnosticView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
+                    Text(directedRangeText(mapping, direction: stream.direction)
+                         ?? channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
                         .font(.caption)
                         .fontWeight(.medium)
-                        .accessibilityLabel(spokenChannelRange(start: mapping.deviceChannelStart,
-                                                               count: mapping.deviceChannelCount))
+                        .accessibilityLabel(spokenDirectedRange(mapping, direction: stream.direction)
+                                            ?? spokenChannelRange(start: mapping.deviceChannelStart,
+                                                                  count: mapping.deviceChannelCount))
 
                     Spacer()
 
@@ -295,7 +297,8 @@ struct ChannelMapDiagnosticView: View {
 
     private func exportChannelMap() {
         var mappingData: [String: Any] = [:]
-        mappingData["totalChannels"] = 128
+        mappingData["totalInputs"] = deviceChannelLimit
+        mappingData["totalOutputs"] = deviceChannelLimit
         mappingData["usedInputs"] = driverManager.usedInputCount
         mappingData["usedOutputs"] = driverManager.usedOutputCount
 

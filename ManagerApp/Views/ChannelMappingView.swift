@@ -66,12 +66,15 @@ struct ChannelMappingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text(localized("Inputs: %1$lld/128, outputs: %2$lld/128",
-                               driverManager.usedInputCount, driverManager.usedOutputCount))
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .accessibilityLabel(localized("Inputs: %1$lld of 128, outputs: %2$lld of 128",
-                                                  driverManager.usedInputCount, driverManager.usedOutputCount))
+                // The Simple view has these counts in its summary
+                if viewMode == .advanced {
+                    Text(localized("Inputs: %1$lld/128, outputs: %2$lld/128",
+                                   driverManager.usedInputCount, driverManager.usedOutputCount))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .accessibilityLabel(localized("Inputs: %1$lld of 128, outputs: %2$lld of 128",
+                                                      driverManager.usedInputCount, driverManager.usedOutputCount))
+                }
             }
 
             Spacer()
@@ -483,10 +486,11 @@ struct ChannelMappingView: View {
                     Text("Current Mapping:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text(localized("Device Ch %@", channelRangeText(start: mapping.deviceChannelStart,
-                                                                    count: mapping.deviceChannelCount)))
+                    Text(directedRangeText(mapping, direction: stream.direction)
+                         ?? localized("Device Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                       count: mapping.deviceChannelCount)))
                         .font(.system(.body, design: .monospaced))
-                        .accessibilityLabel(spokenMapping(mapping))
+                        .accessibilityLabel(spokenMapping(mapping, direction: stream.direction))
                 }
                 .padding(8)
                 .background(Color.blue.opacity(0.1))
@@ -624,7 +628,7 @@ struct SimpleStreamRow: View {
                     if let mapping {
                         let range = channelRangeText(start: mapping.deviceChannelStart,
                                                      count: mapping.deviceChannelCount)
-                        Label(localized("Ch %@", range),
+                        Label(directedRangeText(mapping, direction: stream.direction) ?? localized("Ch %@", range),
                               systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
@@ -635,7 +639,8 @@ struct SimpleStreamRow: View {
                     }
                 }
             }
-            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping))
+            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping,
+                                                                      direction: stream.direction))
 
             Spacer()
 
@@ -745,8 +750,9 @@ struct StreamMappingRow: View {
                     .lineLimit(1)
 
                 if let mapping {
-                    Text(localized("Ch %@", channelRangeText(start: mapping.deviceChannelStart,
-                                                             count: mapping.deviceChannelCount)))
+                    Text(directedRangeText(mapping, direction: stream.direction)
+                         ?? localized("Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                count: mapping.deviceChannelCount)))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
@@ -769,7 +775,8 @@ struct StreamMappingRow: View {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isSelected ? Color.blue : Color.clear, lineWidth: 1)
         )
-        .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping))
+        .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping,
+                                                                  direction: stream.direction))
     }
 }
 
