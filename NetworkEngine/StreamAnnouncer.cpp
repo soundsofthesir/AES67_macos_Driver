@@ -60,11 +60,24 @@ void StreamAnnouncer::announce(const StreamID& id, SDPSession& saved, const std:
 
     const std::string description = SDPParser::generate(sdp);
     const bool fromAddress = NetworkInterfaceDetection::sendAddress(networkInterface).s_addr != 0;
-    if (!sap_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
+    if (sap_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
+        announced_[id] = description;
+    } else {
+        announced_.erase(id);  // SAPAnnouncer has withdrawn it
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
                       forLog(sdp.sessionName, kMaxLoggedText).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
     }
+}
+
+void StreamAnnouncer::withdraw(const StreamID& id) {
+    sap_.withdraw(id);
+    announced_.erase(id);
+}
+
+std::optional<std::string> StreamAnnouncer::description(const StreamID& id) const {
+    const auto found = announced_.find(id);
+    return found != announced_.end() ? std::make_optional(found->second) : std::nullopt;
 }
 
 void StreamAnnouncer::remove(const StreamID& id) {

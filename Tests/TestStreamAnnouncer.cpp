@@ -161,12 +161,41 @@ void testDescription() {
           "and nothing else in it changes");
 }
 
+void testDescriptionNow() {
+    Announced stream;
+    const auto now = [&] { return stream.announcer.description(stream.id); };
+    const auto isLastSent = [&] { return !sent.empty() && !sent.back().deletion && now() == sent.back().text; };
+    check(!now(), "a stream never announced has no description");
+    {
+        const FakeAddresses addresses({kAddress});
+        stream.announce();
+        check(isLastSent(), "an announced one has the text that was sent");
+        stream.grandmaster = kGrandmaster;
+        stream.announce();
+        check(isLastSent() && now()->find("ts-refclk:ptp") != std::string::npos, "also after a change");
+        stream.withdraw();
+        check(!now(), "a withdrawn one has none");
+        stream.announce();
+        check(isLastSent(), "until it is announced again");
+        stream.sdp.sessionInfo = std::string(SAPAnnouncer::kMaxSdpBytes, 'x');
+        stream.announce();
+        check(!now(), "one that is too long isn't announced");
+        stream.sdp.sessionInfo.clear();
+        stream.announce();
+    }
+    const FakeAddresses none(std::vector<std::string>{});
+    check(now().has_value(), "still announced");
+    stream.announce(true);
+    check(!now(), "nor is one without an address");
+}
+
 void testUnicastIsNotAnnounced() {
     const FakeAddresses addresses({kAddress});
     Announced stream;
     stream.sdp.connectionAddress = "10.0.0.9";
     check(stream.announce().empty(), "a unicast stream isn't announced");
     check(stream.sdp.sessionVersion == 1, "and keeps its version");
+    check(!stream.announcer.description(stream.id), "and has no description");
     check(stream.withdraw().empty() && stream.remove().empty(), "so there is nothing to withdraw");
 }
 
@@ -291,6 +320,7 @@ void testStreamsAreApart() {
 
 int main() {
     testDescription();
+    testDescriptionNow();
     testUnicastIsNotAnnounced();
     testVersions();
     testWithdrawAndRemove();
