@@ -143,6 +143,11 @@ std::string NetworkInterfaceDetection::getInterfaceMACAddress(const std::string&
     return mac;
 }
 
+std::string NetworkInterfaceDetection::getMACAddressForIPAddress(const std::string& ipAddress) {
+    const std::string name = getInterfaceForIPAddress(ipAddress);
+    return name.empty() ? std::string{} : getInterfaceMACAddress(name);
+}
+
 std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetection::currentState(
     const std::string& setting, const std::string& destination) {
     std::string name;

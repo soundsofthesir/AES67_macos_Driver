@@ -1145,8 +1145,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
     if (ptpGrandmaster_) {
         grandmaster = clockOf(*ptpGrandmaster_);
     } else {
-        localMac = NetworkInterfaceDetection::getInterfaceMACAddress(
-            NetworkInterfaceDetection::getInterfaceForIPAddress(address));
+        localMac = NetworkInterfaceDetection::getMACAddressForIPAddress(address);
     }
     SDPSession sdp = describeSend(managed.sdp, managed.networkInterface, address, grandmaster, localMac);
 

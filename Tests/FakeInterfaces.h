@@ -12,10 +12,13 @@
 #include <dlfcn.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <net/if_dl.h>
 #include <netinet/in.h>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -34,12 +37,16 @@ struct FailAddressLookup {
 
 /// While it is in scope, the loopback interface has these addresses, in this
 /// order, all with this broadcast address if one is given, and no other
-/// interface has any. One at a time, and only while no
-/// other thread looks up addresses.
+/// interface has any. With a hardware address it lists that too, after them.
+/// One at a time, and only while no other thread looks up addresses.
 class FakeAddresses {
 public:
-    explicit FakeAddresses(const std::vector<std::string>& addresses, const char* broadcast = nullptr)
-        : name_(if_nametoindex("lo0") != 0 ? "lo0" : "lo"), sockets_(addresses.size()), entries_(addresses.size()) {
+    using Mac = std::array<unsigned char, 6>;
+
+    explicit FakeAddresses(const std::vector<std::string>& addresses, const char* broadcast = nullptr,
+                           const Mac* mac = nullptr)
+        : name_(if_nametoindex("lo0") != 0 ? "lo0" : "lo"), sockets_(addresses.size()),
+          entries_(addresses.size() + (mac ? 1 : 0)) {
         if (broadcast) {
             broadcast_.sin_family = AF_INET;
             inet_pton(AF_INET, broadcast, &broadcast_.sin_addr);
@@ -54,7 +61,16 @@ public:
                 entries_[i].ifa_flags |= IFF_BROADCAST;
                 entries_[i].ifa_broadaddr = reinterpret_cast<sockaddr*>(&broadcast_);
             }
-            entries_[i].ifa_next = i + 1 < addresses.size() ? &entries_[i + 1] : nullptr;
+            entries_[i].ifa_next = i + 1 < entries_.size() ? &entries_[i + 1] : nullptr;
+        }
+        if (mac) {
+            auto* const address = reinterpret_cast<sockaddr*>(&link_);
+            address->sa_family = AF_LINK;
+            link_.sdl_alen = static_cast<unsigned char>(mac->size());
+            std::memcpy(LLADDR(&link_), mac->data(), mac->size());
+            entries_.back().ifa_name = name_.data();
+            entries_.back().ifa_flags = IFF_UP | IFF_RUNNING | IFF_LOOPBACK;
+            entries_.back().ifa_addr = address;
         }
         fakeAddresses = entries_.empty() ? nullptr : entries_.data();
         usesFakeAddresses = true;
@@ -71,6 +87,7 @@ public:
 private:
     std::string name_;
     sockaddr_in broadcast_{};
+    sockaddr_dl link_{};
     std::vector<sockaddr_in> sockets_;
     std::vector<ifaddrs> entries_;
 };

@@ -467,10 +467,8 @@ static DriverNow driverNow() {
 }
 
 SdpSources sdpSources() {
-    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address, [](const std::string& address) {
-                return NetworkInterfaceDetection::getInterfaceMACAddress(
-                    NetworkInterfaceDetection::getInterfaceForIPAddress(address));
-            }};
+    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address,
+            NetworkInterfaceDetection::getMACAddressForIPAddress};
 }
 
 std::string shortHostName() {

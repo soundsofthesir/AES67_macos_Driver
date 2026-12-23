@@ -103,6 +103,14 @@ public:
     static std::string getInterfaceMACAddress(const std::string& interfaceName);
 
     /**
+     * Hardware address, as above, of the interface holding an IPv4 address,
+     * also if that isn't the interface's first
+     * @return MAC address, or empty string if no interface has the address or
+     * its interface has none
+     */
+    static std::string getMACAddressForIPAddress(const std::string& ipAddress);
+
+    /**
      * IPv4 address for an interface setting as streams store it: an
      * interface name ("en0"), an IPv4 address, or auto (see currentState).
      * An IPv4 address gives itself, also if it isn't its interface's first

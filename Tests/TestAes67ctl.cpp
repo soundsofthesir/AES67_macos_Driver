@@ -3,6 +3,7 @@
 
 #include "../NetworkEngine/PTP/PtpOtherDomains.h"
 #include "../NetworkEngine/PTP/PtpOwnSends.h"
+#include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../Tools/aes67ctl/Args.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
@@ -15,6 +16,7 @@
 #include "../Tools/aes67ctl/Ravenna.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
+#include "FakeInterfaces.h"
 #include "RtspTestServer.h"
 #include <algorithm>
 #include <atomic>
@@ -2183,6 +2185,41 @@ void testPrintSdp() {
           "a control character in the name, got: " << run.err);
 }
 
+// As in sdpSources(), but for the driver
+void testSdpFollowsTheChosenAddress() {
+    std::cout << "#603: sdp names the address that the stream is sent from, and its interface" << std::endl;
+    const TestSupport::FakeAddresses::Mac mac{0x02, 0x11, 0x22, 0x33, 0x44, 0xAB};
+    const TestSupport::FakeAddresses fake({"192.168.1.5", "10.0.0.5"}, nullptr, &mac);
+    const auto runWith = [](const std::string& setting) {
+        DriverNow driver = lockedDriver();
+        driver.grandmaster.reset();  // so that the description has the MAC address
+        driver.isLocked = false;
+        const SdpSources sources{[driver] { return driver; }, NetworkInterfaceDetection::resolveIPv4Address,
+                                 NetworkInterfaceDetection::getMACAddressForIPAddress};
+        Args args;
+        args.positional = {"Desk"};
+        std::ostringstream out;
+        std::ostringstream err;
+        const int status = printSdp(args, {savedSend("Desk", "239.69.1.2", setting)}, sources, out, err);
+        return SdpRun{status, out.str(), err.str()};
+    };
+    const auto names = [&](const std::string& setting, const std::string& address) {
+        const SdpRun run = runWith(setting);
+        CHECK(run.status == 0 && has(run.out, " IN IP4 " + address + "\r\ns=Desk\r\n") &&
+                  has(run.out, "a=source-filter: incl IN IP4 239.69.1.2 " + address + "\r\n") &&
+                  has(run.out, "a=ts-refclk:localmac=02-11-22-33-44-AB\r\n"),
+              setting << " should give " << address << ", got: " << run.out << run.err);
+    };
+    names("192.168.1.5", "192.168.1.5");
+    names("10.0.0.5", "10.0.0.5");
+    names(fake.interfaceName(), "192.168.1.5");
+
+    const SdpRun gone = runWith("10.0.0.6");
+    CHECK(gone.status == 1 && gone.out.empty() &&
+              gone.err == "no description printed: this Mac doesn't have the address 10.0.0.6 now\n",
+          "an address the Mac doesn't have, got: " << gone.out << gone.err);
+}
+
 void testSdpRefusals() {
     std::cout << "#581: sdp prints no description that may be wrong" << std::endl;
     const auto refused = [](const SdpRun& run, const std::string& reason) {
@@ -2343,6 +2380,7 @@ int main() {
     testDescribeSend();
     testClockLog();
     testPrintSdp();
+    testSdpFollowsTheChosenAddress();
     testSdpRefusals();
     testSdpRefusedStreams();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
