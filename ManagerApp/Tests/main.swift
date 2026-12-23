@@ -667,6 +667,21 @@ func testSDPExport() throws {
     }
     expectTrue(sdpText(for: stream).contains("a=ptime:4\r\n"), "whole packet time")
 
+    // #522: a new 44.1 kHz stream has AES67's 48-frame packets, and a saved one keeps its packet time
+    stream.sampleRate = 44100
+    stream.packetTimeMs = standardPacketTimeMs(sampleRate: 44100)
+    expectTrue(framesPerPacket(sampleRate: 44100, packetTimeMs: stream.packetTimeMs) == 48, "48 frames at 44.1 kHz")
+    expectTrue(sdpText(for: stream).contains("a=ptime:1.09\r\n"), "packet time of a new 44.1 kHz stream")
+    try expectSameAfterExport(stream, "new 44.1 kHz stream")
+    stream.packetTimeMs = 1
+    let saved = StreamInfo(StreamConfig(stream), mappings: [])
+    expectTrue(sdpText(for: saved).contains("a=ptime:1\r\n"), "packet time of a saved 44.1 kHz stream")
+    for rate: UInt32 in [48000, 88200, 96000, 176400, 192000] {
+        expectTrue(standardPacketTimeMs(sampleRate: rate) == 1, "1 ms at \(rate) Hz")
+    }
+    stream.sampleRate = 48000
+    stream.packetTimeMs = 4
+
     // A line break in a text can't add a line to the SDP
     stream.name = "Studio\r\na=ptime:1"
     stream.description = "Main\nmix\0"
