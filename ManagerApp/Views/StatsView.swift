@@ -7,6 +7,12 @@ struct StatsView: View {
     @ScaledMetric private var smallestWidth: CGFloat = 620
     private static let margin: CGFloat = 24
 
+    /// Scroll bars that always show, as with a mouse, take room from the content
+    private var scrollBarWidth: CGFloat {
+        NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+
     var body: some View {
         let groups = model.groups
         GeometryReader { space in
@@ -21,8 +27,8 @@ struct StatsView: View {
                 }
                 .padding(.horizontal, Self.margin)
                 .padding(.vertical, 16)
-                .frame(width: max(space.size.width, smallestWidth))
-                .frame(minHeight: space.size.height, alignment: .top)
+                .frame(width: max(space.size.width - scrollBarWidth, smallestWidth))
+                .frame(minHeight: space.size.height - scrollBarWidth, alignment: .top)
             }
         }
     }
@@ -56,28 +62,5 @@ struct StatsHeading: View {
 
     var body: some View {
         Text(text).font(.headline).accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// Copies a text, and says so for a moment
-private struct CopyButton: View {
-    let title: String
-    let text: () -> String
-    @State private var isCopied = false
-
-    var body: some View {
-        Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text(), forType: .string)
-            isCopied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { isCopied = false }
-        } label: {
-            // Keeps its width
-            ZStack {
-                Text(title).opacity(isCopied ? 0 : 1)
-                Text("Copied").opacity(isCopied ? 1 : 0)
-            }
-        }
-        .accessibilityLabel(isCopied ? localized("Copied") : title)
     }
 }

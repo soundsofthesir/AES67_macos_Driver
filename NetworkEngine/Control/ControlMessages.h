@@ -38,7 +38,7 @@ namespace AES67::Control {
 // message in full.
 inline constexpr int kProtocolMajor = 1;
 /// 1 added ReceiveCounters::smallestMarginMs. 2 added "aesd" and, in "aess",
-/// PtpStatus::networkInterface and domainWithClock, StreamStatus's
+/// PtpStatus::networkInterface, fixedInterface and domainWithClock, StreamStatus's
 /// networkInterface, runningForMs and nextTryInMs, and
 /// ReceiveCounters::wrongFormat.
 inline constexpr int kProtocolMinor = 2;
@@ -100,6 +100,9 @@ struct PtpStatus {
     std::optional<std::string> pathDelayReport;
     std::optional<uint8_t> domainWithClock;       ///< the domain that otherDomain names
     std::optional<std::string> networkInterface;  ///< "en0": the one it uses now, also if ptp.json names none
+    /// ptp.json names the interface. Without it PTP can move to another one, so
+    /// the last networkInterface isn't surely the one that failed.
+    bool fixedInterface{false};
 };
 
 /// A packet that isn't in the stream's format. A packet doesn't say how many
@@ -202,9 +205,10 @@ struct StreamDescription {
 };
 
 /// "aesd": the SDP of each send stream that is announced. A unicast stream
-/// isn't, nor is one that doesn't run. Apps read it when a user wants one, so
-/// it isn't part of "aess", which they read once a second, nor of "aesl",
-/// which could then pass the 1 MB that Core Audio is known to carry.
+/// isn't, nor is one that doesn't run. The Manager app reads it once a second
+/// while its advanced view shows a send stream. It isn't part of "aess", which
+/// is read all the time that the window is open, nor of "aesl", which could
+/// then pass the 1 MB that Core Audio is known to carry.
 struct StreamDescriptions {
     std::vector<StreamDescription> descriptions;
 };

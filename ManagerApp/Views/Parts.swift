@@ -81,6 +81,29 @@ struct FactList: View {
     }
 }
 
+/// Copies a text, and says so for a moment
+struct CopyButton: View {
+    let title: String
+    let text: () -> String
+    @State private var isCopied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text(), forType: .string)
+            isCopied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { isCopied = false }
+        } label: {
+            // Keeps its width
+            ZStack {
+                Text(title).opacity(isCopied ? 0 : 1)
+                Text("Copied").opacity(isCopied ? 1 : 0)
+            }
+        }
+        .accessibilityLabel(isCopied ? localized("Copied") : title)
+    }
+}
+
 /// Says when its window can be seen: not while it is closed, in the Dock, or
 /// covered by others
 struct WindowVisibility: NSViewRepresentable {
