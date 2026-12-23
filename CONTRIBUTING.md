@@ -32,9 +32,9 @@ Some tests need Local Network permission for your terminal app. [Testing tools](
 A new `Tests/TestName.cpp` runs only if it is in two lists:
 
 - `Tests/CMakeLists.txt`, with `add_executable` and `add_test`.
-- `Tests/Linux/run-portable-tests.sh`, with a `run` line. A test that can't run on Linux goes in the list in `.github/scripts/check-test-lists.sh` instead, with the reason.
+- `Tests/Linux/run-portable-tests.sh`, with a `run` line, or a `compile` line if it has nothing useful to run there. A test that can't run on Linux goes in the list in `.github/scripts/check-test-lists.sh` instead, with the reason.
 
-The Lint job fails if one is missing. A test that uses multicast groups or fixed ports also needs a row in the table in `Tests/CMakeLists.txt`.
+The Lint job fails if one is missing. A test that uses multicast groups or fixed ports also needs a row in the table in `Tests/CMakeLists.txt`, its name in `AES67_NETWORK_TESTS` there, and a row for its ports in `kPortRows` in `Tests/TestPorts.h`.
 
 Checks for the Manager app's models go in `ManagerApp/Tests/main.swift`, which `ctest` runs as `ManagerAppHelpers`.
 
@@ -51,7 +51,7 @@ It must also finish in a bounded time.
 
 ## What CI does with a PR
 
-- **First PR from a fork.** CI starts only after a maintainer approves the run.
+- **PR from a fork.** Until a change of yours has been merged, CI runs start only after a maintainer approves them.
 - **Draft.** Only the Linux jobs run, Lint among them. The macOS jobs start when you mark the PR ready for review. Until then their checks are missing, which is not a failure.
 - **Ready for review.** The macOS jobs that can test your change run too. The others are reported as passed.
 - **Only text changed.** Lint runs, and the macOS jobs and the Linux tests are reported as passed without running.

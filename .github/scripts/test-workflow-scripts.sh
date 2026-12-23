@@ -69,9 +69,10 @@ lists="$work/lists/.github/scripts/check-test-lists.sh"
 cmake_list="$work/lists/Tests/CMakeLists.txt"
 linux_list="$work/lists/Tests/Linux/run-portable-tests.sh"
 touch "$work/lists/Tests/TestNew.cpp"
-# Another test whose name starts the same, and a comment, don't count
+# Another test whose name starts the same, a comment, and a line that builds
+# another test's file don't count
 printf '%s\n' "add_executable(TestNewer" "add_test(NAME Newer COMMAND TestNewer)" "add_executable(TestNew" > "$cmake_list"
-printf '%s\n' "run TestNewer Tests/TestNewer.cpp" "# run TestNew Tests/TestNew.cpp" > "$linux_list"
+printf '%s\n' "run TestNewer Tests/TestNewer.cpp" "# run TestNew Tests/TestNew.cpp" "run TestNew Tests/TestNewer.cpp" > "$linux_list"
 expect "a test without add_test" 1 "Tests/TestNew.cpp never runs on macOS" "$lists"
 expect "a test that the Linux script misses" 1 "Tests/TestNew.cpp never runs on Linux" "$lists"
 echo "add_test(NAME New COMMAND TestNew)" >> "$cmake_list"

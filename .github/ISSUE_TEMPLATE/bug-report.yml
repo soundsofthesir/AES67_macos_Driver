@@ -17,7 +17,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: What `aes67ctl version` prints.
+      description: What `aes67ctl version` prints. If you don't have `aes67ctl`, for example because the install failed, the release you downloaded.
       render: text
     validations:
       required: true

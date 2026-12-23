@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # check-test-lists.sh
-# Checks that every Tests/Test*.cpp is built and run: by ctest on macOS, and by
-# the portable tests on Linux. Nothing else notices a test that was left out of
-# a list. Needs no build, and runs the same on a Mac as in the Lint job.
+# Checks that ctest runs every Tests/Test*.cpp on macOS, and that the Linux
+# script runs it too, only compiles it ("compile"), or leaves it out for a
+# reason given below. Nothing else notices a test that is missing from a list.
+# Needs no build, and runs the same on a Mac as in the Lint job.
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,7 +35,7 @@ for file in Tests/Test*.cpp; do
         ! grep -qE "^[[:space:]]*add_test\(NAME [^ ]+ COMMAND ${name}[ )]" "$cmake"; then
         fail "$file never runs on macOS: $cmake needs both add_executable($name ...) and add_test(NAME ${name#Test} COMMAND $name)"
     fi
-    if ! not_on_linux "$name" && ! grep -qE "^[[:space:]]*(run|compile) $name([[:space:]]|\$)" "$linux"; then
+    if ! not_on_linux "$name" && ! grep -qE "^[[:space:]]*(run|compile) ${name}[[:space:]]+$file([[:space:]]|\$)" "$linux"; then
         fail "$file never runs on Linux: add a line \"run $name $file ...\" to $linux, or, if it can't run there, its name and the reason to not_on_linux in .github/scripts/check-test-lists.sh"
     fi
 done
