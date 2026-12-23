@@ -240,6 +240,8 @@ check "browse needs an interface" '[ $? -eq 2 ]'
 check "browse refuses 0 seconds" '[ $? -eq 2 ]'
 "$CTL" add send --session "Desk" --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "--session only adds receive streams" '[ $? -eq 2 ]'
+"$CTL" add receive 239.69.254.1 --session "" --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
+check "an empty --session is a usage error" '[ $? -eq 2 ] && grep -q "session needs a value" "$DIR/err"'
 "$CTL" add receive --session "Desk" --interface lo0 --channels 2 --no-restart 2>"$DIR/err" >/dev/null
 check "--session takes the channels from the announcement" '[ $? -eq 2 ] && grep -q "added as announced" "$DIR/err"'
 "$CTL" add receive --session "Desk" --interface lo0 --payload-type 98 --no-restart 2>"$DIR/err" >/dev/null
@@ -256,7 +258,7 @@ cp "$AES67_CONFIG_PATH" "$DIR/before.json"
 check "a rate the device won't run at is refused" '[ $? -eq 1 ] && grep -q "run the device at 48 kHz" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
 "$CTL" add receive 239.69.254.1 --interface lo0 --rate 96000 --channels 8 --no-restart 2>"$DIR/err" >/dev/null
 check "so are packets that are too big" '[ $? -eq 1 ] && grep -q "fit in one packet" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
-for bad in "--payload-type 95" "--encoding AM824" "--packet-time 0" "--packet-time 20" "--rate 0" "--rate 32000"; do
+for bad in "--encoding AM824" "--packet-time 0" "--packet-time 20"; do
     # shellcheck disable=SC2086  # an option and its value
     "$CTL" add receive 239.69.254.1 --interface lo0 $bad --no-restart 2>"$DIR/err" >/dev/null
     check "$bad is refused, with the reason" '[ $? -eq 1 ] && [ -s "$DIR/err" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
@@ -265,10 +267,10 @@ for option in --payload-type --encoding --rate --packet-time; do
     "$CTL" add receive 239.69.254.1 --interface lo0 "$option" "" --no-restart 2>"$DIR/err" >/dev/null
     check "an empty $option is a usage error" '[ $? -eq 2 ] && grep -q "needs a value" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
 done
-for bad in "--payload-type 300" "--packet-time 1ms" "--rate x"; do
+for bad in "--payload-type 95" "--payload-type 300" "--packet-time 1ms" "--rate x" "--rate 0" "--rate 32000"; do
     # shellcheck disable=SC2086  # an option and its value
-    "$CTL" add receive 239.69.254.1 --interface lo0 $bad --no-restart 2>/dev/null >/dev/null
-    check "$bad is a usage error" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+    "$CTL" add receive 239.69.254.1 --interface lo0 $bad --no-restart 2>"$DIR/err" >/dev/null
+    check "$bad is a usage error that names what works" '[ $? -eq 2 ] && grep -Eq "must be (96 to 127|44100 or 48000|in milliseconds)" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
 done
 "$CTL" add send 239.69.254.3 --interface lo0 --payload-type 98 --no-restart 2>"$DIR/err" >/dev/null
 check "a send stream takes no format" '[ $? -eq 2 ] && grep -q "only for receive streams" "$DIR/err"'

@@ -449,7 +449,7 @@ constexpr const char* kFormatOptions[] = {"--payload-type", "--encoding", "--rat
 /// Whether an option is there, also with an empty value
 bool isGiven(const Args& args, const std::string& option) { return args.values.count(option) > 0; }
 
-/// Only reads the values. Setup::buildStream() has the driver's own check.
+/// Setup::buildStream() has the driver's own check of the values together.
 bool readFormatOptions(const Args& args, Setup::StreamRequest& request) {
     for (const char* option : kFormatOptions) {
         if (isGiven(args, option) && args.value(option).empty()) {
@@ -457,10 +457,14 @@ bool readFormatOptions(const Args& args, Setup::StreamRequest& request) {
             return false;
         }
     }
-    // 127 and 999999 are the most the field in a packet and number() hold
-    if (!readNumber(args, "--payload-type", 0, 127, request.payloadType) ||
-        !readNumber(args, "--rate", 0, 999999, request.sampleRate)) {
-        return false;
+    if (!readNumber(args, "--payload-type", 96, 127, request.payloadType)) return false;
+    if (isGiven(args, "--rate")) {
+        const auto rate = number(args.value("--rate"), 999999);
+        if (!rate || !Setup::isDeviceRate(static_cast<uint32_t>(*rate))) {
+            std::cerr << "--rate must be 44100 or 48000, or 2, 4 or 8 times one of them" << std::endl;
+            return false;
+        }
+        request.sampleRate = static_cast<uint32_t>(*rate);
     }
     request.encoding = args.value("--encoding", request.encoding);
     if (isGiven(args, "--packet-time")) {
@@ -667,6 +671,10 @@ int addAnnounced(const Args& args) {
         }
     }
     const std::string sessionName = args.value("--session");
+    if (sessionName.empty()) {
+        std::cerr << "--session needs a value" << std::endl;
+        return kUsage;
+    }
     const std::string name = args.value("--interface");
     const std::string group = args.positional.size() == 2 ? args.positional[1] : "";
     if (!checkInterface(name) || (!group.empty() && !checkGroups({group}))) return kUsage;
@@ -750,7 +758,7 @@ int browseCommand(const Args& args) {
 }
 
 int add(const Args& args) {
-    if (!args.value("--session").empty()) return addAnnounced(args);
+    if (isGiven(args, "--session")) return addAnnounced(args);
     if (args.positional.size() != 2 || (args.positional[0] != "send" && args.positional[0] != "receive")) {
         std::cerr << "usage: aes67ctl add send|receive GROUP --interface IF" << std::endl;
         return kUsage;
