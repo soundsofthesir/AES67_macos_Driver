@@ -1477,8 +1477,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             continue;  // removed or moved meanwhile
         }
         ManagedStream& managed = it->second;
-        // Rejoin (a fresh IGMP report, so switches forward at once) and
-        // resend on the interface as it is now
+        // Join and send on the interface as it is now
         if (managed.receiver && ioActive_.load()) {
             managed.receiver->stop();
             const bool started = managed.receiver->start();
@@ -1487,6 +1486,9 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
             followRtcp(id, managed);
+            // The restart alone may send no report, for one because an RTCP
+            // socket stayed in the group (#489)
+            if (started) groupRejoin_.interfaceChanged(managed.receiver->socket());
             setStreamRunning(managed, started);
             networkRestarts_.fetch_add(1);
         }
@@ -1776,19 +1778,22 @@ void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
 bool StreamManager::loadSavedStreams() {
     // Read the file without the streams lock. Edits are saved first, and the
     // file is read again if one was made meanwhile: a stream just removed must
-    // not come back from the file
+    // not come back from the file. But if the file holds streams we haven't
+    // loaded, a save now would drop them (#447). Then the edit is saved after
+    // the load, together with them
     std::unique_lock<std::mutex> file(fileMutex_);
     std::unique_lock<std::mutex> streams(streamsMutex_, std::defer_lock);
     LoadedStreamConfig saved;
     do {
         if (streams.owns_lock()) streams.unlock();
-        savePendingEdits();
+        if (savedFileIsOurs_) savePendingEdits();
         saved = configManager_->loadConfig();
         streams.lock();
-    } while (savePending_);
+    } while (savedFileIsOurs_ && savePending_);
     const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
     const bool notLoaded = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
     savedFileNotLoaded_ = notLoaded;
+    savedFileIsOurs_ = !notLoaded;
 
     // Unlocked only now that we hold the streams lock: a save that waited for
     // the file then copies the streams after this load
@@ -2178,7 +2183,8 @@ bool StreamManager::saveAllStreamsInternal() {
     bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
-        savedFileNotLoaded_ = false;  // the file is ours now
+        savedFileNotLoaded_ = false;
+        savedFileIsOurs_ = true;
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
     } else {
         AES67_LOG("StreamManager: Failed to save stream configurations");

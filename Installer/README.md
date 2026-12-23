@@ -91,4 +91,4 @@ It is in `/usr/local/bin` and not in the config directory, because the driver's 
 | `scripts/preinstall` | Checks for macOS 13 or later and 50 MB free |
 | `scripts/postinstall` | Runs `configure-driver` |
 | `scripts/configure-driver` | Gives the driver its config directory, starts the keepalive service, restarts Core Audio. `cmake --install` runs it too. |
-| `uninstall.sh` | Removes the driver, `aes67ctl`, the keepalive service, the documentation `cmake --install` copies, the logs, the package receipt and itself. Asks before removing the config, the Manager app and the settings the app keeps for the user who runs `sudo`. If something can't be removed it warns, carries on, and keeps itself so it can be run again. |
+| `uninstall.sh` | Removes the driver, `aes67ctl`, the keepalive service, the documentation `cmake --install` copies, the logs, the package receipt and itself. Asks before removing the config, the Manager app and the settings and config backups the app keeps for the user who runs `sudo`. If something can't be removed it warns, carries on, and keeps itself so it can be run again. |

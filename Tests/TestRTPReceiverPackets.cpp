@@ -8,22 +8,12 @@
 //
 
 #include "../NetworkEngine/RTP/RTPReceiver.h"
+#include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
 #include <cstdint>
 #include <iostream>
 #include <string>
 #include <vector>
-
-namespace AES67 {
-struct RTPReceiverTestAccess {
-    /// What start() does, but for the socket and the receive thread
-    static bool prepare(RTPReceiver& r) { return r.prepareStreaming(); }
-    static void deliver(RTPReceiver& r, const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
-        r.processPacket(packet, arrivalHostTime);
-    }
-    static void finish(RTPReceiver& r) { r.cleanupFailedStart(); }
-};
-}  // namespace AES67
 
 using namespace AES67;
 using namespace AES67::TestSupport;
@@ -48,6 +38,10 @@ int checksFailed = 0;
 // kTicksPerSample. A power of two, so arrival positions are exact.
 constexpr uint64_t kStartHost = 1000000;
 constexpr uint64_t kTicksPerSample = 1024;
+
+// The time the receivers go by for isConnected()
+constexpr int64_t kStartNs = 5000000000;
+int64_t testNowNs = kStartNs;
 
 // PTP's mapping in these tests: media position minus network time
 constexpr int64_t kPtpOffset = 1000000;
@@ -94,6 +88,8 @@ public:
 
     explicit Bench(const SDPSession& sdp, uint16_t deviceChannel = 0, Mapping mapping = Mapping::Ptp)
         : receiver(sdp, makeMapping(sdp, deviceChannel), harness.context()) {
+        testNowNs = kStartNs;
+        RTPReceiverTestAccess::setClock(receiver, [] { return testNowNs; });
         harness.clock.reset(kStartHost, 0, 1.0 / static_cast<double>(kTicksPerSample));
         if (mapping == Mapping::Ptp) fixToPtp();
         CHECK(RTPReceiverTestAccess::prepare(receiver), "the receiver should be ready for packets");
@@ -212,6 +208,21 @@ void testPayloadSizes() {
         const size_t written = bench.hear(kPosition, 1024).written;
         CHECK(written == c.frames, c.what << ": should write " << c.frames << " frames (wrote " << written << ")");
     }
+}
+
+void testConnected() {
+    std::cout << "A stream is connected until a second has passed without a packet" << std::endl;
+    constexpr int64_t kSecondNs = 1000000000;
+    Bench bench(makeSdp());
+    CHECK(!bench.receiver.isConnected() && bench.receiver.getTimeSinceLastPacket() == -1, "no packet has come yet");
+    deliverPacket(bench, 0);
+    testNowNs = kStartNs + kSecondNs - 1;
+    CHECK(bench.receiver.isConnected(), "just under a second after the packet");
+    testNowNs = kStartNs + kSecondNs;
+    CHECK(!bench.receiver.isConnected(), "a second after the packet");
+    CHECK(bench.receiver.getTimeSinceLastPacket() == 1000, "the time since the packet");
+    deliverPacket(bench, 1);
+    CHECK(bench.receiver.isConnected(), "connected again by the next packet");
 }
 
 void testHeaderChecks() {
@@ -514,6 +525,7 @@ void testServoKeepsItsMarginWhenAnotherStreamMoves() {
 
 int main() {
     testPayloadSizes();
+    testConnected();
     testHeaderChecks();
     testRefusedPacketIsNotTheReference();
     testSampleFormats();

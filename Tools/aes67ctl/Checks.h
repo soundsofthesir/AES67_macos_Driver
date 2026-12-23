@@ -33,7 +33,7 @@ struct Facts {
     bool interfaceExists{false};
     bool interfaceUp{false};
     std::string ipv4;
-    std::string bridge;              ///< the bridge the interface is a member of, or ""
+    std::string bridge;              ///< as bridgeOf() returns it
     bool internetSharing{false};
     /// group -> the interface the routing table sends it to ("" if unknown)
     std::vector<std::pair<std::string, std::string>> groupRoutes;
@@ -77,7 +77,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput);
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
 std::string lockedGrandmaster(const std::string& lock);
 
-/// The bridge `interfaceName` is a member of, from `ifconfig -a` output.
+/// The bridge `interfaceName` is a member of, from `ifconfig -a` output, or ""
+/// if there is none. A bridge that has members is returned as its own.
 std::string bridgeOf(const std::string& ifconfigOutput, const std::string& interfaceName);
 
 /// The "interface:" line of `route -n get` output, or "".
