@@ -28,6 +28,8 @@ namespace AES67 {
 /// takes.
 ///
 /// Thread-safe: called from every stream's receive thread (never the IO thread).
+/// While the reference is alive, only its own reports take the lock: every
+/// packet of every stream comes through observe() (#541).
 class RecoveredClockSource {
 public:
     /// Called with (host time, rate ratio) whenever the servo updates the rate.
@@ -94,6 +96,11 @@ public:
 
 private:
     double secondsOf(uint64_t hostTime) const;
+    /// Another stream than `stream` is the reference and isn't silent at
+    /// `arrivalHostTime`. Without mutex_ the answer can be out of date: true
+    /// skips one report, as if it had come just before the change, and false
+    /// must be checked again with mutex_ held.
+    bool followsAnother(const void* stream, uint64_t arrivalHostTime) const;
     void observeLocked(const void* stream, uint64_t arrivalHostTime, double margin, uint32_t senderDomain);
     struct Changes {
         bool stable{false};
@@ -118,8 +125,11 @@ private:
     // - up for takeover: nothing from reference_ for more than
     //   kTakeoverSilenceSeconds since lastReferenceArrival_; the next other
     //   stream to report takes over at the current rate.
-    const void* reference_{nullptr};
-    uint64_t lastReferenceArrival_{0};
+    // Both are written with mutex_ held and also read without it, in followsAnother().
+    // Relaxed: only compared, never dereferenced, and no other data is read on the strength of it.
+    std::atomic<const void*> reference_{nullptr};
+    // Relaxed: one that doesn't belong to the reference_ just read can only give the answers followsAnother() allows.
+    std::atomic<uint64_t> lastReferenceArrival_{0};
     uint32_t senderDomain_{0};  // of the last sender reported with one
     uint32_t domain_{0};        // to publish in clockDomain_
     std::atomic<bool> stable_{true};

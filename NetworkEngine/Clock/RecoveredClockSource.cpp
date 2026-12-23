@@ -34,7 +34,7 @@ uint32_t RecoveredClockSource::clockDomainFor(const std::string& streamKey, uint
 }
 
 RecoveredClockSource::Changes RecoveredClockSource::publish() {
-    const bool stable = reference_ == nullptr || servo_.settled();
+    const bool stable = reference_.load(std::memory_order_relaxed) == nullptr || servo_.settled();
     Changes changes;
     changes.stable = stable_.exchange(stable, std::memory_order_acq_rel) != stable;
     changes.domain = clockDomain_.exchange(domain_, std::memory_order_acq_rel) != domain_;
@@ -50,8 +50,21 @@ void RecoveredClockSource::notify(Changes changes) const {
     }
 }
 
+bool RecoveredClockSource::followsAnother(const void* stream, uint64_t arrivalHostTime) const {
+    const void* const reference = reference_.load(std::memory_order_relaxed);
+    if (reference == nullptr || reference == stream) {
+        return false;
+    }
+    const uint64_t last = lastReferenceArrival_.load(std::memory_order_relaxed);
+    const bool silent = arrivalHostTime > last && secondsOf(arrivalHostTime - last) > kTakeoverSilenceSeconds;
+    return !silent;
+}
+
 void RecoveredClockSource::observe(const void* stream, uint64_t arrivalHostTime, double margin,
                                    uint32_t senderDomain) {
+    if (followsAnother(stream, arrivalHostTime)) {
+        return;  // nothing to change or publish, so no lock (#541)
+    }
     Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -63,24 +76,25 @@ void RecoveredClockSource::observe(const void* stream, uint64_t arrivalHostTime,
 
 void RecoveredClockSource::observeLocked(const void* stream, uint64_t arrivalHostTime, double margin,
                                          uint32_t senderDomain) {
-    if (reference_ == nullptr) {
-        reference_ = stream;
-    } else if (stream != reference_) {
-        const bool referenceSilent = arrivalHostTime > lastReferenceArrival_ &&
-            secondsOf(arrivalHostTime - lastReferenceArrival_) > kTakeoverSilenceSeconds;
-        if (!referenceSilent) {
-            return;
+    // Again, now with the lock: another stream may have taken over, or the
+    // reference may have come back, while this one waited for it
+    if (followsAnother(stream, arrivalHostTime)) {
+        return;
+    }
+    const void* const previous = reference_.load(std::memory_order_relaxed);
+    if (previous != stream) {
+        reference_.store(stream, std::memory_order_relaxed);
+        if (previous != nullptr) {
+            // Holdover handover: keep the current rate, re-learn the margin
+            servo_.reacquire();
         }
-        // Holdover handover: keep the current rate, re-learn the margin
-        reference_ = stream;
-        servo_.reacquire();
     }
     if (senderDomain != 0 && senderDomain != senderDomain_) {
         // Another sender, or the first: settle on its clock before taking its domain
         servo_.reacquire();
         senderDomain_ = senderDomain;
     }
-    lastReferenceArrival_ = arrivalHostTime;
+    lastReferenceArrival_.store(arrivalHostTime, std::memory_order_relaxed);
     const std::optional<double> ratio = servo_.observe(secondsOf(arrivalHostTime), margin);
     if (ratio && writer_) {
         writer_(arrivalHostTime, *ratio);
@@ -99,7 +113,8 @@ void RecoveredClockSource::streamReanchored(const void* stream) {
         // With no reference too: a stream back from a silence reports the jump
         // before its first margin makes it the reference again. After reset()
         // or streamStopped() there is nothing left to forget
-        if (reference_ == nullptr || stream == reference_) {
+        const void* const reference = reference_.load(std::memory_order_relaxed);
+        if (reference == nullptr || stream == reference) {
             servo_.reacquire();
         }
         changed = publish();
@@ -111,8 +126,8 @@ void RecoveredClockSource::streamStopped(const void* stream) {
     Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stream == reference_) {
-            reference_ = nullptr;
+        if (stream == reference_.load(std::memory_order_relaxed)) {
+            reference_.store(nullptr, std::memory_order_relaxed);
             domain_ = 0;
             servo_.reacquire();
         }
@@ -125,8 +140,8 @@ void RecoveredClockSource::streamSilent(const void* stream) {
     Changes changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stream == reference_) {
-            reference_ = nullptr;
+        if (stream == reference_.load(std::memory_order_relaxed)) {
+            reference_.store(nullptr, std::memory_order_relaxed);
             domain_ = 0;
             servo_.unsettle();
         }
@@ -139,14 +154,14 @@ void RecoveredClockSource::reset(double sampleRate) {
     std::lock_guard<std::mutex> lock(mutex_);
     config_.sampleRate = sampleRate;
     servo_ = ClockServo(config_);
-    reference_ = nullptr;
+    reference_.store(nullptr, std::memory_order_relaxed);
     domain_ = 0;
-    lastReferenceArrival_ = 0;
+    lastReferenceArrival_.store(0, std::memory_order_relaxed);
 }
 
 const void* RecoveredClockSource::reference() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return reference_;
+    return reference_.load(std::memory_order_relaxed);
 }
 
 double RecoveredClockSource::ratio() const {
