@@ -211,6 +211,10 @@ func multicastRouteCheck(_ routeOutput: String?, interfaces: [String]) -> CheckR
         : CheckResult(status: .warning, text: localized("%@, not an active local network", name))
 }
 
+/// The Network settings, which have the firewall since macOS 13. The part after
+/// the "?" asks for the firewall in them.
+let firewallSettingsAddress = "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"
+
 /// Reads the output of `socketfilterfw --getglobalstate`, which ends in
 /// "(State = 0)". With the firewall on, the app can't tell whether it lets the
 /// driver's packets in, so only "off" is OK.
