@@ -254,13 +254,13 @@ aes67driver-report --interface en7 --capture 60 --group 239.69.1.2
 
 It asks for your password, because macOS lets only an administrator record packets. It adds these files to the folder:
 
-- `ptp-sap.pcap`: 60 seconds of PTP (UDP ports 319 and 320) and stream announcements (SAP, UDP port 9875)
+- `ptp-sap.pcap`: 60 seconds of PTP (UDP ports 319 and 320) and stream announcements (SAP, UDP port 9875). Don't post this file. It holds the full description of each announced stream, with the user name, the description and the attributes that `report.txt` and `browse.txt` leave out.
 - `rtp-headers.pcap`: 60 more seconds, with only the packet headers of the stream on the `--group` address. Add `--port` if it isn't 5004. For a stream you receive, keep your recording app running, or the switch may not send it.
 - **Newer version:** `browse.txt`, the streams `aes67ctl browse` found meanwhile. Without `browse`, a switch with IGMP snooping may not send the Mac any stream announcements, so `ptp-sap.pcap` can lack them.
 
 Ctrl-C stops the script. The folder then has only what was saved so far.
 
-**Don't post packet captures in public without checking them.** They hold the network and hardware addresses of every device in them. The script leaves the audio out, but a capture made any other way, for example in Wireshark or with plain `tcpdump`, contains the audio itself, and anyone who has the file can play it. Say in your report that you have a capture, and we will agree on how to share it.
+**Don't post packet captures in public.** They hold the network and hardware addresses of every device in them. The script leaves the audio out, but a capture made any other way, for example in Wireshark or with plain `tcpdump`, contains the audio itself, and anyone who has the file can play it. Say in your report that you have a capture, and we will agree on how to share it.
 
 To make the same PTP and SAP capture by hand:
 
