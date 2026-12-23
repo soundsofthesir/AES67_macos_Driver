@@ -1106,6 +1106,7 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
     stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
     if (transmitter) {
         stream.ssrc = transmitter->ssrc();
+        stream.dscp = managed.dscp;
         stream.counters = [transmitter](uint64_t hostTime) {
             const StatisticsSnapshot stats = transmitter->getStatistics();
             return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime),
@@ -1188,8 +1189,8 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
             sdp.mediaClockType = "direct=0";
         }
     } else {
-        // No PTP: the media clock is this Mac's own. Say so (RFC 7273
-        // localmac) rather than claim a PTP reference
+        // No PTP: the media clock is this Mac's own. Say so (localmac, which
+        // is from ST 2110 and not in RFC 7273) rather than claim a PTP reference
         sdp.ptpDomain = -1;
         sdp.ptpMasterMAC.clear();
         const std::string mac = NetworkInterfaceDetection::getInterfaceMACAddress(

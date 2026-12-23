@@ -5,6 +5,7 @@
 
 #include "GroupRejoin.h"
 #include "RtcpSession.h"
+#include "../Dscp.h"
 #include "../TroubleLog.h"
 #include "../../Shared/Types.h"
 #include <netinet/in.h>
@@ -53,6 +54,7 @@ public:
         std::function<Counters(uint64_t hostTime)> counters;
         RtcpSession::Role role{RtcpSession::Role::Sender};
         in_addr source{};  // the only host to hear, or 0.0.0.0 for any
+        uint8_t dscp{kDscpRtp};  // DSCP mark on the reports, 0 to 63
     };
 
     RtcpReporter();

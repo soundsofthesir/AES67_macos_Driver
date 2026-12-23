@@ -156,6 +156,8 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 5. **Another grandmaster takes over.** With two devices that can be the grandmaster, unplug the network cable of the active one. The Mac should lock to the other, and the `locked` line names it. Then plug the first one in again. Note how long each change took and what you heard.
 6. **A jump in the grandmaster's time.** Only if your grandmaster lets you set its time or offset. Move it by a known amount. Report the amount, how long the Mac took to lock again and what you heard.
 
+If a device plays a stream from the Mac during tests 3 to 6, note whether it clicks, goes silent or stops when the Mac lets go of PTP or locks again. The first packet after a jump in the stream's timestamps has the RTP marker bit set, and we don't know how other receivers take that. In a [capture](#recording-network-packets), the Wireshark filter `rtp.marker == 1` finds those packets.
+
 Restart Core Audio as little as you can. About 20 restarts in one session have left macOS audio services using all of the CPU until logout.
 
 ## Sleep and wake
