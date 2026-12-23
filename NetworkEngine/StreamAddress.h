@@ -22,6 +22,12 @@ inline std::optional<uint32_t> parseStreamAddress(const std::string& text) {
     return ntohl(address.s_addr);
 }
 
+/// Whether it is a whole address that isn't a multicast group.
+inline bool isUnicastAddress(const std::string& text) {
+    const auto address = parseStreamAddress(text);
+    return address && !IN_MULTICAST(*address);
+}
+
 /// A unicast address a stream can use: not 0.0.0.0/8, and not the reserved
 /// 240.0.0.0/4 block, which includes the broadcast address
 inline bool isUnicastHostAddress(uint32_t address) {

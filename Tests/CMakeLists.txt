@@ -210,6 +210,24 @@ target_include_directories(TestStreamLifecycle PRIVATE
 
 target_compile_features(TestStreamLifecycle PRIVATE cxx_std_17)
 
+# Test: what a send stream announces, and with which version (#141). It sends nothing
+add_executable(TestStreamAnnouncer
+    TestStreamAnnouncer.cpp
+    ../NetworkEngine/StreamAnnouncer.cpp
+    ../NetworkEngine/SendDescription.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/Discovery/SAPAnnouncer.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamAnnouncer PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamAnnouncer PRIVATE cxx_std_17)
+target_compile_definitions(TestStreamAnnouncer PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+
 # Test: the driver's messages to the apps as JSON (#27)
 add_executable(TestControlMessages
     TestControlMessages.cpp
@@ -962,6 +980,7 @@ add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamsFile COMMAND TestStreamsFile)
 add_test(NAME ChannelAllocator COMMAND TestChannelAllocator)
 add_test(NAME StreamLifecycle COMMAND TestStreamLifecycle)
+add_test(NAME StreamAnnouncer COMMAND TestStreamAnnouncer)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
