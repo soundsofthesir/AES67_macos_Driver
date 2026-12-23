@@ -397,6 +397,18 @@ target_link_libraries(TestClientRoutes PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: Core Audio is told of changes from a thread of its own (#529)
+add_executable(TestHalNotifier
+    TestHalNotifier.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestHalNotifier PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestHalNotifier PRIVATE cxx_std_17)
+
 # Test: Step 2 clock foundations (HostTime, MediaClock, TimestampedAudioBuffer)
 add_executable(TestClockFoundations
     TestClockFoundations.cpp
@@ -797,6 +809,8 @@ target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EV
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_SAP_TEST_PORT=19875)
 # StreamManager's test hooks (#148): announce address and transmitter access
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+# AES67Device's: holds PTP's thread while the device is destroyed (#58)
+target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_DEVICE_TEST_HOOK)
 target_compile_definitions(TestSAPAnnouncer PRIVATE AES67_SAP_TEST_PORT=19885)
 
 # Add tests to CTest
@@ -807,6 +821,7 @@ add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
+add_test(NAME HalNotifier COMMAND TestHalNotifier)
 add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)

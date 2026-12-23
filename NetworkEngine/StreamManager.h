@@ -243,7 +243,8 @@ public:
     //
 
     /// Notify that Core Audio IO has started or stopped.
-    /// When active, starts all dormant receivers/transmitters; when inactive, stops them.
+    /// When active, starts all dormant receivers; when inactive, stops them and
+    /// waits for their threads. Transmitters run on either way.
     void setIOActive(bool active);
 
     /// The one IO gate: true between the first client's StartIO and the last

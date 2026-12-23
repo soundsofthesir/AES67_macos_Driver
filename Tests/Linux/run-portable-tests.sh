@@ -119,6 +119,7 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
+run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement.cpp \
                         NetworkEngine/Clock/TimestampedAudioBuffer.cpp
