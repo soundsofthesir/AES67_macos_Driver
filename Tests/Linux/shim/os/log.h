@@ -2,10 +2,12 @@
 // messages go to stderr so test output still shows what the driver logged;
 // AES67_QUIET_LOG=1 (set by Tests/Fuzz/run-fuzzers.sh) drops them.
 #pragma once
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
 typedef void* os_log_t;
+typedef uint8_t os_log_type_t;
 
 static inline os_log_t os_log_create(const char*, const char*) { return nullptr; }
 

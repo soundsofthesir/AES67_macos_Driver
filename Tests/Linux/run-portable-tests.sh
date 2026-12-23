@@ -5,7 +5,9 @@
 # through CMake/ctest.
 #
 # The source lists mirror the targets in Tests/CMakeLists.txt. Add a test here
-# when it builds without Apple headers beyond the stand-ins in shim/.
+# when it builds without Apple headers beyond the stand-ins in shim/. A test
+# leaves out its checks that need macOS (Tests/TestSkip.h). One with nothing
+# useful to run here is only compiled, so that a compile error still shows.
 #
 # Needs the libuuid headers (Debian/Ubuntu: uuid-dev) for Shared/Types.h, and
 # libcurl with its headers (libcurl4-openssl-dev) for aes67ctl.
@@ -42,6 +44,7 @@ export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 
 failed=()
 skipped=()
+compiled=()
 
 run() {
     local name="$1"; shift
@@ -60,6 +63,26 @@ run() {
             echo "TEST FAILED: $name"
             failed+=("$name")
         fi
+    fi
+    echo "::endgroup::"
+}
+
+# Compiles the sources and runs nothing
+compile() {
+    local name="$1"; shift
+    local source built=1
+    echo "::group::$name"
+    for source in "$@"; do
+        if ! "$CXX" "${FLAGS[@]}" "${EXTRA_DEFS[@]}" -fsyntax-only "$ROOT/$source"; then
+            echo "BUILD FAILED: $name ($source)"
+            built=0
+        fi
+    done
+    if ((built)); then
+        echo "COMPILED ONLY, NOT RUN: $name"
+        compiled+=("$name")
+    else
+        failed+=("$name (build)")
     fi
     echo "::endgroup::"
 }
@@ -117,6 +140,40 @@ run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpS
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)
 run TestPtpClockControl Tests/TestPtpClockControl.cpp NetworkEngine/Clock/PtpClockControl.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpSettings     Tests/TestPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp NetworkEngine/Json.cpp
+run TestPtpServoGaps    Tests/TestPtpServoGaps.cpp NetworkEngine/PTP/PtpServo.cpp
+run TestClockFoundations Tests/TestClockFoundations.cpp NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+run TestNetworkMonitor  Tests/TestNetworkMonitor.cpp NetworkEngine/NetworkMonitor.cpp \
+                        NetworkEngine/NetworkInterfaceDetection.cpp
+
+# The receive and send path. Linux has none of these socket options: as -1 they
+# make setsockopt() fail. So a stream can't be sent or received on a chosen
+# interface here, and no test may try. Linux's sockaddr_in has no length
+# field, and ignores sin_zero. Not in shim/: other code asks with #ifdef
+# whether IP_BOUND_IF exists.
+# Without _FORTIFY_SOURCE, whose inline poll() Tests/SocketFaults.h can't replace.
+EXTRA_DEFS=(-DSO_TIMESTAMP_MONOTONIC=-1 -DSCM_TIMESTAMP_MONOTONIC=-1 -DIP_RECVDSTADDR=-1
+            -DIP_MULTICAST_IFINDEX=-1 -DIP_BOUND_IF=-1 "-Dsin_len=sin_zero[0]" -U_FORTIFY_SOURCE)
+RTP_COMMON=(NetworkEngine/RTP/SimpleRTP.cpp NetworkEngine/RTP/RtpPacket.cpp
+            NetworkEngine/Clock/TimestampedAudioBuffer.cpp NetworkEngine/NetworkInterfaceDetection.cpp
+            NetworkEngine/StreamChannelMapper.cpp Driver/AudioThreadPriority.cpp
+            Driver/SDPParser.cpp Shared/Types.cpp)
+RTP_RECEIVE=(NetworkEngine/RTP/RTPReceiver.cpp NetworkEngine/RTP/RtpPlacement.cpp
+             NetworkEngine/Clock/RecoveredClockSource.cpp "${RTP_COMMON[@]}")
+run TestRTPReceiverPackets Tests/TestRTPReceiverPackets.cpp "${RTP_RECEIVE[@]}"
+run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
+run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
+run TestRTPTransmitter  Tests/TestRTPTransmitter.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_COMMON[@]}"
+run TestTxMediaClock    Tests/TestTxMediaClock.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_RECEIVE[@]}"
+
+# These send and receive in real time throughout
+compile TestIntegrationAudioPath Tests/TestIntegrationAudioPath.cpp
+compile TestSAPAnnouncer Tests/TestSAPAnnouncer.cpp
+compile TestPtpTimeReceiver Tests/TestPtpTimeReceiver.cpp NetworkEngine/PTP/PtpSocket.cpp
+compile TestPtpClockSource Tests/TestPtpClockSource.cpp NetworkEngine/Clock/PtpClockSource.cpp
+# Its test, TestCriticalPathRegressions, needs Core Audio and libASPL
+compile StreamManager   NetworkEngine/StreamManager.cpp NetworkEngine/RTP/RtcpReporter.cpp \
+                        NetworkEngine/Discovery/SAPAnnouncer.cpp
+EXTRA_DEFS=()
 
 # Shell tests that stand in for every system command they would change
 echo "::group::Installer configure-driver"
@@ -135,6 +192,9 @@ echo "::endgroup::"
 
 if ((${#skipped[@]})); then
     echo "Checks skipped in: ${skipped[*]}"
+fi
+if ((${#compiled[@]})); then
+    echo "Compiled only, not run: ${compiled[*]}"
 fi
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"
