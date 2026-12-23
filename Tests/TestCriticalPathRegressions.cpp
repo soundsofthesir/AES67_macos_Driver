@@ -3324,8 +3324,7 @@ void testConfigWithNoLoadableStreamIsKept() {
         CHECK(device->GetStreamManager()->getStreamCount() == 0, "a corrupt config should run no stream");
     }
     CHECK(readText(path) == "{\"streams\": [", "the corrupt file should still be there");
-    CHECK(readText(path + ".bak") == "{\"streams\": [", "and copied to .bak");
-    std::remove((path + ".bak").c_str());
+    CHECK(!std::filesystem::exists(path + ".bak"), "and no copy is made (#629)");
 
     // A file the driver can't read (permissions, sandbox) is still the user's
     writeStreamsFile(path, {savedEntry(a, makeMapping(2, 0), true)});

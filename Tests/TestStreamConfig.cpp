@@ -447,17 +447,22 @@ void testClockReferencesRoundTrip() {
     CHECK(many && many->size() == 1 && !(*many)[0].config, "more references than the parser keeps are refused");
 }
 
-void testCorruptFileIsBackedUpAndKept() {
-    std::cout << "A corrupt file is copied to .bak and left in place" << std::endl;
+void testCorruptFileAndBackupAreLeftAlone() {
+    std::cout << "#629: a corrupt file is left in place, and so is the user's .bak" << std::endl;
     const std::string path = testDir() + "/streams.json";
     const std::string text = R"({"version": "1.0", "streams": [{"sdp": {"ptime": .}}]})";
+    const std::string good = fileWithEntries({entryText(makeConfig("Good"))});
     writeFile(path, text);
+    writeFile(path + ".bak", good);
     StreamConfigManager manager;
     manager.setConfigPath(path);
     const LoadedStreamConfig loaded = manager.loadConfig();
     CHECK(loaded.status == LoadedStreamConfig::Status::Corrupt, "\"ptime\": . is not JSON");
     CHECK(readFile(path) == text, "the original file should be left alone");
-    CHECK(readFile(path + ".bak") == text, "a copy should be in .bak");
+    CHECK(readFile(path + ".bak") == good, "the backup should be left alone");
+    std::filesystem::remove(path + ".bak");
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "still corrupt");
+    CHECK(!std::filesystem::exists(path + ".bak"), "and none is made");
 
     writeFile(path, R"({"version": "1.0"})");
     CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "no streams array is corrupt");
@@ -820,13 +825,11 @@ void testBrokenFileIsNotSavedOver() {
         CHECK(readFile(path) == text, "<" << text << "> should stay as it was without a load first");
         CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "<" << text << "> is corrupt");
         CHECK(!manager.saveConfig({makeConfig("Over")}), "a save after loading <" << text << "> should fail too");
-        CHECK(readFile(path) == text && readFile(path + ".bak") == text, "<" << text << "> should stay, with its copy in .bak");
+        CHECK(readFile(path) == text, "<" << text << "> should stay");
     }
 
-    const std::string backup = readFile(path + ".bak");
     writeFile(path, "");
     CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Missing, "an empty file counts as none");
-    CHECK(!backup.empty() && readFile(path + ".bak") == backup, "and is not copied over the .bak");
     CHECK(manager.saveConfig({makeConfig("Fresh")}), "an empty file should be saved over");
     CHECK(manager.loadConfig().entries.size() == 1, "and load then");
     std::filesystem::remove(path);
@@ -864,25 +867,25 @@ void testSymlinkedFileLoadsButIsNotSavedOver() {
     CHECK(std::filesystem::is_symlink(linkPath) && !std::filesystem::exists(realPath), "the broken link should be left alone");
 }
 
-void testBackupDoesNotFollowSymlink() {
-    std::cout << "#160: the copy of a corrupt file is not written through a symlink at .bak" << std::endl;
-    const std::string dir = testDir();
-    const std::string path = dir + "/streams.json";
-    const std::string victim = dir + "/victim";
-    writeFile(path, "not json");
-    writeFile(victim, "precious");
-    std::filesystem::create_symlink(victim, path + ".bak");
+// #629: with two "streams" lists only the last is read, so a save would lose the first
+void testRepeatedStreamsListIsNotSavedOver() {
+    std::cout << "#629: a file with two \"streams\" lists loads, and is not saved over" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    const std::string text = "{\"version\": \"1.0\", \"streams\": [" + entryText(makeConfig("First")) +
+                             "], \"streams\": [" + entryText(makeConfig("Last")) + "]}";
+    writeFile(path, text);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "the file is corrupt");
-    CHECK(readFile(victim) == "precious", "the link's target should be as it was");
-
-    std::filesystem::remove(path + ".bak");
-    chmod(path.c_str(), 0600);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "still corrupt");
-    struct stat st{};
-    CHECK(stat((path + ".bak").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
-          "the copy should be no more readable than the file");
+    const LoadedStreamConfig loaded = manager.loadConfig();
+    CHECK(loaded.status == LoadedStreamConfig::Status::Loaded && loaded.entries.size() == 1 && loaded.entries[0].config &&
+              loaded.entries[0].config->sdp.sessionName == "Last",
+          "the last list should load");
+    std::string error;
+    CHECK(!manager.saveConfig({makeConfig("Over")}, {}, &error) &&
+              error.find("more than one \"streams\" list") != std::string::npos,
+          "a save should be refused, saying why: " << error);
+    CHECK(readFile(path) == text, "the file should stay as it was");
+    CHECK(!StreamConfigManager::whyNotLoad(text), "nothing keeps it from being read");
 }
 
 void testDirectoryIsCheckedBeforeSaving() {
@@ -1030,7 +1033,7 @@ int main() {
     testDscpIsOptionalAndRoundTrips();
     testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
-    testCorruptFileIsBackedUpAndKept();
+    testCorruptFileAndBackupAreLeftAlone();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();
     testFileVersion();
@@ -1043,7 +1046,7 @@ int main() {
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testBrokenFileIsNotSavedOver();
     testSymlinkedFileLoadsButIsNotSavedOver();
-    testBackupDoesNotFollowSymlink();
+    testRepeatedStreamsListIsNotSavedOver();
     testDirectoryIsCheckedBeforeSaving();
     testFileSizeLimit();
     testByteOrderMarkIsIgnored();

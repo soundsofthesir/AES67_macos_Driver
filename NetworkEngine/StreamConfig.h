@@ -70,7 +70,7 @@ struct SavedStreamEntry {
 struct LoadedStreamConfig {
     enum class Status {
         Missing,  ///< no config file, or an empty one
-        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the last two copied to .bak)
+        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the file stays as it is)
         UnknownVersion,  ///< of a version this driver doesn't know (see unknownVersion())
         Loaded,
     };
@@ -170,8 +170,8 @@ public:
                     const std::vector<JsonValue>& kept = {}, std::string* error = nullptr,
                     std::string* written = nullptr);
 
-    /// Read the config file, through a symlink too. A corrupt file is copied
-    /// to <path>.bak, unless saveConfig() couldn't write there either.
+    /// Read the config file, through a symlink too. It never writes: a
+    /// corrupt file stays as it is, and so does the user's <path>.bak (#629).
     LoadedStreamConfig loadConfig();
 
     /// The file's text now: "" without a file, nullopt if it can't be read.
@@ -210,10 +210,15 @@ public:
     /// where to convert an older file.
     static std::optional<std::string> unknownVersion(const std::string& json);
 
-    /// Why a file holding `contents` must not be saved over, worded to follow
-    /// its path: it isn't JSON, its version is unknown, or it has no "streams"
-    /// array. A save can't tell what it would lose then (#157). nullopt if it
-    /// can be saved over; an empty file can.
+    /// Why no streams can be read from a file holding `contents`, worded to
+    /// follow its path: it isn't JSON, its version is unknown, or it has no
+    /// "streams" array. nullopt if they can, or if the file is empty.
+    static std::optional<std::string> whyNotLoad(const std::string& contents);
+
+    /// Why a file holding `contents` must not be saved over, worded like
+    /// whyNotLoad(). A save can't tell what it would lose if that has a reason
+    /// (#157), and it would drop all but the last of several "streams" lists
+    /// (#629). nullopt if it can be saved over; an empty file can.
     static std::optional<std::string> whyNotReplace(const std::string& contents);
 
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"
