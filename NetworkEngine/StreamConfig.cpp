@@ -475,6 +475,24 @@ bool StreamConfigManager::isFileMissingOrEmpty() const {
     return text && text->empty();
 }
 
+namespace {
+
+/// Names each direction the driver doesn't know, such as "sendOnly": its stream receives (#623).
+void warnOfUnknownDirections(const std::vector<SavedStreamEntry>& entries) {
+    static constexpr size_t kMaxLoggedText = 64;
+    for (const auto& entry : entries) {
+        if (!entry.config) continue;  // logged as unreadable
+        const SDPSession& sdp = entry.config->sdp;
+        const auto known = {"recvonly", "sendonly", "sendrecv", "inactive"};
+        if (std::find(known.begin(), known.end(), sdp.direction) != known.end()) continue;
+        AES67_NOTICEF("WARNING: stream '%s' has the unknown direction \"%s\", so it is a receive stream. "
+                      "To send, it needs \"sendonly\"",
+                      forLog(sdp.sessionName, kMaxLoggedText).c_str(), forLog(sdp.direction, kMaxLoggedText).c_str());
+    }
+}
+
+} // namespace
+
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
@@ -510,6 +528,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         result.status = LoadedStreamConfig::Status::Loaded;
         result.entries = std::move(*entries);
         AES67_LOGF("StreamConfigManager: Read %zu stream entries from %s", result.entries.size(), configPath_.c_str());
+        warnOfUnknownDirections(result.entries);
         return result;
     }
 
