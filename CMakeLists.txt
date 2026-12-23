@@ -32,8 +32,8 @@ project(AES67Driver
 
 message(STATUS "AES67 Driver Build #${VERSION_BUILD}")
 
-# Version.h: the version and the git commit, regenerated on every build so
-# aes67ctl and the driver report the commit they were built from
+# Version.h: the version, the git commit and the release tag, regenerated on every
+# build so aes67ctl and the driver report the commit they were built from
 set(AES67_VERSION_HEADER "${CMAKE_BINARY_DIR}/generated/Version.h")
 set(AES67_VERSION_ARGS
     -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
