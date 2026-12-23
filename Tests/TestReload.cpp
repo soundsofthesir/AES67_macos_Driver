@@ -757,6 +757,9 @@ void testOthersGetInBetweenStreams() {
         while (!done) {
             startIO(rig);
             stopIO(rig);
+            // As between two apps. Without it this thread takes the lock back
+            // before the reload gets it, which can last longer than a result may
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     });
     for (uint16_t i = 1; i <= 6; ++i) {
