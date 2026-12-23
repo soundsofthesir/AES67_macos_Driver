@@ -207,6 +207,11 @@ private func testPreview() {
     expectEqual(text(artist + "\u{0}"), "nil", "not a text")
     expectEqual(text(artist + String(repeating: "\n", count: longestSDP)), "nil", "too long")
 
+    expectEqual(text("s=A\u{202E}B\nm=audio 1 RTP/AVP 98"), "AB", "a name can't turn the text around it")
+    let marks = ["\u{202A}", "\u{202E}", "\u{2066}", "\u{2069}"]
+    expectEqual(singleLine("A" + marks.joined(separator: "\u{2028}") + "B"), "A B", "the first and last marks of each kind")
+    expectEqual(singleLine("\u{5D0}\u{200F} B"), "\u{5D0}\u{200F} B", "other text stays")
+
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString).sdp")
     defer { try? FileManager.default.removeItem(at: file) }
     func read(_ data: Data) -> String? {
