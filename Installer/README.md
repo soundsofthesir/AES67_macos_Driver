@@ -15,9 +15,9 @@ The Manager app isn't in the package until it controls the driver. `sudo cmake -
 Installer/build-installer.sh --build
 ```
 
-`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory. The script stops if either one is not built for both arm64 and x86_64.
+`--build` rebuilds the driver and `aes67ctl` first. Without it the script packages whatever is in `build/`. The version comes from `VERSION.txt`. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory. The script stops if either one is not built for both arm64 and x86_64, or if its minimum macOS is not 13.0.
 
-The license the installer shows is the repository's `LICENSE` followed by `third-party-licenses.txt`, which holds the notices of libASPL. Update that file when `ASPL_VERSION` changes in the workflows.
+The license the installer shows is the repository's `LICENSE` followed by `third-party-licenses.txt`, which holds the notices of libASPL. Update that file, and the commit in `.github/scripts/clone-libaspl.sh`, when `ASPL_VERSION` changes in the workflows.
 
 ## Signing and notarization
 
@@ -44,6 +44,8 @@ REQUIRE_SIGNING=1 NOTARY_PROFILE=aes67-notary Installer/build-installer.sh --bui
 `REQUIRE_SIGNING=1` stops the build if either certificate or the profile is missing. Set `DEVELOPER_ID_APP` or `DEVELOPER_ID_INSTALLER` to choose a certificate when the keychain has more than one.
 
 ## Releasing from CI
+
+Raise the build number in `VERSION.txt`, then push the tag and let the workflow make the draft release. Don't create the release on GitHub first. The workflow stops at the start if the tag already has a release, also a draft, or if another `v*` tag has the same `VERSION.txt`.
 
 Pushing a tag that matches `VERSION.txt` runs `.github/workflows/release.yml`. For `VERSION.txt` containing `0.1.0-build.19`, either `v0.1.0` or a prerelease such as `v0.1.0-alpha.2` is accepted. The workflow builds the universal driver, signs and notarizes it with the same script as above, verifies the signature with `pkgutil` and `spctl`, and attaches the `.pkg` and its SHA-256 to a draft GitHub Release, marked as a prerelease when the tag has a suffix. Publish the draft from the Releases page once its notes are written.
 
