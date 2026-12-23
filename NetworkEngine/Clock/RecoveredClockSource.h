@@ -43,8 +43,10 @@ RateWrite changeRate(MediaClock& clock, uint64_t host, double sampleRate, double
 /// takes.
 ///
 /// Thread-safe: called from every stream's receive thread (never the IO thread).
-/// While the reference is alive, only its own reports take the lock: every
-/// packet of every stream comes through observe() (#541).
+/// Every packet of every stream comes through observe(), so while the
+/// reference is alive, observe() takes the lock only for the reference's own
+/// (#541). The other calls always take it, for any stream: streamReanchored()
+/// once per re-anchor.
 class RecoveredClockSource {
 public:
     /// Called whenever the servo updates the rate ratio, with the one it had
@@ -113,9 +115,11 @@ public:
 private:
     double secondsOf(uint64_t hostTime) const;
     /// Another stream than `stream` is the reference and isn't silent at
-    /// `arrivalHostTime`. Without mutex_ the answer can be out of date: true
-    /// skips one report, as if it had come just before the change, and false
-    /// must be checked again with mutex_ held.
+    /// `arrivalHostTime`. Without mutex_ the answer can be out of date. A wrong
+    /// true skips a report, and the next ones too until this thread sees the
+    /// change. C++ sets no limit on that, but on real hardware it is far
+    /// shorter than the time between packets. A false must be checked again
+    /// with mutex_ held.
     bool followsAnother(const void* stream, uint64_t arrivalHostTime) const;
     void observeLocked(const void* stream, uint64_t arrivalHostTime, double margin, uint32_t senderDomain);
     struct Changes {
@@ -144,7 +148,7 @@ private:
     // Both are written with mutex_ held and also read without it, in followsAnother().
     // Relaxed: only compared, never dereferenced, and no other data is read on the strength of it.
     std::atomic<const void*> reference_{nullptr};
-    // Relaxed: one that doesn't belong to the reference_ just read can only give the answers followsAnother() allows.
+    // Relaxed: one that doesn't belong to the reference_ just read gives at worst an out-of-date answer.
     std::atomic<uint64_t> lastReferenceArrival_{0};
     uint32_t senderDomain_{0};  // of the last sender reported with one
     uint32_t domain_{0};        // to publish in clockDomain_
