@@ -726,7 +726,8 @@ void AES67Device::TakeRequests() {
         return;
     }
     controlChannel_.takeRequests({std::move(made.key),
-                                  {Control::kReloadCommand, Control::kAddCommand, Control::kRemoveCommand},
+                                  {Control::kReloadCommand, Control::kAddCommand, Control::kRemoveCommand,
+                                   Control::kRemapCommand},
                                   [this](const std::string& json, uint64_t revision) { return RunRequest(json, revision); },
                                   [this] { halNotifier_.post(kNoticeResults); }});
 }
@@ -749,6 +750,9 @@ Control::CommandResult AES67Device::RunRequest(const std::string& json, uint64_t
         return run(Control::parseRemove(json),
                    [this](const auto& request) { return ResultOf(streamManager_->removeStreams(request.streams)); });
     }
+    if (*command == Control::kRemapCommand) {
+        return run(Control::parseRemap(json), [this](const auto& request) { return MoveStream(request); });
+    }
     return Control::CommandResult::refused("This driver doesn't know the command \"" +
                                            forLog(*command, kMaxQuotedCommand) + "\"");
 }
@@ -763,6 +767,13 @@ Control::CommandResult AES67Device::AddStreams(const Control::AddRequest& reques
     // No lock is held here: Core Audio may read any property from inside SetLatencyAsync()
     if (!added.refusal) UpdateOutputLatency(true);
     return ResultOf(added);
+}
+
+Control::CommandResult AES67Device::MoveStream(const Control::RemapRequest& request) {
+    const auto moved = streamManager_->moveStream(request.stream, request.firstDeviceChannel);
+    // As in AddStreams(). Only a stream that is loaded now can need it: moving changes no packet
+    if (moved.started > 0) UpdateOutputLatency(true);
+    return ResultOf(moved);
 }
 
 Control::CommandResult AES67Device::ResultOf(const StreamManager::ChangeResult& changed) const {

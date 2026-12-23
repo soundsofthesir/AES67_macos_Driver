@@ -123,6 +123,7 @@ public:
     // Configuration
     //
 
+    /// Take other device channels. A running transmitter sends on, with no gap.
     bool updateMapping(const ChannelMapping& newMapping);
     const SDPSession& getSDPSession() const { return sdp_; }
     const ChannelMapping& getMapping() const { return mapping_; }

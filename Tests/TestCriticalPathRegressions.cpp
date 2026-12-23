@@ -2568,8 +2568,8 @@ void testTxLoadedAgainGetsANewVersion() {
     }
 }
 
-void testTxThatCannotMoveIsWithdrawn() {
-    std::cout << "A TX stream that cannot restart after a channel change is withdrawn" << std::endl;
+void testTxThatMovesStaysAnnounced() {
+    std::cout << "#27: a TX stream that moves to other channels sends on, announced as before" << std::endl;
     useEmptyConfig("sapmove");
     const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
     if (address.empty()) {
@@ -2586,17 +2586,16 @@ void testTxThatCannotMoveIsWithdrawn() {
     CHECK(!id.isNull(), "TX stream should be created");
     CHECK(waitForAnnouncement(capture, "SAP Move"), "the stream is announced once created");
 
-    // As on an interface that has gone: the move stops the transmitter and
-    // neither the new channels nor the old ones start it again
+    // A restart would fail now, so the move needs none
     CHECK(manager.failTransmitterStartsForTesting(id), "the stream has a transmitter");
+    const uint64_t version = announcedSessions(capture.packets(), "SAP Move").back().sessionVersion;
     const size_t before = capture.packets().size();
-    CHECK(!manager.updateMapping(id, makeMapping(2, 4)), "the move fails");
+    CHECK(manager.updateMapping(id, makeMapping(2, 4)), "the stream moves");
     std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // over two re-announce intervals
     const auto since = packetsFrom(capture, before);
-    const auto deletion = std::find_if(since.begin(), since.end(), isDeletion);
-    CHECK(countDeletions(since) == 1, "its deletion is sent (got " << countDeletions(since) << ")");
-    CHECK(deletion != since.end() && announcedSessions(std::vector<Received>(deletion, since.end()), "SAP Move").empty(),
-          "and it is no longer announced");
+    const auto sessions = announcedSessions(since, "SAP Move");
+    CHECK(countDeletions(since) == 0 && !sessions.empty() && sessions.back().sessionVersion == version,
+          "it is announced on, with the same version");
 }
 
 // ---------------------------------------------------------------------------
@@ -7082,7 +7081,7 @@ int main() {
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
     testTxLoadedAgainGetsANewVersion();
-    testTxThatCannotMoveIsWithdrawn();
+    testTxThatMovesStaysAnnounced();
     testRtcpReportsOnSendStreams();
     testRtcpReportsOnReceiveStreams();
     testReceptionStartsOverWithTheReceiver();

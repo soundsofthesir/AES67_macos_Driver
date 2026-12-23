@@ -125,23 +125,11 @@ public:
             std::max(now - startedAt_, Clock::duration::zero()));
     }
 
-    /// Puts the stream on other channels, running again afterwards if it ran
-    /// before (`wasRunning`). A failure isn't noted: the caller tries the old
-    /// channels next, and calls noteFailedMove() if those fail too. The stream
-    /// must have a receiver or a transmitter: this doesn't check for an empty
-    /// lifecycle, as the other calls do.
-    bool routeTo(const ChannelMapping& mapping, bool wasRunning) {
-        sendFailures_.restarted();
-        const auto route = [&](auto& endpoint) {
-            return endpoint.updateMapping(mapping) && (!wasRunning || endpoint.isRunning() || endpoint.start());
-        };
-        const bool moved = receiver_ ? route(*receiver_) : route(*transmitter_);
-        if (moved && wasRunning) startedAt_ = Clock::now();
-        return moved;
+    /// Puts the stream on other channels. It isn't stopped or started for
+    /// that. If this fails, it is still on the old ones.
+    bool routeTo(const ChannelMapping& mapping) {
+        return receiver_ ? receiver_->updateMapping(mapping) : transmitter_ && transmitter_->updateMapping(mapping);
     }
-
-    /// The stream could not restart on its old channels either.
-    void noteFailedMove() { noteStart(false); }
 
     /// The stream was moved away from `previous`. If it isn't started on its
     /// new channels yet, a reason naming the old ones no longer holds. Any
