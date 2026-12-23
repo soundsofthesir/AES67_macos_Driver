@@ -81,6 +81,8 @@ ago() {
 }
 # about SECONDS EXPECTED: it can be more by the time the test took
 about() { [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -lt $(($2 + 120)) ]; }
+# no_job_line: bash didn't write into the report that a signal ended a command
+no_job_line() { [ -s "$folder/driver.log" ] && ! grep -Eq "hardware-report\.sh|Terminated|Killed" "$folder/report.txt" "$folder/driver.log"; }
 folders() { find "$WORK/home/Desktop" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '; }
 
 for bad in "" "--interface" "--interface en7;x" "--interface en7 --minutes 0" "--interface en7 --minutes x" \
@@ -144,9 +146,11 @@ check "the report says so for status and sdp" '[ "$(grep -c "^stopped, because i
 check "and for both searches of the log" '[ "$(grep -c "^driver.log can lack .* stopped after 3 s$" "$folder/report.txt")" = 2 ] && ! grep -q "could not be read" "$WORK/err"'
 check "without \"only\" where lines are missing" '! grep -q "^driver.log can lack only" "$folder/report.txt" && grep -q "^driver.log can lack the driver.s notices" "$folder/report.txt"'
 check "a smaller --minutes is suggested when the last search was stopped" 'grep -q "smaller --minutes than 60" "$WORK/err"'
+check "bash doesn't report the stopped commands, with the script's path" no_job_line
 SECONDS=0
 STUBBORN=1 run --interface en7
 check "a command that ignores the first signal is killed" '[ $status -eq 0 ] && [ $SECONDS -lt 45 ] && [ "$(grep -c "^stopped, because it took too long" "$folder/report.txt")" = 1 ] && [ -s "$folder/driver.log" ]'
+check "bash doesn't report the killed command either" no_job_line
 check "without a stopped search no smaller --minutes is suggested" '! grep -q "smaller --minutes" "$WORK/err"'
 cp "$WORK/driver/streams.json" "$WORK/short.json"
 seq 1 12000 >>"$WORK/driver/streams.json"

@@ -124,10 +124,15 @@ stop_command() {
 }
 
 # limited SECONDS COMMAND...: stops the command after that time, and returns 124
-limited() {
+# When a signal ends the command, bash says so on its own stderr, with the path
+# of this script. So only the command keeps the stderr that limited was given.
+limited() { run_limited "$@" 3>&2 2>/dev/null; }
+
+# run_limited SECONDS COMMAND...: the command's stderr goes to descriptor 3
+run_limited() {
     local ticks=$(($1 * 5)) pid
     shift
-    "$@" &
+    "$@" 2>&3 3>&- &
     pid=$!
     # A command in the background doesn't get Ctrl-C itself
     trap 'stop_command "$pid"; exit 130' INT
