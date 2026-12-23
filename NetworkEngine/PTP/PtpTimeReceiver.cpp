@@ -373,6 +373,8 @@ void TimeReceiver::logStray(const uint8_t* data, size_t size, uint32_t sourceAdd
         message->header.source.clock == self_.clock) {
         return;
     }
+    // It sends to the group as well, and those Announces are used
+    if (bestMaster_->tracks(message->header.source)) return;
     const auto line = grandmasterWatch_.dropped(*message->announce, ipv4Text(sourceAddress), ipv4Text(destination),
                                                 config_.group, nowNanos());
     if (line) AES67_NOTICEF("PTP: %s", line->c_str());
