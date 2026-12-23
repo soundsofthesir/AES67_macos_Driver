@@ -49,7 +49,9 @@ struct OtherDomain {
 /// or when our domain has had a master since. Lines are at least kLogEveryNs
 /// apart, also after begin(): Announces are not authenticated, so forged ones
 /// could otherwise flood the log. A change within that time is logged after
-/// it, if it still holds.
+/// it, if it still holds. When no other domain counts any more, that is logged
+/// too, with the same limit, so that aes67ctl status can drop the hint (#602).
+/// It isn't while our domain has a master: the lines about that end the hint.
 ///
 /// One entry for each domain number, and nothing is allocated for a packet.
 /// Not thread-safe: the TimeReceiver's thread owns it.
@@ -102,20 +104,22 @@ public:
     }
 
     /// Call regularly. @param hasMaster Whether our domain has a master now, other than this Mac.
-    /// @return true if the hint is to be logged.
+    /// @return true if the hint is to be logged, or its end if hint() is empty.
     bool update(uint64_t nowNs, bool hasMaster) {
         hint_.reset();
         if (hasMaster) {
             lastMasterNs_ = nowNs;
             logged_.reset();
+            endToLog_ = false;
             return false;
         }
         if (nowNs < lastMasterNs_ + afterNs_) return false;
         hint_ = choose(nowNs);
-        if (!hint_) return false;
-        const bool same = logged_ && logged_->domain == hint_->domain && logged_->grandmaster == hint_->grandmaster;
+        const bool same = hint_ ? logged_ && logged_->domain == hint_->domain && logged_->grandmaster == hint_->grandmaster
+                                : !endToLog_;
         if (same || (lastLogNs_ && nowNs < *lastLogNs_ + kLogEveryNs)) return false;
         logged_ = hint_;
+        endToLog_ = hint_.has_value();
         lastLogNs_ = nowNs;
         return true;
     }
@@ -163,17 +167,19 @@ private:
     uint64_t lastMasterNs_{0};          // when our domain last had a master, or begin()
     std::optional<OtherDomain> hint_;
     std::optional<OtherDomain> logged_;  // the last one logged since our domain last had a master
+    bool endToLog_{false};  // the last line named a domain, also if that was before begin()
     std::optional<uint64_t> lastLogNs_;
 };
 
 /// The log line, without its "PTP: ". aes67ctl status reads it.
+/// @param other The hint, or empty for its end.
 /// @param isGrandmaster Whether this Mac is the grandmaster on ownDomain.
-inline std::string describe(const OtherDomain& other, uint8_t ownDomain, bool isGrandmaster = false) {
-    std::string text = "no master on domain " + std::to_string(ownDomain) + (isGrandmaster ? " but this Mac" : "") +
-                       "; Announces on domain " + std::to_string(other.domain) + " from grandmaster " +
-                       other.grandmaster.toString();
-    if (other.moreDomains > 0) {
-        text += ", and on " + std::to_string(other.moreDomains) + (other.moreDomains == 1 ? " more domain" : " more domains");
+inline std::string describe(const std::optional<OtherDomain>& other, uint8_t ownDomain, bool isGrandmaster = false) {
+    std::string text = "no master on domain " + std::to_string(ownDomain) + (isGrandmaster ? " but this Mac" : "") + "; ";
+    if (!other) return text + "no more Announces on other domains";
+    text += "Announces on domain " + std::to_string(other->domain) + " from grandmaster " + other->grandmaster.toString();
+    if (other->moreDomains > 0) {
+        text += ", and on " + std::to_string(other->moreDomains) + (other->moreDomains == 1 ? " more domain" : " more domains");
     }
     return text;
 }

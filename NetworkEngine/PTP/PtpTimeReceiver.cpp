@@ -468,7 +468,7 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
 void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
     // Also while this Mac is the grandmaster: devices on the other domain don't follow it (#602)
     if (otherDomains_.update(nowNs, master_.has_value())) {
-        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
+        AES67_NOTICEF("PTP: %s", describe(otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
     }
 }
 

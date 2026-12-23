@@ -8,6 +8,7 @@
 #include "../NetworkEngine/PTP/PtpOtherDomains.h"
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <string>
 
 using namespace AES67::Ptp;
@@ -276,6 +277,38 @@ void testOwnClockElsewhere() {
     CHECK(r.shows(1, 8) && r.lines == 1, "another clock there does");
 }
 
+void testEnd() {
+    std::cout << "#602: the end of the hint is logged once, a minute after the last line at the earliest" << std::endl;
+    Run r;
+    r.master(1, 7, 100);
+    CHECK(r.lines == 1, "the hint");
+    r.quiet(11);
+    CHECK(!r.others.hint() && r.lines == 2, "its end, when it stops (" << r.lines << " lines)");
+    r.quiet(3600);
+    CHECK(r.lines == 2, "once (" << r.lines << " lines)");
+    r.master(1, 7, 20);
+    CHECK(r.shows(1, 7) && r.lines == 3, "and the hint again if it comes back");
+
+    Run soon;
+    soon.master(1, 7, 10);
+    soon.quiet(59);
+    CHECK(!soon.others.hint() && soon.lines == 1, "not within a minute of the hint");
+    soon.quiet(1);
+    CHECK(soon.lines == 2, "but then (" << soon.lines << " lines)");
+
+    Run opened;
+    opened.master(1, 7, 10);
+    opened.others.begin(opened.nowNs);
+    opened.quiet(60);
+    CHECK(opened.lines == 2, "also if the sockets were opened again meanwhile (" << opened.lines << " lines)");
+
+    Run ours;
+    ours.master(1, 7, 100);
+    ours.quiet(1, true);
+    ours.quiet(100);
+    CHECK(ours.lines == 1, "not after a master on our domain (" << ours.lines << " lines)");
+}
+
 void testText() {
     std::cout << "The log line" << std::endl;
     OtherDomain other{1, ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0xD1, 0x7B, 0xF3}}, 0};
@@ -284,6 +317,7 @@ void testText() {
     const std::string ours = describe(other, 0, true);
     CHECK(ours == "no master on domain 0 but this Mac; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3",
           "while this Mac is the grandmaster: " << ours);
+    CHECK(describe(std::nullopt, 0) == "no master on domain 0; no more Announces on other domains", "the end");
     other.moreDomains = 1;
     CHECK(describe(other, 0) == one + ", and on 1 more domain", describe(other, 0));
     other.moreDomains = 3;
@@ -304,6 +338,7 @@ int main() {
     testFloods();
     testBeginAgain();
     testOwnClockElsewhere();
+    testEnd();
     testText();
 
     std::cout << "\nPTP other domains: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

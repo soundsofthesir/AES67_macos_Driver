@@ -235,7 +235,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master
         } else if (message.rfind(kNoMaster, 0) == 0) {
-            log.otherDomain = message + logged;
+            const bool isOver = message.find("; Announces on domain ") == std::string::npos;
+            log.otherDomain = isOver ? "" : message + logged;
             log.pathDelay.clear();
         } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
             log.ignored = message.substr(kIgnoring.size()) + logged;

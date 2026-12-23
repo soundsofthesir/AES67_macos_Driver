@@ -1,6 +1,7 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../NetworkEngine/PTP/PtpOtherDomains.h"
 #include "../NetworkEngine/PTP/PtpOwnSends.h"
 #include "../Tools/aes67ctl/Args.h"
 #include "../Tools/aes67ctl/Browse.h"
@@ -528,6 +529,12 @@ void testPtpLog() {
     CHECK(parsePtpLog(hint + ours + acquiring).otherDomain.empty() && parsePtpLog(hint + ours + locked).otherDomain.empty(),
           "gone once the Mac follows another master");
     CHECK(parsePtpLog(ours).otherDomain.empty(), "nothing if no other domain was heard");
+    for (const bool isGrandmaster : {false, true}) {
+        const std::string end = "2026-12-15 15:00:00.123" + prefix + Ptp::describe(std::nullopt, 0, isGrandmaster) + "\n";
+        CHECK(parsePtpLog(hint + ours + end).otherDomain.empty() && parsePtpLog(hint + end).otherDomain.empty(),
+              "gone when the other domain went quiet");
+        CHECK(!parsePtpLog(hint + end + hint).otherDomain.empty(), "and back with the next line");
+    }
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
