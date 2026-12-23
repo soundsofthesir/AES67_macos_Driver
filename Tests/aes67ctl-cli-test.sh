@@ -224,6 +224,17 @@ check "list shows a receive stream's source address" '"$CTL" list | grep -q "  f
 "$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
 check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
+# A trim is set by hand. list shows it, and a replacement that keeps it says so (#172)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
+check "add and list say nothing of a trim without one" '! grep -q trim "$DIR/out" && ! "$CTL" list | grep -q trim'
+sed -i.orig 's/"networkInterface": "lo0"/"networkInterface": "lo0", "trimDb": -6.5/' "$AES67_CONFIG_PATH"
+check "list shows the trim" '"$CTL" list | grep -q "239.69.252.5:5004 .*  trim -6.5 dB$"'
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
+check "add says that the replacement keeps the trim" '[ $? -eq 0 ] && grep -q "239.69.252.5 .*  lo0  trim -6.5 dB kept" "$DIR/out" && "$CTL" list | grep -q "  trim -6.5 dB$"'
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+check "and so does setup, only for that stream" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  trim -6.5 dB kept" "$DIR/out" && grep -q "^send     239.69.252.6 .*  lo0$" "$DIR/out"'
+
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null

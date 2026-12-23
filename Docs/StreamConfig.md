@@ -135,7 +135,10 @@ It works for receive and send streams, and on all channels of the stream. Other 
 - On a receive stream it comes before the device's input volume. Audio that a boost takes above full scale isn't clipped by the driver, so the input volume or the app can bring it down again.
 - On a send stream it comes after the device's output volume and mute, just before the samples are put into packets. Anything above full scale is clipped there, so leave room for a boost.
 - Level meters in the app that records or plays are outside the driver: a recording app shows the received level with the trim, and a playing app shows its own level without it.
-- The driver's saves keep the setting. `aes67ctl` keeps it too, also when `setup` or `add` replaces the stream on the same address, port and direction. The Manager doesn't write this file.
+- The peak level in `aes67ctl status` is measured in the packets on the network. It includes the trim of a send stream, but not that of a receive stream.
+- The driver's saves keep the setting, and `aes67ctl list` shows it. The Manager doesn't write this file.
+- When `aes67ctl setup` or `add` replaces the stream on the same address, port and direction, the new one keeps the trim but not the `dscp`. The command prints the trim it kept. If the new stream comes from another sender, check that the trim still fits.
+- Each part of a [split send stream](#wide-send-streams) has its own `trimDb`. If you add an 8-channel stream again with 16 channels, only the first 8 keep the trim. Set it on the second part too.
 
 ### Clock source
 
