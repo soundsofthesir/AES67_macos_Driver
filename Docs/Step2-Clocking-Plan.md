@@ -279,7 +279,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - The media clock runs at the servo's rate, and phase error is removed by a rate correction of at most 100 ppm over about 2 s.
     - Taking over picks the whole-sample offset nearest the clock as it is, so there is no jump and no new seed.
     - A new PTP timeline (another master, a step) or a phase error over 1 ms picks a new offset instead.
-    - Before lock, and while a new master is acquired, the rate is held.
+    - Before lock, and while a new master is acquired, the rate is held. When PTP stops being followed, the phase correction is taken out of it first (#508).
     - While PTP has the clock, the recovered source does not steer it.
     - Clock stability is reported from lock, and the clock domain from the grandmaster identity and domain.
   - **Off by default.** `ptp.json` (next to `streams.json`) turns it on: `{"enabled": true, "interface": "en0", "domain": 0, "hybrid": false}`. Anything malformed leaves it off. The receiver retries every 2 s until its interface exists.

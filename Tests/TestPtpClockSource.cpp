@@ -294,6 +294,10 @@ void testRejoinsWhenItsInterfaceChanges() {
           "and not reported locked while it cannot hear the master");
     CHECK(waitFor([&] { return !source.active() && !source.status().active && !source.status().offset; }, 1),
           "and PTP lets go of the clock, so a received stream can steer it (#153)");
+    const auto last = source.status().receiver.estimate;
+    const double correction = last ? rateErrorPpm(device, (last->rate - 1.0) * 1e6) : 0.0;
+    CHECK(last && std::fabs(correction) < 0.001,
+          "at PTP's last rate, with no phase correction left in it (" << correction << " ppm, #508)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;

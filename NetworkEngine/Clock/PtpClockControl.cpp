@@ -40,13 +40,20 @@ PtpClockControl::Update PtpClockControl::update(const MediaClock::Snapshot& cloc
         if (!unfollowedSince_) {
             unfollowedSince_ = hostNow;
         }
+        // Once, and before letting go below: later the rate may be another
+        // source's. A timeline that did not carry the offset over started at
+        // the nominal rate, with no correction in it
+        if (followedRate_ && offset_) {
+            update.samplesPerTick = MediaClock::samplesPerTick(sampleRate, *followedRate_, HostTimebase::current());
+        }
+        followedRate_.reset();
         const bool tooLong = hostNow > *unfollowedSince_ &&
                              HostTimebase::current().ticksToNanos(hostNow - *unfollowedSince_) >
                                  config_.unfollowedLimitSeconds * 1e9;
         if (reference.generation != servoGeneration_ || tooLong) {
             offset_.reset();
         }
-        return update;  // the rate is left as it is
+        return update;
     }
     unfollowedSince_.reset();
 
@@ -71,6 +78,7 @@ PtpClockControl::Update PtpClockControl::update(const MediaClock::Snapshot& cloc
     const double maxSlew = config_.maxSlewPpm * 1e-6;
     const double correction = std::clamp(phaseError_ / (config_.slewSeconds * sampleRate), -maxSlew, maxSlew);
     update.samplesPerTick = MediaClock::samplesPerTick(sampleRate, reference.estimate.rate * (1.0 + correction), timebase);
+    followedRate_ = reference.estimate.rate;
     return update;
 }
 

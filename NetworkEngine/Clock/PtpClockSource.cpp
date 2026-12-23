@@ -181,7 +181,10 @@ void PtpClockSource::restartReceiver() {
     receiving_.store(false, std::memory_order_release);
     // Let go of the clock, as on holdover expiry: the receiver comes back on
     // a new servo timeline, and if the interface is gone for good a received
-    // stream steers the clock meanwhile (#153)
+    // stream steers the clock meanwhile (#153). Not followed from here on:
+    // take the phase correction out of the rate first, as no step() will
+    // (#508). Guarded: the rest must be published even if the writer throws
+    runGuarded("PtpClockSource", [this] { steer(clock_.snapshot(), PtpReference{}); });
     activeTimeline_.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
@@ -201,6 +204,24 @@ void PtpClockSource::publishLock(bool locked, uint32_t domain) {
     }
 }
 
+void PtpClockSource::steer(const MediaClock::Snapshot& clock, const PtpReference& reference) {
+    // The device writes a carried offset before it publishes the timeline
+    // it is for, so it is there for any snapshot of that timeline
+    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
+    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
+    if (update.offsetChanged) {
+        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
+                   static_cast<long long>(*control_.offset()), clock.generation, reference.generation,
+                   control_.phaseErrorSamples());
+        if (offsetWriter_) {
+            offsetWriter_(clock.generation, *control_.offset());
+        }
+    }
+    if (update.samplesPerTick) {
+        writer_(clock.generation, *update.samplesPerTick);
+    }
+}
+
 void PtpClockSource::step() {
     const Ptp::TimeReceiver::Status received = receiver_.status();
     PtpReference reference;
@@ -212,21 +233,7 @@ void PtpClockSource::step() {
     }
 
     const MediaClock::Snapshot clock = clock_.snapshot();
-    // The device writes a carried offset before it publishes the timeline
-    // it is for, so it is there for any snapshot of that timeline
-    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
-    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
-    if (update.offsetChanged) {
-        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
-                   static_cast<long long>(*control_.offset()), clock.generation, received.generation,
-                   control_.phaseErrorSamples());
-        if (offsetWriter_) {
-            offsetWriter_(clock.generation, *control_.offset());
-        }
-    }
-    if (update.samplesPerTick) {
-        writer_(clock.generation, *update.samplesPerTick);
-    }
+    steer(clock, reference);
 
     const bool locked = reference.following;
     const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,
