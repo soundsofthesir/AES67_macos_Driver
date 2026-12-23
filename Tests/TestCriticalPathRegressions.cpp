@@ -16,6 +16,7 @@
 // Uses a non-aborting CHECK so every failure is reported, and works under NDEBUG.
 //
 
+#include "NoticeCount.h"
 #include "RxTestSupport.h"
 #include "SocketFaults.h"
 #include "TestSkip.h"
@@ -2509,10 +2510,13 @@ void testRtcpReportsOnSendStreams() {
     join.imr_multiaddr.s_addr = inet_addr(group);
     join.imr_interface.s_addr = htonl(INADDR_ANY);
     CHECK(setsockopt(rtcp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0, "RTCP socket should join");
+    CHECK(setsockopt(rtcp, IPPROTO_IP, IP_RECVTOS, &on, sizeof(on)) == 0, "it should give each packet's TOS byte");
     address.sin_addr = join.imr_multiaddr;
 
     StreamManager manager(harness.context(), txContext, testSap());
-    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), kHostOnly);
+    StreamManager::TxOptions options = kHostOnly;
+    options.dscp = 10;
+    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), options);
     CHECK(!id.isNull() && manager.getRtcpStatus(id), "a send stream has an RTCP session once it is turned on");
 
     // The stream's packets are read all the while, so the last one is recent
@@ -2523,14 +2527,27 @@ void testRtcpReportsOnSendStreams() {
     const auto readRtp = [&] {
         while (rtp.receive(packet, buffer, sizeof(buffer)) > 0) lastRtp = packet.header;
     };
+    int reportDscp = -1;  // of the last one that nextRtcp() found
     const auto nextRtcp = [&](auto&& wanted) {
         std::optional<Rtcp::Compound> found;
         TestWait::waitUntil([&] {
             uint8_t datagram[2048];
-            const ssize_t size = recv(rtcp, datagram, sizeof(datagram), MSG_DONTWAIT);
+            alignas(cmsghdr) uint8_t control[CMSG_SPACE(sizeof(uint8_t))];
+            iovec part{datagram, sizeof(datagram)};
+            msghdr message{};
+            message.msg_iov = &part;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof(control);
+            const ssize_t size = recvmsg(rtcp, &message, MSG_DONTWAIT);
             if (size > 0) {
                 auto compound = Rtcp::parse(datagram, static_cast<size_t>(size));
-                if (compound && wanted(*compound)) found = std::move(compound);
+                if (compound && wanted(*compound)) {
+                    found = std::move(compound);
+                    const cmsghdr* tos = CMSG_FIRSTHDR(&message);
+                    const bool hasTos = tos && tos->cmsg_level == IPPROTO_IP && tos->cmsg_type == IP_RECVTOS;
+                    reportDscp = hasTos ? *CMSG_DATA(tos) >> 2 : -1;
+                }
             }
             readRtp();
             return found.has_value();
@@ -2552,6 +2569,7 @@ void testRtcpReportsOnSendStreams() {
         const auto seconds = static_cast<int64_t>(info.ntpTimestamp >> 32) - 2208988800ll;
         CHECK(std::abs(seconds - static_cast<int64_t>(time(nullptr))) < 15, "its wall clock is this Mac's");
         CHECK(report->names.size() == 1 && report->names[0].cname.size() == 16, "it has a random CNAME");
+        CHECK(reportDscp == 10, "it carries the stream's DSCP mark (" << reportDscp << ")");
 
         Rtcp::Report receiver;
         receiver.ssrc = lastRtp->ssrc + 1;
@@ -4054,6 +4072,71 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
         CHECK(reported.size() == 2 && !reported[0] && reported[1],
               "the status callback reports it stopped, then running (" << reported.size() << " calls)");
     }
+    manager.setIOActive(false);
+}
+
+// #577: why a stream is silent is logged as a notice, which macOS keeps on
+// disk, once for each stream and not for each retry or start of IO
+void testSilentStreamsAreLoggedOnce() {
+    std::cout << "#577: the reason for a silent stream is logged once, as a notice" << std::endl;
+    const std::string path = useEmptyConfig("silencenotices");
+    const auto entry = [](const char* group, int lane0Port, uint16_t firstChannel, const std::string& interface,
+                          bool isSender = false) {
+        SDPSession sdp = makeRxSDP(group, testPort(lane0Port), 2);
+        if (isSender) sdp.direction = "sendonly";
+        PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, makeMapping(2, firstChannel));
+        config.networkInterface = interface;
+        return config;
+    };
+    const PersistedStreamConfig silent = entry("239.69.110.240", 26850, 0, "lo0");
+    const PersistedStreamConfig channelsTaken = entry("239.69.110.241", 26852, 0, "lo0");
+    PersistedStreamConfig otherRate = entry("239.69.110.242", 26854, 2, "lo0");
+    otherRate.sdp.sampleRate = 96000;
+    otherRate.sdp.framecount = 96;
+    PersistedStreamConfig sameID = entry("239.69.110.243", 26856, 4, "lo0");
+    sameID.mapping.streamID = silent.mapping.streamID;
+    PersistedStreamConfig disabled = entry("239.69.110.244", 26858, 6, "lo0");
+    disabled.enabled = false;
+    const PersistedStreamConfig sender = entry("239.69.110.245", 26860, 0, "aes67none0", true);
+    const PersistedStreamConfig receiver = entry("239.69.110.246", 26862, 8, "aes67none0");
+    std::vector<std::string> entries;
+    for (const auto& config : {silent, channelsTaken, otherRate, sameID, disabled, sender, receiver}) {
+        entries.push_back(StreamConfigManager::configToJSON(config).dump());
+    }
+    writeStreamsFile(path, entries);
+
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    const int before = TestSupport::noticesLogged;
+    const auto logged = [&] { return TestSupport::noticesLogged - before; };
+    const auto afterRetries = [&](uint64_t retries) {
+        const uint64_t from = manager.getStartRetryCount();
+        CHECK(TestWait::waitUntil([&] { return manager.getStartRetryCount() >= from + retries; },
+                                  std::chrono::seconds(20)),
+              "streams are tried again");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // a few polls
+    };
+
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 3, "three of the streams load");
+    afterRetries(1);
+    CHECK(logged() == 4, "without IO: taken channels, another rate, a repeated ID and the sender's missing interface ("
+                             << logged() << ")");
+
+    manager.setIOActive(true);
+    CHECK(TestWait::waitUntil([&] { return logged() == 5; }), "with IO: the receiver's (" << logged() << ")");
+    manager.setIOActive(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    manager.setIOActive(true);
+    afterRetries(1);
+    CHECK(logged() == 5, "not again when IO starts again, or for a retry (" << logged() << ")");
+
+    CHECK(TestWait::waitUntil([&] { return logged() == 6; }, std::chrono::seconds(30)),
+          "then the stream that gets no packets (" << logged() << ")");
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    CHECK(logged() == 6, "once (" << logged() << ")");
     manager.setIOActive(false);
 }
 
@@ -6655,6 +6738,7 @@ int main() {
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
     testStreamThatDoesNotStartSaysWhy();
+    testSilentStreamsAreLoggedOnce();
     testReceiverHasNoReasonWithoutIo();
     testStreamsNotLoadedSayWhy();
     testStreamCallbacksMayUseTheManager();

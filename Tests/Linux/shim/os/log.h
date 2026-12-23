@@ -7,7 +7,8 @@
 #include <cstdlib>
 
 typedef void* os_log_t;
-typedef uint8_t os_log_type_t;
+// An enum, as on macOS: a number doesn't convert to it
+enum os_log_type_t : uint8_t { OS_LOG_TYPE_DEFAULT = 0x00, OS_LOG_TYPE_INFO = 0x01, OS_LOG_TYPE_ERROR = 0x10 };
 
 static inline os_log_t os_log_create(const char*, const char*) { return nullptr; }
 

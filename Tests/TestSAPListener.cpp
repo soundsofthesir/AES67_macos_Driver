@@ -259,6 +259,15 @@ void testUnreadableAndZeroOrigin() {
     const auto t0 = Clock::now();
     CHECK(table.apply(announcement("v=0\r\nthis is not SDP\r\n", 1), t0).change == Change::None,
           "an SDP the parser refuses is not listed");
+    std::string sdp = kSdp;
+    sdp.replace(sdp.find("L24"), 3, "AM824");
+    const auto refused = table.apply(announcement(sdp, 1), t0);
+    CHECK(refused.change == Change::None && !refused.session && table.sessions().empty() &&
+              refused.problem.find("AM824") != std::string::npos,
+          "but why is said (#579): " << refused.problem);
+    CHECK(table.apply(announcement(sdp, 1, true), t0).problem.empty(), "though not for a deletion");
+    sdp.replace(sdp.find("m=audio"), 7, "m=video");
+    CHECK(table.apply(announcement(sdp, 1), t0).problem.empty(), "nor for a session without audio");
     CHECK(table.apply(announcement(kSdp, 1, false, "0.0.0.0"), t0).change == Change::Added, "added");
     CHECK(table.apply(announcement("o=- 1 1 IN IP4 10.46.70.20\r\n", 1, true, "0.0.0.0"), t0).change == Change::Removed,
           "and deleted by the same sender");

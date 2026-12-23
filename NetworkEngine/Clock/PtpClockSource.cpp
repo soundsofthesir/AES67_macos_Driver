@@ -126,26 +126,46 @@ PtpClockSource::Status PtpClockSource::status() const {
 }
 
 void PtpClockSource::run() {
+    // When the interface last changed under the receiver, until it starts again.
+    // The loss of a lock has a line of its own, so a missing interface isn't
+    // logged after one
+    bool wasLocked = false;
+    // Logged on the first failure and whenever the reason changes, not on every retry
+    const auto logStartFailure = [this](const std::string& reason) {
+        if (reason == loggedStartFailure_) return;
+        loggedStartFailure_ = reason;
+        AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(), reason.c_str());
+    };
     std::unique_lock<std::mutex> lock(wakeMutex_);
     while (!stopping_) {
         lock.unlock();
         // A pass that throws waits the retry period and tries again (#113)
-        const bool passed = runGuarded("PtpClockSource", [this] {
+        const bool passed = runGuarded("PtpClockSource", [&] {
             if (interfaceChanged_.exchange(false)) {
+                if (receiving_.load(std::memory_order_relaxed)) wasLocked = locked_.load(std::memory_order_relaxed);
                 restartReceiver();
             }
-            if (!receiving_.load(std::memory_order_relaxed) && interfaceExists()) {
-                if (receiver_.start()) {
+            if (!receiving_.load(std::memory_order_relaxed)) {
+                if (!interfaceExists()) {
+                    if (!wasLocked) {
+                        logStartFailure(config_.receiver.networkInterface.empty()
+                                            ? "no network interface has a route to the PTP group"
+                                            : "there is no such network interface now");
+                    }
+                } else if (receiver_.start()) {
                     loggedStartFailure_.clear();
+                    // Without a master no other line follows, and aes67ctl status
+                    // would go on showing "interface not usable"
+                    if (wasLocked) {
+                        AES67_NOTICEF("PTP: not locked since interface '%s' came back", interfaceName().c_str());
+                        wasLocked = false;
+                    }
                     receiving_.store(true, std::memory_order_release);
                     AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
                                static_cast<unsigned>(config_.receiver.domain),
                                receiver_.identity().clock.toString().c_str());
-                } else if (receiver_.startFailure() != loggedStartFailure_) {
-                    // Logged on the first failure and whenever the reason changes, not on every retry
-                    loggedStartFailure_ = receiver_.startFailure();
-                    AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(),
-                                  loggedStartFailure_.c_str());
+                } else {
+                    logStartFailure(receiver_.startFailure());
                 }
             }
             if (receiving_.load(std::memory_order_relaxed)) {

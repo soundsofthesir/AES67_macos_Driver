@@ -3,11 +3,13 @@
 // AES67 macOS Driver
 // Streams whose socket the system has cut off from the network without a
 // change that NetworkMonitor can see (#562): a receive socket that is no
-// longer in its group, and a send socket whose every send fails.
+// longer in its group, and a send socket whose every send fails. Also the DSCP
+// mark on the sockets that send RTCP reports.
 //
 
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
+#include "../NetworkEngine/Dscp.h"
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/RTP/RtcpPacket.h"
 #include "../NetworkEngine/RTP/RtcpReporter.h"
@@ -34,6 +36,8 @@
 namespace {
 
 std::atomic<int> lastJoined{-1};  // the last socket that joined a group
+std::atomic<int> lastWithTtl{-1};  // the last socket given a TTL, as only those that send reports are
+std::atomic<bool> refusesDscp{false};
 
 // What the transmitter tried to send. Every send fails
 std::mutex triedMutex;
@@ -44,12 +48,17 @@ std::vector<AES67::RTP::RTPHeader> tried;
 // These take the place of the system's
 extern "C" int setsockopt(int fd, int level, int option, const void* value, socklen_t length) {
     if (option < 0) return 0;  // one that Linux doesn't have (Tests/Linux/run-portable-tests.sh)
+    if (refusesDscp && level == IPPROTO_IP && option == IP_TOS) {
+        errno = EPERM;
+        return -1;
+    }
     static const auto real =
         reinterpret_cast<int (*)(int, int, int, const void*, socklen_t)>(dlsym(RTLD_NEXT, "setsockopt"));
     const int result = real(fd, level, option, value, length);
     if (result == 0 && level == IPPROTO_IP && (option == MCAST_JOIN_GROUP || option == MCAST_JOIN_SOURCE_GROUP)) {
         lastJoined = fd;
     }
+    if (result == 0 && level == IPPROTO_IP && (option == IP_MULTICAST_TTL || option == IP_TTL)) lastWithTtl = fd;
     return result;
 }
 
@@ -223,6 +232,57 @@ void testRtcpSocketJoinsAgainAfterALostMembership(const char* group, uint16_t po
     CHECK(hears(), "and it hears its receivers");
 }
 
+// #582: reports carry their stream's DSCP mark, and go unmarked if it can't be set
+void testRtcpReportsCarryTheStreamsDscp() {
+    std::cout << "RTCP reports carry their stream's DSCP mark" << std::endl;
+    RtcpReporter reporter;
+    const auto streamTo = [](const char* address, uint16_t port, RtcpSession::Role role) {
+        RtcpReporter::Stream stream;
+        stream.name = "DSCP";
+        stream.address = address;
+        stream.port = port;
+        stream.networkInterface = loopbackName();
+        stream.ttl = 1;
+        stream.ssrc = 0x582;
+        stream.rtpBytesPerSecond = 1000.0;
+        stream.counters = [](uint64_t) { return RtcpReporter::Counters{}; };
+        stream.role = role;
+        return stream;
+    };
+    // The mark on the socket that the stream's reports are sent from
+    const auto dscpFor = [&](const RtcpReporter::Stream& stream) {
+        const StreamID id = StreamID::generate();
+        lastWithTtl = -1;
+        reporter.start(id, stream);
+        CHECK(reporter.status(id), "the stream should be reported on");
+        const int dscp = dscpOf(lastWithTtl);
+        reporter.stop(id);
+        return dscp;
+    };
+
+    const struct {
+        const char* what;
+        RtcpReporter::Stream stream;
+    } cases[] = {
+        {"a multicast send stream", streamTo("239.69.94.5", testPort(17010), RtcpSession::Role::Sender)},
+        {"a unicast send stream", streamTo("127.0.0.1", testPort(17012), RtcpSession::Role::Sender)},
+        {"a multicast receive stream", streamTo("239.69.94.5", testPort(17010), RtcpSession::Role::Receiver)},
+        {"a unicast receive stream", streamTo("127.0.0.1", testPort(17012), RtcpSession::Role::Receiver)},
+    };
+    for (const auto& c : cases) {
+        const int standard = dscpFor(c.stream);
+        CHECK(standard == 34, c.what << " marks its reports AF41 (DSCP " << standard << ")");
+        RtcpReporter::Stream own = c.stream;
+        own.dscp = 10;
+        const int custom = dscpFor(own);
+        CHECK(custom == 10, c.what << " uses its own value (DSCP " << custom << ")");
+        refusesDscp = true;
+        const int refused = dscpFor(own);
+        refusesDscp = false;
+        CHECK(refused == 0, c.what << " still reports, unmarked, if the mark is refused (DSCP " << refused << ")");
+    }
+}
+
 void testWhenASendSocketIsOpenedAgain() {
     std::cout << "A send socket is opened again when every send fails, with a pause between tries" << std::endl;
     using std::chrono::seconds;
@@ -319,6 +379,7 @@ int main() {
     testReceiverJoinsAgainAfterALostMembership("239.69.94.3", testPort(17006), loopback);
     testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.2", testPort(17002), any);
     testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.4", testPort(17008), loopback);
+    testRtcpReportsCarryTheStreamsDscp();
     testWhenASendSocketIsOpenedAgain();
     testANewSendSocketCarriesTheStreamOn();
 

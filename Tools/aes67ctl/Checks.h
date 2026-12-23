@@ -25,7 +25,35 @@ struct ConfiguredInterface {
     std::string name;
     std::string files;   ///< which files use it: "ptp.json", "streams.json" or "ptp.json, streams.json"
     std::string bridge;  ///< as Facts::bridge
+    bool missing{false}; ///< this Mac has no such interface; `name` is then the setting
 };
+
+/// What silences the device in one direction, as macOS's sound settings have it.
+struct DeviceLevel {
+    bool muted{false};
+    bool volumeZero{false};
+};
+
+/// The driver as Core Audio has it now. What isn't known for certain has no
+/// value or is empty, and nothing is said about it.
+struct DriverState {
+    std::optional<bool> loaded;
+    bool isInstalled{false};
+    std::string installedVersion;  ///< "0.1.0 build 19"
+    std::string runningVersion;    ///< "0.1.0 build 19 (abc1234)"
+    std::optional<bool> isDefaultOutput;
+    DeviceLevel input;
+    DeviceLevel output;
+};
+
+/// Whether the running driver isn't the installed one. False if either version is empty.
+bool runsOtherVersion(const std::string& installed, const std::string& running);
+
+/// What is wrong with the driver and what to do, to follow "driver ", or "".
+std::string driverProblem(const DriverState& state);
+
+/// "muted", "volume 0" or both, or "" if neither is so.
+std::string levelText(const DeviceLevel& level);
 
 /// What `doctor` looks at, gathered by System.h (or by a test).
 struct Facts {
@@ -41,6 +69,7 @@ struct Facts {
     bool driverInstalled{false};
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
+    DriverState driver;  ///< left empty by gatherFacts(): setup restarts Core Audio anyway
 };
 
 std::vector<Finding> diagnose(const Facts& facts);
@@ -55,7 +84,8 @@ using ResolveInterface = std::function<std::string(const std::string& setting, c
 /// The interfaces the two files use, each once. `ptp` is empty without a
 /// usable ptp.json. A setting that names an interface (or its address) counts
 /// even if PTP or the stream is off. "auto" names none, so it counts only if
-/// PTP or the stream is on, as the interface that routes its group.
+/// PTP or the stream is on, as the interface that routes its group. One that
+/// this Mac doesn't have counts only if PTP or the stream is on.
 std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::Settings>& ptp,
                                                       const std::vector<SavedStreamEntry>& streams,
                                                       const ResolveInterface& resolve);
@@ -84,9 +114,22 @@ PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput);
 /// says: `off: "clockSource" in streams.json is "mac"`. "" if it can.
 std::string ptpOffText(const ClockSourceSetting& clockSource);
 
+/// What ptp.json holds, for ptpFileProblem().
+struct PtpFile {
+    enum class State { None, Unknown, Unusable, Read };
+    State state{State::Unknown};
+    Ptp::Settings settings;  ///< if Read
+};
+
+/// Why there can be no lock with ptp.json as it is now: it leaves PTP off, or
+/// names an interface that this Mac doesn't have. "" if neither is known. The
+/// running driver may have started with another ptp.json.
+std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve);
+
 /// What status says of the PTP lock. A lock in the log counts more than
 /// `clockSource`: the driver hasn't read a file changed since it started.
-std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource);
+/// `fileProblem` (from ptpFileProblem()) follows what the log says.
+std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
 
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
 std::string lockedGrandmaster(const std::string& lock);

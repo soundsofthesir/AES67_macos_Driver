@@ -86,7 +86,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
-| `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
+| `dscp` | Optional, send streams only. The DSCP mark on the stream's packets and its [RTCP reports](#rtcp-reports), 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `trimDb` | Optional. A fixed level correction in dB, -20 to 20, for a device that is too quiet or too loud. See [Level trim](#level-trim). A stream with a value outside -20 to 20 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
@@ -199,6 +199,7 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 - When receivers of a multicast stream report back, the log says how many do, and which one loses the most packets, on lines that start with `RTCP:`, at most once a minute for each stream. A receiver of a unicast stream is heard only if it answers to the address and port the reports come from.
 - Each receive stream reports on its sender while Core Audio IO runs: the packets lost, the highest sequence number, the jitter, and when the sender's last report came. A multicast stream's reports go to its group, on the same port and at the same intervals as a send stream's. A unicast stream's go to the address and port its sender's reports come from. That address must be the one its audio comes from, so reports from any other host are not answered. If the sender's address changes, the reports follow once a second of audio has come from the new one alone. They leave on the stream's own interface, even if the sender's came in on another. It sends none to a sender without RTCP, or once the sender has said goodbye or stopped reporting (after about 25 seconds). It also sends none while the port after its own is taken: by another unicast receive stream, by a multicast receive stream that was open on that port before it, or by another program. It tries that port again when it next starts, or when the receive stream that had it is removed.
 - A receive stream's `Stream counters:` log line says how many packets its sender has counted, and how many of the sender's reports told of packets sent while the stream received none. The line also appears when that number goes up: the sender is sending, and its packets don't reach the stream.
+- A send stream's reports carry the same DSCP mark as its audio. A receive stream's are marked AF41 (34).
 - A report from the network never starts, stops or changes a stream.
 
 ### Wide send streams
@@ -236,7 +237,8 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group. With [`rtcp`](#rtcp-reports) on, the streams of that group stop hearing RTCP reports for that second too.
 - After a change of the interface, such as a new address or a cable plugged in again, the driver also does this once after 2 seconds. The other times stay the same.
 - If a stream has a `sourceAddress`, the driver joins again for that sender.
-- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs no such line for a group that has had no packet since the driver joined it.
+- A stream that has never had a packet gets one line that starts with `RTP: no packet yet for`, after 10 seconds in which an app used the device. It isn't logged again before Core Audio restarts.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
 - `RTP: already out of` means that macOS had dropped the stream from its group, or that the interface is gone. The driver joins the group again. It logs the line once until packets have come again.
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
@@ -248,8 +250,9 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 A stream can fail to start because its interface isn't up yet, for example, or because another program has its port. The driver tries it again after about 1 second, then after 2, 4, 8 and 16 seconds, and then every 30 seconds. It also tries when the stream's interface changes. You don't need to restart Core Audio.
 
 - It tries a receive stream only while an app uses the device.
-- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs.
-- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why. Correct the entry, then restart Core Audio.
+- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs. macOS keeps those lines only for a few hours.
+- One line that contains `isn't running:` has the reason, and stays in the log for days. The driver logs it once for each reason, and again only if the stream has run in between.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why, on such a line. Correct the entry, then restart Core Audio.
 
 ## ptp.json
 
@@ -262,6 +265,7 @@ PTP is off unless `ptp.json` turns it on:
 - `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups. A VPN that takes over the default route can pull PTP onto the VPN interface too, so name the interface if you use one.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
+- The driver sends its multicast PTP packets with a TTL of 1, so they stay inside one subnet. This can't be changed. A PTP master in another subnet never gets them. Delay_Req sent unicast with `hybrid` isn't limited this way.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).

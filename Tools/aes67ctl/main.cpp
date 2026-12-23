@@ -287,11 +287,49 @@ bool restartAndWait() {
 // status
 // ---------------------------------------------------------------------------
 
+/// ptp.json's settings. nullopt if there is no file, or, with the reason
+/// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
+std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
+    std::optional<std::string> text;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, 0) || !text) return std::nullopt;
+    std::string error;
+    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
+    if (error.empty()) return settings;
+    out << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it"
+        << std::endl;
+    return std::nullopt;
+}
+
+/// The interface the driver would use now for a setting in its files.
+std::string interfaceFor(const std::string& setting, const std::string& destination) {
+    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
+    return state ? state->name : "";
+}
+
+/// Whether a file can't be read only because this account may not.
+bool needsSudoToRead(const std::string& path, size_t maxBytes) {
+    std::string contents;
+    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents) == EACCES;
+}
+
+/// ptp.json for status, which leaves the details of a problem to doctor.
+PtpFile readPtpFile() {
+    std::ostringstream problem;
+    if (const auto settings = loadPtpSettings(problem)) return {PtpFile::State::Read, *settings};
+    if (problem.str().empty()) return {PtpFile::State::None, {}};
+    const bool isUnknown = needsSudoToRead(ptpPath(), Ptp::Settings::kMaxFileBytes);
+    return {isUnknown ? PtpFile::State::Unknown : PtpFile::State::Unusable, {}};
+}
+
 int status() {
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(std::cerr, &clockSource);
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
-    std::cout << "ptp      " << lockText(ptp, clockSource) << std::endl;
+    const DriverState driver = driverState();
+    const std::string problem = driverProblem(driver);
+    if (!problem.empty()) std::cout << "driver   " << problem << std::endl;
+    std::cout << "ptp      " << lockText(ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor)) << std::endl;
+    if (!ptp.cannotStart.empty()) std::cout << "start    " << ptp.cannotStart << std::endl;
     if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
@@ -299,8 +337,10 @@ int status() {
     if (!entries) return kFailed;
     std::vector<const PersistedStreamConfig*> streams;
     for (const auto& entry : *entries) {
-        if (entry.config && entry.config->enabled) streams.push_back(&*entry.config);
+        if (entry.config) streams.push_back(&*entry.config);
     }
+    const size_t unreadable = entries->size() - streams.size();
+    const std::vector<std::string> macAddresses = localIPv4Addresses();
     std::vector<ProbeResult> results(streams.size());
     std::vector<std::thread> probes;
     for (size_t i = 0; i < streams.size(); ++i) {
@@ -311,28 +351,34 @@ int status() {
             const std::string address =
                 NetworkInterfaceDetection::resolveIPv4Address(s.networkInterface, s.sdp.connectionAddress);
             if (!address.empty()) {
-                const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime,
-                                   send ? std::string{} : onlySender(s.sdp));
+                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime, filterFor(s, macAddresses));
             }
         });
     }
     for (auto& t : probes) t.join();
 
-    bool allSending = true;
+    bool failing = false;
     for (size_t i = 0; i < streams.size(); ++i) {
         const PersistedStreamConfig& s = *streams[i];
         const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-        allSending = allSending && !isSilentSend(s, results[i]);
+        failing = failing || isFailing(s, results[i]);
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << statusText(s, results[i], kProbeTime) << std::endl;
+                  << statusText(s, results[i], kProbeTime, driver.loaded.value_or(true)) << std::endl;
     }
-    if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
-    std::cout << "output   " << (isDefaultOutput() ? "AES67 Device is the default output" : "AES67 Device is not the default output")
-              << std::endl;
-    return allSending ? kOk : kFailed;
+    if (unreadable > 0) {
+        std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
+                  << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
+    }
+    if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
+    if (driver.isDefaultOutput) {
+        std::cout << "output   AES67 Device is " << (*driver.isDefaultOutput ? "" : "not ") << "the default output"
+                  << std::endl;
+    }
+    if (const std::string level = levelText(driver.output); !level.empty()) std::cout << "output   " << level << std::endl;
+    if (const std::string level = levelText(driver.input); !level.empty()) std::cout << "input    " << level << std::endl;
+    return failing || !driver.loaded.value_or(true) ? kFailed : kOk;
 }
 
 /// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
@@ -377,28 +423,10 @@ int version() {
     } else {
         std::cout << "running    " << (running->empty() ? "not reported (before 0.1.0)" : *running) << std::endl;
     }
-    const bool stale = !installed.empty() && running && !running->empty() && running->rfind(installed + " (", 0) != 0;
-    if (stale) std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
+    if (running && runsOtherVersion(installed, *running)) {
+        std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
+    }
     return kOk;
-}
-
-/// ptp.json's settings. nullopt if there is no file, or, with the reason
-/// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
-std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
-    std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, 0) || !text) return std::nullopt;
-    std::string error;
-    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
-    if (error.empty()) return settings;
-    out << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it"
-        << std::endl;
-    return std::nullopt;
-}
-
-/// The interface the driver would use now for a setting in its files.
-std::string interfaceFor(const std::string& setting, const std::string& destination) {
-    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
-    return state ? state->name : "";
 }
 
 /// Adds the findings for a config file. `reason` is what its loader wrote, or ""
@@ -411,8 +439,7 @@ void addFileFindings(std::vector<Finding>& findings, const std::string& path, si
                                                       "aes67ctl's other commands refuse it"});
     }
     if (reason.empty()) return;
-    std::string contents;
-    if (geteuid() != 0 && readFileUpTo(path, maxBytes, contents) == EACCES) {
+    if (needsSudoToRead(path, maxBytes)) {
         findings.push_back({Finding::Level::Warn, "can't read " + path + " without sudo; run doctor with sudo to check "
                                                       "what is in it"});
         return;
@@ -429,7 +456,8 @@ int doctor(const Args& args) {
     // A file that can't be used is a finding, and the rest is still checked
     std::ostringstream streamsProblem;
     std::ostringstream ptpProblem;
-    const auto entries = loadStreams(streamsProblem, nullptr, 0).value_or(std::vector<SavedStreamEntry>{});
+    ClockSourceSetting clockSource;
+    const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) {
         for (const auto& entry : entries) {
             if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
@@ -437,8 +465,12 @@ int doctor(const Args& args) {
             }
         }
     }
-    const auto configured = configuredInterfaces(loadPtpSettings(ptpProblem), entries, interfaceFor);
-    auto findings = diagnose(gatherFacts(name, groups, configured));
+    auto ptp = loadPtpSettings(ptpProblem);
+    if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
+    const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
+    Facts facts = gatherFacts(name, groups, configured);
+    facts.driver = driverState();
+    auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
     printFindings(findings);
@@ -913,6 +945,15 @@ int list() {
     return kOk;
 }
 
+/// The exit code of a command that asked for driverState().
+int leave(int code) {
+    if (coreAudioHangs()) {
+        std::cout << std::flush;
+        _exit(code);
+    }
+    return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -932,13 +973,13 @@ int main(int argc, char** argv) {
         std::cerr << error << "; see: aes67ctl help" << std::endl;
         return kUsage;
     }
-    if (command == "doctor") return doctor(*args);
-    if (command == "setup") return setup(*args);
+    if (command == "doctor") return leave(doctor(*args));
+    if (command == "setup") return leave(setup(*args));
     if (command == "add") return add(*args);
     if (command == "remove") return remove(*args);
     if (command == "list") return list();
     if (command == "browse") return browseCommand(*args);
-    if (command == "status") return status();
+    if (command == "status") return leave(status());
     if (command == "version" || command == "--version") return version();
     if (command == "keepalive") {
         return keepAlive([log = NewProblems{}]() mutable -> std::optional<bool> {

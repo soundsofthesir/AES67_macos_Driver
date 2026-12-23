@@ -1,6 +1,8 @@
 /// @file TestStreamLifecycle.cpp
 /// @brief How one stream starts, stops and is tried again, and why it isn't running (#141).
+/// Also when the reason for a silent stream is logged (#577).
 
+#include "../NetworkEngine/SilenceNotices.h"
 #include "../NetworkEngine/StreamLifecycle.h"
 #include "TestReport.h"
 #include <chrono>
@@ -269,6 +271,46 @@ void testFailingSends() {
     check(!receiver.shouldReopenSender(start + 1s), "a receiver sends nothing");
 }
 
+void testReasonIsLoggedOnce() {
+    ReasonLog log;
+    check(log.isNews("no interface"), "the first failure is logged");
+    check(!log.isNews("no interface") && !log.isNews("no interface"), "the retries aren't");
+    check(log.isNews("port in use"), "another reason is");
+    log.runs();
+    check(log.isNews("port in use"), "and one that comes back after the stream ran");
+}
+
+void testNoPacketIsNoticedOnce() {
+    const FirstPacketWatch::Time start{1000s};
+    FirstPacketWatch silent;
+    const auto lines = [&](int from, int to, bool isRunning) {
+        int count = 0;
+        for (int s = from; s < to; ++s) count += silent.isDue(isRunning, false, start + std::chrono::seconds(s)) ? 1 : 0;
+        return count;
+    };
+    check(lines(0, 60, false) == 0, "nothing without IO");
+    check(lines(60, 65, true) == 0 && lines(65, 70, false) == 0 && lines(70, 80, true) == 0,
+          "or before 10 s of it in a row");
+    check(lines(80, 81, true) == 1, "then the notice");
+    check(lines(81, 200, true) == 0 && lines(200, 210, false) == 0 && lines(210, 300, true) == 0,
+          "once, also when IO starts again");
+
+    FirstPacketWatch heard;
+    check(!heard.isDue(true, false, start) && !heard.isDue(true, true, start + 5s), "a packet came");
+    check(!heard.isDue(true, true, start + 6s) && !heard.isDue(true, true, start + 100s), "so there is never a notice");
+}
+
+void testWaitForPacketsStartsAgainAfterSleep() {
+    const FirstPacketWatch::Time start{1000s};
+    const FirstPacketWatch::Time wake = start + 1h;
+    FirstPacketWatch watch;
+    bool isEarly = false;
+    for (int s = 0; s < 10; ++s) isEarly = isEarly || watch.isDue(true, false, start + std::chrono::seconds(s));
+    for (int s = 0; s < 10; ++s) isEarly = isEarly || watch.isDue(true, false, wake + std::chrono::seconds(s));
+    check(!isEarly, "9 s before sleep don't count after it");
+    check(watch.isDue(true, false, wake + 10s), "10 s after wake do");
+}
+
 } // namespace
 
 int main() {
@@ -280,5 +322,8 @@ int main() {
     testMoves();
     testReasonAfterMove();
     testFailingSends();
+    testReasonIsLoggedOnce();
+    testNoPacketIsNoticedOnce();
+    testWaitForPacketsStartsAgainAfterSleep();
     return TestReport::finish();
 }

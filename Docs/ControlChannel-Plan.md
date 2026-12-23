@@ -252,7 +252,7 @@ A small driver and client next to the other spikes in `Tools/`, run once on a re
 
 If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same.
 
-It's worth trying the probe on a CI runner as well. The runners have root, so the driver could perhaps be installed there and tested through Core Audio every night. **[not confirmed]**
+It's worth trying the probe on a CI runner as well. The runners have root, so the driver could perhaps be installed there and tested through Core Audio every night. **[not confirmed]** `.github/workflows/control-probe.yml` tries it, and starts only by hand. [S5](Spikes/S5-Control-Channel.md#on-a-github-runner) says which answers count for a real Mac.
 
 ## Questions for the owner
 

@@ -49,22 +49,33 @@ std::string onlySender(const SDPSession& sdp);
 /// stream in list and status; "" without one, or if it is 0.0.0.0.
 std::string fromText(const PersistedStreamConfig& stream);
 
-/// Whether status can count a saved stream's packets: it names an interface
-/// ("auto" too) and goes to a multicast group. A second socket on a unicast
+/// Whether status can count a saved stream's packets: it is enabled, names an
+/// interface ("auto" too) and goes to a multicast group. A second socket on a unicast
 /// stream's port could take the driver's packets.
 bool canProbe(const PersistedStreamConfig& stream);
 
 /// The end of a saved stream's line in status: its interface, its source
-/// address and, if it canProbe(), what describeProbe() says.
+/// address and, if it canProbe(), what describeProbe() says. If the driver isn't
+/// loaded, status has said so, and a silent send stream gives no reason.
 std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
-                       std::chrono::milliseconds duration);
+                       std::chrono::milliseconds duration, bool isDriverLoaded = true);
 
-/// Whether status fails for a saved stream: a send stream that canProbe() and
-/// sent nothing.
-bool isSilentSend(const PersistedStreamConfig& stream, const ProbeResult& result);
+/// Whether status fails for a saved stream that canProbe(): a send stream that
+/// sent nothing, or a receive stream whose packets the driver can't play.
+bool isFailing(const PersistedStreamConfig& stream, const ProbeResult& result);
+
+/// The packets that count for a saved stream in status. For a send stream
+/// those from this Mac, whose IPv4 addresses are `macAddresses`: which of
+/// them the system sends from isn't certain if the interface has several. If
+/// there are none, any sender's count. For a receive stream, those the
+/// driver would play.
+PacketFilter filterFor(const PersistedStreamConfig& stream, const std::vector<std::string>& macAddresses);
+
+/// The packets of a receive stream that the driver would play.
+PacketFilter filterFor(const SDPSession& sdp);
 
 /// What status says of a saved stream, from probe() over `duration` with its
-/// onlySender() if it is a receive stream.
+/// filterFor().
 std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult& result,
                           std::chrono::milliseconds duration);
 

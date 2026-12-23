@@ -1,0 +1,15 @@
+v=0
+o=- 1 0 IN IP4 169.254.19.237
+s=Session Test Name
+t=0 0
+a=clock-domain:PTPv2 0
+m=audio 5004 RTP/AVP 98
+c=IN IP4 232.249.178.198/1
+a=rtpmap:98 L24/44100/8
+a=sync-time:0
+a=framecount:32-64
+a=ptime:1.4512471
+a=mediaclk:direct=0
+a=maxptime:1.4512471
+a=udp-src:8554
+a=rtcp:5005

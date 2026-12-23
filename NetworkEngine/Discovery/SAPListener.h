@@ -68,12 +68,13 @@ public:
     struct Result {
         Change change{Change::None};
         std::optional<DiscoveredSession> session;  ///< the stored session, when Added or Changed
+        std::string problem{};                     ///< why an announced audio SDP can't be read, else empty
     };
 
     explicit SAPSessionTable(Clock::duration timeout = kDefaultTimeout, size_t capacity = kMaxSessions);
 
     /// Store, refresh or delete the session `packet` announces. An SDP that
-    /// SDPParser can't read is ignored, unless it deletes a session.
+    /// SDPParser can't read is not stored, but may still delete a session.
     Result apply(const SAPAnnouncement& packet, Clock::time_point now);
 
     /// Drop sessions not heard for the timeout.
@@ -100,6 +101,9 @@ private:
 std::string sapSessionIdentity(const std::string& sdp);
 
 using SAPSessionCallback = std::function<void(const DiscoveredSession&)>;
+/// An announcement whose SDP can't be read, and why (from SDPParser, so it
+/// may quote the SDP)
+using SAPUnreadableCallback = std::function<void(const SAPAnnouncement&, const std::string&)>;
 
 class SAPListener {
 public:
@@ -132,6 +136,10 @@ public:
     /// first heard or its SDP changes. Register before start(). A callback
     /// may call stop() but must not destroy the listener.
     void registerSessionCallback(const SAPSessionCallback& callback);
+
+    /// Called like the session callback, each time an audio stream is
+    /// announced with an SDP that can't be read. Register before start().
+    void registerUnreadableCallback(const SAPUnreadableCallback& callback);
 
     /// The sessions heard and not yet deleted or timed out.
     std::vector<DiscoveredSession> discoveredSessions() const;

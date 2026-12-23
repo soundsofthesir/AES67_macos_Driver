@@ -266,6 +266,25 @@ void testConnected() {
     CHECK(bench.receiver.isConnected(), "connected again by the next packet");
 }
 
+// #577: the counters start over with each run, but this doesn't
+void testHadPacketsOutlastsTheCounters() {
+    std::cout << "#577: a receiver knows after a restart that packets had come" << std::endl;
+    Bench used(makeSdp());
+    CHECK(!used.receiver.hadPackets(), "none yet");
+    used.receiver.resetStatistics();
+    CHECK(!used.receiver.hadPackets(), "a restart alone changes nothing");
+    deliverPacket(used, 0);
+    CHECK(used.receiver.hadPackets(), "a packet came");
+    used.receiver.resetStatistics();
+    CHECK(used.receiver.getStatistics().packetsReceived == 0 && used.receiver.hadPackets(), "also after a restart");
+
+    Bench refused(makeSdp());
+    RTP::RTPPacket packet = header(0, timestampOf(0));
+    packet.header.payloadType = kPayloadTypeL24 + 1;
+    refused.deliver(packet, audioBytes(kFramesPerPacket * 2 * 3), positionOf(0) + kFramesPerPacket);
+    CHECK(refused.receiver.hadPackets(), "one the stream can't use counts too");
+}
+
 // #554: a sender that keeps moving its timestamps
 void testReanchorsAreLoggedOnceAMinute() {
     std::cout << "The first re-anchor is logged at once, the next ones at most once a minute" << std::endl;
@@ -745,6 +764,7 @@ void testServoWhenAnotherStreamIsPlacedAgain() {
 int main() {
     testPayloadSizes();
     testConnected();
+    testHadPacketsOutlastsTheCounters();
     testReanchorsAreLoggedOnceAMinute();
     testReanchorLogText();
     testHeaderChecks();

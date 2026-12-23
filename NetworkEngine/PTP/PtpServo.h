@@ -32,8 +32,8 @@ namespace Ptp {
 /// far below every other exchange and the current path delay. One that is
 /// alone lowers the path delay by at most delayLonePullNs below the
 /// least-queued of the rest, so one forged reply moves it by at most that or
-/// half the isolation margin, whichever is more. Around a small step up it
-/// can be more: see delayLonePullNs. An exchange once used with another near
+/// half the isolation margin, whichever is more. After a line that
+/// was too high it can be more: see delayLonePullNs. An exchange once used with another near
 /// it stays used after that one leaves the history, until it leaves too
 /// (#331) or, measured again, reads far lower than before or far from that
 /// other one, if that is still in the history (#362). Once locked it falls
@@ -177,17 +177,26 @@ public:
         // still in the history, walks the path delay down at the capped rate,
         // as it did before #331 (#312).
         //
-        // The exception is a small step up (upStepSyncs), followed or missed.
-        // Its Syncs, or early timestamps near it, can lift or tilt the line,
-        // and exchanges measured against that line read low. A forged reply
-        // near one of those is used outright until they are measured again
-        // (#362). When the step is followed, that is at once. When it is
-        // missed, it takes until the Syncs from before it have left the
-        // window (#339, #356). In simulation, with one low reply around a
-        // step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the reply moved
-        // the path delay by more than 55 us in 16 of 13,248 runs at 8 Sync/s
-        // and 200 of 13,248 at 1 Sync/s, by up to 292 us. Without early Syncs
-        // it is rare. No bound is known.
+        // The exception is a line that was too high for a while: around a
+        // small step up (upStepSyncs), followed or missed, after early
+        // timestamps, or after a gap. Exchanges measured against that line
+        // read low. A forged reply near one of those, or near the path delay
+        // they gave, is used outright. When the servo finds the line was
+        // wrong, it measures the exchanges since then again, and those that
+        // confirmed each other must still agree. If one then reads far higher,
+        // the reply is compared with the lowest exchange that is not alone, not
+        // only with the path delay (#362). What is left are exchanges never
+        // measured again: those from before the Sync that showed the line
+        // wrong, and all of them after a missed step, until its older Syncs
+        // have left the window (#339, #356). In simulation, with one low reply
+        // around a step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the
+        // reply moved the path delay by more than 55 us while Locked in 16 of
+        // 30,720 runs at 8 Sync/s and 292 of 30,720 at 1 Sync/s, by up to
+        // 294 us. Without early Syncs it is rare: 10 of 61,440 runs at
+        // 1 Sync/s, counting new seeds and those the rule was chosen on. With
+        // a rate change after a gap instead it was 75 of 17,280 at 1 Sync/s
+        // and 1,529 of 17,280 at 0.5 Sync/s, also while Locked. No bound is
+        // known.
         //
         // Half the default lock threshold. It stays the same when ptp.json
         // changes the threshold: at the lowest one, 50 us, it is all of it
@@ -794,7 +803,7 @@ private:
     double highestFrom(size_t index) const;
     // Delay_Reqs sent since then, measured again: against the line from before
     // the gap moved down to the new Syncs, or where the new line puts them higher.
-    // The second also once a kept rate is released
+    // The second also once a kept rate is released. Call updatePathDelay after it
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line
@@ -946,6 +955,7 @@ private:
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
     double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
+    bool delayRemeasuredHigher_{false};  // an exchange read far higher when measured again, since the last path delay
     std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
     // fitLine's working list: the hull of its last fit. After refit, the
     // line's hull; judgeOutliers' trial fits without one Sync overwrite it.

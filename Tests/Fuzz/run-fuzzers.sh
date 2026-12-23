@@ -94,6 +94,7 @@ fuzz FuzzPtpSettings     ptpsettings  Tests/Fuzz/FuzzPtpSettings.cpp NetworkEngi
 fuzz FuzzPacketProbe     rtp          Tests/Fuzz/FuzzPacketProbe.cpp Tools/aes67ctl/PacketProbe.cpp \
                                       NetworkEngine/RTP/RtpPacket.cpp
 fuzz FuzzNmos            nmos         Tests/Fuzz/FuzzNmos.cpp Tools/aes67ctl/Nmos.cpp Tools/aes67ctl/HttpGet.cpp \
+                                      Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                                       NetworkEngine/Json.cpp NetworkEngine/NetworkUtils.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 
