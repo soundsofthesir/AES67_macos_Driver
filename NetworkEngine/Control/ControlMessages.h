@@ -37,7 +37,7 @@ namespace AES67::Control {
 // means raises kProtocolMajor. The files in Tests/ControlMessages show each
 // message in full.
 inline constexpr int kProtocolMajor = 1;
-inline constexpr int kProtocolMinor = 0;
+inline constexpr int kProtocolMinor = 1;  ///< 1 added ReceiveCounters::smallestMarginMs
 
 /// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
 inline constexpr uint32_t kInfoPropertySelector = 0x61657369;     ///< 'aesi'
@@ -105,6 +105,10 @@ struct ReceiveCounters {
     uint64_t missedPlayout{0};
     uint64_t reanchors{0};
     std::optional<uint64_t> lastPacketAgeMs;  ///< none before the first packet
+    /// The smallest arrival margin of the last whole second, see
+    /// RTPReceiver::getMarginsLastSecond(). At most 0 is too late. None without
+    /// packets in it, or while the stream isn't running.
+    std::optional<double> smallestMarginMs;
 };
 
 /// A send stream's counters, as in StatisticsSnapshot and

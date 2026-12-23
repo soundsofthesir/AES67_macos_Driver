@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "LiveStatus.h"
 #include "RunCommand.h"
 #include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
@@ -56,10 +57,14 @@ std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
 /// empty at once.
 DriverState driverState();
 
+/// The running driver's own status (see LiveStatus.h). With redirected files
+/// or while coreAudioHangs() there is none, as with an older driver.
+LiveAnswer liveStatus();
+
 /// The installed keepalive service, for `doctor`. Works without root.
 KeepAliveState keepAliveState();
 
-/// Whether driverState() left a thread waiting for Core Audio. The process
+/// Whether driverState() or liveStatus() left a thread waiting for Core Audio. The process
 /// must then end with _exit(), as exit() would run beside that thread.
 bool coreAudioHangs();
 

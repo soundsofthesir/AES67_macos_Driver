@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Steps 1 and 2 are among them: the driver publishes status and the stream list, but no app reads them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1 to 3 are among them: the driver publishes status and the stream list, and `aes67ctl status` shows them. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on two machines on 23 December 2026, and all ten items passed on both ([results](Spikes/S5-Control-Channel.md#results)). The first was a GitHub runner with macOS 15.8.3 and System Integrity Protection (SIP) off. The second was a virtual machine with macOS 27.3.1 and SIP on. "Step 0 showed" below means both, unless a version is named. Nobody has run it on macOS 26, or on macOS 13 to 15 with SIP on.
 
@@ -28,7 +28,7 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 | `aes67ctl add`, `remove`, `setup` | Write the files as root, then stop `coreaudiod` so that launchd starts it again. |
 | Manager app | Keeps its own list in the user's `config.json`, which the driver never reads. From the driver it gets only the device and its sample rate. |
 
-So `aes67ctl status` shows what is on the network and in the file, not what the driver does with it. It can't show lost or late packets, a stream that failed to start, or the PTP offset now.
+That was before step 3. So `aes67ctl status` showed what is on the network and in the file, not what the driver does with it. It couldn't show lost or late packets, a stream that failed to start, or the PTP offset now.
 
 ## Limits of the driver host
 
@@ -64,7 +64,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, and step 0 showed on macOS 15.8.3 and 27.3.1 that the error reaches the client. The result of a change has to be read separately in any case.
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. In step 0 it was the client's own each time, on macOS 15.8.3 and 27.3.1. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
+- Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 160 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - **A getter and a setter must return at once.** A slow one holds up other calls to its device, but not a running app's calls to other devices. Step 0 also showed two worse effects, on macOS 27.3.1 in a virtual machine, with [a second test driver](Spikes/S5-Control-Channel.md#sound-during-a-slow-call):
   - **The device's sound can stop.** If any app that uses Core Audio quits during the slow call, playing and recording on that device stop until the call returns. That app doesn't have to use the device. Calls of 0.1 seconds had this effect too. Other devices played on. Without an app that quit, there was one gap of 13 ms on the slow device in all runs, and it may come from the virtual machine.
   - **An app that starts has to wait.** Its first Core Audio calls wait for the end of the slow call, even if it wants another device.
@@ -209,7 +209,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 ### Different versions of app and driver
 
 - An update replaces the driver's files, but the old driver runs until Core Audio restarts. The app must go by what the running driver says.
-- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know.
+- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived.
 - The app offers only the commands in the driver's list. The driver refuses a command it doesn't know.
 - With another major number, the app shows both versions and what to update, and nothing else.
 - A driver without `aesi` is older than this plan. The app shows its `aesv` version and asks for an update. `aes67ctl` uses the log and a restart, as now.
@@ -243,9 +243,9 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1, 2, 5 and 7. Step 2 is in `NetworkEngine/Control/ControlChannel.h`. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** steps 3 and 4, which need only step 2.
-- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 6 can start now, and step 8a once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
+- **Built:** steps 1, 2, 3, 5 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Can start now:** the views of step 4, and step 6.
+- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 8a can start once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 

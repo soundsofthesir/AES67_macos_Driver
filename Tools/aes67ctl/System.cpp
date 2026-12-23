@@ -134,18 +134,63 @@ DriverState readDriverState() {
 
 bool hangs = false;  // set and read by the main thread only
 
+/// What `ask` returns, or nullopt if Core Audio doesn't answer in time: a call
+/// can wait for ever while coreaudiod hangs. It isn't asked again after that.
+template <typename Ask>
+auto inTime(Ask ask) -> std::optional<decltype(ask())> {
+    if (hangs) return std::nullopt;
+    const auto answer = std::make_shared<std::promise<decltype(ask())>>();
+    auto result = answer->get_future();
+    std::thread([answer, ask] { answer->set_value(ask()); }).detach();
+    if (result.wait_for(kCoreAudioWait) == std::future_status::ready) return result.get();
+    hangs = true;
+    return std::nullopt;
+}
+
+/// A text of any length. nullopt if it isn't one.
+std::optional<std::string> wholeText(CFTypeRef value) {
+    if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return std::nullopt;
+    const auto text = static_cast<CFStringRef>(value);
+    const CFRange all = CFRangeMake(0, CFStringGetLength(text));
+    CFIndex size = 0;
+    if (CFStringGetBytes(text, all, kCFStringEncodingUTF8, 0, false, nullptr, 0, &size) != all.length) return std::nullopt;
+    std::string bytes(static_cast<size_t>(size), '\0');
+    CFStringGetBytes(text, all, kCFStringEncodingUTF8, 0, false, reinterpret_cast<UInt8*>(bytes.data()), size, &size);
+    return bytes;
+}
+
+/// One of the driver's messages, without a time limit.
+PropertyText readMessage(UInt32 selector) {
+    const auto device = findDevice();
+    const AudioObjectPropertyAddress address{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (!device || !AudioObjectHasProperty(*device, &address)) return {};
+    CFTypeRef value = nullptr;
+    UInt32 size = sizeof(value);
+    if (AudioObjectGetPropertyData(*device, &address, 0, nullptr, &size, &value) != noErr || !value) {
+        return {PropertyText::State::Failed, ""};
+    }
+    const auto text = wholeText(value);
+    CFRelease(value);
+    return text ? PropertyText{PropertyText::State::Read, *text} : PropertyText{PropertyText::State::Failed, ""};
+}
+
 }  // namespace
 
 DriverState driverState() {
     if (driverStandIn()) return {};  // what runs isn't the stand-in
-    if (hangs) return {};            // one wait is enough: status asks twice when the log is cut off
-    // A Core Audio call can wait for ever while coreaudiod hangs
-    const auto answer = std::make_shared<std::promise<DriverState>>();
-    auto result = answer->get_future();
-    std::thread([answer] { answer->set_value(readDriverState()); }).detach();
-    if (result.wait_for(kCoreAudioWait) == std::future_status::ready) return result.get();
-    hangs = true;
-    return {};
+    return inTime(readDriverState).value_or(DriverState{});
+}
+
+LiveAnswer liveStatus() {
+    // The driver's streams come from the system's files, not from those
+    if (!usingSystemPaths() || hangs) return {};
+    LiveSources sources;
+    sources.read = [](uint32_t selector) {
+        return inTime([selector] { return readMessage(selector); })
+            .value_or(PropertyText{PropertyText::State::Failed, ""});
+    };
+    sources.sleep = [](std::chrono::milliseconds time) { std::this_thread::sleep_for(time); };
+    return readLiveStatus(sources);
 }
 
 bool coreAudioHangs() { return hangs; }

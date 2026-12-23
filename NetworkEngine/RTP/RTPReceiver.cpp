@@ -526,8 +526,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     if (networkOffset != previousOffset) {
         if (context_.networkTime.fixed()) {
             // PTP set a new offset: network time's true place. Start over
-            // against it, dropping any anchor of this stream's own
-            placement_->reset();
+            // against it, dropping any anchor of this stream's own. A sender on
+            // this Mac moves its timestamps at the same moment: packets still
+            // waiting in the socket can be from before that (#315). The time is
+            // read here, after the offset, so it covers all of them, wherever
+            // this thread was held up
+            placement_->resetOntoPtp(clock.sampleAt(hostNow_()));
             marginsJumped = true;
         } else if (networkOffset == NetworkTimeMapping::kUnset || previousOffset == NetworkTimeMapping::kUnset) {
             marginsJumped = true;

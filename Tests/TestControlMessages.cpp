@@ -2,7 +2,7 @@
 // TestControlMessages.cpp
 // AES67 macOS Driver
 // The driver's messages to the apps: exact text, text from the network, and
-// the largest messages. The Manager app's tests are to decode the files in
+// the largest messages. The Manager app's tests decode the files in
 // Tests/ControlMessages too, so both sides are held to the same text.
 //
 
@@ -95,6 +95,7 @@ DriverStatus sampleStatus() {
     received.missedPlayout = 7;
     received.reanchors = 8;
     received.lastPacketAgeMs = 1;
+    received.smallestMarginMs = 2.375;
     status.streams.push_back({kFirst, StreamState::Running, true, received});
     status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{48000, 2, 6912000, 9}});
     status.streams.push_back({kThird, StreamState::WaitingForIO, false, ReceiveCounters{}});
@@ -362,13 +363,14 @@ void testLargestMessages() {
     const std::string sentence(1000, 'x');
     status.ptp = PtpStatus{PtpState::Acquiring, 255, false, kGrandmaster, false, kLongNumber, kLongNumber,
                            sentence, sentence, sentence};
-    const ReceiveCounters counters{kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost};
+    const ReceiveCounters counters{kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost,
+                                   kLongNumber};
     for (size_t i = 0; i < kMostStreams; ++i) {
         status.streams.push_back({StreamID::generate(), StreamState::WaitingForIO, false, counters});
     }
     const std::string text = toText(status);
     std::cout << "  aess: " << text.size() << " bytes" << std::endl;
-    CHECK(text.size() < 150'000, "aess grew to " << text.size() << " bytes");
+    CHECK(text.size() < 160'000, "aess grew to " << text.size() << " bytes");
     CHECK(JsonValue::parse(text).has_value(), "the largest status is valid JSON");
 }
 

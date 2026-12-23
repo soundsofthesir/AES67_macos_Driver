@@ -506,6 +506,36 @@ void testStatusOfARunningStream() {
     CHECK(Hal::otherMessageNotices == 0, "Core Audio is never told of a new status");
 }
 
+void testArrivalMargin() {
+    std::cout << "The status has the smallest margin of the last second while packets arrive" << std::endl;
+    useStreams("margin", someEntries());
+    Rig rig;
+    CHECK(rig.device->StartIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+    LoopbackSender sender(kRxGroup, testPort(18000), "lo0");
+    const auto hasMargin = [&] {
+        const JsonValue json = parsed(rig.status());
+        const JsonValue* counters = json.find("streams")->asArray()->at(0).find("counters");
+        const JsonValue* margin = counters->find("smallestMarginMs");
+        return margin && margin->asDouble();
+    };
+    uint16_t sequence = 0;
+    CHECK(waitUntil(
+              [&] {
+                  sender.sendL24(sequence, 1000u + sequence * kFramesPerPacket, 2, 0.25f);
+                  ++sequence;
+                  return hasMargin();
+              },
+              std::chrono::seconds(15)),
+          "a stream with packets should have a margin: " << rig.status());
+
+    // Stopped with packets in its last whole second, which the receiver keeps
+    CHECK(rig.device->StopIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+    for (const auto& stream : rig.manager().streamStatuses()) {
+        const auto* counters = std::get_if<Control::ReceiveCounters>(&stream.counters);
+        CHECK(!counters || !counters->smallestMarginMs, "a stopped stream has none");
+    }
+}
+
 void testSendStreams() {
     std::cout << "A send stream has its own counters, and a failed start its reason" << std::endl;
     // The running one is announced on the real SAP port, on lo0 only, as in TestHalExceptions
@@ -762,6 +792,7 @@ int main() {
     testReadsDoNotWaitForTheThread();
     testMessagesOfADevice();
     testStatusOfARunningStream();
+    testArrivalMargin();
     testSendStreams();
     testReadsWhileTheStreamsAreLocked();
     testCoreAudioIsToldOfAnotherList();
