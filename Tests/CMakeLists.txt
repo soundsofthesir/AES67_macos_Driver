@@ -273,6 +273,7 @@ add_executable(TestAes67ctl
     ../NetworkEngine/StreamConfig.cpp
     ../NetworkEngine/NetworkUtils.cpp
     ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
     ../NetworkEngine/PTP/PtpSettings.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp

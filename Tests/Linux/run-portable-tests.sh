@@ -121,7 +121,7 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         NetworkEngine/NetworkInterfaceDetection.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
-                        Driver/SDPParser.cpp Shared/Types.cpp
+                        NetworkEngine/PTP/PtpMessages.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
 run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
