@@ -251,6 +251,38 @@ do {
     expectTrue(false, "edited channel counts: \(error)")
 }
 
+// #630: a stream whose ID or direction can't be read stays, and the alert names it
+func testUnreadableIDAndDirection() {
+    func load(id: String, direction: String?) -> ValidatedConfiguration {
+        var stream = StreamInfo(id: UUID(), name: "Good", multicastIP: "239.1.1.1", port: 5004,
+                                encoding: "L24", sampleRate: 48000, numChannels: 8)
+        stream.mapping = ChannelMappingInfo(stream, start: 0)
+        var config = DriverConfiguration([stream])
+        config.streams[0].id = id
+        config.streams[0].direction = direction
+        return validateConfiguration(config)
+    }
+    let idProblem = "Skipped ID \"x\" of stream \"Good\". Check its channel mapping."
+    let directionProblem = "Skipped direction \"Send\" of stream \"Good\". It now counts for inputs and outputs."
+
+    expectTrue(load(id: "x", direction: "send").problems == [idProblem], "invalid ID reported")
+    expectTrue(load(id: goodID, direction: "Send").problems == [directionProblem], "unknown direction reported")
+    let fineDirections: [String?] = [nil, "send", "receive"]
+    for direction in fineDirections {
+        expectTrue(load(id: goodID, direction: direction).problems.isEmpty,
+                   "direction \(direction ?? "missing") not reported")
+    }
+
+    let both = load(id: "x", direction: "Send")
+    expectTrue(both.problems == [idProblem, directionProblem], "invalid ID and unknown direction reported")
+    expectTrue(both.streams.map(\.name) == ["Good"], "stream with an invalid ID and unknown direction stays")
+
+    // The app saves the list after the alert, so the next launch has nothing to report
+    let streams = both.streams.map { StreamInfo($0, mappings: both.mappings) }
+    expectTrue(validateConfiguration(DriverConfiguration(streams)).problems.isEmpty, "reported once")
+}
+testUnreadableIDAndDirection()
+
 /// One stream for each mapping, all with the same direction
 func mapped(_ mappings: [ChannelMappingInfo], _ direction: StreamDirection?) -> [StreamInfo] {
     mappings.map { mapping in
