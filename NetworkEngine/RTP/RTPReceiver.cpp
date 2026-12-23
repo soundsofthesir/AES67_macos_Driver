@@ -431,7 +431,8 @@ void RTPReceiver::receiveLoop() {
             if (bytesReceived > 0) {
                 // The kernel timestamp is when the packet reached the host,
                 // regardless of how late this thread was scheduled
-                processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : hostTimeNow());
+                const uint64_t now = hostTimeNow();
+                processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : now, now);
             } else if (bytesReceived == RTP::RTPSocket::kUnreadable) {
                 countMalformed({MalformedReason::Unreadable});
             } else if (bytesReceived < 0) {
@@ -461,7 +462,7 @@ void RTPReceiver::checkClockSilence() {
                   context_.clockStream.c_str(), kClockSilenceSeconds);
 }
 
-void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
+void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime, uint64_t readHostTime) {
     arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
@@ -526,8 +527,10 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     if (networkOffset != previousOffset) {
         if (context_.networkTime.fixed()) {
             // PTP set a new offset: network time's true place. Start over
-            // against it, dropping any anchor of this stream's own
-            placement_->reset();
+            // against it, dropping any anchor of this stream's own. A sender on
+            // this Mac moves its timestamps at the same moment: packets still
+            // waiting in the socket can be from before that (#315)
+            placement_->resetOntoPtp(clock.sampleAt(readHostTime));
             marginsJumped = true;
         } else if (networkOffset == NetworkTimeMapping::kUnset || previousOffset == NetworkTimeMapping::kUnset) {
             marginsJumped = true;

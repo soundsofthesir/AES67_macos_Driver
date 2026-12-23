@@ -137,6 +137,13 @@ public:
     /// fixed the mapping). A confirmed sender is kept.
     void reset() noexcept;
 
+    /// PTP set the mapping: reset(), and packets that arrived before `now` (a
+    /// local position) can't start or join a run that moves the timeline. They
+    /// waited in the socket while the receive thread was held up, and their
+    /// sender may have stamped them before it moved onto PTP time too. They say
+    /// nothing of where its packets belong now (#315).
+    void resetOntoPtp(int64_t now) noexcept;
+
     /// The last packet placed took the stream over from a sender that was
     /// never confirmed, so margins may have jumped.
     bool tookOver() const noexcept { return tookOver_; }
@@ -279,6 +286,8 @@ private:
     int64_t olderMargin_;
     int64_t recentMarginFrames_{0};
 
+    // No run counts packets that arrived before this local position
+    int64_t runsFrom_{INT64_MIN};
     int candidateCount_{0};
     std::array<CandidateRun, kSenderRuns> candidates_{};  // the first candidateCount_ are in use
 

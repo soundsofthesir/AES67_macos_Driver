@@ -197,7 +197,9 @@ private:
     void cleanupFailedStart() noexcept;
 
     void receiveLoop();
-    void processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime);
+    /// @param readHostTime When this thread took the packet from the socket:
+    ///        later than its arrival if the thread was held up.
+    void processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime, uint64_t readHostTime);
     bool validatePacket(const RTP::RTPPacket& packet);
 
     /// Count a packet this stream cannot use. Never logs: anyone on the

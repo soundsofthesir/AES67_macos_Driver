@@ -11,11 +11,13 @@
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace AES67;
@@ -107,9 +109,13 @@ public:
     /// Passes the packet to the receiver as if it arrived at media position
     /// `arrival`.
     void deliver(RTP::RTPPacket packet, std::vector<uint8_t> payload, int64_t arrival) {
+        deliver(packet, std::move(payload), arrival, arrival);
+    }
+    /// As if it then waited in the socket until `read`.
+    void deliver(RTP::RTPPacket packet, std::vector<uint8_t> payload, int64_t arrival, int64_t read) {
         packet.payload = payload.data();
         packet.payloadSize = payload.size();
-        RTPReceiverTestAccess::deliver(receiver, packet, hostAt(arrival));
+        RTPReceiverTestAccess::deliver(receiver, packet, hostAt(arrival), hostAt(read));
     }
 
     static uint64_t hostAt(int64_t position) { return kStartHost + static_cast<uint64_t>(position) * kTicksPerSample; }
@@ -640,6 +646,51 @@ void testAnotherSender() {
     CHECK(bench.plays(positionOf(7), l24Of(0x10)), "packets play again once the mapping is the clock's");
 }
 
+// #315: PTP takes the clock while the receive thread is held up. The sender is
+// on the same Mac, so its timestamps move onto PTP time at that moment, and the
+// packets waiting in the socket are from before it. They must not take the
+// stream off PTP's mapping, however many they are. A sender that really isn't
+// on PTP time still gets an anchor of its own
+void testPacketsQueuedAsPtpTakesTheClock() {
+    std::cout << "Packets that waited in the socket as PTP took the clock don't move the stream" << std::endl;
+    constexpr uint32_t kOwnTimeline = 3000000000u;  // before PTP the sender's timestamps are this far off
+    constexpr int kBefore = 100;                    // packets read as they came, before PTP
+    constexpr int kAfter = 200;
+    for (const bool senderFollowsPtp : {true, false}) {
+        for (const int queued : {0, 49, 50, 150}) {
+            const std::string what = std::to_string(queued) + " packets queued, sender " +
+                                     (senderFollowsPtp ? "follows PTP" : "stays off PTP time") + ": ";
+            Bench bench(makeSdp(), 0, Bench::Mapping::ByArrival);
+            const int ptpAt = kBefore + queued;  // the first packet sent once PTP has the clock
+            const int64_t resumedAt = positionOf(ptpAt) + 5;
+            const auto send = [&](int n, bool onPtp) {
+                const int64_t arrival = positionOf(n) + kFramesPerPacket;
+                RTP::RTPPacket packet = header(static_cast<uint16_t>(n), timestampOf(n) + (onPtp ? 0 : kOwnTimeline));
+                packet.header.marker = onPtp && n == ptpAt ? 1 : 0;
+                bench.deliver(packet, audioBytes(kFramesPerPacket * 2 * 3), arrival,
+                              n < kBefore ? arrival : std::max(arrival, resumedAt));
+            };
+            for (int n = 0; n < kBefore; ++n) send(n, false);
+            bench.fixToPtp();
+            for (int n = kBefore; n < ptpAt; ++n) send(n, false);
+            CHECK(bench.receiver.getPlacementStatistics().reanchors == 0,
+                  what << "the queued ones should not move the stream");
+            for (int n = ptpAt; n < ptpAt + kAfter; ++n) send(n, senderFollowsPtp);
+
+            const auto placement = bench.receiver.getPlacementStatistics();
+            const int last = ptpAt + kAfter - 1;
+            if (senderFollowsPtp) {
+                CHECK(placement.reanchors == 0, what << "nothing to re-anchor (" << placement.reanchors << ")");
+                CHECK(bench.plays(positionOf(ptpAt), l24Of(0x10)), what << "the first packet on PTP time should play");
+                CHECK(bench.plays(positionOf(last), l24Of(0x10)), what << "and so should the last");
+            } else {
+                CHECK(placement.reanchors == 1,
+                      what << "one re-anchor onto the sender's own timeline (" << placement.reanchors << ")");
+            }
+        }
+    }
+}
+
 // #541: which of two streams the clock follows with each "clockSource". The
 // context is set up as AES67Device sets it up
 void testClockSource() {
@@ -777,6 +828,7 @@ int main() {
     testPlacedByTimestampUnderPtp();
     testPlacedByArrivalWithoutPtp();
     testAnotherSender();
+    testPacketsQueuedAsPtpTakesTheClock();
     testClockSource();
     testServoWhenAnotherStreamIsPlacedAgain();
 

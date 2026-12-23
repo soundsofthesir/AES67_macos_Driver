@@ -17,7 +17,12 @@ struct RTPReceiverTestAccess {
     /// What start() does, but for the socket and the receive thread
     static bool prepare(RTPReceiver& r) { return r.prepareStreaming(); }
     static void deliver(RTPReceiver& r, const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
-        r.processPacket(packet, arrivalHostTime);
+        deliver(r, packet, arrivalHostTime, arrivalHostTime);
+    }
+    /// As if the receive thread was held up until `readHostTime`
+    static void deliver(RTPReceiver& r, const RTP::RTPPacket& packet, uint64_t arrivalHostTime,
+                        uint64_t readHostTime) {
+        r.processPacket(packet, arrivalHostTime, readHostTime);
     }
     /// The re-anchor line the receive thread would log now, if any
     static std::optional<ReanchorLog::Line> takeReanchorLine(RTPReceiver& r) {
