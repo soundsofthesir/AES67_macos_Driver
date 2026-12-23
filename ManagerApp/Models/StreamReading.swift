@@ -36,6 +36,8 @@ struct StreamReading: Identifiable, Equatable {
     let activity: StreamActivity?
     /// Nil until there are two readings
     let change: CounterChange?
+    /// When it last started. Nil while it doesn't run, or the driver doesn't say.
+    var runningSince: Date?
 }
 
 /// Fewer unusable packets than this between two readings can be strays. The
@@ -59,8 +61,13 @@ func streamReadings(list: DriverMessage.StreamList, status: DriverMessage.Status
         return StreamReading(id: ownID?.uuidString ?? "entry \(index)", entry: stream.entry,
                              isReadable: stream.readable, status: live,
                              activity: streamActivity(stream, status: live, earlier: last, change: change),
-                             change: change)
+                             change: change, runningSince: startTime(live, at: status?.madeAtMs))
     }
+}
+
+private func startTime(_ status: DriverMessage.StreamStatus?, at madeAtMs: UInt64?) -> Date? {
+    guard let running = status?.runningForMs, let madeAtMs, madeAtMs >= running else { return nil }
+    return Date(timeIntervalSince1970: Double(madeAtMs - running) / 1000)
 }
 
 private func statusByID(_ status: DriverMessage.Status?) -> [UUID: DriverMessage.StreamStatus] {

@@ -60,7 +60,7 @@ struct ReceiveStats: Equatable, Identifiable {
             NamedFigure(name: localized("Out of order"), figure: Figure(text: countText(total.outOfOrderPackets))),
             NamedFigure(name: localized("Other sender"), figure: Figure(text: countText(total.foreignDrops))),
             NamedFigure(name: localized("Re-anchors"), figure: .counter(total.reanchors, added: new?.reanchors))
-        ]
+        ] + (stream.since == .empty ? [] : [NamedFigure(name: localized("Since"), figure: stream.since)])
     }
 }
 
@@ -73,10 +73,13 @@ struct SendStats: Equatable, Identifiable {
     let sent: Figure
     let skipped: Figure
     let errors: Figure
+    /// When the stream last started. Empty if it doesn't run or that isn't known.
+    let since: Figure
 
     init(_ stream: StreamReading) {
         id = stream.id
         name = stream.name
+        since = stream.since
         guard case .send(let total) = stream.status?.counters else {
             packets = stream.packetsWithoutCounters
             (bitRate, sent, skipped, errors) = (.empty, .empty, .empty, .empty)
@@ -104,6 +107,11 @@ private extension StreamReading {
     }
 
     var packetsWithoutCounters: Figure { isSilent ? Figure(text: countText(0), isBad: true) : .empty }
+
+    var since: Figure {
+        guard let runningSince, let running = status?.runningForMs else { return .empty }
+        return Figure(text: startText(runningSince, secondsAgo: Double(running) / 1000))
+    }
 
     func packetRate(_ added: UInt64?) -> Figure {
         if isSilent { return Figure(text: countText(0), isBad: true) }
@@ -144,7 +152,7 @@ func statsReport(_ data: DriverData, history: FaultHistory, appVersion: String, 
     let groups = StreamGroups(data.streams)
     let receive = groups.receive.map(ReceiveStats.init)
     if !receive.isEmpty {
-        let details = receive.first { !$0.details.isEmpty }?.details.map(\.name) ?? []
+        let details = receive.map { $0.details.map(\.name) }.max { $0.count < $1.count } ?? []
         let titles = [localized("Receive"), localized("Packets/s"), localized("Margin, ms"), localized("Lost"),
                       localized("Late"), localized("Missed"), localized("Refused")] + details
         parts.append([titles.joined(separator: "\t")] + receive.map { row in
@@ -154,11 +162,12 @@ func statsReport(_ data: DriverData, history: FaultHistory, appVersion: String, 
     }
     let send = groups.send.map(SendStats.init)
     if !send.isEmpty {
+        let hasSince = send.contains { $0.since != .empty }
         let titles = [localized("Send"), localized("Packets/s"), localized("Mbit/s"), localized("Sent"),
-                      localized("Skipped"), localized("Errors")]
+                      localized("Skipped"), localized("Errors")] + (hasSince ? [localized("Since")] : [])
         parts.append([titles.joined(separator: "\t")] + send.map { row in
-            ([row.name] + [row.packets, row.bitRate, row.sent, row.skipped, row.errors].map(\.text))
-                .joined(separator: "\t")
+            ([row.name] + [row.packets, row.bitRate, row.sent, row.skipped, row.errors].map(\.text)
+                + (hasSince ? [row.since.text] : [])).joined(separator: "\t")
         })
     }
     if !history.records.isEmpty {

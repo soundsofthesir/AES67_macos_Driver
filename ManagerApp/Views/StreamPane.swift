@@ -5,15 +5,23 @@ struct StreamPane: View {
     let streams: [StreamReading]
     let lastFault: FaultRecord?
     let isAdvanced: Bool
+    /// To copy. Nil without one.
+    let sdp: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text(stream.name)
-                    .font(.title)
-                    .fontWeight(.semibold)
-                    .textSelection(.enabled)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(stream.name)
+                        .font(.title)
+                        .fontWeight(.semibold)
+                        .textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
+                    if let sdp {
+                        Spacer(minLength: 0)
+                        CopyButton(title: localized("Copy SDP")) { sdp }.fixedSize()
+                    }
+                }
                 if let fault = stream.fault { faultPart(fault) }
                 if let channels = stream.channels, let direction = stream.entry.direction {
                     ChannelTable(channels: channels, direction: direction)

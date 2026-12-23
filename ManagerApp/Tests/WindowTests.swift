@@ -7,6 +7,7 @@ func testWindow(messagesFolder: String) {
     testStreamTexts()
     testClockTexts()
     testNetworkTexts()
+    testNewFacts()
     testAppNames()
     testStats()
     testProblems()
@@ -83,6 +84,58 @@ private func testStreamTexts() {
     expectEqual(StreamGroups(mixed).all.map(\.name).joined(separator: " "), "A C None S", "order of the sidebar")
 }
 
+/// What the driver says since protocol 1.2, each present and missing
+private func testNewFacts() {
+    func facts(_ stream: StreamReading) -> String { text(stream.faultFacts(among: [])) }
+    func wrong(_ type: Int, _ bytes: Int, _ change: (inout DriverMessage.Entry) -> Void = { _ in }) -> String {
+        let stream = Situation.faulty[2].with(wrongFormat: .init(payloadType: type, payloadBytes: bytes))
+        var entry = stream.entry
+        change(&entry)
+        return facts(StreamReading(id: "A", entry: entry, isReadable: true, status: stream.status,
+                                   activity: stream.activity, change: stream.change))
+    }
+    expectEqual(wrong(98, 288), "Set up as: 1 ch, 144 bytes per packet; Sent as: 288 bytes per packet", "another size")
+    expectEqual(wrong(97, 144), "Set up as: 1 ch, payload type 98; Sent as: payload type 97", "another type")
+    expectEqual(wrong(97, 1440), "Set up as: 1 ch, payload type 98, 144 bytes per packet; "
+                    + "Sent as: payload type 97, 1,440 bytes per packet", "both")
+    expectEqual(wrong(98, 144), "Set up as: 1 ch", "nothing that differs")
+    expectEqual(wrong(98, 288) { $0.packetTimeMs = 0.333 },
+                "Set up as: 1 ch, 48 bytes per packet; Sent as: 288 bytes per packet", "333 us are 16 samples")
+    expectEqual(wrong(98, 288) { $0.sampleRate = 44100 }, "Set up as: 1 ch; Sent as: 288 bytes per packet",
+                "44.1 kHz has more than one size")
+    expectEqual(wrong(98, 288) { $0 = .init() }, "Sent as: payload type 98, 288 bytes per packet", "an empty entry")
+    expectEqual(wrong(98, 288) { $0.channels = .max; $0.packetTimeMs = 1e300 },
+                "Set up as: 9,223,372,036,854,775,807 ch; Sent as: 288 bytes per packet",
+                "numbers too large to use")
+    let old = reading("A", first: 1, count: 1).with(wrongFormat: .init(payloadType: 97, payloadBytes: 288))
+    expectEqual(facts(old), "", "an old packet of a stream that plays")
+    expectEqual(facts(silent("A", seconds: 3, first: 1, count: 1).with(wrongFormat: .init(payloadType: 97, payloadBytes: 9))),
+                "", "wrong packets that have stopped")
+
+    func next(_ wait: UInt64?) -> String { facts(Situation.faulty[4].with(nextTryInMs: wait)) }
+    let reason = "Reason: No network interface \"en7\""
+    expectEqual(next(29_400), reason + "; Next try: In 30 s", "next try")
+    expectEqual(next(1), reason + "; Next try: In 1 s", "in a moment")
+    expectEqual(next(0), reason + "; Next try: Now", "due")
+    expectEqual(next(.max).contains("In ") ? "yes" : "no", "yes", "a wrong time")
+    expectEqual(next(nil), reason, "not known")
+    // Read once a second and a little late, it goes down in steps of one
+    let shown = (0..<29).map { next(UInt64(29_650 - $0 * 1_012)) }
+    expectTrue(Set(shown).count == 29, "the seconds count down")
+
+    func since(_ stream: StreamReading) -> [String] {
+        [SendStats(stream).since.text] + ReceiveStats(stream).details.filter { $0.name == "Since" }.map(\.figure.text)
+    }
+    expectTrue(since(Situation.runningNow[0]) == ["5:02\u{202F}PM", "5:02\u{202F}PM"], "since: \(since(Situation.runningNow[0]))")
+    expectTrue(since(Situation.faultyNow[1])[0].hasPrefix("Dec 21"), "since another day: \(since(Situation.faultyNow[1]))")
+    expectTrue(since(Situation.running[0]) == [""], "an older driver")
+    let now = Situation.faultyNow
+    let report = statsReport(driverData(now), history: FaultHistory(), appVersion: "1", now: situationTime)
+        .components(separatedBy: "\n")
+    expectTrue(report.contains("Send\tPackets/s\tMbit/s\tSent\tSkipped\tErrors\tSince")
+                   && report.contains("Reaper stems\t0\t0.0\t9,780,096\t0\t0\t"), "since in the report")
+}
+
 private func testAppNames() {
     func name(_ path: String?, _ listed: String? = nil, isInDock: Bool = false, _ bundleID: String? = nil) -> String {
         appName(ProcessFacts(path: path, listedName: listed, isInDock: isInDock, bundleID: bundleID),
@@ -148,15 +201,26 @@ private func testClockTexts() {
         expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(3600)).hasPrefix("None | "), "clock set back")
     }
     expectEqual(clock(ptp(), loadSeenAt: situationTime), "Locked", "a lock counts at once")
-    expectTrue(noClock.otherDomainNumber == 3 &&
-                   ptp(otherDomain: "Announces on domain 99999999999999999999").otherDomainNumber == nil, "domain number")
+    var onlyText = noClock
+    onlyText.domainWithClock = nil
+    expectEqual(clock(onlyText), "None | No clock on domain 0.", "the number isn't taken from the sentence")
+
+    let gone = driverData([], ptp: noNetwork, protocolMinor: 2, ptpInterface: "en0")
+    func fault(_ names: [String: String], _ isAdvanced: Bool = false) -> String {
+        NetworkFault(gone, names: names, isAdvanced: isAdvanced)?.text ?? "nil"
+    }
+    expectEqual(fault(["en0": "Ethernet"]), "PTP can't use Ethernet.", "the interface that PTP used")
+    expectEqual(fault(["en0": "Ethernet"], true), "PTP can't use Ethernet (en0).", "the same, advanced")
+    expectEqual(fault([:]), "PTP can't use en0.", "an interface without a name")
 }
 
 private func testNetworkTexts() {
     let names = ["en0": "Ethernet", "en7": "USB LAN", "10.0.0.5": "Ethernet"]
     func network(_ interfaces: [String?], _ isAdvanced: Bool = false) -> String {
-        interfaceTexts(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }, names: names,
-                       isAdvanced: isAdvanced).joined(separator: ", ")
+        texts(driverData(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }), isAdvanced)
+    }
+    func texts(_ data: DriverData, _ isAdvanced: Bool = false) -> String {
+        data.usedInterfaces.map { interfaceText($0, names: names, isAdvanced: isAdvanced) }.joined(separator: ", ")
     }
     expectEqual(network(["en0", "en0", nil]), "Ethernet", "one network")
     expectEqual(network(["en0"], true), "Ethernet (en0)", "advanced")
@@ -164,6 +228,17 @@ private func testNetworkTexts() {
     expectEqual(network(["en9"], true), "en9", "an interface that has gone")
     expectEqual(network(["10.0.0.5"]), "Ethernet", "set by its address")
     expectEqual(network([nil]), "", "the driver chooses")
+
+    // Since protocol 1.2 the driver says which ones are in use
+    var clock = ptp()
+    clock.networkInterface = "en7"
+    let streams = [reading("A", first: 1, count: 1, interface: nil).with(interface: "en0"),
+                   reading("B", .send, first: 1, count: 1, .failedToStart(reason: nil), interface: "en9").with()]
+    expectEqual(texts(driverData(streams, protocolMinor: 2)), "Ethernet", "one that is set and can't be used isn't there")
+    expectEqual(texts(driverData(streams, ptp: clock, protocolMinor: 2)), "Ethernet, USB LAN", "PTP's too")
+    clock.networkInterface = "en0"
+    expectEqual(texts(driverData(streams, ptp: clock, protocolMinor: 2), true), "Ethernet (en0)", "the same one once")
+    expectEqual(texts(driverData([streams[1]], ptp: nil, protocolMinor: 2)), "", "none in use")
 }
 
 private func testStats() {

@@ -13,7 +13,7 @@ func reading(_ name: String, _ direction: StreamDirection = .receive, first: Int
              interface: String? = "en0", total: DriverMessage.Counters? = nil,
              new: DriverMessage.Counters? = nil) -> StreamReading {
     let entry = DriverMessage.Entry(name: name, direction: direction, address: address, port: 5004,
-                                    originAddress: sender, encoding: "L24", sampleRate: 48000, channels: count,
+                                    originAddress: sender, payloadType: 98, encoding: "L24", sampleRate: 48000, channels: count,
                                     packetTimeMs: 1, networkInterface: interface, firstDeviceChannel: first - 1,
                                     deviceChannels: count)
     let bytes = UInt64(count) * 144_000
@@ -51,22 +51,50 @@ func ptp(_ state: DriverMessage.Ptp.State = .locked, domain: Int = 0, isGrandmas
           otherDomain: otherDomain, pathDelayReport: nil)
 }
 
-let noClock = ptp(.acquiring, grandmaster: nil, offset: nil,
-                  otherDomain: "no master on domain 0; Announces on domain 3 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3")
+let noClock: DriverMessage.Ptp = {
+    var clock = ptp(.acquiring, grandmaster: nil, offset: nil,
+                    otherDomain: "no master on domain 0; Announces on domain 3 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3")
+    clock.domainWithClock = 3
+    return clock
+}()
 
 /// Its interface is down, as the driver then says it
 let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: nil)
 
 func driverData(_ streams: [StreamReading], ptp: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
                 source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true,
-                loadSeenAt: Date? = nil) -> DriverData {
+                loadSeenAt: Date? = nil, protocolMinor: Int = 1, usedBy: [Int32]? = nil,
+                ptpInterface: String? = nil) -> DriverData {
     let clock = DriverMessage.Clock(source: source, sampleRate: 48000, stable: isStable, domain: 0)
     let status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
-                                      streams: streams.compactMap(\.status))
-    let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: 1, commands: [], loadID: "1")
+                                      streams: streams.compactMap(\.status), usedBy: usedBy)
+    let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: protocolMinor, commands: [], loadID: "1")
     return DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
-                      loadSeenAt: loadSeenAt)
+                      loadSeenAt: loadSeenAt, ptpInterface: ptpInterface)
 }
+
+extension StreamReading {
+    /// With what a driver says since protocol 1.2
+    func with(interface: String? = nil, runningFor seconds: UInt64? = nil, nextTryInMs: UInt64? = nil,
+              wrongFormat: DriverMessage.WrongFormat? = nil) -> StreamReading {
+        guard let status else { return self }
+        var counters = status.counters
+        if case .receive(var received) = counters {
+            received.wrongFormat = wrongFormat
+            counters = .receive(received)
+        }
+        var new = DriverMessage.StreamStatus(id: status.id, state: status.state, connected: status.connected,
+                                             counters: counters)
+        new.networkInterface = interface
+        new.runningForMs = seconds.map { $0 * 1000 }
+        new.nextTryInMs = nextTryInMs
+        return StreamReading(id: id, entry: entry, isReadable: isReadable, status: new, activity: activity,
+                             change: change, runningSince: seconds.map { situationTime.addingTimeInterval(-Double($0)) })
+    }
+}
+
+/// The apps of the pictures, by their process IDs
+let appsInUse: [Int32: String] = [501: "REAPER", 7332: "Safari"]
 
 enum Situation {
     static let stageBox = reading("Stage Box 1-8", first: 1, count: 8, sender: "10.46.70.20",
@@ -86,6 +114,16 @@ enum Situation {
         playback,
         reading("Reaper stems", .send, first: 3, count: 8, .failedToStart(reason: "No network interface \"en7\""),
                 address: "239.69.1.3", total: .send(.init(packetsSent: 9_780_096)), new: .send(.init()))
+    ]
+
+    /// The same two with what a driver says since protocol 1.2
+    static let runningNow = running.map { $0.with(interface: "en0", runningFor: 10_560) }
+    static let faultyNow = [
+        faulty[0].with(interface: "en0", runningFor: 10_560),
+        faulty[1].with(interface: "en0", runningFor: 200_000),
+        faulty[2].with(interface: "en0", runningFor: 10_560, wrongFormat: .init(payloadType: 98, payloadBytes: 288)),
+        faulty[3].with(interface: "en0", runningFor: 10_560),
+        faulty[4].with(nextTryInMs: 29_400)
     ]
 
     static let waiting = [

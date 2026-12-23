@@ -18,6 +18,7 @@
 "Off" = "Off";
 "No clock on domain %@." = "No clock on domain %@.";
 "Domain %@ has one." = "Domain %@ has one.";
+"PTP can't use %@." = "PTP can't use %@.";
 "PTP can't use the network." = "PTP can't use the network.";
 "No network" = "No network";
 "No network for %@" = "No network for %@";
@@ -76,6 +77,7 @@
 "Skipped" = "Skipped";
 "Errors" = "Errors";
 "Faults" = "Faults";
+"Since" = "Since";
 
 // StreamText.swift
 "No packets for %@" = "No packets for %@";
@@ -91,7 +93,13 @@
 "Not arriving" = "Not arriving";
 "Set up as" = "Set up as";
 "%lld ch" = "%lld ch";
+"Sent as" = "Sent as";
+"payload type %@" = "payload type %@";
+"%@ bytes per packet" = "%@ bytes per packet";
 "Reason" = "Reason";
+"Next try" = "Next try";
+"In %@" = "In %@";
+"Now" = "Now";
 "Address" = "Address";
 "Sender" = "Sender";
 "%@ kHz" = "%@ kHz";
@@ -151,6 +159,7 @@
 // Sidebar.swift
 "Waiting for an app to use AES67 Device" = "Waiting for an app to use AES67 Device";
 "Other" = "Other";
+"Apps" = "Apps";
 
 // StatsTables.swift
 "How long before its playout time the latest packet of the last second arrived" = "How long before its playout time the latest packet of the last second arrived";
@@ -167,6 +176,7 @@
 "Copied" = "Copied";
 
 // StreamPane.swift
+"Copy SDP" = "Copy SDP";
 "Last fault" = "Last fault";
 "Channel" = "Channel";
 "Input" = "Input";

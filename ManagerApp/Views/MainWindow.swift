@@ -39,12 +39,13 @@ private struct StreamsView: View {
         // Under the toolbar, as the switch in it must stay in its place in every
         // tab. A NavigationSplitView moves it to the right of the sidebar.
         HSplitView {
-            Sidebar(groups: model.groups,
+            Sidebar(groups: model.groups, apps: model.apps,
                     selection: Binding(get: { model.selectedStream?.id }, set: { model.select($0) }))
                 .frame(minWidth: 216, maxWidth: 360, maxHeight: .infinity)
             if let stream = model.selectedStream {
                 StreamPane(stream: stream, streams: model.data?.streams ?? [],
-                           lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced)
+                           lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced,
+                           sdp: model.selectedSDP)
                     .id(stream.id)  // another stream starts at the top
                     .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)

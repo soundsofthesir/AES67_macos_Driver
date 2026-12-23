@@ -56,7 +56,8 @@ private struct Samples {
 
     func driver() -> FakeDriver {
         let driver = FakeDriver()
-        driver.texts = [.version: "0.1.0 build 24 (abc1234)", .info: info, .status: status, .streams: list]
+        driver.texts = [.version: "0.1.0 build 24 (abc1234)", .info: info, .status: status, .streams: list,
+                        .descriptions: descriptions]
         return driver
     }
 
@@ -84,6 +85,8 @@ func testDriver(messagesFolder: String) {
         testLateProperties(samples)
         testStatusReads(samples)
         testDriverEvents(samples)
+        testDescriptions(samples)
+        testPtpInterface(samples)
         testMonitor(samples)
     } catch {
         expectTrue(false, "driver messages: \(error)")
@@ -137,7 +140,7 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(list.revision == 7 && list.streams.map(\.readable) == [true, true, true, false], "list")
     expectTrue(list.streams[0].entry == .init(
         id: UUID(uuidString: firstID), isEnabled: true, name: "Bühne \"Links\" \\ 1\t\u{7}", direction: .receive,
-        address: "239.69.1.1", port: 5004, sourceAddress: nil, originAddress: "192.168.1.20", encoding: "L24",
+        address: "239.69.1.1", port: 5004, sourceAddress: nil, originAddress: "192.168.1.20", payloadType: 96, encoding: "L24",
         sampleRate: 48000, channels: 2, packetTimeMs: 1, networkInterface: "en0", firstDeviceChannel: 0,
         deviceChannels: 2), "entry")
     expectTrue(list.streams[1].entry.direction == .send && list.streams[1].entry.packetTimeMs == 0.125, "send entry")
@@ -487,6 +490,66 @@ private func testDriverEvents(_ samples: Samples) {
     session.handle(.coreAudioRestarted)
     expectTrue(data(session.connection)?.status?.madeAtMs == now &&
                    data(session.connection)?.streams.first?.change == nil, "no change across two loads")
+}
+
+private func testDescriptions(_ samples: Samples) {
+    let driver = samples.driver()
+    var now = sampleTime
+    let session = DriverSession(source: driver, now: { date(now) })
+    let sendID = UUID(uuidString: "66666666-7777-8888-9999-aaaaaaaaaaaa")!
+    func sdps() -> [UUID: String]? { data(session.connection)?.descriptions }
+    session.start()
+    session.setWatched(true)
+    session.readAgain()
+    expectTrue(sdps() == [:] && driver.reads[.descriptions] == nil, "nobody wants an SDP")
+    session.setWantsDescriptions(true)
+    expectTrue(sdps()?[sendID]?.hasPrefix("v=0\r\n") == true, "read at once")
+    for text in ["{", "{\"descriptions\": []}"] {
+        driver.texts[.descriptions] = text
+        session.readAgain()
+        expectTrue(sdps() == [:], "SDPs are \(text)")
+    }
+    driver.texts[.descriptions] = samples.descriptions
+    session.readAgain()
+    expectTrue(sdps()?.count == 1, "and there again")
+    now += 5000
+    session.readAgain()
+    expectTrue(sdps() == [:], "none with an old status")
+    now = sampleTime
+    session.readAgain()
+    session.setWantsDescriptions(false)
+    let reads = driver.reads[.descriptions]
+    session.readAgain()
+    expectTrue(sdps() == [:] && driver.reads[.descriptions] == reads, "nobody wants one any more")
+
+    // A driver before 1.2 doesn't have them
+    let older = samples.driver()
+    older.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 2", with: "Minor\": 1")
+    let olderSession = DriverSession(source: older, now: { date(sampleTime) })
+    olderSession.start()
+    olderSession.setWatched(true)
+    olderSession.setWantsDescriptions(true)
+    olderSession.readAgain()
+    expectTrue(older.reads[.descriptions] == nil && data(olderSession.connection)?.reportsInterfaces == false,
+               "an older driver isn't asked")
+}
+
+private func testPtpInterface(_ samples: Samples) {
+    let driver = samples.driver()
+    let session = DriverSession(source: driver, now: { date(sampleTime) })
+    session.start()
+    session.setWatched(true)
+    expectTrue(data(session.connection)?.ptpInterface == "en0", "PTP's interface")
+    // The driver names none once PTP can't use it
+    driver.texts[.status] = samples.status
+        .replacingOccurrences(of: ",\n\"networkInterface\": \"en0\"\n},\n\"streams\"", with: "\n},\n\"streams\"")
+    session.readAgain()
+    expectTrue(data(session.connection)?.status?.ptp?.networkInterface == nil
+                   && data(session.connection)?.ptpInterface == "en0", "the last one stays")
+    // Another load can have other settings
+    driver.texts[.info] = samples.info.replacingOccurrences(of: "0f8fad5b", with: "cccccccc")
+    session.readAgain()
+    expectTrue(data(session.connection) != nil && data(session.connection)?.ptpInterface == nil, "not after a restart")
 }
 
 // MARK: - Monitor

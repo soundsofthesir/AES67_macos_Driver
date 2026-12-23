@@ -11,16 +11,24 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var connection = DriverConnection.notReadYet
     @Published private(set) var faults = FaultHistory()
     @Published private(set) var clock = ClockHistory()
-    /// The names of the network interfaces, as System Settings has them
+    /// The names of the network interfaces, as System Settings has them. One
+    /// that has gone keeps its name.
     @Published private(set) var interfaceNames: [String: String] = [:]
+    /// The names of the apps that use the device now
+    @Published private(set) var apps: [String] = []
 
-    @Published var tab = ManagerTab.streams
-    @Published private var chosenStream: String?
+    @Published var tab = ManagerTab.streams {
+        didSet { updateDescriptionReads() }
+    }
+    @Published private var chosenStream: String? {
+        didSet { updateDescriptionReads() }
+    }
 
     @Published var isAdvanced: Bool {
         didSet {
             settings.isAdvanced = isAdvanced
             if !isAdvanced && tab == .stats { tab = .streams }
+            updateDescriptionReads()
         }
     }
     /// MenuBarExtra writes the value it has back each time the app's scenes are
@@ -40,7 +48,11 @@ final class ManagerModel: ObservableObject {
 
     private let settings: AppSettings
     private let monitor: DriverMonitor?
+    private static let namesQueueName = "com.aes67.manager.names"
+    // Both ask macOS, which can take a while: only on this queue
+    private let namesQueue = DispatchQueue(label: ManagerModel.namesQueueName, qos: .userInitiated)
     private let readInterfaceNames: () -> [String: String]
+    private let readAppNames: ([Int32]) -> [String]
     private let longestLiveAge: TimeInterval
     private var visibleViews: Set<UUID> = []
     private var liveWatch: DriverWatch?
@@ -49,13 +61,18 @@ final class ManagerModel: ObservableObject {
     private var expiry: DispatchWorkItem?
     private var statusTakenAt: DispatchTime?
     private var namesReadAt: Date?
+    private var isReadingNames = false
+    private var missingNames: Set<String> = []
+    private var processesInUse: [Int32] = []
+    private var readsDescriptions = false
 
     /// While someone looks, a status older than `longestLiveAge` isn't shown any more
     init(monitor: DriverMonitor?, settings: AppSettings, interfaceNames: @escaping () -> [String: String],
-         appVersion: String, longestLiveAge: TimeInterval = 5) {
+         appNames: @escaping ([Int32]) -> [String], appVersion: String, longestLiveAge: TimeInterval = 5) {
         self.monitor = monitor
         self.settings = settings
         readInterfaceNames = interfaceNames
+        readAppNames = appNames
         self.longestLiveAge = longestLiveAge
         self.appVersion = appVersion
         isAdvanced = settings.isAdvanced
@@ -75,6 +92,7 @@ final class ManagerModel: ObservableObject {
         } else if liveWatch == nil {
             liveWatch = monitor?.watch(.live)
         }
+        updateDescriptionReads()
         limitAge()
     }
 
@@ -84,8 +102,10 @@ final class ManagerModel: ObservableObject {
     }
 
     func take(_ new: DriverConnection, at now: Date) {
-        updateInterfaceNames(for: new, at: now)
         connection = new
+        updateInterfaceNames(at: now)
+        updateApps()
+        updateDescriptionReads()
         statusTakenAt = new.data?.status == nil ? nil : .now()
         limitAge()
         guard let data = new.data, let status = data.status else { return }
@@ -95,16 +115,51 @@ final class ManagerModel: ObservableObject {
 
     private static let namesPause: TimeInterval = 5
 
-    /// Again while one has no name: its adapter can be plugged in later
-    private func updateInterfaceNames(for new: DriverConnection, at now: Date) {
-        let used = usedInterfaces(new.data?.streams ?? [])
-        let isNew = used != usedInterfaces(data?.streams ?? [])
-        let isMissing = used.contains { interfaceNames[$0] == nil }
+    /// Only while one has no name, and again later: its adapter can be plugged in then
+    private func updateInterfaceNames(at now: Date) {
+        let used = (data?.usedInterfaces ?? []) + [data?.ptpInterface].compactMap { $0 }
+        let missing = Set(used.filter { interfaceNames[$0] == nil })
         let isDue = namesReadAt.map { abs(now.timeIntervalSince($0)) >= Self.namesPause } ?? true
-        guard isNew || (isMissing && isDue) else { return }
+        guard !missing.isEmpty, !isReadingNames, isDue || missing != missingNames else { return }
+        isReadingNames = true
+        missingNames = missing
         namesReadAt = now
-        let names = readInterfaceNames()
-        if names != interfaceNames { interfaceNames = names }
+        namesQueue.async { [weak self, readInterfaceNames] in
+            let names = readInterfaceNames()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isReadingNames = false
+                let all = self.interfaceNames.merging(names) { _, new in new }
+                if all != self.interfaceNames { self.interfaceNames = all }
+            }
+        }
+    }
+
+    /// Asks for the names when other processes use the device
+    private func updateApps() {
+        let processes = data?.status?.usedBy ?? []
+        guard processes != processesInUse else { return }
+        processesInUse = processes
+        guard !processes.isEmpty else {
+            if !apps.isEmpty { apps = [] }
+            return
+        }
+        namesQueue.async { [weak self, readAppNames] in
+            let names = readAppNames(processes)
+            DispatchQueue.main.async {
+                guard let self, self.processesInUse == processes, self.apps != names else { return }
+                self.apps = names
+            }
+        }
+    }
+
+    /// Reads the SDPs only while the window can offer one to copy
+    private func updateDescriptionReads() {
+        let isWanted = isAdvanced && tab == .streams && !visibleViews.isEmpty
+            && selectedStream?.entry.direction == .send
+        guard isWanted != readsDescriptions else { return }
+        readsDescriptions = isWanted
+        monitor?.setWantsDescriptions(isWanted)
     }
 
     /// A Core Audio call can hang. The last reading then stays, and is no
@@ -127,17 +182,24 @@ final class ManagerModel: ObservableObject {
         statusTakenAt = nil
         data.status = nil
         data.streams = data.streams.map(\.withoutStatus)
+        data.descriptions = [:]
         connection = .connected(data)
+        updateApps()
     }
 
     // MARK: - What the views show
 
     var data: DriverData? { connection.data }
     var groups: StreamGroups { StreamGroups(data?.streams ?? []) }
-    var networkFault: NetworkFault? { NetworkFault(data) }
-    /// The networks that the streams use
+    var networkFault: NetworkFault? { NetworkFault(data, names: interfaceNames, isAdvanced: isAdvanced) }
+    /// The networks that the streams and PTP use
     var interfaces: [String] {
-        interfaceTexts(data?.streams ?? [], names: interfaceNames, isAdvanced: isAdvanced)
+        (data?.usedInterfaces ?? []).map { interfaceText($0, names: interfaceNames, isAdvanced: isAdvanced) }
+    }
+    /// The SDP of the stream in the window, to copy. Only in the advanced view.
+    var selectedSDP: String? {
+        guard isAdvanced, let id = selectedStream?.status?.id else { return nil }
+        return data?.descriptions[id]
     }
     var hasDevice: Bool {
         if case .noDriver = connection { return false }

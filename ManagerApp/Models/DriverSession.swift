@@ -4,9 +4,10 @@ import Foundation
 /// The driver's own Core Audio properties, each with a text
 enum DriverProperty: AudioObjectPropertySelector {
     case version = 0x61657376  // 'aesv', see Shared/Version.h.in
-    case info = 0x61657369     // 'aesi', this and the next two in ControlMessages.h
+    case info = 0x61657369     // 'aesi', this and the next three in ControlMessages.h
     case status = 0x61657373   // 'aess'
     case streams = 0x6165736c  // 'aesl'
+    case descriptions = 0x61657364  // 'aesd'
 }
 
 enum DriverAnswer: Equatable {
@@ -63,6 +64,15 @@ struct DriverData: Equatable {
     var streams: [StreamReading]
     /// When the app first read this load of the driver
     var loadSeenAt: Date?
+    /// The SDP of each announced send stream, while somebody wants one
+    var descriptions: [UUID: String] = [:]
+    /// The interface that PTP used last in this load of the driver. It stays
+    /// after the interface has gone, when the driver names none.
+    var ptpInterface: String?
+
+    /// Whether the driver says which interfaces are in use. If not, only the
+    /// settings of the streams are known.
+    var reportsInterfaces: Bool { info.protocolMinor >= 2 }
 }
 
 /// Reads the driver and keeps what it said. It waits for Core Audio, so use it
@@ -94,6 +104,9 @@ final class DriverSession {
     private var earlierStatus: DriverMessage.Status?
     private var oldReads = 0
     private var tooOldReads = 0
+    private var wantsDescriptions = false
+    private var descriptions: [UUID: String] = [:]
+    private var ptpInterface: String?
 
     init(source: DriverSource, now: @escaping () -> Date = Date.init) {
         self.source = source
@@ -128,6 +141,14 @@ final class DriverSession {
         isWatched = watched
         forgetStatus()
         if watched { readAgain() } else { update() }
+    }
+
+    /// The SDPs are read with each status while this is on
+    func setWantsDescriptions(_ wanted: Bool) {
+        guard wanted != wantsDescriptions else { return }
+        wantsDescriptions = wanted
+        readDescriptions()
+        update()
     }
 
     /// Call once a second while someone looks
@@ -190,6 +211,7 @@ final class DriverSession {
             // Another load: its counters began at 0
             loadID = info.loadID
             loadSeenAt = now()
+            ptpInterface = nil
             forgetStatus()
         }
 
@@ -199,7 +221,7 @@ final class DriverSession {
               !isWatched || takeStatus(from: device) else { return .noValidAnswer(version: version) }
         list = newList
         return .connected(DriverData(version: version, info: info, status: status, streams: readings,
-                                     loadSeenAt: loadSeenAt))
+                                     loadSeenAt: loadSeenAt, ptpInterface: ptpInterface))
     }
 
     private func readStreamList() {
@@ -219,6 +241,7 @@ final class DriverSession {
             readAll()
             return
         }
+        readDescriptions()
         update()
     }
 
@@ -241,7 +264,17 @@ final class DriverSession {
             earlierStatus = status
         }
         status = new
+        ptpInterface = new.ptp?.networkInterface ?? ptpInterface
         return true
+    }
+
+    /// Without a status from now, the SDPs can be from before a pause too
+    private func readDescriptions() {
+        descriptions = [:]
+        guard wantsDescriptions, status != nil, oldReads == 0, let device,
+              case .connected(let data) = connection, data.info.protocolMinor >= 2,
+              let new: DriverMessage.Descriptions = message(.descriptions, of: device) else { return }
+        descriptions = Dictionary(new.descriptions.map { ($0.id, $0.sdp) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func message<Message: Decodable>(_ property: DriverProperty, of device: AudioObjectID) -> Message? {
@@ -254,12 +287,15 @@ final class DriverSession {
         guard case .connected(var data) = connection else { return }
         data.status = status
         data.streams = readings
+        data.descriptions = descriptions
+        data.ptpInterface = ptpInterface
         connection = .connected(data)
     }
 
     private func forgetStatus() {
         status = nil
         earlierStatus = nil
+        descriptions = [:]
         oldReads = 0
     }
 }

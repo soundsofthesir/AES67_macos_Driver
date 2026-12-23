@@ -54,6 +54,14 @@ func timeText(_ date: Date) -> String {
                                     timeZone: textTimeZone ?? .current))
 }
 
+/// "17:02", or "Dec 22, 17:02" once that could mean two days
+func startText(_ date: Date, secondsAgo: Double) -> String {
+    guard secondsAgo >= 24 * 60 * 60 else { return timeText(date) }
+    var style = Date.FormatStyle(locale: textLocale ?? .current, timeZone: textTimeZone ?? .current)
+    style = style.month(.abbreviated).day().hour().minute()
+    return date.formatted(style)
+}
+
 /// The faults that the app saw while it read the status
 struct FaultHistory: Equatable {
     static let mostRecords = 200

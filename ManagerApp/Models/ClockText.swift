@@ -78,40 +78,35 @@ struct NetworkFault: Equatable {
     let text: String
     let detail: String?
 
-    /// It can't name the network that PTP uses: ptp.json has its own interface,
-    /// apart from the streams', and the driver doesn't say which one it is.
-    init?(_ data: DriverData?) {
-        guard let state = data?.clockState, state.isBad, let ptp = data?.status?.ptp else { return nil }
+    /// `names` and `isAdvanced` are for the name of PTP's interface
+    init?(_ data: DriverData?, names: [String: String] = [:], isAdvanced: Bool = false) {
+        guard let data, let state = data.clockState, state.isBad, let ptp = data.status?.ptp else { return nil }
         if state == .noNetwork {
-            text = localized("PTP can't use the network.")
+            text = data.ptpInterface.map {
+                localized("PTP can't use %@.", interfaceText($0, names: names, isAdvanced: isAdvanced))
+            } ?? localized("PTP can't use the network.")
             detail = nil
         } else {
             text = localized("No clock on domain %@.", "\(ptp.domain)")
-            detail = ptp.otherDomainNumber.map { localized("Domain %@ has one.", "\($0)") }
+            detail = ptp.domainWithClock.map { localized("Domain %@ has one.", "\($0)") }
         }
     }
 }
 
-extension DriverMessage.Ptp {
-    /// The message has the other domain only in a sentence, from describe() in
-    /// NetworkEngine/PTP/PtpOtherDomains.h
-    var otherDomainNumber: Int? {
-        guard let otherDomain, let found = otherDomain.range(of: "Announces on domain ") else { return nil }
-        return Int(otherDomain[found.upperBound...].prefix { $0.isASCII && $0.isNumber })
-    }
+/// An interface as System Settings names it, or its own name if `names` lacks it
+func interfaceText(_ interface: String, names: [String: String], isAdvanced: Bool) -> String {
+    guard let name = names[interface] else { return singleLine(interface) }
+    return isAdvanced ? "\(name) (\(interface))" : name
 }
 
-/// The names of the interfaces that the streams are set to, as System Settings
-/// has them. Empty if the streams leave the choice to the driver, which doesn't
-/// say what it chose. `names` gives an interface's name.
-func interfaceTexts(_ streams: [StreamReading], names: [String: String], isAdvanced: Bool) -> [String] {
-    usedInterfaces(streams).map { interface in
-        guard let name = names[interface] else { return singleLine(interface) }
-        return isAdvanced ? "\(name) (\(interface))" : name
+extension DriverData {
+    /// The interfaces that the streams and PTP use now, as "en0". From a driver
+    /// that doesn't say, the ones that the streams are set to, which can be
+    /// addresses. Those leave out a choice that is the driver's own.
+    var usedInterfaces: [String] {
+        let used = reportsInterfaces
+            ? (status?.streams ?? []).map(\.networkInterface) + [status?.ptp?.networkInterface]
+            : streams.filter(\.entry.isEnabled).map(\.entry.networkInterface)
+        return Set(used.compactMap { $0 }).sorted()
     }
-}
-
-/// As the streams have them, "en0" or an address
-func usedInterfaces(_ streams: [StreamReading]) -> [String] {
-    Set(streams.filter(\.entry.isEnabled).compactMap(\.entry.networkInterface)).sorted()
 }
