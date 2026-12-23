@@ -74,7 +74,14 @@ Add a `release` environment in the repository settings with required reviewers i
 sudo installer -pkg Installer/output/AES67Driver-<version>-universal.pkg -target /
 ```
 
-The package replaces the installed driver, `aes67ctl` and uninstaller, also when they are newer. To go back to an earlier release, install its package. The packages of 0.1.0-alpha.5 and earlier keep a newer driver, so run `sudo aes67driver-uninstall` before you install one of those. It asks before it removes the configuration.
+The package is built to replace the installed driver and `aes67ctl`, also when they are newer. To go back to an earlier release, install its package. Nobody has tried going back on a Mac yet.
+
+The packages of 0.1.0-alpha.5 and earlier are built to keep a newer driver. Before you install one of those:
+
+1. Copy `/Library/Application Support/AES67Driver`, so you have your settings when you update again.
+2. Run `sudo aes67driver-uninstall`. The alpha packages don't install that command, so if you have only used those, run `sudo Installer/uninstall.sh` from this repository. It asks before it removes the configuration.
+
+These versions leave PTP off, with only a line in the log, if `ptp.json` has `expectedGrandmasters`, or `servo` before alpha.5, and their `aes67ctl setup` drops the newer settings from that file. They ignore `latencyMs`, `clockSource`, `deviceName` and `rtcp` in `streams.json` and delete them at the first save, and without `deviceName` you have to choose the device again in your apps.
 
 Core Audio restarts at the end. The install log is `/var/log/aes67driver_install.log`. A log that can't be written doesn't stop the install. A failed check, or a file whose owner or permissions can't be set, does.
 
