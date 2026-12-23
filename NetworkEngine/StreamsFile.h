@@ -39,6 +39,9 @@ public:
     /// (StreamConfigManager::saveConfig()). Refused, without calling it, while
     /// the file holds streams that the last load couldn't read. An exception
     /// from `copyStreams` goes on to the caller, and counts as a failed save.
+    /// Waits up to ConfigLock::kDriverWait for another process that is changing
+    /// the file, then fails without calling it. So don't hold a lock here that
+    /// an audio thread needs.
     bool save(const std::function<Contents()>& copyStreams);
 
     /// Whether we loaded or wrote the file, so that we hold every stream in
