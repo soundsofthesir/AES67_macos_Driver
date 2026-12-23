@@ -190,6 +190,7 @@ set(NETWORK_SOURCES
     NetworkEngine/PTP/PtpServo.cpp
     NetworkEngine/PTP/PtpSocket.cpp
     NetworkEngine/PTP/PtpTimeReceiver.cpp
+    NetworkEngine/PTP/PtpOwnTimeFile.cpp
     NetworkEngine/PTP/PtpSettings.cpp
     NetworkEngine/NetworkUtils.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
