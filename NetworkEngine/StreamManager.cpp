@@ -340,6 +340,11 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
         return StreamID::null();
     }
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(networkInterface, sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(networkInterface, sdp.connectionAddress); });
+
     // Only start receiver if IO is active (a Core Audio client has called StartIO).
     // Otherwise the stream is created dormant and will be started by setIOActive(true).
     // A start that fails here refuses the new stream, so the caller hears of
@@ -394,7 +399,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     followRtcp(id, streams_[id]);
     checkRefClock(streams_[id]);
 
@@ -581,6 +586,11 @@ StreamID StreamManager::createTxStream(
         return StreamID::null();
     }
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(options.networkInterface, sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(options.networkInterface, sdp.connectionAddress); });
+
     // Transmit continuously from now on, whether or not Core Audio IO runs
     if (!managed.transmitter->start()) {
         AES67_LOGF("StreamManager::createTxStream: failed to start RTP transmitter for '%s' (%s:%u)",
@@ -603,7 +613,7 @@ StreamID StreamManager::createTxStream(
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     announceTx(id, streams_[id]);
 
     // Notify callback
@@ -2099,6 +2109,11 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.dscp = config.dscp;
     managed.saved = config;
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(config.networkInterface, config.sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(config.networkInterface, config.sdp.connectionAddress); });
+
     // Transmitters start now; receivers start only if IO is active. A
     // transmitter that can't start (its interface isn't up yet) is kept
     // stopped, and a retry or its interface's next change starts it (#102, #158)
@@ -2160,7 +2175,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     if (streams_[id].transmitter) {
         announceTx(id, streams_[id]);
     } else {
