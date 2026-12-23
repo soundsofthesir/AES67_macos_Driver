@@ -93,7 +93,9 @@ writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
 
 setup without --send and --receive turns PTP on, or off with --no-ptp, and
-leaves the streams alone. Only --send makes the device the default output.
+leaves the streams alone. Turning PTP on sets domain 0 and no hybrid mode,
+unless --ptp-domain and --ptp-hybrid are given again. Only --send makes the
+device the default output.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -647,7 +649,8 @@ int setup(const Args& args) {
     lock.reset();
     for (const auto& request : added) printAdded(request, *entries);
     if (ptpOn) {
-        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain)
+                  << (args.has("--ptp-hybrid") ? ", hybrid" : "") << std::endl;
     } else {
         if (const std::string useless = ignoredPtpOptions(args); !useless.empty()) {
             std::cout << "ptp      " << useless << std::endl;

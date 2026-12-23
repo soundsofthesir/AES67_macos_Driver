@@ -221,6 +221,8 @@ ptpOnlyRun --no-ptp
 check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      already off" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
 "$CTL" setup --interface lo0 --no-ptp >"$DIR/out" 2>"$DIR/err"
 check "and restarts nothing" '[ $? -eq 0 ] && ! grep -q "restarting" "$DIR/out"'
+ptpOnlyRun --ptp-hybrid
+check "setup prints hybrid mode" '[ $? -eq 0 ] && grep -q "^ptp      lo0, domain 0, hybrid$" "$DIR/out"'
 ptpOnlyRun --ptp-domain 5
 check "setup without a group turns PTP on, and writes no streams" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
 check "and says nothing of the default output" '! grep -q "^output" "$DIR/out"'
