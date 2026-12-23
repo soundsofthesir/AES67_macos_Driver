@@ -163,6 +163,20 @@ InterfaceInfo interfaceInfo(const std::string& name) {
     return info;
 }
 
+std::vector<std::string> localIPv4Addresses() {
+    std::vector<std::string> addresses;
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return addresses;
+    for (const ifaddrs* entry = list; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET) continue;
+        char text[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(entry->ifa_addr)->sin_addr, text, sizeof(text));
+        addresses.emplace_back(text);
+    }
+    freeifaddrs(list);
+    return addresses;
+}
+
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
                   const std::vector<ConfiguredInterface>& configured) {
     Facts facts;
