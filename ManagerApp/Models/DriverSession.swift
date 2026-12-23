@@ -69,6 +69,13 @@ final class DriverSession {
     static let oldestStatus: TimeInterval = 2
     /// After so many old ones in a row the status counts as unknown
     static let mostOldReads = 5
+    /// The driver also makes a status when its list may have changed. Two that
+    /// are closer than this don't tell a silent stream from one that has just
+    /// started.
+    static let shortestChangeMs: UInt64 = 500
+    /// A device can be there before its properties answer. After so many tries
+    /// it counts as an old driver, until another one is loaded.
+    static let mostTooOldReads = 5
 
     private(set) var connection = DriverConnection.notReadYet
 
@@ -81,6 +88,7 @@ final class DriverSession {
     private var status: DriverMessage.Status?
     private var earlierStatus: DriverMessage.Status?
     private var oldReads = 0
+    private var tooOldReads = 0
 
     init(source: DriverSource, now: @escaping () -> Date = Date.init) {
         self.source = source
@@ -123,6 +131,10 @@ final class DriverSession {
         switch connection {
         case .connected: readStatus()
         case .notReadYet, .noDriver, .noValidAnswer: readAll()
+        case .tooOld where tooOldReads < Self.mostTooOldReads:
+            let reads = tooOldReads + 1
+            readAll()
+            tooOldReads = reads
         case .tooOld, .otherProtocol: break  // until another driver is loaded
         }
     }
@@ -135,6 +147,7 @@ final class DriverSession {
     }
 
     private func readAll() {
+        tooOldReads = 0
         device = source.findDevice()
         guard let device else {
             forgetStatus()
@@ -192,8 +205,10 @@ final class DriverSession {
     }
 
     private func readStatus() {
-        // It fails if the driver has gone or was replaced: find it again
-        guard let device, takeStatus(from: device) else {
+        // It fails if the driver has gone or was replaced: find it again. The
+        // load ID comes second, so that it is also the status's.
+        guard let device, takeStatus(from: device),
+              let info: DriverMessage.Info = message(.info, of: device), info.loadID == loadID else {
             readAll()
             return
         }
@@ -214,10 +229,11 @@ final class DriverSession {
         }
         oldReads = 0
         // The driver makes one a second, so a read can get the same one again
-        if new.madeAtMs != status?.madeAtMs {
+        if let status, new.madeAtMs != status.madeAtMs,
+           new.madeAtMs < status.madeAtMs || new.madeAtMs - status.madeAtMs >= Self.shortestChangeMs {
             earlierStatus = status
-            status = new
         }
+        status = new
         return true
     }
 
