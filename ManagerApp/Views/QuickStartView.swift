@@ -83,7 +83,7 @@ struct QuickStartView: View {
             // Note: .page() tab view style not available on macOS - using default
             .animation(.easeInOut, value: currentStep)
         }
-        .frame(width: 550, height: 480)
+        .frame(width: 550, height: 740)  // room for the last page with a Launch at Login error
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
