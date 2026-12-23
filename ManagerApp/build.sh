@@ -51,6 +51,22 @@ SOURCES=(
   AES67ManagerApp.swift
 )
 
+# In the macOS 27 SDK @State is a macro, and its plugin comes only with Xcode.
+# Asked only after swiftc failed, so a wrong guess here can't stop a build.
+compile_failed() {
+  local sdk_version platform
+  sdk_version="$(xcrun --show-sdk-version --sdk macosx)"
+  # The Command Line Tools have no platform folder
+  platform="$(xcrun --show-sdk-platform-path --sdk macosx 2>/dev/null)" || platform=""
+  if [ "${sdk_version%%.*}" -ge 27 ] &&
+     [ ! -e "$platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]; then
+    echo "The Manager app needs Xcode with this SDK. If you have it, select it:" >&2
+    echo "  sudo xcode-select -s /Applications/Xcode.app" >&2
+    echo "Without Xcode, leave the app out: run cmake again with -DBUILD_MANAGER_APP=OFF" >&2
+  fi
+  exit 1
+}
+
 # Universal binary, like the driver
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 for ARCH in arm64 x86_64; do
@@ -62,7 +78,7 @@ for ARCH in arm64 x86_64; do
     -framework AppKit \
     -framework CoreAudio \
     -framework UniformTypeIdentifiers \
-    "${SOURCES[@]}"
+    "${SOURCES[@]}" || compile_failed
 done
 lipo -create -output AES67Manager AES67Manager-arm64 AES67Manager-x86_64
 rm AES67Manager-arm64 AES67Manager-x86_64

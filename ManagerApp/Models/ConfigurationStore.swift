@@ -49,12 +49,48 @@ struct ConfigurationStore {
         loadProblem = nil
     }
 
-    /// Adds `stream` to `streams` once the longer list is saved. When the save
-    /// is refused or fails it throws, and `streams` stays as it was.
-    mutating func add(_ stream: StreamInfo, to streams: inout [StreamInfo]) throws {
-        let longer = streams + [stream]
-        try save(DriverConfiguration(longer))
-        streams = longer
+    /// Changes `streams` to `changed` once that is saved. When the save is
+    /// refused or fails it throws, and `streams` stays as it was, so a later
+    /// save can't write the change after all (#615).
+    mutating func replace(_ streams: inout [StreamInfo], with changed: [StreamInfo]) throws {
+        try save(DriverConfiguration(changed))
+        streams = changed
+    }
+
+    enum AddResult {
+        case added
+        /// The device kept its rate, so the stream was taken out again
+        case rateRefused
+        /// The device kept its rate, and taking the stream out couldn't be
+        /// saved: it is still in the file and in the list
+        case addedWithoutRate
+    }
+
+    /// Adds `stream` to `streams`, as replace() does. `changeRate` runs only
+    /// once the stream is saved, so a failed save leaves the device's rate
+    /// alone (#615). When it returns false the stream is taken out again.
+    @discardableResult
+    mutating func add(_ stream: StreamInfo, to streams: inout [StreamInfo],
+                      changeRate: () -> Bool = { true }) throws -> AddResult {
+        let shorter = streams
+        try replace(&streams, with: shorter + [stream])
+        if changeRate() { return .added }
+
+        // The file as it was before the stream. The next save puts the one
+        // with the stream in its place
+        let backup = try? Data(contentsOf: backupURL)
+        do {
+            try replace(&streams, with: shorter)
+        } catch {
+            NSLog("AES67 Manager configuration: %@", "\(error)")
+            return .addedWithoutRate
+        }
+        if let backup {
+            try? backup.write(to: backupURL, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: backupURL)
+        }
+        return .rateRefused
     }
 
     /// Renames the file to a free config.json.unreadable-N, so that save() can

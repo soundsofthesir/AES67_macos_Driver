@@ -7,6 +7,7 @@
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <sstream>
 
 namespace AES67 {
@@ -15,7 +16,11 @@ namespace Ctl {
 namespace {
 
 constexpr const char* kPtpGroup = "224.0.1.129";  // as in Ptp::TimeReceiver::Config
+// The driver logs its start within seconds. Only later does a missing line mean
+// that the log has lost it
+constexpr auto kStartLogTime = std::chrono::minutes(5);
 constexpr size_t kMaxSettingText = 64;                // of an interface setting, as list shows it
+constexpr long long kKeepAliveStartSeconds = 30;      // for launchd to start the service
 
 std::string trim(const std::string& text) {
     const size_t first = text.find_first_not_of(" \t\r\n");
@@ -184,6 +189,33 @@ std::string levelText(const DeviceLevel& level) {
     return level.volumeZero ? "volume 0" : "";
 }
 
+std::optional<bool> keepAliveRuns(int exitStatus, const std::string& psOutput) {
+    static const std::string kCommand = "aes67ctl keepalive";
+    if (exitStatus != 0) return std::nullopt;
+    bool showsRoot = false;
+    bool isHidden = false;
+    std::istringstream lines(psOutput);
+    std::string line;
+    while (std::getline(lines, line)) {
+        const std::string text = trim(line);
+        if (text == "/sbin/launchd") showsRoot = true;
+        if (text == "(aes67ctl)") isHidden = true;  // ps couldn't read its arguments
+        if (text.size() < kCommand.size()) continue;
+        const size_t at = text.size() - kCommand.size();
+        if (text.compare(at, kCommand.size(), kCommand) == 0 && (at == 0 || text[at - 1] == '/')) return true;
+    }
+    // The service runs as another user. Without launchd in the list, ps doesn't show those
+    if (!showsRoot || isHidden) return std::nullopt;
+    return false;
+}
+
+std::string keepAliveProblem(const KeepAliveState& state) {
+    if (!state.isInstalled || state.isRunning.value_or(true) || state.secondsToStart < kKeepAliveStartSeconds) return "";
+    return "the keepalive service (com.aes67driver.keepalive) isn't running, so send streams can lose packets while no "
+           "app plays. Check that it is on in System Settings > General > Login Items (Login Items & Extensions on "
+           "newer macOS). Its log is /var/log/aes67driver-keepalive.log";
+}
+
 std::vector<Finding> diagnose(const Facts& facts) {
     using L = Finding::Level;
     std::vector<Finding> findings;
@@ -203,6 +235,9 @@ std::vector<Finding> diagnose(const Facts& facts) {
             "configuration directory is not owned by _coreaudiod; the driver can't save changes "
             "(sudo chown _coreaudiod:wheel \"/Library/Application Support/AES67Driver\")");
     }
+
+    const std::string keepAlive = facts.hasEnabledSend ? keepAliveProblem(facts.keepAlive) : "";
+    if (!keepAlive.empty()) add(findings, L::Warn, keepAlive);
 
     for (const auto& used : facts.configured) {
         if (used.name == facts.interfaceName) continue;  // checked below
@@ -236,7 +271,10 @@ std::vector<Finding> diagnose(const Facts& facts) {
     }
     addBridge(findings, name, name, facts.bridge, facts.internetSharing);
     for (const auto& [group, routed] : facts.groupRoutes) {
-        if (!routed.empty() && routed != name) {
+        // One on "auto" that a VPN takes has its warning above
+        const bool isWarned = isVpn(routed) && std::find(facts.autoRoutes.begin(), facts.autoRoutes.end(),
+                                                         std::make_pair(group, routed)) != facts.autoRoutes.end();
+        if (!routed.empty() && routed != name && !isWarned) {
             add(findings, L::Warn,
                 group + " routes via " + routed + ", not " + name +
                     ". The driver uses " + name + " directly; other multicast tools on this Mac won't");
@@ -270,10 +308,25 @@ bool isOwnGrandmaster(const std::string& lock) {
     return lock.rfind("locked", 0) == 0 && lock.find(kViaThisMac) != std::string::npos;
 }
 
+/// One of the lines the driver logs once when it starts, without "PTP: ".
+static bool isStartLine(const std::string& message) {
+    return message.rfind("servo window", 0) == 0 || message.rfind("off", 0) == 0;
+}
+
+std::string ptpLogPredicate() {
+    std::string starts;
+    for (const char* start : {"locked", "not locked", "off", "servo window", "path delay", "ignoring grandmaster",
+                              "cannot start on", "sending as the grandmaster", "no master on domain", "domain "}) {
+        starts += std::string(starts.empty() ? "" : " OR ") + "composedMessage BEGINSWITH \"PTP: " + start + "\"";
+    }
+    return "subsystem == \"com.aes67driver\" AND (" + starts + ")";
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
+    static const std::string kHasMaster = " has a master";  // after "domain N", with peerDelay (#623)
     static const std::string kIgnoring = "ignoring ";
     static const std::string kSending = "sending ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
@@ -287,6 +340,11 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         const size_t at = line.find(kPrefix);
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
+        // It can come after the first failed start, so it says nothing about that
+        if (isStartLine(message)) {
+            log.hasStart = true;
+            continue;
+        }
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
         // Any other message here shows that it started since. The driver logs "not locked
         // since PTP started" for that. An older driver doesn't, so this row can be out of date
@@ -298,6 +356,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             const bool isOver = message.find("; Announces on domain ") == std::string::npos;
             log.otherDomain = isOver ? "" : message + logged;
             log.pathDelay.clear();
+        } else if (message.rfind("domain ", 0) == 0 && message.find(kHasMaster) != std::string::npos) {
+            log.otherDomain.clear();
         } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
             log.ignored = message.substr(kIgnoring.size()) + logged;
         } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {
@@ -333,11 +393,23 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     return log;
 }
 
-PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput) {
-    if (exitStatus == 0) return parsePtpLog(logShowOutput);
+PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput, std::chrono::seconds sinceStart) {
+    if (exitStatus == 0) {
+        PtpLog log = parsePtpLog(logShowOutput);
+        const bool isStartDue = sinceStart < std::chrono::seconds(0) || sinceStart >= kStartLogTime;
+        log.isCutOff = isStartDue && log.lock.empty() && !log.hasStart;
+        return log;
+    }
     PtpLog log;
     log.readable = false;
     return log;
+}
+
+std::chrono::seconds timeSince(const std::string& start, std::time_t now) {
+    std::tm local{};
+    if (!strptime(start.c_str(), "%Y-%m-%d %H:%M:%S", &local)) return std::chrono::seconds(0);
+    local.tm_isdst = -1;  // let mktime() find out
+    return std::chrono::seconds(now - std::mktime(&local));
 }
 
 std::string ptpOffText(const ClockSourceSetting& clockSource) {
@@ -366,8 +438,12 @@ std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, c
     if (!log.lock.empty()) return log.lock;
     const std::string off = ptpOffText(clockSource);
     if (!off.empty()) return off;
-    const std::string text = log.readable ? "no lock since coreaudiod started"
-                                          : "lock unknown: can't read the log (is this an administrator account?)";
+    std::string text = "no lock since coreaudiod started";
+    if (!log.readable) {
+        text = "lock unknown: can't read the log (is this an administrator account?)";
+    } else if (log.isCutOff && fileProblem.empty()) {
+        text = "lock unknown: the log no longer has the driver's start or a lock";
+    }
     return fileProblem.empty() ? text : text + "; " + fileProblem;
 }
 

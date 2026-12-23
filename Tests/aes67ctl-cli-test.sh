@@ -110,10 +110,14 @@ ln -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-link.json"
 linkRun() { AES67_CONFIG_PATH="$DIR/streams-link.json" AES67_PTP_CONFIG_PATH="$DIR/ptp-link.json" "$CTL" "$@" >"$DIR/out" 2>"$DIR/err"; }
 echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
 linkRun doctor
-check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink" "$DIR/out"'
+check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink. The driver and aes67ctl status read" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink. The driver and aes67ctl keepalive read" "$DIR/out"'
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 linkRun doctor
 check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
+mkfifo "$DIR/pipe"
+ln -s "$DIR/pipe" "$DIR/pipe-link.json"
+AES67_CONFIG_PATH="$DIR/pipe-link.json" "$CTL" doctor >"$DIR/out" 2>"$DIR/err"
+check "doctor fails for a symlink to a pipe, and doesn't wait (#629)" '[ $? -eq 1 ] && grep -q "^FAIL  .*pipe-link.json: it isn.t a regular file" "$DIR/out"'
 linkRun list
 check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
 
@@ -372,7 +376,10 @@ check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DI
 sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
 check "list shows a receive stream's source address" '"$CTL" list | grep -q "  from 192.0.2.5$"'
 "$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
-check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
+check "adding the stream again keeps it (#629)" '[ $? -eq 0 ] && "$CTL" list | grep -q "239.69.252.1:.*  from 192.0.2.5$"'
+"$CTL" remove 239.69.252.1 --no-restart >/dev/null
+"$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
+check "removing it first clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
 # sdp (#581): a reason goes to stderr, so that stdout can be pasted
 check "the help has sdp" '"$CTL" help | grep -q "^  aes67ctl sdp "'
@@ -402,7 +409,45 @@ sed -i.orig 's/"networkInterface": "lo0"/"networkInterface": "gone0"/' "$AES67_C
 "$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
 check "add names the interface of the stream it replaces" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  lo0  replaces the stream on gone0  trim -6.5 dB kept" "$DIR/out"'
 setupRun --send 239.69.252.6
-check "and so does setup" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  lo0  replaces the stream on gone0$" "$DIR/out"'
+check "and so does setup" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  lo0  replaces the stream on gone0  session ID [0-9]* kept$" "$DIR/out"'
+
+# A stream that is set up again keeps its session ID or its source address (#629)
+rm -f "$AES67_CONFIG_PATH"
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+sessionID="$(grep "\"sessionID\"" "$AES67_CONFIG_PATH" | tail -1 | tr -dc 0-9)"
+sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+check "setup keeps and prints the session ID ($sessionID)" '[ $? -eq 0 ] && grep -q "\"sessionID\": $sessionID," "$AES67_CONFIG_PATH" && grep -q "^send .*  session ID $sessionID kept$" "$DIR/out"'
+check "and the source address" '"$CTL" list | grep -q "^receive  239.69.252.5:.*  from 192.0.2.5" && grep -q "^receive .*  source address 192.0.2.5 kept; to accept another sender, remove the stream first$" "$DIR/out"'
+check "the help says how to accept another sender" '"$CTL" help | grep -q "^To accept another sender, run remove G first"'
+
+# Two send streams with one session ID, as copied by hand: the one set up again gets its own (#629)
+"$CTL" add send 239.69.252.7 --interface lo0 --no-restart >/dev/null
+sed -i.orig "s/\"sessionID\": [1-9][0-9]*/\"sessionID\": 4242/" "$AES67_CONFIG_PATH"
+setupRun --send 239.69.252.6
+check "setup says that a stream gets a new session ID" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  new session ID [0-9]* instead of 4242$" "$DIR/out" && [ "$(grep -c "\"sessionID\": 4242," "$AES67_CONFIG_PATH")" -eq 1 ]'
+
+# With two lists the driver reads the last, and a change would lose the first (#629)
+echo '{"version": "1.0", "streams": [{"note": "first"}], "streams": []}' >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "add leaves a file with two streams lists alone" '[ $? -eq 1 ] && grep -q "more than one \"streams\" list" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+rm -f "$AES67_PTP_CONFIG_PATH"
+"$CTL" setup --interface lo0 --send 239.69.252.6 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "and so does setup, which leaves ptp.json alone too" '[ $? -eq 1 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" list >"$DIR/out" 2>"$DIR/err"
+check "but list reads it" '[ $? -eq 0 ] && grep -q "no streams in" "$DIR/out"'
+
+# A Mac that receives the group it sends to is told once, and not refused (#637)
+rm -f "$AES67_CONFIG_PATH"
+# shellcheck disable=SC2034  # used through check's eval below
+own="^own      this Mac also receives what it sends to 239.69.252.8:5004, so its inputs can have its own sound$"
+setupRun --send 239.69.252.8 --receive 239.69.252.8
+check "setup says that the Mac hears itself" '[ $? -eq 0 ] && [ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
+"$CTL" add receive 239.69.252.8 --interface lo0 --no-restart >"$DIR/out"
+check "and so does add" '[ $? -eq 0 ] && [ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
+"$CTL" add receive 239.69.252.9 --interface lo0 --no-restart >"$DIR/out"
+check "but not for another stream" '[ $? -eq 0 ] && ! grep -q "^own" "$DIR/out"'
 
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
@@ -456,16 +501,50 @@ check "status shows disabled streams, and doesn't say there are none (#575)" '[ 
 echo '{"version": "1.0", "streams": [{"enabled": true, "sdp": {"port": "not a number"}, "mapping": {}}]}' >"$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF "1 entry in $AES67_CONFIG_PATH can'"'"'t be read, and the driver skips it" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add send 239.69.252.8 --interface lo0 --no-restart >/dev/null
+"$CTL" add receive 239.69.252.8 --interface lo0 --no-restart >/dev/null
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that the Mac hears itself (#637)" '[ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
 unset AES67_LOG_TOOL_PATH
 
+# doctor looks for the keepalive service of a send stream (#620). A file from
+# long ago stands in for the installed one, and $1 for the time Core Audio
+# started, in seconds since 1970. A Mac that has the service runs it
+touch -t 202601010000 "$DIR/keepalive.plist"
+rm -f "$AES67_PTP_CONFIG_PATH"
+AES67_CONFIG_PATH="$DIR/send.json" "$CTL" add send 239.69.250.2 --interface lo0 --no-restart >/dev/null
+serviceDoctor() {
+    AES67_CONFIG_PATH="$DIR/send.json" AES67_KEEPALIVE_PLIST="$DIR/keepalive.plist" \
+        AES67_CORE_AUDIO_START="$1" "$CTL" doctor >"$DIR/out" 2>&1
+}
+hourAgo=$(($(date +%s) - 3600))
+if ! ps -axww -o command= | grep -q 'aes67ctl keepalive$'; then
+    serviceDoctor "$hourAgo"
+    check "doctor only warns for a keepalive service that doesn't run" '[ $? -eq 0 ] && grep -q "^warn  the keepalive service .*Login Items" "$DIR/out"'
+    serviceDoctor "$(date +%s)"
+    check "doctor gives the service time to start after Core Audio" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
+fi
+
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With
-# a file it can't use, it never starts IO
+# a file it can't use, it never starts IO. It reads through a symlink, as the
+# driver does, so it finds the same fault there (#629)
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" keepalive >/dev/null 2>"$DIR/err" &
 keepalive=$!
-sleep 12
-kill "$keepalive"
-wait "$keepalive" 2>/dev/null
+ln -sf "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
+AES67_CONFIG_PATH="$DIR/streams-link.json" "$CTL" keepalive >/dev/null 2>"$DIR/link-err" &
+linked=$!
+AES67_CONFIG_PATH="$DIR/pipe-link.json" "$CTL" keepalive >/dev/null 2>"$DIR/pipe-err" &
+piped=$!
+sleep 1
+serviceDoctor "$hourAgo"
+check "doctor doesn't warn while keepalive runs" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
+sleep 11
+kill "$keepalive" "$linked" "$piped"
+wait "$keepalive" "$linked" "$piped" 2>/dev/null
+check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
+check "keepalive says once that a pipe isn't a regular file" '[ "$(grep -c "it isn.t a regular file" "$DIR/pipe-err")" -eq 1 ]'
 check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
 
 # shellcheck disable=SC2034  # used through check's eval below

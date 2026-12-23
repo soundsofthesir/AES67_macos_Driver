@@ -310,6 +310,31 @@ void testEnd() {
     CHECK(!ours.others.hint() && ours.lines == 2, "but after it has gone (" << ours.lines << " lines)");
 }
 
+void testOwnMaster() {
+    std::cout << "#623: with peerDelay a master on our domain ends the hint, once" << std::endl;
+    Run r;
+    r.master(1, 7, 5);
+    r.master(1, 7, 1, true);
+    CHECK(!r.others.ownMasterToLog(), "nothing to end before a hint was logged");
+    r.master(1, 7, 20);
+    CHECK(r.lines == 1, "the hint (" << r.lines << " lines)");
+    r.master(1, 7, 1, true);
+    CHECK(r.others.ownMasterToLog() && !r.others.ownMasterToLog(), "its end is logged once");
+    r.master(1, 7, 100);
+    CHECK(r.shows(1, 7) && r.lines == 2, "the hint comes again when the master goes (" << r.lines << " lines)");
+    r.quiet(100);
+    CHECK(r.lines == 3, "and ends with the other domain (" << r.lines << " lines)");
+    r.quiet(1, true);
+    CHECK(!r.others.ownMasterToLog(), "then a master has nothing to end");
+
+    Run ended;
+    ended.master(1, 7, 20);
+    ended.quiet(1, true);
+    CHECK(ended.others.ownMasterToLog(), "ended by our master");
+    ended.quiet(200);
+    CHECK(ended.lines == 1, "so there is no second end when both are gone (" << ended.lines << " lines)");
+}
+
 void testText() {
     std::cout << "The log line" << std::endl;
     OtherDomain other{1, ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0xD1, 0x7B, 0xF3}}, 0};
@@ -319,6 +344,7 @@ void testText() {
     CHECK(ours == "no master on domain 0 but this Mac; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3",
           "while this Mac is the grandmaster: " << ours);
     CHECK(describe(std::nullopt, 0) == "no master on domain 0; no more Announces on other domains", "the end");
+    CHECK(describeOwnMaster(3) == "domain 3 has a master", "our own master: " << describeOwnMaster(3));
     other.moreDomains = 1;
     CHECK(describe(other, 0) == one + ", and on 1 more domain", describe(other, 0));
     other.moreDomains = 3;
@@ -340,6 +366,7 @@ int main() {
     testBeginAgain();
     testOwnClockElsewhere();
     testEnd();
+    testOwnMaster();
     testText();
 
     std::cout << "\nPTP other domains: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

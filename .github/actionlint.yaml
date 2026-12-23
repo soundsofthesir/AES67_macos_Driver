@@ -1,0 +1,5 @@
+# GitHub's own runners that actionlint 1.7.12 doesn't know yet. Remove a label
+# here once the version in ci.yml knows it.
+self-hosted-runner:
+  labels:
+    - xcode-27

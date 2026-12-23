@@ -30,7 +30,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button(action: { driverManager.showAddStreamSheet = true }) {
-                    Label("Add Stream", systemImage: "plus")
+                    Label("Add Send Stream", systemImage: "plus")
                 }
 
                 Button(action: { driverManager.importSDPFile() }) {
@@ -72,7 +72,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showChannelMapping) {
             ChannelMappingView(driverManager: driverManager)
-                .frame(minWidth: 1200, minHeight: 800)
+                .frame(minWidth: 900, idealWidth: 900, minHeight: 600, idealHeight: 600)
         }
         .sheet(isPresented: $showChannelDiagnostic) {
             ChannelMapDiagnosticView()
@@ -118,7 +118,7 @@ struct EmptyStateView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Add Manually") {
+                Button("Add Send Stream") {
                     driverManager.showAddStreamSheet = true
                 }
             }

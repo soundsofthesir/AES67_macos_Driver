@@ -14,6 +14,7 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/RunCommand.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
 #include "FakeInterfaces.h"
@@ -139,6 +140,11 @@ void testNewProblems() {
     CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
     CHECK(log.isNews("a symlink"), "another one is logged");
     CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
+    // #613: IO that can't start for a day, then runs, then can't start again
+    NewProblems start;
+    int lines = 0;
+    for (int i = 0; i < 17280; ++i) lines += start.isNews("couldn't start IO") ? 1 : 0;
+    CHECK(lines == 1 && !start.isNews("") && start.isNews("couldn't start IO"), "one line until it has worked");
 }
 
 void testSetupPlan() {
@@ -482,6 +488,37 @@ void testSeveralInterfaces() {
     CHECK(replacedSend("192.0.2.7", "192.0.2.7").empty(), "nothing if it keeps its address");
     CHECK(replacedSend("en7", "10.0.0.7").empty(), "nor if it was set to the interface");
 
+    // What the stream keeps of the one it replaces (#629)
+    const auto savedField = [&](const SavedStreamEntry& before, const SavedStreamEntry& after) {
+        return savedFieldText({before}, {after}, request);
+    };
+    auto sent = stream("en7", "239.69.1.1");
+    sent.config->sdp.direction = "sendonly";
+    sent.config->sdp.sessionID = 5;
+    auto resent = sent;
+    CHECK(savedField(sent, resent) == "session ID 5 kept", "got: " << savedField(sent, resent));
+    resent.config->sdp.sessionID = 6;
+    CHECK(savedField(sent, resent) == "new session ID 6 instead of 5", "got: " << savedField(sent, resent));
+    auto without = sent;
+    without.config->sdp.sessionID = 0;
+    CHECK(savedField(without, resent).empty(), "nothing if there was no old one");
+    CHECK(savedFieldText({sent, without}, {sent}, request) == "session ID 5 kept", "it can come from an earlier entry");
+    CHECK(savedFieldText({}, {sent}, request).empty(), "nor for a new stream");
+    request.direction = Setup::Direction::Receive;
+    auto heard = stream("en7", "239.69.1.1");
+    const auto anySender = heard;
+    heard.config->sdp.sourceAddress = "192.0.2.5";
+    const std::string kept = "source address 192.0.2.5 kept; to accept another sender, remove the stream first";
+    CHECK(savedField(heard, heard) == kept, "got: " << savedField(heard, heard));
+    auto later = heard;
+    later.config->sdp.sourceAddress = "192.0.2.6";
+    CHECK(savedFieldText({heard, later}, {heard}, request) == kept, "the one that is kept, also from an earlier entry");
+    CHECK(savedFieldText({heard, anySender}, {heard}, request) == kept, "or with a later entry that has none");
+    CHECK(savedField(heard, later).empty(), "nothing if the stream has a new one");
+    CHECK(savedField(heard, anySender) == "source address 192.0.2.5 not kept, so it plays any sender",
+          "got: " << savedField(heard, anySender));
+    CHECK(savedField(anySender, heard).empty() && savedField(anySender, anySender).empty(), "nothing without an old one");
+
     const auto withoutAddress = [&](bool isEnabled) {
         Facts facts = healthy();
         facts.interfaceName.clear();
@@ -522,6 +559,14 @@ void testSeveralInterfaces() {
         CHECK(!hasFailure(diagnose(facts)) &&
                   mentions(diagnose(facts), Finding::Level::Warn, "239.69.1.4 routes via utun4, which looks like a VPN"),
               "a VPN that takes a stream warns, with --interface <" << given << ">");
+        facts.groupRoutes = {{"239.69.1.4", "utun4"}, {"239.69.1.7", "utun4"}};
+        const auto both = diagnose(facts);
+        CHECK(std::count_if(both.begin(), both.end(), [](const Finding& finding) {
+                  return finding.text.find("239.69.1.4 routes via") != std::string::npos;
+              }) == 1, "and once, also for a group given with --group");
+        CHECK(mentions(both, Finding::Level::Warn, "239.69.1.7 routes via utun4, not") == (std::string(given) == "en9"),
+              "a group whose stream has an interface keeps its own warning");
+        facts.groupRoutes.clear();
         facts.autoRoutes = autoRoutes(moving, resolve);
         CHECK(!mentions(diagnose(facts), Finding::Level::Warn, "routes via"), "another network doesn't");
     }
@@ -549,6 +594,51 @@ void testDriverState() {
     CHECK(levelText({}).empty(), "nothing for a direction that isn't silenced");
     CHECK(levelText({true, false}) == "muted" && levelText({false, true}) == "volume 0" &&
               levelText({true, true}) == "muted, volume 0", "muted and volume 0 are named");
+}
+
+void testKeepAliveService() {
+    std::cout << "#620: doctor names a keepalive service that doesn't run" << std::endl;
+    const std::string others = "/sbin/launchd\n/usr/sbin/coreaudiod\n-zsh\n/usr/local/bin/aes67ctl doctor\n";
+    CHECK(keepAliveRuns(0, others) == false, "no process of it");
+    CHECK(keepAliveRuns(0, others + "/usr/local/bin/aes67ctl keepalive\n") == true, "the service");
+    CHECK(keepAliveRuns(0, others + "aes67ctl keepalive  \n") == true, "one run by hand");
+    CHECK(keepAliveRuns(0, others + "/Users/x/my build/aes67ctl keepalive") == true, "from a path with a space");
+    CHECK(keepAliveRuns(0, others + "/x/not-aes67ctl keepalive\ntail -f /var/log/aes67driver-keepalive.log\n") == false,
+          "other commands with such a name don't count");
+    CHECK(!keepAliveRuns(1, others).has_value() && !keepAliveRuns(-1, "").has_value(), "unknown if ps fails");
+    CHECK(!keepAliveRuns(0, "-zsh\naes67ctl doctor\n").has_value(), "unknown if ps shows only this user's processes");
+    CHECK(!keepAliveRuns(0, others + "(aes67ctl)\n").has_value(), "unknown if ps hides the arguments");
+
+    Facts facts = healthy();
+    facts.hasEnabledSend = true;
+    facts.keepAlive = {true, false, 3600};
+    const auto findings = diagnose(facts);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "System Settings > General > Login Items"),
+          "an installed service that doesn't run warns, and says where to look");
+    const auto isQuiet = [](const Facts& given) { return !mentions(diagnose(given), Finding::Level::Warn, "keepalive"); };
+    Facts noSend = facts;
+    noSend.hasEnabledSend = false;
+    CHECK(isQuiet(noSend), "nothing without an enabled send stream");
+    facts.keepAlive = {false, false, 3600};
+    CHECK(isQuiet(facts), "nothing if it isn't installed, as in a build without it");
+    facts.keepAlive = {true, true, 3600};
+    CHECK(isQuiet(facts), "nothing if it runs");
+    facts.keepAlive = {true, std::nullopt, 3600};
+    CHECK(isQuiet(facts), "nothing if that isn't known");
+    facts.keepAlive = {true, false, 5};
+    CHECK(isQuiet(facts), "nothing just after the Mac started or the install");
+}
+
+void testCommandLimit() {
+    std::cout << "#620: a command that hangs doesn't stop doctor" << std::endl;
+    using std::chrono::seconds;
+    std::string output;
+    CHECK(run({"/bin/sh", "-c", "echo one; exit 3"}, &output) == 3 && output == "one\n", "without a limit: " << output);
+    CHECK(run({"/bin/sh", "-c", "echo two"}, &output, seconds(20)) == 0 && output == "two\n", "within it: " << output);
+    CHECK(run({"/no/such/command"}, &output, seconds(20)) != 0, "one that isn't there fails");
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(run({"/bin/sleep", "60"}, &output, std::chrono::milliseconds(200)) == -1 && output.empty(), "one that hangs");
+    CHECK(std::chrono::steady_clock::now() - start < seconds(30), "is left after the limit");
 }
 
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
@@ -648,6 +738,12 @@ void testPtpLog() {
     }
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
+    // #623: with peerDelay there is no path delay line, and a lock that was held logs nothing new
+    const std::string hasMaster = "2026-12-15 15:00:00.123" + prefix + Ptp::describeOwnMaster(0) + "\n";
+    log = parsePtpLog(locked + hint + hasMaster);
+    CHECK(log.otherDomain.empty() && log.lock.rfind("locked", 0) == 0,
+          "gone once the domain has a master again (" << log.otherDomain << ", " << log.lock << ")");
+    CHECK(!parsePtpLog(locked + hint + hasMaster + hint).otherDomain.empty(), "and back when that one goes");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
 
     // #419: no lock because the grandmaster isn't in expectedGrandmasters
@@ -662,6 +758,38 @@ void testPtpLog() {
           "left out while locked");
     CHECK(!parsePtpLog(ignoring + locked + lost).ignored.empty(), "back when the lock is lost, as it is logged only once");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
+}
+
+void testPtpLogPredicate() {
+    std::cout << "#623: the log command prints every message that parsePtpLog() reads" << std::endl;
+    const std::string predicate = ptpLogPredicate();
+    const auto isPrinted = [&predicate](const std::string& message) {
+        const std::string begins = "composedMessage BEGINSWITH \"";
+        for (size_t at = predicate.find(begins); at != std::string::npos; at = predicate.find(begins, at)) {
+            at += begins.size();
+            const std::string start = predicate.substr(at, predicate.find('"', at) - at);
+            if (("PTP: " + message).rfind(start, 0) == 0) return true;
+        }
+        return false;
+    };
+    using Change = Ptp::SendFailures::Change;
+    const std::vector<std::string> messages{
+        "locked to grandmaster G via M, path delay 62.0 us",
+        "not locked (no master); PTP lets go of the clock",
+        "not locked since PTP started on 'en9'",
+        "off (no ptp.json)",
+        "servo window 30 s, lock threshold 1000 ns, holdover limit 10 s",
+        "path delay: being measured, M answers Delay_Req",
+        "ignoring grandmaster B announced from 192.168.1.66",
+        "cannot start on 'en9', retrying: no such interface",
+        describe(Change::Fails, "en9", "No route to host"),
+        describe(Change::WorksAgain, "en9", ""),
+        Ptp::describe(Ptp::OtherDomain{}, 0),
+        Ptp::describe(std::nullopt, 0),
+        Ptp::describeOwnMaster(0),
+    };
+    for (const auto& message : messages) CHECK(isPrinted(message), "left out: " << message);
+    CHECK(!isPrinted("peer delay: being measured, M at 192.168.1.66 answers Pdelay_Req"), "others are left out");
 }
 
 void testLockText() {
@@ -722,6 +850,75 @@ void testLockText() {
     CHECK(log.cannotStart.empty() && log.pathDelay.empty() &&
               lockText(log, {}) == "not locked since PTP started on 'en9'",
           "or that it started without a master: " << lockText(log, {}) << ", " << log.cannotStart << log.pathDelay);
+}
+
+// #613: macOS drops old lines, so after weeks the log may not say whether PTP is locked
+void testLostLockLine() {
+    std::cout << "#613: status says that the lock is unknown when the log can't tell" << std::endl;
+    using std::chrono::hours;
+    using std::chrono::seconds;
+    const std::string prefix = "2026-12-15 10:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] PTP: ";
+    const std::string started = prefix + "servo window 64 s, lock threshold 100000 ns, holdover limit 60 s\n";
+    const std::string delay = prefix + "path delay: being measured, M answers Delay_Req\n";
+    const std::string locked = prefix + "locked to grandmaster G via M, path delay 62.0 us\n";
+    const std::string lost = prefix + "not locked (no master); PTP lets go of the clock\n";
+    const std::string none = "no lock since coreaudiod started";
+    const std::string unknown = "lock unknown: the log no longer has the driver's start or a lock";
+    const auto textFor = [](const std::string& lines, seconds sinceStart, const std::string& fileProblem = "") {
+        return lockText(ptpLogFrom(0, lines, sinceStart), {}, fileProblem);
+    };
+    CHECK(textFor("", hours(500)) == unknown, "got: " << textFor("", hours(500)));
+    CHECK(textFor(delay, hours(500)) == unknown, "other lines don't say it either");
+    CHECK(textFor("", seconds(-1)) == unknown, "the clock was set back, so the search can miss the lines");
+    CHECK(textFor("", seconds(0)) == none && textFor("", seconds(60)) == none, "a driver that has just started");
+    CHECK(textFor(started, hours(500)) == none && textFor(started + delay, hours(500)) == none,
+          "the log goes back to the start: there was no lock");
+    CHECK(textFor(prefix + "off (no ptp.json)\n", hours(500)) == none, "PTP was off from the start");
+    CHECK(textFor("", hours(500), "no ptp.json now") == none + "; no ptp.json now", "nor can there be one now");
+    CHECK(textFor(locked, hours(500)).rfind("locked to", 0) == 0 && textFor(lost, hours(500)).rfind("not locked", 0) == 0,
+          "a line about the lock counts");
+    CHECK(lockText(ptpLogFrom(0, "", hours(500)), {ClockSourceSetting::Kind::Mac, {}}).rfind("off: ", 0) == 0,
+          "as does clockSource");
+    CHECK(!ptpLogFrom(77, "", hours(500)).isCutOff, "a log that can't be read has its own text");
+
+    // The driver's start can be logged after its first failure
+    const std::string failed = prefix + "cannot start on 'en9', retrying: no such interface\n";
+    CHECK(parsePtpLog(failed + started).cannotStart == parsePtpLog(failed).cannotStart &&
+              !parsePtpLog(failed).cannotStart.empty(),
+          "the start line doesn't hide a failed start");
+
+    const std::string start = "2026-12-15 10:00:00";
+    std::tm local{};
+    local.tm_year = 126;
+    local.tm_mon = 11;
+    local.tm_mday = 15;
+    local.tm_hour = 10;
+    local.tm_isdst = -1;
+    const std::time_t time = std::mktime(&local);
+    CHECK(timeSince(start, time + 90) == seconds(90) && timeSince(start, time - 5) == seconds(-5), "the time since");
+    CHECK(timeSince("", time) == seconds(0), "none is known");
+}
+
+// #613: the driver logs its lock again once a day, with the same texts
+void testRepeatedLockLines() {
+    std::cout << "#613: a lock that is logged again changes nothing that status shows" << std::endl;
+    const std::string prefix = " Df coreaudiod[1:2] [com.aes67driver:driver] PTP: ";
+    const std::string first = "2026-12-15 10:00:00.123" + prefix;
+    const std::string later = "2026-12-16 10:00:00.123" + prefix;
+    const std::string viaM = "locked to grandmaster G via M, path delay 62.0 us, rate +1.00 ppm\n";
+    const std::string ours = "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
+    const auto isSame = [](const PtpLog& a, const PtpLog& b) {
+        return a.lock == b.lock && a.pathDelay == b.pathDelay && a.otherDomain == b.otherDomain &&
+               a.ignored == b.ignored && a.cannotStart == b.cannotStart && a.sendFailure == b.sendFailure;
+    };
+    const std::string following = first + "path delay: being measured, M answers Delay_Req\n" + first + viaM +
+                                  first + "ignoring grandmaster H\n";
+    CHECK(isSame(parsePtpLog(following), parsePtpLog(following + later + viaM)), "while it follows a master");
+    const std::string own = first + "no master on domain 0; Announces on domain 1 from N\n" + first + ours + first +
+                            "sending as the grandmaster fails on 'en9' (No route to host), still trying\n";
+    const PtpLog log = parsePtpLog(own);
+    CHECK(!log.otherDomain.empty() && !log.sendFailure.empty(), "as the grandmaster both rows are there");
+    CHECK(isSame(log, parsePtpLog(own + later + ours)), "and stay");
 }
 
 void testFailedSends() {
@@ -843,7 +1040,7 @@ void testNoLockAdvice() {
 
     settings.grandmaster = true;
     text = advice("");
-    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one") && !has(text, takeOver),
+    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one, or 6 s if") && !has(text, takeOver),
           "the option is on already, and a master may still be there: " << text);
     const std::string ours = prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
     CHECK(advice(ours).empty(), "nothing once this Mac is the grandmaster: status shows it");
@@ -966,6 +1163,13 @@ void testPlayCheckPtp() {
     check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
     mac.ptp->lockKnown = false;
     check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
+    // #613: the log no longer goes back to the lock
+    readLock(ptpLogFrom(0, "", std::chrono::hours(500)), *mac.ptp);
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: the log no longer has it");
+    readLock(ptpLogFrom(0, ""), *mac.ptp);
+    check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
+    readLock(ptpLogFrom(77, ""), *mac.ptp);
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
     mac.ptp->enabled = false;
     check(onOurClock(), mac, follows + "0, and PTP is off here");
     mac.ptp->clockSource = {ClockSourceSetting::Kind::Mac, {}};
@@ -982,6 +1186,38 @@ void testPlayCheckPtp() {
     own.ptpDomain = -1;
     own.otherRefClocks = {"localmac=00-1D-C1-12-34-56"};
     check(own, lockedMac(), "PTP: its clock (localmac=00-1D-C1-12-34-56) can't be checked");
+
+    // #637: without a lock the device follows the stream, so nothing is wrong
+    const std::string unchecked = "PTP: its clock (localmac=00-1D-C1-12-34-56) can't be checked";
+    mac = lockedMac();
+    mac.ptp->enabled = false;
+    check(own, mac, "");
+    mac.ptp->enabled = true;
+    readLock(ptpLogFrom(0, ""), *mac.ptp);
+    check(own, mac, "");
+    readLock(ptpLogFrom(77, ""), *mac.ptp);
+    check(own, mac, unchecked);  // there may be a lock
+    readLock(ptpLogFrom(0, "", std::chrono::hours(500)), *mac.ptp);
+    check(own, mac, unchecked);
+    mac.ptp->enabled = false;
+    for (const auto kind : {ClockSourceSetting::Kind::Ptp, ClockSourceSetting::Kind::Mac}) {
+        mac.ptp->clockSource = {kind, {}};
+        check(own, mac, unchecked);  // the device follows no stream
+    }
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Stream, "239.69.12.2:5004"};
+    check(own, mac, unchecked);
+    mac.ptp->clockSource.stream = "239.69.12.1:5004";
+    check(own, mac, "");
+    mac.ptp->clockSource = {};
+    mac.streams = std::vector<SavedStreamEntry>{savedReceive("239.69.2.1", 2, 0)};
+    check(own, mac, unchecked);  // it may follow the other stream
+    mac.streams->front().config->sdp.otherRefClocks = own.otherRefClocks;
+    check(own, mac, "");  // which is on the same clock
+    mac.streams->front().config->sdp.otherRefClocks.clear();
+    mac.streams->front().config->enabled = false;
+    check(own, mac, "");
+    own.otherRefClocks = {"ntp=192.0.2.1"};
+    check(own, mac, "PTP: its clock (ntp=192.0.2.1) can't be checked");
 
     CHECK(lockedGrandmaster(std::string("locked to grandmaster ") + kOurMaster + " via M, path delay 62.0 us") == kOurMaster,
           "the grandmaster is read from the lock line");
@@ -1220,6 +1456,70 @@ void testSendFromThisMac() {
     ProbeResult unknown{true, 0, std::nullopt, ""};
     countPacket(unknown, "10.0.0.9", 97, 288, filterFor(send, {}));
     CHECK(unknown.packets == 1 && unknown.otherSender.empty(), "without this Mac's addresses, no sender is called another");
+}
+
+// #637: a receive stream on the group this Mac sends to plays the Mac's own sound
+void testOwnSound() {
+    std::cout << "#637: a Mac that receives its own send stream" << std::endl;
+    const auto lookUp = [](const std::string& setting, const std::string&) {
+        std::optional<NetworkInterfaceDetection::InterfaceState> state;
+        const bool isEn7 = setting == "en7" || setting == "auto" || setting == "192.0.2.10" || setting == "192.0.2.11";
+        if (!isEn7 && setting != "en8" && setting != "10.0.0.2") return state;
+        state.emplace();
+        state->name = isEn7 ? "en7" : "en8";
+        return state;
+    };
+    SavedStreamEntry in = savedReceive("239.69.1.2", 2, 0);
+    in.config->networkInterface = "en7";
+    SavedStreamEntry out = in;
+    out.config->sdp.direction = "sendonly";
+    const auto textOf = [&](const std::vector<Setup::StreamRequest>& added = {}) {
+        return ownSoundText({out, in}, added, lookUp);
+    };
+    const std::string expected =
+        "this Mac also receives what it sends to 239.69.1.2:5004, so its inputs can have its own sound";
+    CHECK(textOf() == expected, "got: " << textOf());
+    CHECK(ownSoundText({in}, {}, lookUp).empty() && ownSoundText({out}, {}, lookUp).empty(), "it takes both streams");
+
+    Setup::StreamRequest request;
+    request.group = "239.69.1.2";
+    CHECK(textOf({request}) == expected, "said for the stream that was added: " << textOf({request}));
+    request.group = "239.69.1.9";
+    CHECK(textOf({request}).empty(), "not for another one");
+
+    const SavedStreamEntry bothIn = in;
+    const SavedStreamEntry bothOut = out;
+    const auto check = [&](const std::string& what, bool isOwn, const std::function<void()>& change) {
+        in = bothIn;
+        out = bothOut;
+        change();
+        CHECK(textOf() == (isOwn ? expected : ""), what << ", got: " << textOf());
+    };
+    PersistedStreamConfig& receive = *in.config;
+    PersistedStreamConfig& send = *out.config;
+    check("another device is the source", false, [&] { receive.sdp.sourceAddress = "192.0.2.77"; });
+    check("this Mac is the source", true, [&] { receive.sdp.sourceAddress = "192.0.2.10"; });
+    check("any address of the interface can be the one", true, [&] { receive.sdp.sourceAddress = "192.0.2.11"; });
+    check("0.0.0.0 is any sender", true, [&] { receive.sdp.sourceAddress = "0.0.0.0"; });
+    check("the source is this Mac's address on another interface", false,
+          [&] { receive.sdp.sourceAddress = "10.0.0.2"; });
+    check("sent from the source address", true, [&] {
+        send.networkInterface = "192.0.2.11";
+        receive.sdp.sourceAddress = "192.0.2.11";
+    });
+    check("sent from another address of the interface", false, [&] {
+        send.networkInterface = "192.0.2.11";
+        receive.sdp.sourceAddress = "192.0.2.10";
+    });
+    check("another interface", false, [&] { send.networkInterface = "en8"; });
+    check("auto is the same interface here", true, [&] { send.networkInterface = "auto"; });
+    check("an interface that isn't there", false, [&] { receive.networkInterface = send.networkInterface = "gone0"; });
+    check("another port", false, [&] { send.sdp.port = 5006; });
+    check("another group", false, [&] { send.sdp.connectionAddress = "239.69.1.3"; });
+    check("the send stream is off", false, [&] { send.enabled = false; });
+    check("the receive stream is off", false, [&] { receive.enabled = false; });
+    check("the driver drops the payload type", false, [&] { receive.sdp.payloadType = 98; });
+    check("the driver drops the packet size", false, [&] { send.sdp.numChannels = 4; });
 }
 
 void testNoPacketsText() {
@@ -1903,6 +2203,57 @@ void testBrowseNmos() {
     CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 1, "once, though RAVENNA has it too: " << out.str());
 }
 
+void testBrowseOwnStream() {
+    std::cout << "#637: browse says that a stream is this Mac's own" << std::endl;
+    SDPSession announced = discovered("Stage", "239.69.1.1", 48000, 1).sdp;
+    announced.sessionID = 1;  // as in RtspTest::sdpNamed()
+    const std::string own = "10.46.70.21";
+    ThisMac mac = lockedMac();
+    mac.addresses = {"127.0.0.1", own, "192.168.1.5"};
+    SavedStreamEntry sent = savedReceive("239.69.1.1", 2, 0);
+    if (!sent.config) return;
+    sent.config->sdp.direction = "sendonly";
+    sent.config->sdp.sessionID = 1;
+    mac.streams = std::vector<SavedStreamEntry>{sent};
+    PersistedStreamConfig& saved = *mac.streams->front().config;
+    CHECK(isSentHere(announced, own, mac), "the same group, port and session ID");
+    CHECK(isSentHere(announced, "192.168.1.5", mac), "from another interface of this Mac");
+    CHECK(!isSentHere(announced, "10.46.70.20", mac), "another Mac with the same streams.json");
+    saved.sdp.sessionID = 2;
+    CHECK(!isSentHere(announced, own, mac), "another device sends to the same group");
+    saved.sdp.sessionID = 1;
+    saved.sdp.port = 5006;
+    CHECK(!isSentHere(announced, own, mac), "another port");
+    saved.sdp.port = 5004;
+    saved.enabled = false;
+    CHECK(!isSentHere(announced, own, mac), "the send stream is off");
+    saved.enabled = true;
+    saved.sdp.direction = "recvonly";
+    CHECK(!isSentHere(announced, own, mac), "a receive stream");
+    ThisMac unreadable = mac;
+    unreadable.streams.reset();
+    CHECK(!isSentHere(announced, own, unreadable), "streams.json can't be read");
+
+    saved.sdp.direction = "sendonly";
+    RtspTest::TestServer server([](int cseq) { return RtspTest::Reply{{}, {RtspTest::describeReply(cseq, "Stage")}}; });
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    browse("127.0.0.1", std::chrono::seconds(1), [&mac] { return mac; }, [] { return std::vector<MdnsService>{}; },
+           [&server] { return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, server.port()}}; }, nmosFinders({}));
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(timesIn(out.str(), "  127.0.0.1  Stage\n    sent by this Mac\n") == 1 && timesIn(out.str(), "\n") == 2,
+          "and nothing else: " << out.str());
+
+    mac.addresses = {own};
+    std::ostringstream other;
+    std::cout.rdbuf(other.rdbuf());
+    browse("127.0.0.1", std::chrono::seconds(1), [&mac] { return mac; }, [] { return std::vector<MdnsService>{}; },
+           [&server] { return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, server.port()}}; }, nmosFinders({}));
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(timesIn(other.str(), "  127.0.0.1  Stage\n") == 1 && timesIn(other.str(), "sent by this Mac") == 0,
+          "another Mac's stream is checked: " << other.str());
+}
+
 void testBrowseUnreadable() {
     std::cout << "#579: browse lists a stream that can't be read once" << std::endl;
     const std::string sdp = RtspTest::unreadableSdp("Odd");
@@ -2013,6 +2364,8 @@ void testPickOffer() {
     CHECK(same && same->over == Over::Sap, "the same o= line or the same sender is one stream: " << error);
     refused({}, "no stream named \"Stage\"");
     refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "more than one description of \"Stage\" on 239.69.1.1; ");
+    // Without that, the new stream would keep the old one's source address (#629)
+    refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "remove it first if it is already set up:\n");
     refused({sap, offer(Over::Rtsp, "7", 1, "10.46.70.50", "239.69.1.2")}, "give its group as well");
 
     const auto differs = [&](const std::string& what, const std::function<void(SDPSession&)>& change,
@@ -2226,6 +2579,14 @@ void testClockLog() {
           "the announced one counts, not the one in the lock line");
     driver = read(locked + follows + notLocked);
     CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
+    // #613: both lines again a day later, and only those are still in the log
+    const std::string repeated =
+        prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}, true) + "\n";
+    CHECK(repeated.find("re-announcing") == std::string::npos, "the line that is logged again announces nothing");
+    driver = read(locked + repeated);
+    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster &&
+              driver.grandmaster->identity == kGrandmaster && driver.grandmaster->domain == 3,
+          "a lock that is logged again");
     driver = read(follows);
     CHECK(driver.isClockKnown && driver.grandmaster && !driver.isLocked, "the lock line is gone: the lock isn't known");
     driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");
@@ -2475,9 +2836,14 @@ int main() {
     testMissingInterfaces();
     testSeveralInterfaces();
     testDriverState();
+    testKeepAliveService();
+    testCommandLimit();
     testPacketParsing();
     testPtpLog();
+    testPtpLogPredicate();
     testLockText();
+    testLostLockLine();
+    testRepeatedLockLines();
     testFailedSends();
     testGrandmasterText();
     testNoLockAdvice();
@@ -2489,6 +2855,7 @@ int main() {
     testStatusText();
     testUnplayablePackets();
     testSendFromThisMac();
+    testOwnSound();
     testNoPacketsText();
     testSilentDante();
     testUnreadableStream();
@@ -2502,6 +2869,7 @@ int main() {
     testNmosRegistry();
     testNmosDevices();
     testBrowseNmos();
+    testBrowseOwnStream();
     testBrowseUnreadable();
     testListedOnce();
     testPickOffer();

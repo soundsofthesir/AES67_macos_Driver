@@ -2481,6 +2481,51 @@ void testTxVersionIsHigherAfterARestart() {
                                   << ")");
 }
 
+void testTxLoadedAgainGetsANewVersion() {
+    std::cout << "#141: a removed TX stream that is loaded again gets a new session version" << std::endl;
+    const std::string path = useEmptyConfig("sapreload");
+    const std::string address = NetworkInterfaceDetection::resolveIPv4Address("");
+    if (address.empty()) {
+        TestSkip::skip("no network interface");
+        return;
+    }
+    SapCapture capture("239.255.255.255", testSapPort(), address);
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    StreamManager manager(harness.context(), txContext, testSap());
+    uint64_t now = 3974000000ull;  // NTP seconds in 2026
+    manager.setNtpSecondsForTesting([now] { return now; });
+    const StreamID id =
+        manager.createTxStream("SAP Reload", "239.69.99.208", testPort(26998), 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull(), "TX stream should be created");
+    CHECK(waitForAnnouncement(capture, "SAP Reload"), "the stream is announced once created");
+    std::ifstream file(path);
+    const std::string saved((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
+    for (const bool all : {false, true}) {
+        const std::string what = all ? "removeAllStreams(): " : "removeStream(): ";
+        const size_t before = capture.packets().size();
+        if (all) {
+            manager.removeAllStreams();
+        } else {
+            CHECK(manager.removeStream(id), what + "the stream is removed");
+        }
+        CHECK(TestWait::waitUntil([&] { return countDeletions(packetsFrom(capture, before)) > 0; }),
+              what + "it is withdrawn");
+        // The same stream, unchanged
+        const size_t removed = capture.packets().size();
+        std::ofstream(path) << saved;
+        now += 5;
+        manager.setNtpSecondsForTesting([now] { return now; });
+        CHECK(manager.loadSavedStreams(), what + "the stream loads again");
+        CHECK(waitForAnnouncement(capture, "SAP Reload", removed), what + "it is announced again");
+        const auto again = announcedSessions(packetsFrom(capture, removed), "SAP Reload");
+        CHECK(!again.empty() && again.front().sessionVersion == now,
+              what + "with a new version (got " << (again.empty() ? 0 : again.front().sessionVersion) << ")");
+    }
+}
+
 void testTxThatCannotMoveIsWithdrawn() {
     std::cout << "A TX stream that cannot restart after a channel change is withdrawn" << std::endl;
     useEmptyConfig("sapmove");
@@ -3324,8 +3369,7 @@ void testConfigWithNoLoadableStreamIsKept() {
         CHECK(device->GetStreamManager()->getStreamCount() == 0, "a corrupt config should run no stream");
     }
     CHECK(readText(path) == "{\"streams\": [", "the corrupt file should still be there");
-    CHECK(readText(path + ".bak") == "{\"streams\": [", "and copied to .bak");
-    std::remove((path + ".bak").c_str());
+    CHECK(!std::filesystem::exists(path + ".bak"), "and no copy is made (#629)");
 
     // A file the driver can't read (permissions, sandbox) is still the user's
     writeStreamsFile(path, {savedEntry(a, makeMapping(2, 0), true)});
@@ -6801,6 +6845,7 @@ int main() {
     testStoppedTxIsNotAnnouncedOnGrandmasterChange();
     testTxNewAddressGetsANewVersion();
     testTxVersionIsHigherAfterARestart();
+    testTxLoadedAgainGetsANewVersion();
     testTxThatCannotMoveIsWithdrawn();
     testRtcpReportsOnSendStreams();
     testRtcpReportsOnReceiveStreams();

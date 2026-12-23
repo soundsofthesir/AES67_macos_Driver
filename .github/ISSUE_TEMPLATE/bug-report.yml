@@ -1,0 +1,38 @@
+name: Bug report
+description: Something in the driver, aes67ctl, the Manager app or the installer goes wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. The log can contain network addresses and the names of streams and devices, so remove what you don't want to share.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and the steps
+      description: What you did, what you expected and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Version
+      description: What `aes67ctl version` prints. If you don't have `aes67ctl`, for example because the install failed, the release you downloaded.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: MacBook Pro M3, macOS 26.1
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Driver log
+      description: |
+        Run this soon after the problem, and paste the part from that time:
+        `sudo log show --last 10m --info --predicate 'subsystem == "com.aes67driver"'`
+      render: text

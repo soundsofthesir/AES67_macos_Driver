@@ -47,7 +47,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 **Not done yet:**
 
 - Receiving from or sending to Dante or RAVENNA devices.
-- Intel Macs are untested. A nightly CI run executes the tests on the Intel build under Rosetta.
+- Intel Macs, macOS 13 and macOS 14 are untested. The automatic tests run on macOS 15, and every night on macOS 26 and 27 and on an Intel machine with macOS 15. They don't load the driver into Core Audio.
 - On hardware: stereo and 8-channel streams, runs of several hours, a change of grandmaster, and stopping and restarting a send stream while a receiver is playing it.
 
 The clocking design is in the [clocking plan](Docs/Step2-Clocking-Plan.md).
@@ -80,10 +80,12 @@ This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-un
 
 ### Updating
 
-A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, check two things:
+A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, read these points:
 
 - Run `sudo aes67ctl list`. If it shows "Test AES67 Stream" on 239.1.1.1 and you don't use that group, run `sudo aes67ctl remove 239.1.1.1`. Those versions added the stream themselves.
 - If you have edited `streams.json` by hand, run `grep sampleRate "/Library/Application Support/AES67Driver/streams.json"`. Streams at other rates than 48000 didn't run before, and now they can. If no 48 kHz stream loads, the device starts at the other rate and its send streams go on air at once. Set `enabled` to `false` for each stream you don't want to run.
+- The driver starts at 0 dB and not muted each time Core Audio restarts, also at the end of the update, and now asks Core Audio not to restore an earlier volume or mute. If you turned the output of "AES67 Device" down or muted it, turn down the receiving equipment first. If you did that to its input, recordings get louder, so lower the level in the recording app. For a level that stays, set [`trimDb`](Docs/StreamConfig.md#level-trim) on the stream after the update. If you set it before, 0.1.0-alpha.5 deletes it at its next save.
+- If a receive stream goes silent after the update, check its `sourceAddress` and `connectionAddress` under `sdp` in `streams.json`. The driver now ignores packets that come from another sender or were sent to another address. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the exact rules. After you correct a field, run `sudo aes67ctl restart`. Adding the stream again by its group doesn't correct a wrong `sourceAddress`, because the new stream keeps it.
 
 ## Building
 
@@ -105,6 +107,8 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j4
 ctest --output-on-failure
 ```
+
+With the macOS 27 SDK the Manager app needs Xcode, not only the Command Line Tools. That is known from the SDK and hasn't been tried. If you have Xcode, select it with `sudo xcode-select -s /Applications/Xcode.app`. Without it, add `-DBUILD_MANAGER_APP=OFF` to the `cmake ..` line, which still builds the driver, `aes67ctl` and the tests.
 
 Install from the build directory. This copies the driver, `aes67ctl` and the Manager app, gives the driver its config directory, starts the keepalive service (see [Setting up a stream](#setting-up-a-stream)), and restarts Core Audio:
 
@@ -196,7 +200,7 @@ listening on en0
     no packets in 1 s: check the sender and the address, then the switch's IGMP querier, the firewall and this terminal's Local Network permission
 ```
 
-Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
+Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play. A sender without PTP names its own clock, as `localmac=`. That gets a line only if this Mac has a PTP lock, may have one, or may follow another clock than that stream's. For a stream that this Mac sends, it says only `sent by this Mac`.
 
 A Dante device announces a stream only when its AES67 mode is on and it has a multicast flow with AES67 on. `browse` also looks for Dante devices over mDNS, and lists each one that announces no stream for 40 s:
 
@@ -216,6 +220,39 @@ sudo aes67ctl add receive 239.69.12.1 --interface en0 --channels 8 --payload-typ
 ```
 
 `--encoding` takes `L16` or `L24`, `--rate` the sample rate in Hz, and `--packet-time` the packet time in ms, such as `0.125`. `aes67ctl` refuses values the driver can't play.
+
+### From one Mac to another
+
+Two Macs with this driver need no other device. The commands follow from the code, and no two real Macs have been tried with them yet. Use each Mac's own interface name in place of `en0`.
+
+On Mac A, which sends its sound and is the PTP master:
+
+```bash
+sudo aes67ctl setup --interface en0 --send 239.69.1.2 --ptp-grandmaster
+```
+
+"AES67 Device" is then the default output on A, so A's own speakers go quiet.
+
+On Mac B, with the name that `browse` shows for A's stream:
+
+```bash
+sudo aes67ctl setup --interface en0
+aes67ctl browse --interface en0 --seconds 45
+sudo aes67ctl add receive --session "Mac-A out" --interface en0
+```
+
+A's sound is then on inputs 1 and 2 of "AES67 Device" on B. You hear it only when an app on B plays those inputs to the speakers. The app needs System Settings > Privacy & Security > Microphone turned on.
+
+For the other direction as well, B sends to another group:
+
+```bash
+# Mac B
+sudo aes67ctl setup --interface en0 --send 239.69.1.1
+# Mac A
+sudo aes67ctl add receive --session "Mac-B out" --interface en0
+```
+
+"AES67 Device" is now the default output on both Macs. Set the app that plays the inputs to your speakers, or the sound goes back to the other Mac. Give `--ptp-grandmaster` to one Mac only. The other one follows its clock, and streams both ways need that shared clock.
 
 ### Giving a send stream's description to other equipment
 
@@ -267,7 +304,7 @@ To add a receive stream to an existing setup without changing the send stream:
 sudo aes67ctl add receive 239.69.1.1 --interface en0 --channels 4
 ```
 
-Use your receiver's group for `--send` and your sender's group for `--receive`. `aes67ctl list` shows the resulting channel mapping.
+Use your receiver's group for `--send` and your sender's group for `--receive`. Between two Macs, the groups are therefore swapped on the second one. With one group for both, a Mac can receive its own sound, and `setup`, `add` and `status` say so. `aes67ctl list` shows the resulting channel mapping.
 
 To use the 4 channels in REAPER:
 
@@ -293,13 +330,13 @@ For a receive stream, `status` counts only packets with the sender, payload type
 
 For a send stream, `status` counts only packets from this Mac, and names another device that sends to the same group.
 
-A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. If `--session` can't find the stream, add it by its group. That accepts any sender but loses the saved port and format, so give those with `--port`, `--channels`, `--payload-type`, `--encoding`, `--rate` and `--packet-time`. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
+A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. If `--session` can't find the stream, run `sudo aes67ctl remove 239.69.12.1 --no-restart` with its group first, then add it by its group. Without the `remove`, the new stream keeps the old address and stays silent. `remove` takes every stream on that group, sent or received and on any port, so add the others again too. The new stream accepts any sender but loses the saved port, inputs and format, so give those with `--port`, `--first-channel`, `--channels`, `--payload-type`, `--encoding`, `--rate` and `--packet-time`. A trim is lost too. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
 A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Without a source address, neither command shows which device sends a receive stream.
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
+| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log, and macOS drops old lines), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `aes67ctl sdp <name or address>` | The description of a send stream, to paste into other equipment. |
@@ -321,7 +358,7 @@ For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and
 
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. `restart` doesn't change the default output, so after `setup --send` with `--no-restart`, choose "AES67 Device" in System Settings > Sound yourself. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
-While a send stream is configured, a background service (`com.aes67driver.keepalive`, which runs `aes67ctl keepalive`) keeps the device running and plays silence to it. Without a running client, macOS throttles the driver and send streams skip packets ([#201](https://github.com/soundsofthesir/AES67_macos_Driver/issues/201)). While it runs, the Mac doesn't go to sleep on its own, and receive streams stay joined. Its log is `/var/log/aes67driver-keepalive.log`.
+While a send stream is configured, a background service (`com.aes67driver.keepalive`, which runs `aes67ctl keepalive`) keeps the device running and plays silence to it. Without a running client, macOS throttles the driver and send streams skip packets ([#201](https://github.com/soundsofthesir/AES67_macos_Driver/issues/201)). While it runs, the Mac doesn't go to sleep on its own, and receive streams stay joined. macOS lets you switch off background services in System Settings > General > Login Items (Login Items & Extensions on newer macOS). Leave this one on. `aes67ctl doctor` warns if a send stream is enabled and the installed service isn't running. Its log is `/var/log/aes67driver-keepalive.log`.
 
 Receive streams join their multicast group only while an app is using the device. A switch with IGMP snooping won't forward the stream until then. Send streams start when the driver loads and send silence when nothing is playing.
 
@@ -362,7 +399,7 @@ ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how t
 
 ## Contributing
 
-Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. Please write tests for new code and keep the audio thread lock-free.
+Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
 
 ## License
 

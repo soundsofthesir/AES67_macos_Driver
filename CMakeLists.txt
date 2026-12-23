@@ -169,6 +169,7 @@ set(DRIVER_SOURCES
 set(NETWORK_SOURCES
     NetworkEngine/ChannelAllocator.cpp
     NetworkEngine/StreamChannelMapper.cpp
+    NetworkEngine/StreamAnnouncer.cpp
     NetworkEngine/StreamManager.cpp
     NetworkEngine/SendDescription.cpp
     NetworkEngine/StreamsFile.cpp

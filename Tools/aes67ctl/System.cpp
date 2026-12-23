@@ -13,11 +13,10 @@
 #include <netinet/in.h>
 #include <pwd.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -27,8 +26,6 @@
 #include <memory>
 #include <thread>
 
-extern char** environ;
-
 namespace AES67 {
 namespace Ctl {
 
@@ -36,7 +33,9 @@ namespace {
 
 constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
+constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
+constexpr auto kProcessLookupLimit = std::chrono::seconds(5);  // for pgrep and ps
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
@@ -81,7 +80,7 @@ bool isDriverInstalled() {
 /// When coreaudiod last started, or 0 if it isn't running.
 time_t coreAudioStart() {
     std::string pidText;
-    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText) != 0) return 0;
+    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit) != 0) return 0;
     const pid_t pid = static_cast<pid_t>(std::atoi(pidText.c_str()));
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     kinfo_proc info{};
@@ -137,6 +136,7 @@ bool hangs = false;  // set and read by the main thread only
 
 DriverState driverState() {
     if (driverStandIn()) return {};  // what runs isn't the stand-in
+    if (hangs) return {};            // one wait is enough: status asks twice when the log is cut off
     // A Core Audio call can wait for ever while coreaudiod hangs
     const auto answer = std::make_shared<std::promise<DriverState>>();
     auto result = answer->get_future();
@@ -205,41 +205,6 @@ std::optional<std::string> runningDriverVersion() {
     return device ? std::optional<std::string>(versionOf(*device)) : std::nullopt;
 }
 
-int run(const std::vector<std::string>& argv, std::string* output) {
-    int pipeFds[2];
-    if (pipe(pipeFds) != 0) return -1;
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[0]);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[1]);
-
-    std::vector<char*> args;
-    for (const auto& arg : argv) args.push_back(const_cast<char*>(arg.c_str()));
-    args.push_back(nullptr);
-
-    pid_t pid = 0;
-    const int spawned = posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(pipeFds[1]);
-    if (spawned != 0) {
-        close(pipeFds[0]);
-        return -1;
-    }
-    std::string text;
-    char buffer[4096];
-    ssize_t n = 0;
-    while ((n = read(pipeFds[0], buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) text.append(buffer, static_cast<size_t>(n));
-    }
-    close(pipeFds[0]);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (output) *output = std::move(text);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-
 InterfaceInfo interfaceInfo(const std::string& name) {
     InterfaceInfo info;
     ifaddrs* list = nullptr;
@@ -283,7 +248,7 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
         const passwd* driverUser = getpwnam("_coreaudiod");
         facts.configDirOwnedByDriver = !usingSystemPaths() || (driverUser && st.st_uid == driverUser->pw_uid);
     }
-    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
+    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}, nullptr, kProcessLookupLimit) == 0;
 
     std::string ifconfig;
     // As AES67_DRIVER_PATH: tests can't make a real bridge without root
@@ -316,6 +281,34 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
         facts.groupRoutes.emplace_back(group, routeInterface(route));
     }
     return facts;
+}
+
+KeepAliveState keepAliveState() {
+    KeepAliveState state;
+    // The service reads the system's files, so with others it says nothing about their streams.
+    // Tests name a file to stand in for the installed one
+    const char* plist = usingSystemPaths() ? kKeepAlivePlist : env("AES67_KEEPALIVE_PLIST");
+    struct stat st {};
+    if (!plist || stat(plist, &st) != 0) return state;
+    state.isInstalled = true;
+
+    int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+    timeval boot{};
+    size_t size = sizeof(boot);
+    if (sysctl(mib, 2, &boot, &size, nullptr, 0) != 0) boot.tv_sec = 0;
+    // The installer writes the file each time, just before it starts the service. With FileVault
+    // the services may start only once the disk is unlocked, long after the kernel. When coreaudiod
+    // started is nearer to that. As AES67_DRIVER_PATH: tests can't choose when that was
+    const char* standIn = usingSystemPaths() ? nullptr : env("AES67_CORE_AUDIO_START");
+    const long long coreAudioStarted = standIn ? std::atoll(standIn) : static_cast<long long>(coreAudioStart());
+    const long long started =
+        std::max({static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime), coreAudioStarted});
+    state.secondsToStart = static_cast<long long>(std::time(nullptr)) - started;
+
+    std::string processes;
+    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes, kProcessLookupLimit);
+    state.isRunning = keepAliveRuns(exitStatus, processes);
+    return state;
 }
 
 std::string streamsPath() {
@@ -362,7 +355,7 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 
 bool restartCoreAudio(std::string* error) {
     std::string pidText;
-    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText);
+    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit);
     const pid_t old = static_cast<pid_t>(std::atoi(pidText.c_str()));
     // launchd starts it again. With SIP on, launchctl kickstart can't restart it
     if (run({"/usr/bin/killall", "coreaudiod"}) != 0) {
@@ -429,16 +422,12 @@ PtpLog lastPtpLog(const std::string& start) {
     std::string output;
     const std::string tool = logTool();
     const int status = run(
-        {tool, "show", "--start", start, "--style", "compact", "--predicate",
-         "subsystem == \"com.aes67driver\" AND "
-         "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
-         "composedMessage BEGINSWITH \"PTP: path delay\" OR "
-         "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
-         "composedMessage BEGINSWITH \"PTP: cannot start on\" OR "
-         "composedMessage BEGINSWITH \"PTP: sending as the grandmaster\" OR "
-         "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
+        {tool, "show", "--start", start, "--style", "compact", "--predicate", ptpLogPredicate()},
         &output);
-    return ptpLogFrom(status, output);
+    PtpLog log = ptpLogFrom(status, output, timeSince(start, std::time(nullptr)));
+    // A driver that isn't loaded has no lock, and no start to log
+    if (log.isCutOff && !coreAudioHangs() && driverState().loaded == false) log.isCutOff = false;
+    return log;
 }
 
 static DriverNow driverNow() {

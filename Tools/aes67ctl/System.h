@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "RunCommand.h"
 #include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
 #include <chrono>
@@ -13,9 +14,6 @@
 
 namespace AES67 {
 namespace Ctl {
-
-/// Run `argv` (no shell) and return its exit status, with stdout in `output`.
-int run(const std::vector<std::string>& argv, std::string* output = nullptr);
 
 struct InterfaceInfo {
     bool exists{false};
@@ -54,8 +52,12 @@ bool restartCoreAudio(std::string* error);
 std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
 
 /// The driver as Core Audio has it now. Waits a few seconds at most: empty if
-/// Core Audio doesn't answer by then, see coreAudioHangs().
+/// Core Audio doesn't answer by then, see coreAudioHangs(). After that it is
+/// empty at once.
 DriverState driverState();
+
+/// The installed keepalive service, for `doctor`. Works without root.
+KeepAliveState keepAliveState();
 
 /// Whether driverState() left a thread waiting for Core Audio. The process
 /// must then end with _exit(), as exit() would run beside that thread.

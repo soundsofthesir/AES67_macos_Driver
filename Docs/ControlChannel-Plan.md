@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Step 1 is one of them, but the driver doesn't use its messages yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on 23 December 2026 on a GitHub runner with macOS 15.8.3, and all ten items passed ([results](Spikes/S5-Control-Channel.md#results)). "Step 0 showed" below means that run. It says nothing about macOS 26. Items 6 and 10, and the sound part of item 7, still need a real Mac.
 
@@ -114,7 +114,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesv` | read | Exists: the version text |
 | `aesi` | read | Protocol version, the commands this driver knows, a random ID made at each load |
 | `aess` | read | Live status: PTP, clock, and the counters and state of each stream |
-| `aesl` | read | The stream list with a revision: entries as in `streams.json` but with long texts cut, and for each one not running, why (step 1 adds what is missing for that). A receive stream that only waits for an app to use the device shows that in `aess`, not here, so starting audio doesn't change the list |
+| `aesl` | read | The stream list with a revision: entries as in `streams.json` but with long texts cut, and for each one not running, why (step 1 added what was missing for that). A receive stream that only waits for an app to use the device shows that in `aess`, not here, so starting audio doesn't change the list |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
 
 `NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
@@ -234,10 +234,10 @@ macOS 26 can still change step 2, if reads give old values there (item 8). It ca
 
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
-- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `NetworkEngine/StreamLifecycle.h` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded.
+- **Status (steps 1 to 4): none.** The queries exist. Step 1 added why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `NetworkEngine/StreamLifecycle.h` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded.
 - **Reload (step 6): part 1 and part 3.** Part 1 is `NetworkEngine/StreamsFile.h`, the one place that knows what the file held and whether a save worked. `StreamManager::lastSave()` returns the result of a change's save, once the change has returned. `StreamsFile::changedSinceUse()` says whether someone has edited the file since. Part 3 is `NetworkEngine/StreamLifecycle.h`, the one way to start, stop and restart a single loaded stream. A saved stream that isn't loaded has none: `StreamManager` keeps its entry and still loads it.
 - **Changes (steps 8a and 8b): also part 2.** That is `NetworkEngine/ChannelAllocator.h`. It lets a request be checked against free channels before anything is touched, and puts a stream back on its old channels if its move fails. It undoes one stream's move, not a whole request.
-- **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).
+- **Part 4 (announcing): no step needs it.** It is built too, in `NetworkEngine/StreamAnnouncer.h`: what a send stream announces, and with which version.
 
 [#159](https://github.com/soundsofthesir/AES67_macos_Driver/issues/159) was needed too, and is done: callbacks now run without the streams lock, so the control thread can query the manager from one.
 

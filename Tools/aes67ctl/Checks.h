@@ -5,6 +5,8 @@
 
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/StreamConfig.h"
+#include <chrono>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
@@ -58,6 +60,22 @@ std::string driverProblem(const DriverState& state);
 /// "muted", "volume 0" or both, or "" if neither is so.
 std::string levelText(const DeviceLevel& level);
 
+/// The installed keepalive service, which keeps send streams running while no
+/// app plays (see KeepAlive.h).
+struct KeepAliveState {
+    bool isInstalled{false};       ///< its LaunchDaemon file is there. A build without it has none
+    std::optional<bool> isRunning; ///< as keepAliveRuns() returns it
+    long long secondsToStart{0};   ///< how long it has had since the Mac or Core Audio started, or it was installed
+};
+
+/// Whether `aes67ctl keepalive` runs, from the exit status and output of
+/// `ps -axww -o command=`. One run by hand counts too, as it does the same.
+/// nullopt if ps failed or didn't show every process.
+std::optional<bool> keepAliveRuns(int exitStatus, const std::string& psOutput);
+
+/// What to do about an installed service that doesn't run, or "".
+std::string keepAliveProblem(const KeepAliveState& state);
+
 /// What `doctor` looks at, gathered by System.h (or by a test).
 struct Facts {
     std::string interfaceName;
@@ -75,6 +93,8 @@ struct Facts {
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
     DriverState driver;  ///< left empty by gatherFacts(): setup restarts Core Audio anyway
+    bool hasEnabledSend{false};  ///< as Setup::hasEnabledSend(); left empty by gatherFacts(), as keepAlive
+    KeepAliveState keepAlive;
 };
 
 std::vector<Finding> diagnose(const Facts& facts);
@@ -108,6 +128,8 @@ std::vector<std::pair<std::string, std::string>> autoRoutes(const std::vector<Sa
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {
     bool readable{true};    ///< false: `log show` failed, so nothing below is known
+    bool hasStart{false};   ///< the log has a line the driver writes once, when it starts
+    bool isCutOff{false};   ///< from ptpLogFrom(): the log has no word of the lock, and has lost the driver's start
     std::string lock;       ///< the last lock change ("locked to grandmaster ...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
@@ -115,6 +137,10 @@ struct PtpLog {
     std::string cannotStart;  ///< the last failed start and when, if no other message came after it
     std::string sendFailure;  ///< while this Mac is the grandmaster and can't send: that message, without "sending ", and when
 };
+
+/// The predicate that makes `log show` print the messages parsePtpLog() reads.
+/// A message whose start isn't in it never gets there.
+std::string ptpLogPredicate();
 
 /// From `log show --style compact` output holding the driver's PTP messages.
 /// Left out, as it says nothing about now: a path delay message from before
@@ -126,7 +152,14 @@ PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// parsePtpLog() of what `log show` printed, unless it failed: it exits with
 /// 77 for an account that isn't an administrator.
-PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput);
+/// @param sinceStart How long ago Core Audio started. Less than 0 if the
+///        Mac's clock was set back since.
+PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput,
+                  std::chrono::seconds sinceStart = std::chrono::seconds(0));
+
+/// The time from `start`, a local time as `log show --start` takes it
+/// ("2026-11-18 15:08:16"), to `now`. 0 if `start` can't be read.
+std::chrono::seconds timeSince(const std::string& start, std::time_t now);
 
 /// Why the driver doesn't run PTP with this "clockSource", whatever ptp.json
 /// says: `off: "clockSource" in streams.json is "mac"`. "" if it can.

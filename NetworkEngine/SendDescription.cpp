@@ -62,10 +62,10 @@ uint64_t ntpSeconds() {
     return kNtpEpochToUnix + static_cast<uint64_t>(std::max<int64_t>(unixSeconds, 0));
 }
 
-std::string grandmasterLogLine(const std::optional<SdpPtpClock>& grandmaster) {
+std::string grandmasterLogLine(const std::optional<SdpPtpClock>& grandmaster, bool isRepeat) {
     if (!grandmaster) return kLetGo + ": re-announcing TX streams without a grandmaster";
     return kFollows + grandmaster->identity + kDomain + std::to_string(grandmaster->domain) +
-           ": re-announcing TX streams";
+           (isRepeat ? ": still the one in the TX streams" : ": re-announcing TX streams");
 }
 
 bool readGrandmasterLogLine(const std::string& line, std::optional<SdpPtpClock>& grandmaster) {

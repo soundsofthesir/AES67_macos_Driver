@@ -2,7 +2,9 @@
 #
 # test-workflow-scripts.sh
 # Tests clone-libaspl.sh, check-release-tag.sh and report-fuzz-failure.sh with
-# temporary repositories and a stand-in for gh. Nothing reaches the network.
+# temporary repositories and a stand-in for gh, check-test-lists.sh with
+# made-up lists, and what ManagerApp/build.sh says when swiftc fails. Nothing
+# reaches the network.
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -58,6 +60,52 @@ expect "the release builds libASPL before it has the certificates" 0 "" \
     test "$(line_of 'cmake --install aspl-build')" -lt "$(line_of 'secrets.DEVELOPER_ID')"
 expect "the release checks the tag again before it makes the draft" 0 "check-release-tag.sh" \
     grep -B 1 "gh release create" .github/workflows/release.yml
+
+# --- check-test-lists.sh, with one test and lists that miss it
+
+mkdir -p "$work/lists/.github/scripts" "$work/lists/Tests/Linux"
+cp "$scripts/check-test-lists.sh" "$work/lists/.github/scripts/"
+lists="$work/lists/.github/scripts/check-test-lists.sh"
+cmake_list="$work/lists/Tests/CMakeLists.txt"
+linux_list="$work/lists/Tests/Linux/run-portable-tests.sh"
+touch "$work/lists/Tests/TestNew.cpp"
+# Another test whose name starts the same, a comment, and a line that builds
+# another test's file don't count
+printf '%s\n' "add_executable(TestNewer" "add_test(NAME Newer COMMAND TestNewer)" "add_executable(TestNew" > "$cmake_list"
+printf '%s\n' "run TestNewer Tests/TestNewer.cpp" "# run TestNew Tests/TestNew.cpp" "run TestNew Tests/TestNewer.cpp" > "$linux_list"
+expect "a test without add_test" 1 "Tests/TestNew.cpp never runs on macOS" "$lists"
+expect "a test that the Linux script misses" 1 "Tests/TestNew.cpp never runs on Linux" "$lists"
+echo "add_test(NAME New COMMAND TestNew)" >> "$cmake_list"
+echo "run TestNew Tests/TestNew.cpp" >> "$linux_list"
+expect "a test in both lists" 0 "Every test is in" "$lists"
+mv "$work/lists/Tests/TestNew.cpp" "$work/lists/Tests/TestHalExceptions.cpp"
+printf '%s\n' "add_executable(TestHalExceptions" "add_test(NAME HalExceptions COMMAND TestHalExceptions)" > "$cmake_list"
+expect "a test that needs Core Audio" 0 "Every test is in" "$lists"
+
+# --- ManagerApp/build.sh, with a swiftc that always fails
+
+mkdir "$work/manager" "$work/apple"
+cp ManagerApp/build.sh "$work/manager/"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$work/apple/swiftc"
+cat > "$work/apple/xcrun" <<'XCRUN'
+#!/bin/sh
+case "$1" in
+    --show-sdk-version) echo "$FAKE_SDK" ;;
+    --show-sdk-platform-path) [ -n "$FAKE_PLATFORM" ] && echo "$FAKE_PLATFORM" ;;
+esac
+XCRUN
+chmod +x "$work/apple/swiftc" "$work/apple/xcrun"
+# build_app <SDK version> <platform folder, empty as in the Command Line Tools>
+build_app() { env PATH="$work/apple:$PATH" FAKE_SDK="$1" FAKE_PLATFORM="$2" bash "$work/manager/build.sh"; }
+plugins="$work/platform/Developer/usr/lib/swift/host/plugins"
+mkdir -p "$plugins"
+touch "$plugins/libSwiftUIMacros.dylib"
+
+expect "the Manager app without Xcode" 1 "-DBUILD_MANAGER_APP=OFF" build_app 27.3 ""
+output="$(build_app 27.3 "$work/platform" 2>&1 || true)"
+expect "another error with Xcode" 1 "" grep -F "needs Xcode" <<< "$output"
+output="$(build_app 26.2 "" 2>&1 || true)"
+expect "another error with an older SDK" 1 "" grep -F "needs Xcode" <<< "$output"
 
 # --- A gh that reads files instead of asking GitHub
 

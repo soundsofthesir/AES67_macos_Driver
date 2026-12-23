@@ -373,6 +373,8 @@ void TimeReceiver::logStray(const uint8_t* data, size_t size, uint32_t sourceAdd
         message->header.source.clock == self_.clock) {
         return;
     }
+    // It sends to the group as well, and those Announces are used
+    if (bestMaster_->tracks(message->header.source)) return;
     const auto line = grandmasterWatch_.dropped(*message->announce, ipv4Text(sourceAddress), ipv4Text(destination),
                                                 config_.group, nowNanos());
     if (line) AES67_NOTICEF("PTP: %s", line->c_str());
@@ -483,6 +485,11 @@ void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
     // Also while this Mac is the grandmaster: devices on the other domain don't follow it (#602)
     if (otherDomains_.update(nowNs, master_.has_value())) {
         AES67_NOTICEF("PTP: %s", describe(otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
+    }
+    // Without peerDelay the next path delay line says so. With it there is none, and no new
+    // "locked" line either if the servo still holds the lock (#623)
+    if (config_.peerDelay && master_ && otherDomains_.ownMasterToLog()) {
+        AES67_NOTICEF("PTP: %s", describeOwnMaster(config_.domain).c_str());
     }
 }
 

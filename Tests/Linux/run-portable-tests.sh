@@ -101,6 +101,10 @@ run TestStreamsFile     Tests/TestStreamsFile.cpp NetworkEngine/StreamsFile.cpp 
 run TestChannelAllocator Tests/TestChannelAllocator.cpp NetworkEngine/ChannelAllocator.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestStreamLifecycle Tests/TestStreamLifecycle.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
+EXTRA_DEFS=(-DAES67_STREAM_MANAGER_TEST_HOOK)
+run TestStreamAnnouncer Tests/TestStreamAnnouncer.cpp NetworkEngine/StreamAnnouncer.cpp \
+                        NetworkEngine/SendDescription.cpp NetworkEngine/NetworkInterfaceDetection.cpp \
+                        NetworkEngine/Discovery/SAPAnnouncer.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
@@ -115,7 +119,8 @@ EXTRA_LIBS=(-lcurl)
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
                         Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
-                        Tools/aes67ctl/Ravenna.cpp Tools/aes67ctl/SendSdp.cpp NetworkEngine/SendDescription.cpp \
+                        Tools/aes67ctl/Ravenna.cpp Tools/aes67ctl/RunCommand.cpp Tools/aes67ctl/SendSdp.cpp \
+                        NetworkEngine/SendDescription.cpp \
                         NetworkEngine/ChannelAllocator.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
                         NetworkEngine/NetworkInterfaceDetection.cpp NetworkEngine/Json.cpp \
@@ -174,6 +179,7 @@ RTP_COMMON=(NetworkEngine/RTP/SimpleRTP.cpp NetworkEngine/RTP/RtpPacket.cpp
             Driver/SDPParser.cpp Shared/Types.cpp)
 RTP_RECEIVE=(NetworkEngine/RTP/RTPReceiver.cpp NetworkEngine/RTP/RtpPlacement.cpp
              NetworkEngine/Clock/RecoveredClockSource.cpp "${RTP_COMMON[@]}")
+run TestPcmCodes        Tests/TestPcmCodes.cpp NetworkEngine/RTP/SimpleRTP.cpp NetworkEngine/RTP/RtpPacket.cpp
 run TestRTPReceiverPackets Tests/TestRTPReceiverPackets.cpp "${RTP_RECEIVE[@]}"
 run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"

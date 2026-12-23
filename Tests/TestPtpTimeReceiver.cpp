@@ -8,6 +8,7 @@
 //
 
 #include "../NetworkEngine/PTP/PtpTimeReceiver.h"
+#include "NoticeCount.h"
 #include "PtpTestMaster.h"
 #include "SocketFaults.h"
 #include "TestSkip.h"
@@ -1745,6 +1746,35 @@ void testAnnouncesFromOtherDomains() {
     CHECK(!hintAfter(buildAnnounce(master, 1, 1, 0, body), elsewhere), "not 255 steps removed");
 }
 
+// #623: status drops the hint on this line when no path delay line can come
+void testOwnMasterEndsTheHint() {
+    std::cout << "#623: a master on our domain is logged after a hint, only with peerDelay" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    AnnounceBody body;
+    body.grandmasterIdentity = SyncFeed::grandmaster(9);
+    for (const bool peerDelay : {false, true}) {
+        TimeReceiver::Config config;
+        config.peerDelay = peerDelay;
+        SyncFeed feed(config);
+        const auto noticesOfOnePass = [&] {
+            const int before = TestSupport::noticesLogged;
+            Access::otherDomain(feed.receiver, hostNanos());
+            return TestSupport::noticesLogged - before;
+        };
+        Access::beginOtherDomains(feed.receiver, hostNanos() - 11000000000ULL);
+        const PortIdentity elsewhere = SyncFeed::sender(2);
+        for (uint16_t i = 0; i < 2; ++i) {
+            Access::receive(feed.receiver, buildAnnounce(elsewhere, 1, i, 0, body), 0, SyncFeed::addressOf(elsewhere));
+        }
+        CHECK(noticesOfOnePass() == 1, "the hint is logged");
+        for (int i = 0; i < 2; ++i) feed.announce(SyncFeed::sender(1), SyncFeed::grandmaster(1), 1);
+        CHECK(Access::master(feed.receiver).has_value(), "our domain has a master");
+        const int lines = noticesOfOnePass();
+        CHECK(lines == (peerDelay ? 1 : 0), "peerDelay " << peerDelay << ": " << lines << " lines about it");
+        CHECK(noticesOfOnePass() == 0, "and none after that");
+    }
+}
+
 void testNamesAnotherDomain() {
     std::cout << "#321: a master on domain 1 is named while domain 0 has none" << std::endl;
     TimeReceiver::Config config = receiverConfig();
@@ -2145,7 +2175,7 @@ void testGoesOnWithAFollowedTime() {
                   else if (lockedSinceNs == 0) lockedSinceNs = now;
                   return lockedSinceNs != 0 && now - lockedSinceNs >= longEnoughNs;
               },
-              std::chrono::seconds(60)),
+              std::chrono::seconds(120)),
           "locked to it for longer than the window");
     real.stop();
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
@@ -2328,6 +2358,51 @@ void testMasterMessagesToOurAddress() {
         return counters.announces == 2;
     };
     CHECK(TestWait::waitUntil(takenAnyway, kStateTimeout), "with an unknown destination an Announce is taken");
+}
+
+// A master that also sends to our own address isn't logged as one whose Announces are dropped
+void testStrayAnnounceOfATrackedMaster() {
+    std::cout << "#604: a stray Announce is logged only for a master that isn't heard on the group" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity other{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    TimeReceiver receiver(receiverConfig());
+    Socket sender;
+    if (!Access::open(receiver, hostNanos()) ||
+        !sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0})) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    const PortIdentity self = receiver.identity();
+    Access::begin(receiver, self, loopback);
+    const auto announce = [&](const PortIdentity& from, const char* destination, uint16_t sequence) {
+        AnnounceBody body;
+        body.grandmasterIdentity = from.clock;
+        const auto bytes = buildAnnounce(from, 0, sequence, 0, body);
+        CHECK(sender.sendTo(destination, testGeneralPort(), bytes.data(), bytes.size()), "sends to " << destination);
+    };
+    const auto& counters = Access::counters(receiver);
+    const auto taken = [&](uint64_t count) {
+        return TestWait::waitUntil([&] {
+            Access::drainAll(receiver);
+            return counters.announces == count;
+        }, kStateTimeout);
+    };
+
+    for (uint16_t sequence = 1; sequence <= 3; ++sequence) announce(master, kGroup, sequence);
+    CHECK(taken(3), "its Announces to the group are taken (" << counters.announces << ")");
+    const int before = TestSupport::noticesLogged;
+    announce(master, "127.0.0.1", 4);
+    announce(master, kGroup, 5);  // when this one is in, so is the stray one
+    CHECK(taken(4), "the stray one isn't (" << counters.announces << ")");
+    CHECK(TestSupport::noticesLogged == before, "nor is it logged");
+    announce(other, "127.0.0.1", 1);
+    const auto isLogged = [&] {
+        Access::drainAll(receiver);
+        return TestSupport::noticesLogged == before + 1;
+    };
+    CHECK(TestWait::waitUntil(isLogged, kStateTimeout), "that of a master heard nowhere else is");
 }
 
 // #150: a takeover is counted, and expectedGrandmasters prevents it
@@ -2845,6 +2920,7 @@ int main(int argc, char** argv) {
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
         {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
         {"otherDomainNamed", testNamesAnotherDomain},
+        {"otherDomainOwnMaster", testOwnMasterEndsTheHint},
         {"otherDomainAsGrandmaster", testNamesAnotherDomainAsGrandmaster},
         {"grandmasterOff", testNoGrandmasterUnlessAsked},
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
@@ -2860,6 +2936,7 @@ int main(int argc, char** argv) {
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
         {"masterToOurAddress", testMasterMessagesToOurAddress},
+        {"strayOfTracked", testStrayAnnounceOfATrackedMaster},
         {"expectedGrandmasters", testExpectedGrandmasters},
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},

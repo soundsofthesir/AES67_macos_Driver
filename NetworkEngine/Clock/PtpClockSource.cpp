@@ -3,6 +3,7 @@
 #include "PtpClockSource.h"
 #include "AnnouncedGrandmaster.h"
 #include "HostTime.h"
+#include "../SendDescription.h"
 #include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
 
@@ -27,6 +28,11 @@ std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::S
 }
 
 uint64_t hostNowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
+
+// The grandmaster the lock line names
+Ptp::ClockIdentity grandmasterInLockLine(const Ptp::TimeReceiver::Status& received) {
+    return received.isGrandmaster ? received.master->sender.clock : received.master->announce.grandmasterIdentity;
+}
 
 } // namespace
 
@@ -306,22 +312,43 @@ void PtpClockSource::step() {
                                                status_.announcedGrandmaster);
     }
     if (received.isGrandmaster && !wasGrandmaster) {
-        // Also straight from holdover, with no change of lock. aes67ctl status
-        // shows the last line that starts "PTP: locked"
-        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
-                      received.master->sender.clock.toString().c_str(),
-                      static_cast<unsigned>(config_.receiver.domain));
+        logLock(received);  // also straight from holdover, with no change of lock
     } else if (locked != locked_.load(std::memory_order_acquire)) {
         if (locked && received.master) {
-            AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm",
-                       received.master->announce.grandmasterIdentity.toString().c_str(),
-                       received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
-                       received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+            logLock(received);
         } else if (!locked) {
             AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
         }
     }
     publishLock(locked, domain, grandmaster);
+
+    // Again once a day (#613). Not in holdover, and not while an Announce names
+    // a new grandmaster that isn't followed yet
+    const bool isSteady = locked && received.state == Ptp::Servo::State::Locked && received.master &&
+                          (!grandmaster || *grandmaster == grandmasterInLockLine(received));
+    if (lockLine_.isDue(isSteady, std::chrono::steady_clock::now())) {
+        logLock(received);
+        // aes67ctl sdp looks for this line after the lock line. StreamManager
+        // logged it when it was told, in publishLock()
+        if (grandmaster) {
+            const SdpPtpClock announced{SDPSession{}.ptpVersion, grandmaster->toString(), config_.receiver.domain};
+            AES67_NOTICEF("%s", grandmasterLogLine(announced, true).c_str());
+        }
+    }
+}
+
+// aes67ctl status shows the last line that starts "PTP: locked"
+void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received) {
+    const std::string grandmaster = grandmasterInLockLine(received).toString();
+    if (received.isGrandmaster) {
+        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
+                      grandmaster.c_str(), static_cast<unsigned>(config_.receiver.domain));
+    } else {
+        AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm", grandmaster.c_str(),
+                      received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
+                      received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+    }
+    lockLine_.logged(std::chrono::steady_clock::now());
 }
 
 std::string PtpClockSource::interfaceName() const {

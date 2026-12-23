@@ -74,7 +74,7 @@ struct ChannelMapDiagnosticView: View {
                 .padding()
             }
         }
-        .frame(minWidth: 900, minHeight: 700)
+        .frame(minWidth: 900, idealWidth: 900, minHeight: 600, idealHeight: 600)
     }
 
     // MARK: - Channel Grid View
@@ -100,6 +100,9 @@ struct ChannelMapDiagnosticView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Device Channel Map")
+            .arrowKeySelection(selected: selectedChannel, count: deviceChannelLimit, columns: columns) {
+                selectedChannel = $0
+            }
 
             // Legend
             HStack(spacing: 20) {

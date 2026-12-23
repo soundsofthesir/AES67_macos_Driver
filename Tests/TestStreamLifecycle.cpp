@@ -69,7 +69,12 @@ private:
 };
 
 struct FakeReceiver : FakeEndpoint {};
-struct FakeTransmitter : FakeEndpoint {};
+struct FakeTransmitter : FakeEndpoint {
+    bool start(bool isReopening = false) {
+        if (isReopening) calls += "re";
+        return FakeEndpoint::start();
+    }
+};
 
 using Lifecycle = StreamLifecycle<FakeReceiver, FakeTransmitter>;
 using Clock = Lifecycle::Clock;
@@ -249,7 +254,9 @@ void testFailingSends() {
     endpoint.failed = 10;
     check(stream.shouldReopenSender(start + 1s), "every send failed");
 
-    check(stream.restart(), "a new socket");
+    endpoint.calls.clear();
+    check(stream.reopenSender(), "a new socket");
+    checkText(endpoint.calls, "stop restart ");  // the transmitter is told, so that it logs less (#613)
     endpoint.failed = 20;
     check(!stream.shouldReopenSender(start + 10s), "failures up to the restart don't count");
     endpoint.failed = 30;
@@ -260,7 +267,7 @@ void testFailingSends() {
     check(!stream.shouldReopenSender(start + 30s), "nor do those up to a move");
 
     endpoint.startsWork = false;
-    stream.restart();
+    check(!stream.reopenSender() && !stream.isActive(), "a new socket that can't be opened is a failed start");
     endpoint.failed = 50;
     check(!stream.shouldReopenSender(start + 60s), "a stream that waits for a retry is left to it");
 

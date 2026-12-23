@@ -216,6 +216,29 @@ void testFollowsAMaster() {
           "stopped: not active, and status() reports nothing from before");
 }
 
+// #613: with a short time between them, as a day is too long for a test
+void testLockLinesAreRepeated() {
+    std::cout << "#613: the lines about a lock that lasts are logged again" << std::endl;
+    Device device;
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.receiver.grandmaster = true;  // locks without a master to follow
+    config.receiver.grandmasterAfterSeconds = 0.5;
+    config.lockLineInterval = std::chrono::milliseconds(300);
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {}, [&] { ++device.changes; });
+    source.start();
+    CHECK(waitFor([&] { return source.status().announcedGrandmaster.has_value(); }, 10), "locked, and announced");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // the lines of the lock itself
+    const int changes = device.changes;
+    const int before = TestSupport::noticesLogged;
+    CHECK(waitFor([&] { return TestSupport::noticesLogged >= before + 6; }, 10), "two lines, again and again");
+    CHECK(source.locked() && device.changes == changes, "and the device isn't told of a new lock");
+    source.stop();
+    const int stopped = TestSupport::noticesLogged;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(TestSupport::noticesLogged == stopped, "none once it is stopped");
+}
+
 // #244: active() reported the old timeline's state until the next update
 // (up to 125 ms) after the device timeline restarted
 void testActiveFollowsTheDeviceTimeline() {
@@ -560,6 +583,7 @@ int main() {
     testKeepsTryingWithoutItsInterface();
     testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();
+    testLockLinesAreRepeated();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();

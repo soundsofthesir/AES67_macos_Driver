@@ -51,6 +51,9 @@ void testDefaults() {
           "enabled alone: the interface that routes the PTP group, domain 0, multicast Delay_Req");
     const Settings off = Settings::parse(R"({"enabled": false, "interface": "en0"})");
     CHECK(!off.enabled, "enabled false is off");
+    std::string error;
+    const Settings marked = Settings::parse("\xEF\xBB\xBF{\"enabled\": true, \"domain\": 3}", &error);
+    CHECK(marked.enabled && marked.domain == 3 && error.empty(), "a byte order mark is skipped (#629): " << error);
 }
 
 void testRejectsBadFiles() {

@@ -261,13 +261,8 @@ struct PTPDiagnosticView: View {
     }
 
     private func openFirewallSettings() {
-        // Try the modern System Settings URL first (macOS 13+)
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Firewall") {
-            NSWorkspace.shared.open(url)
-        } else if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") {
-            // Fallback for newer macOS versions
-            NSWorkspace.shared.open(url)
-        }
+        if let url = URL(string: firewallSettingsAddress), NSWorkspace.shared.open(url) { return }
+        driverManager.showAlert(title: localized("The Firewall Settings Can't Be Opened"), message: "")
     }
 
     private func testPorts() {

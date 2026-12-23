@@ -14,6 +14,8 @@ struct StreamListView: View {
     // Confirmation dialog for removal
     @State private var streamToRemove: StreamInfo?
     @State private var showingRemoveConfirmation = false
+    /// Whether a sheet covers a window. The question can't show then
+    @State private var hasSheet = false
 
     var body: some View {
         List(selection: $selectedStreamID) {
@@ -23,8 +25,7 @@ struct StreamListView: View {
                         .tag(stream.id)
                         .contextMenu {
                             Button("Remove Stream", role: .destructive) {
-                                streamToRemove = stream
-                                showingRemoveConfirmation = true
+                                confirmRemoval(of: stream)
                             }
 
                             Button("Export SDP...") {
@@ -59,6 +60,19 @@ struct StreamListView: View {
             }
         }
         .listStyle(.sidebar)
+        .focusedSceneValue(\.selectedStreamActions, SelectedStreamActions(
+            hasStream: selectedStream != nil,
+            canRemove: selectedStream != nil && !hasSheet,
+            exportSDP: { if let stream = selectedStream { driverManager.exportSDP(for: stream) } },
+            remove: { if let stream = selectedStream { confirmRemoval(of: stream) } }
+        ))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)) { _ in
+            hasSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
+            // Later, once the window has let go of the sheet. There can be another
+            DispatchQueue.main.async { hasSheet = isAnySheetOpen() }
+        }
         .onDrop(of: [.plainText, .fileURL], isTargeted: nil) { providers in
             driverManager.importDroppedSDP(providers)
         }
@@ -73,14 +87,71 @@ struct StreamListView: View {
             presenting: streamToRemove
         ) { stream in
             Button(localized("Remove \"%@\"", stream.name), role: .destructive) {
-                driverManager.removeStream(stream)
-                if selectedStreamID == stream.id {
+                if driverManager.removeStream(stream), selectedStreamID == stream.id {
                     selectedStreamID = nil
                 }
             }
             Button("Cancel", role: .cancel) { }
         } message: { _ in
             Text("The stream will be removed from the app.")
+        }
+    }
+
+    private var selectedStream: StreamInfo? {
+        driverManager.streams.first { $0.id == selectedStreamID }
+    }
+
+    private func confirmRemoval(of stream: StreamInfo) {
+        streamToRemove = stream
+        showingRemoveConfirmation = true
+    }
+}
+
+private func isAnySheetOpen() -> Bool {
+    NSApp.windows.contains { $0.attachedSheet != nil }
+}
+
+// MARK: - Menu
+
+/// What the File menu can do with the stream selected in the sidebar
+struct SelectedStreamActions {
+    let hasStream: Bool
+    let canRemove: Bool
+    let exportSDP: () -> Void
+    let remove: () -> Void
+}
+
+private struct SelectedStreamActionsKey: FocusedValueKey {
+    typealias Value = SelectedStreamActions
+}
+
+extension FocusedValues {
+    /// Nil unless the main window is the active one
+    var selectedStreamActions: SelectedStreamActions? {
+        get { self[SelectedStreamActionsKey.self] }
+        set { self[SelectedStreamActionsKey.self] = newValue }
+    }
+}
+
+struct SelectedStreamCommands: Commands {
+    @FocusedValue(\.selectedStreamActions) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .importExport) {
+            Button("Export SDP...") {
+                actions?.exportSDP()
+            }
+            .disabled(actions?.hasStream != true)
+
+            Button("Remove Stream") {
+                // In case the menu item isn't disabled yet
+                if isAnySheetOpen() {
+                    NSSound.beep()
+                } else {
+                    actions?.remove()
+                }
+            }
+            .disabled(actions?.canRemove != true)
         }
     }
 }

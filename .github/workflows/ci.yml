@@ -469,6 +469,9 @@ jobs:
       - name: Rules for the jobs to run
         run: .github/scripts/test-ci-jobs.sh
 
+      - name: Every test is in the lists that run it
+        run: .github/scripts/check-test-lists.sh
+
       - name: Manager app texts
         run: python3 .github/scripts/check-localization.py
 

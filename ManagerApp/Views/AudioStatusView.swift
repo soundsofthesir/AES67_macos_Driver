@@ -23,6 +23,31 @@ extension View {
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction(.default, action)
     }
+
+    /// Lets the arrow keys select one of `count` items in rows of `columns`,
+    /// once Tab has reached the view. In one column, left and right do nothing.
+    /// A click doesn't move the keyboard focus here.
+    @ViewBuilder
+    func arrowKeySelection(selected: Int?, count: Int, columns: Int = 1,
+                           select: @escaping (Int) -> Void) -> some View {
+        let move = { (direction: MoveCommandDirection) -> Void in
+            let offset: Int
+            switch direction {
+            case .left, .right:
+                guard columns > 1 else { return }
+                offset = direction == .left ? -1 : 1
+            case .up: offset = -columns
+            case .down: offset = columns
+            @unknown default: return
+            }
+            if let index = movedIndex(from: selected, by: offset, count: count) { select(index) }
+        }
+        if #available(macOS 14, *) {
+            focusable(interactions: .activate).onMoveCommand(perform: move)
+        } else {
+            focusable().onMoveCommand(perform: move)
+        }
+    }
 }
 
 private extension View {
