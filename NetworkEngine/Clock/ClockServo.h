@@ -37,6 +37,15 @@ public:
         // for settleSeconds: the rate has stopped moving much (#153)
         double settleErrorSeconds{100e-6};
         double settleSeconds{10.0};
+        // Two devices that follow each other hold their difference, but
+        // nothing holds the rate they share: each one's small margin error adds
+        // up until both run at maxRatioOffset. So what the integral has beyond
+        // freeRatioOffset is pulled back with this time constant (#636). A
+        // sender within freeRatioOffset is followed without any pull. One
+        // further off is followed at its exact rate too, with a small constant
+        // margin error: 7 samples at 200 ppm, 62 at 1000 ppm (48 kHz).
+        double freeRatioOffset{100e-6};
+        double pullSeconds{50.0};
     };
 
     // Delegating rather than `Config config = Config{}`: a nested struct's
@@ -77,11 +86,14 @@ public:
         // Positive error: margins shrinking, the local clock is fast: slow it
         const double error = reference_ - measured;
         const double integralLimit = config_.maxRatioOffset / integralGain_;
+        const double freeLimit = config_.freeRatioOffset / integralGain_;
+        const double pull = (integral_ - std::clamp(integral_, -freeLimit, freeLimit)) / config_.pullSeconds;
         // Integrate over the nominal window, not the time since it opened: after
         // an outage that would weigh one stale error by the outage's length
-        integral_ = std::clamp(integral_ + error * config_.windowSeconds, -integralLimit, integralLimit);
+        integral_ = std::clamp(integral_ + (error - pull) * config_.windowSeconds, -integralLimit, integralLimit);
         lastError_ = error;
-        settledSeconds_ = std::fabs(error) <= config_.settleErrorSeconds * config_.sampleRate
+        // Against a steady pull the error is constant too, and the rate doesn't move
+        settledSeconds_ = std::fabs(error - pull) <= config_.settleErrorSeconds * config_.sampleRate
                               ? settledSeconds_ + config_.windowSeconds
                               : 0.0;
         ratio_ = 1.0 - std::clamp(proportionalGain_ * error + integralGain_ * integral_,
@@ -128,9 +140,9 @@ public:
 
     double ratio() const noexcept { return ratio_; }
     bool acquired() const noexcept { return acquired_; }
-    /// The margin has held near its reference long enough that the rate
-    /// is no longer being pulled. False again after reset(), reacquire() or
-    /// startFrom().
+    /// The margin has held still long enough, near its reference or where the
+    /// pull keeps it, that the rate no longer moves much. False again after
+    /// reset(), reacquire() or startFrom().
     bool settled() const noexcept { return acquired_ && settledSeconds_ >= config_.settleSeconds; }
 
 private:
