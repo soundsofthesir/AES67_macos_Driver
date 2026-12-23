@@ -794,7 +794,7 @@ private:
     double highestFrom(size_t index) const;
     // Delay_Reqs sent since then, measured again: against the line from before
     // the gap moved down to the new Syncs, or where the new line puts them higher.
-    // The second also once a kept rate is released
+    // The second also once a kept rate is released. Call updatePathDelay after it
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line

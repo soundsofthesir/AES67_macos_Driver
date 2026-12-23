@@ -46,6 +46,8 @@ struct SlowMaster {
     Servo servo;
     Master master;
     uint64_t pathNs{300000};
+    uint64_t lowReplyAt{0};  // the reply to the Delay_Req of this second is lowReplyNs too low
+    uint64_t lowReplyNs{0};
     int copies{1};      // how often the master sends each Sync, 20 us apart
     uint64_t every{1};  // seconds from one Sync to the next
     uint64_t second{1};
@@ -111,7 +113,8 @@ struct SlowMaster {
 private:
     void exchangeDelay() {
         const uint64_t t3 = second * 1000000000 + 500000000;
-        servo.onDelay(t3, master.at(noisy(t3 + pathNs + heldNs(second + 2))), 0.0);
+        const uint64_t t4 = master.at(noisy(t3 + pathNs + heldNs(second + 2)));
+        servo.onDelay(t3, second == lowReplyAt ? t4 - lowReplyNs : t4, 0.0);
     }
 
     uint64_t noisy(uint64_t atNs) { return atNs - 5000 + rng() % 10001; }
@@ -324,6 +327,50 @@ void testDelaysAreMeasuredAgainWhenTheRateIsReleased() {
     std::cout << "  path delay " << beforeUs << " us on average, then " << afterUs << " us" << std::endl;
     CHECK(beforeUs < 275.0, "reads low against the kept rate (" << beforeUs << " us)");
     CHECK(afterUs > 283.0, "near 300 us once it is released (" << afterUs << " us)");
+}
+
+// The same after 40 s, with one low reply while the rate is kept. How much
+// further the path delay is off than without that reply, at most, from 60 s
+// after the gap until the reply has left the history
+struct LowReplyWhileKept {
+    double ppm;
+    int afterSeconds;  // the rate change
+    uint64_t lowUs;
+};
+
+double movedByLowReplyUs(const LowReplyWhileKept& c, uint32_t seed) {
+    SlowMaster with({}, seed);
+    with.run(120);
+    with.silence(40);
+    with.run(24);
+    with.changeRate(c.ppm);
+    SlowMaster without = with;
+    with.lowReplyAt = with.second + static_cast<uint64_t>(c.afterSeconds);
+    with.lowReplyNs = c.lowUs * 1000;
+    with.run(35);
+    without.run(35);
+    double movedUs = 0.0;
+    for (int i = 0; i < 64; ++i) {
+        with.run(1);
+        without.run(1);
+        const double other = std::min(without.servo.pathDelayNs(), 300000.0);
+        movedUs = std::max(movedUs, (other - with.servo.pathDelayNs()) / 1000.0);
+    }
+    return movedUs;
+}
+
+// The low reply is near the path delay, which reads low too. Once the rate is
+// released it must not stay in use because of that (#362)
+void testALowReplyWhileTheRateIsKeptStaysBounded() {
+    std::cout << "A low Delay_Resp while the kept rate is too high, on 20 seeds" << std::endl;
+    const double boundUs = Servo::Config{}.delayLonePullNs / 1000.0 + 5.0;
+    for (const LowReplyWhileKept& c : {LowReplyWhileKept{-10.0, 15, 250}, LowReplyWhileKept{-10.0, 10, 250}}) {
+        double furthestUs = 0.0;
+        for (uint32_t seed = 1; seed <= 20; ++seed) furthestUs = std::max(furthestUs, movedByLowReplyUs(c, seed));
+        std::cout << "  " << c.ppm << " ppm, " << c.lowUs << " us low " << c.afterSeconds << " s later: path delay moved by "
+                  << furthestUs << " us at most" << std::endl;
+        CHECK(furthestUs <= boundUs, "the path delay is moved by " << furthestUs << " us");
+    }
 }
 
 // Queued Syncs on both sides of a gap. The slope comes from the Syncs near a
@@ -792,6 +839,7 @@ int main() {
     testTheKeptRateIsGivenUpEarly();
     testTheNextGapDoesNotKeepTheRateLonger();
     testDelaysAreMeasuredAgainWhenTheRateIsReleased();
+    testALowReplyWhileTheRateIsKeptStaysBounded();
     testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine();
     testFewSyncsOnBothSidesOfAGap();
     testTheGapCountsFromSixteenSyncsOnEachSide();

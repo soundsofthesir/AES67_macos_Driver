@@ -495,8 +495,12 @@ void Servo::lowerDelaysAfterGap(uint64_t sinceHostNs) {
 void Servo::raiseDelays(uint64_t sinceHostNs) {
     for (DelayPair& d : delays_) {
         if (!d.twiceDelay || nanosBetween(d.hostSend, sinceHostNs) < 0) continue;
-        d.twiceDelay = std::max(*d.twiceDelay, nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend));
+        const double again = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
+        if (again <= *d.twiceDelay) continue;
+        if (delayFarBelow(*d.twiceDelay, again)) delayRemeasuredHigher_ = true;
+        d.twiceDelay = again;
     }
+    dropBrokenConfirmations();
 }
 
 void Servo::keepRateAfterGap() {
