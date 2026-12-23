@@ -8,6 +8,7 @@
 //
 
 #include "../NetworkEngine/Clock/PtpClockSource.h"
+#include "NoticeCount.h"
 #include "PtpTestMaster.h"
 #include "TestWait.h"
 #include <atomic>
@@ -133,10 +134,36 @@ void testKeepsTryingWithoutItsInterface() {
     config.receiver.networkInterface = "aes67test9";  // no such interface
     config.retryPeriod = std::chrono::milliseconds(100);
     PtpClockSource source(config, device.clock, device.sampleRate, [&](uint32_t, double) { ++device.rateWrites; });
+    const int before = TestSupport::noticesLogged;
     source.start();
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(!source.receiving() && !source.active() && device.rateWrites == 0, "not receiving, no rate written");
     source.stop();
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice says so, not one for each try (" << logged << ")");
+}
+
+// #577: only an interface missing from the start is logged as one PTP can't start on
+void testInterfaceLossIsNoStartFailure() {
+    std::cout << "#577: an interface that goes later isn't logged as a failed start" << std::endl;
+    Device device;
+    std::atomic<bool> isGone{false};
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.retryPeriod = std::chrono::milliseconds(100);
+    config.monitor.interval = std::chrono::milliseconds(100);
+    config.monitor.provider = [&](const std::string& setting, const std::string& destination) {
+        return isGone ? std::nullopt : NetworkInterfaceDetection::currentState(setting, destination);
+    };
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {});
+    source.start();
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "starts receiving");
+    const int before = TestSupport::noticesLogged;
+    isGone = true;
+    CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    source.stop();
+    CHECK(TestSupport::noticesLogged == before, "no notice of a failed start");
 }
 
 void testFollowsAMaster() {
@@ -490,6 +517,7 @@ void testTheMacAsGrandmaster() {
 int main() {
     testLeavesTheClockAloneWithoutAMaster();
     testKeepsTryingWithoutItsInterface();
+    testInterfaceLossIsNoStartFailure();
     testFollowsAMaster();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
