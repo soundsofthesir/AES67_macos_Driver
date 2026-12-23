@@ -27,7 +27,9 @@ struct SampleRateMismatchAlert: View {
                 .font(.headline)
 
             // Description
-            Text("The stream uses **\(formatRate(Double(streamRate)))** but the device is set to **\(formatRate(deviceRate))**.")
+            // A LocalizedStringKey, because Text shows the ** of a String as they are
+            Text(LocalizedStringKey(localized("The stream uses **%1$@** but the device is set to **%2$@**.",
+                                              formatRate(Double(streamRate)), formatRate(deviceRate))))
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
 
@@ -47,7 +49,7 @@ struct SampleRateMismatchAlert: View {
                     HStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .accessibilityHidden(true)
-                        Text("Change Device to \(formatRate(Double(streamRate)))")
+                        Text(localized("Change Device to %@", formatRate(Double(streamRate))))
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -72,12 +74,12 @@ struct SampleRateMismatchAlert: View {
         if rate >= 1000 {
             let khz = rate / 1000.0
             if khz.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(khz)) kHz"
+                return localized("%@ kHz", "\(Int(khz))")
             } else {
-                return String(format: "%.1f kHz", khz)
+                return localized("%@ kHz", String(format: "%.1f", khz))
             }
         }
-        return "\(Int(rate)) Hz"
+        return localized("%@ Hz", "\(Int(rate))")
     }
 }
 
@@ -176,7 +178,7 @@ struct AddStreamView: View {
                             Picker("", selection: $sampleRate) {
                                 ForEach(sampleRates, id: \.self) { rate in
                                     HStack {
-                                        Text("\(rate) Hz")
+                                        Text(localized("%lld Hz", rate))
                                         if rate != Int(driverManager.currentDeviceSampleRate) {
                                             Image(systemName: "exclamationmark.circle")
                                                 .foregroundColor(.orange)
@@ -201,7 +203,8 @@ struct AddStreamView: View {
                                     Text("Sample rate differs from device")
                                         .font(.caption)
                                         .foregroundColor(.orange)
-                                    Text("Device is set to \(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))")
+                                    Text(localized("Device is set to %@",
+                                                   DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate)))
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
@@ -316,14 +319,14 @@ struct AddStreamView: View {
         let trimmed = multicastIP.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
         let parts = trimmed.components(separatedBy: ".")
-        guard parts.count == 4 else { return "Must be a valid IPv4 address (e.g. 239.0.0.1)" }
+        guard parts.count == 4 else { return localized("Must be a valid IPv4 address (e.g. 239.0.0.1)") }
         for part in parts {
             guard let octet = Int(part), octet >= 0, octet <= 255 else {
-                return "Each octet must be 0-255"
+                return localized("Each octet must be 0-255")
             }
         }
         guard let first = Int(parts[0]), first >= 224, first <= 239 else {
-            return "Multicast range is 224.0.0.0 - 239.255.255.255"
+            return localized("Multicast range is 224.0.0.0 - 239.255.255.255")
         }
         return nil
     }
@@ -331,8 +334,8 @@ struct AddStreamView: View {
     private var portError: String? {
         let trimmed = port.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
-        guard let portNum = Int(trimmed) else { return "Port must be a number" }
-        guard portNum >= 1024, portNum <= 65535 else { return "Port must be 1024-65535" }
+        guard let portNum = Int(trimmed) else { return localized("Port must be a number") }
+        guard portNum >= 1024, portNum <= 65535 else { return localized("Port must be 1024-65535") }
         return nil
     }
 
@@ -356,9 +359,9 @@ struct AddStreamView: View {
     }
 
     private var validationFailureReason: String? {
-        if streamName.isEmpty { return "Stream name is required" }
-        if multicastIP.isEmpty { return "Multicast IP is required" }
-        if port.isEmpty { return "Port is required" }
+        if streamName.isEmpty { return localized("Stream name is required") }
+        if multicastIP.isEmpty { return localized("Multicast IP is required") }
+        if port.isEmpty { return localized("Port is required") }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
         if let err = packetError { return err }

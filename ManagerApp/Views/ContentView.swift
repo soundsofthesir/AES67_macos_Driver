@@ -60,7 +60,7 @@ struct ContentView: View {
                     Circle()
                         .fill(driverManager.isDriverLoaded ? Color.green : Color.red)
                         .frame(width: 8, height: 8)
-                    Text(driverManager.isDriverLoaded ? "Driver Active" : "Driver Not Loaded")
+                    Text(driverManager.isDriverLoaded ? localized("Driver Active") : localized("Driver Not Loaded"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

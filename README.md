@@ -278,7 +278,7 @@ Tests/           Test suites
 Docs/            Design plan and investigation write-ups
 Installer/       Installer package scripts
 Examples/        Channel mapper and SDP parser examples
-ManagerApp/      SwiftUI app (not yet connected)
+ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how to translate it
 ```
 
 ## Contributing

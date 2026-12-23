@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%lld channels</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@channels@</string>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld channel</string>
+			<key>other</key>
+			<string>%lld channels</string>
+		</dict>
+	</dict>
+	<key>%1$lld of %2$lld channels active</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$lld of %2$#@channels@ active</string>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld channel</string>
+			<key>other</key>
+			<string>%lld channels</string>
+		</dict>
+	</dict>
+	<key>%1$lld channels don't fit in one packet at %2$@ kHz.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@channels@ fit in one packet at %2$@ kHz.</string>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld channel doesn't</string>
+			<key>other</key>
+			<string>%lld channels don't</string>
+		</dict>
+	</dict>
+	<key>No %lld free device channels in a row are left</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@channels@</string>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>No free device channel is left</string>
+			<key>other</key>
+			<string>No %lld free device channels in a row are left</string>
+		</dict>
+	</dict>
+	<key>%lld decibels</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@decibels@</string>
+		<key>decibels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld decibel</string>
+			<key>other</key>
+			<string>%lld decibels</string>
+		</dict>
+	</dict>
+	<key>minus %lld decibels</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>minus %#@decibels@</string>
+		<key>decibels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld decibel</string>
+			<key>other</key>
+			<string>%lld decibels</string>
+		</dict>
+	</dict>
+	<key>%g seconds</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@seconds@</string>
+		<key>seconds</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>g</string>
+			<key>one</key>
+			<string>%g second</string>
+			<key>other</key>
+			<string>%g seconds</string>
+		</dict>
+	</dict>
+	<key>%lld Streams</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@streams@</string>
+		<key>streams</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld Stream</string>
+			<key>other</key>
+			<string>%lld Streams</string>
+		</dict>
+	</dict>
+	<key>%1$lld streams, %2$lld channels</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@streams@, %2$#@channels@</string>
+		<key>streams</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld stream</string>
+			<key>other</key>
+			<string>%lld streams</string>
+		</dict>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld channel</string>
+			<key>other</key>
+			<string>%lld channels</string>
+		</dict>
+	</dict>
+	<key>%lld streams not yet mapped. Click 'Auto-Map All' to assign channels automatically.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@streams@ not yet mapped. Click 'Auto-Map All' to assign channels automatically.</string>
+		<key>streams</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld stream</string>
+			<key>other</key>
+			<string>%lld streams</string>
+		</dict>
+	</dict>
+	<key>+ %lld more channels</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>+ %#@channels@</string>
+		<key>channels</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld more channel</string>
+			<key>other</key>
+			<string>%lld more channels</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

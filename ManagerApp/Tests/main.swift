@@ -12,6 +12,46 @@ func expectEqual(_ actual: String, _ expected: String, _ name: String) {
     }
 }
 
+// The texts come from the folder that ctest passes, in English on every Mac
+guard CommandLine.arguments.count > 1, let resources = Bundle(path: CommandLine.arguments[1] + "/en.lproj") else {
+    print("Usage: TestManagerAppHelpers <ManagerApp/Resources>")
+    exit(2)
+}
+textBundle = resources
+textLocale = Locale(identifier: "en_US")
+
+// #178: texts from Localizable.strings and .stringsdict
+func testLocalizedTexts() throws {
+    expectEqual(localized("Port"), "Port", "text without a value")
+    expectEqual(localized("%lld Streams", 1), "1 Stream", "one stream")
+    expectEqual(localized("%lld Streams", 2), "2 Streams", "two streams")
+    expectEqual(localized("%1$lld streams, %2$lld channels", 1, 8), "1 stream, 8 channels", "two plurals")
+    expectEqual(localized("%lld Hz", 48000), "48,000 Hz", "number as SwiftUI writes it")
+    expectEqual(localized("%@ Hz", "48000"), "48000 Hz", "number passed as text")
+    expectEqual(localized("not in the file: %@", "x"), "not in the file: x", "text that isn't in the file")
+
+    // Another language can put the values in another order
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString).lproj")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try #""%1$@ to %2$@" = "up to %2$@, from %1$@";"#
+        .write(to: folder.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf8)
+    guard let translation = Bundle(path: folder.path) else {
+        print("FAIL no bundle at \(folder.path)")
+        failures += 1
+        return
+    }
+    textBundle = translation
+    defer { textBundle = resources }
+    expectEqual(spokenChannelRange(start: 8, count: 8), "up to 15, from 8", "translated text")
+}
+do {
+    try testLocalizedTexts()
+} catch {
+    print("FAIL localized texts: \(error)")
+    failures += 1
+}
+
 expectEqual(channelRangeText(start: 0, count: 0), "None", "zero count at 0")
 expectEqual(channelRangeText(start: 8, count: 0), "None", "zero count at 8")
 expectEqual(channelRangeText(start: 0, count: 1), "0 - 0", "single channel")

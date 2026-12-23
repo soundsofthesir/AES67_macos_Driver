@@ -6,15 +6,16 @@ let deviceChannelLimit = 128
 
 /// Why a stream was not added when its rate is not the device's.
 func sampleRateProblem(streamRate: UInt32, deviceRate: Double) -> String {
-    "The stream is \(kilohertzText(streamRate)) kHz and the device is \(kilohertzText(UInt32(deviceRate))) kHz"
+    localized("The stream is %1$@ kHz and the device is %2$@ kHz",
+              kilohertzText(streamRate), kilohertzText(UInt32(deviceRate)))
 }
 
 /// Why a stream with `count` channels cannot be added, or nil when it can.
 /// The driver rejects 0-channel streams, so the app must too (#277).
 func streamChannelCountProblem(_ count: UInt16) -> String? {
-    guard count > 0 else { return "Stream has 0 channels" }
+    guard count > 0 else { return localized("Stream has 0 channels") }
     guard Int(count) <= deviceChannelLimit else {
-        return "Stream has \(count) channels, more than the device's \(deviceChannelLimit)"
+        return localized("Stream has %1$@ channels, more than the device's %2$lld", "\(count)", deviceChannelLimit)
     }
     return nil
 }
@@ -104,22 +105,24 @@ func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
     let bytes = bytesPerChannel * Int(channels)
     guard bytes > limit else { return nil }
     let most = limit / bytesPerChannel
-    var text = channels == 1 ? "1 channel doesn't" : "\(channels) channels don't"
-    text += " fit in one packet at \(kilohertzText(sampleRate)) kHz. "
+    var sentences = [localized("%1$lld channels don't fit in one packet at %2$@ kHz.",
+                               Int(channels), kilohertzText(sampleRate))]
     if direction == .receive {
-        text += "Its packets carry \(bytes) bytes of audio and the driver receives at most \(limit). "
+        sentences.append(localized(
+            "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.", "\(bytes)", "\(limit)"))
     }
     if most == 0 {
-        return text + "Not even 1 channel fits at this packet time."
+        sentences.append(localized("Not even 1 channel fits at this packet time."))
+        return sentences.joined(separator: " ")
     }
-    text += "The most is \(most)."
+    sentences.append(localized("The most is %lld.", most))
     if direction == .send {
-        text += " Use two or more send streams."
+        sentences.append(localized("Use two or more send streams."))
         if most >= 8 {
-            text += " Streams of 8 channels work with every AES67 receiver."
+            sentences.append(localized("Streams of 8 channels work with every AES67 receiver."))
         }
     }
-    return text
+    return sentences.joined(separator: " ")
 }
 
 /// The most frames a packet may carry (kMaxFramesPerPacket in Driver/SDPParser.h).
@@ -145,12 +148,12 @@ func parsePacketTime(_ line: String, sampleRate: UInt32) -> Double? {
 /// Why a channel mapping cannot be used, or nil when it can.
 func mappingProblem(_ mapping: ChannelMappingInfo) -> String? {
     if mapping.streamChannelCount == 0 || mapping.deviceChannelCount == 0 {
-        return "Mapping for \"\(mapping.streamName)\" has 0 channels"
+        return localized("Mapping for \"%@\" has 0 channels", mapping.streamName)
     }
     let end = channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
     if end > deviceChannelLimit {
-        return "Mapping for \"\(mapping.streamName)\" ends at device channel \(end - 1), " +
-            "past the last channel \(deviceChannelLimit - 1)"
+        return localized("Mapping for \"%1$@\" ends at device channel %2$@, past the last channel %3$@",
+                         mapping.streamName, "\(end - 1)", "\(deviceChannelLimit - 1)")
     }
     return nil
 }
@@ -172,7 +175,7 @@ func firstFreeChannelBlock(count: UInt16, mappings: [ChannelMappingInfo]) -> UIn
 /// Why `count` channels cannot be mapped, or nil when a free block is left.
 func noFreeBlockProblem(count: UInt16, mappings: [ChannelMappingInfo]) -> String? {
     guard firstFreeChannelBlock(count: count, mappings: mappings) == nil else { return nil }
-    return count == 1 ? "No free device channel is left" : "No \(count) free device channels in a row are left"
+    return localized("No %lld free device channels in a row are left", Int(count))
 }
 
 /// Device channels in use. A channel that two mappings share counts once.
@@ -193,7 +196,7 @@ struct MappingOverlap {
 }
 
 /// How to remove an overlap, shown below the list of them.
-let mappingOverlapFix = "Clear these mappings and map them again."
+let mappingOverlapFix = localized("Clear these mappings and map them again.")
 
 /// One entry for each pair of mappings that share device channels. Versions
 /// before #165 was fixed could save such mappings.
@@ -208,7 +211,8 @@ func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
             let range = channelRangeText(start: start, count: UInt16(end - Int(start)))
             let streamIDs = [first.streamID.uuidString, second.streamID.uuidString].sorted()
             overlaps.append(MappingOverlap(
-                text: "\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)",
+                text: localized("\"%1$@\" and \"%2$@\" both use device channels %3$@",
+                                first.streamName, second.streamName, range),
                 key: (streamIDs + [range]).joined(separator: " ")
             ))
         }
@@ -238,13 +242,13 @@ func validateConfiguration(_ config: DriverConfiguration) -> ValidatedConfigurat
 
     let streams = config.streams.filter { stream in
         guard let problem = streamChannelCountProblem(stream.numChannels) else { return true }
-        problems.append("Skipped stream \"\(stream.name)\": \(problem)")
+        problems.append(localized("Skipped stream \"%1$@\": %2$@", stream.name, problem))
         return false
     }
 
     let mappings = config.mappings.filter { mapping in
         guard let problem = mappingProblem(mapping) else { return true }
-        problems.append("Skipped mapping: \(problem)")
+        problems.append(localized("Skipped mapping: %@", problem))
         return false
     }
 
