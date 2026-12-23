@@ -65,7 +65,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - Apple gives no size limit, and that the largest texts pass is **[not confirmed]**. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - A slow getter or setter would hold up a Core Audio thread, and perhaps other apps' calls. Both must return at once.
 - A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. **[not confirmed]** that they don't leak.
-- libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver uses the default tracer, so an app that reads status once a second would fill the log. Step 2 gives the driver a tracer that skips our properties.
+- libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver's tracer writes nothing ([#595](https://github.com/soundsofthesir/AES67_macos_Driver/issues/595)), so an app that reads status once a second doesn't fill the log.
 
 ### XPC with a Mach service
 
@@ -209,7 +209,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 |---|---|---|---|
 | 0 | [Probe](#step-0-probe) | nothing | It builds |
 | 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. In a second PR, a small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
-| 2 | The driver publishes them, with the control thread. A tracer that skips them | 0 (items 1, 5, 7 and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
+| 2 | The driver publishes them, with the control thread | 0 (items 1, 5, 7 and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
 | 5 | #141 part 1 (saved file), then #141 part 3 (start, stop, retry): two PRs | [#464](https://github.com/soundsofthesir/AES67_macos_Driver/pull/464) | Existing tests pass unchanged, and each part gets its own |

@@ -706,15 +706,20 @@ bool AES67Device::IsChannelName(AudioObjectID objectID, const AudioObjectPropert
            address->mElement >= 1 && address->mElement <= kNumChannels;
 }
 
+bool AES67Device::IsWantsControlsRestored(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const {
+    return address && objectID == GetID() && address->mSelector == kAudioDevicePropertyWantsControlsRestored &&
+           address->mScope == kAudioObjectPropertyScopeGlobal && address->mElement == kAudioObjectPropertyElementMain;
+}
+
 Boolean AES67Device::HasProperty(AudioObjectID objectID, pid_t clientPID,
                                  const AudioObjectPropertyAddress* address) const {
-    if (IsChannelName(objectID, address)) return true;
+    if (IsChannelName(objectID, address) || IsWantsControlsRestored(objectID, address)) return true;
     return aspl::Device::HasProperty(objectID, clientPID, address);
 }
 
 OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID,
                                          const AudioObjectPropertyAddress* address, Boolean* outIsSettable) const {
-    if (!IsChannelName(objectID, address)) {
+    if (!IsChannelName(objectID, address) && !IsWantsControlsRestored(objectID, address)) {
         return aspl::Device::IsPropertySettable(objectID, clientPID, address, outIsSettable);
     }
     if (outIsSettable) *outIsSettable = false;
@@ -724,6 +729,10 @@ OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID
 OSStatus AES67Device::GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID,
                                           const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
                                           const void* qualifierData, UInt32* outDataSize) const {
+    if (IsWantsControlsRestored(objectID, address)) {
+        if (outDataSize) *outDataSize = sizeof(UInt32);
+        return kAudioHardwareNoError;
+    }
     if (!IsChannelName(objectID, address)) {
         return aspl::Device::GetPropertyDataSize(objectID, clientPID, address, qualifierDataSize, qualifierData,
                                                  outDataSize);
@@ -736,6 +745,13 @@ OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
                                       const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
                                       const void* qualifierData, UInt32 inDataSize, UInt32* outDataSize,
                                       void* outData) const {
+    if (IsWantsControlsRestored(objectID, address)) {
+        if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        if (!outDataSize || !outData) return kAudioHardwareIllegalOperationError;
+        *static_cast<UInt32*>(outData) = 0;
+        *outDataSize = sizeof(UInt32);
+        return kAudioHardwareNoError;
+    }
     if (!IsChannelName(objectID, address)) {
         return aspl::Device::GetPropertyData(objectID, clientPID, address, qualifierDataSize, qualifierData,
                                              inDataSize, outDataSize, outData);
