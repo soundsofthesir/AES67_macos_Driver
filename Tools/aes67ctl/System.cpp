@@ -18,6 +18,7 @@
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,7 @@ namespace {
 
 constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
+constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
@@ -316,6 +318,29 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
         facts.groupRoutes.emplace_back(group, routeInterface(route));
     }
     return facts;
+}
+
+KeepAliveState keepAliveState() {
+    KeepAliveState state;
+    // The service reads the system's files, so with others it says nothing about their streams.
+    // Tests name a file to stand in for the installed one
+    const char* plist = usingSystemPaths() ? kKeepAlivePlist : env("AES67_KEEPALIVE_PLIST");
+    struct stat st {};
+    if (!plist || stat(plist, &st) != 0) return state;
+    state.isInstalled = true;
+
+    int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+    timeval boot{};
+    size_t size = sizeof(boot);
+    if (sysctl(mib, 2, &boot, &size, nullptr, 0) != 0) boot.tv_sec = 0;
+    // The installer writes the file each time, just before it starts the service
+    state.secondsToStart = static_cast<long long>(std::time(nullptr)) -
+                           std::max(static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime));
+
+    std::string processes;
+    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes);
+    state.isRunning = keepAliveRuns(exitStatus, processes);
+    return state;
 }
 
 std::string streamsPath() {

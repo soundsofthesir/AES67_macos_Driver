@@ -58,6 +58,22 @@ std::string driverProblem(const DriverState& state);
 /// "muted", "volume 0" or both, or "" if neither is so.
 std::string levelText(const DeviceLevel& level);
 
+/// The installed keepalive service, which keeps send streams running while no
+/// app plays (see KeepAlive.h).
+struct KeepAliveState {
+    bool isInstalled{false};       ///< its LaunchDaemon file is there. A build without it has none
+    std::optional<bool> isRunning; ///< as keepAliveRuns() returns it
+    long long secondsToStart{0};   ///< how long it has had since the Mac started or it was installed
+};
+
+/// Whether `aes67ctl keepalive` runs, from the exit status and output of
+/// `ps -axww -o command=`. One run by hand counts too, as it does the same.
+/// nullopt if ps failed or didn't show every process.
+std::optional<bool> keepAliveRuns(int exitStatus, const std::string& psOutput);
+
+/// What to do about an installed service that doesn't run, or "".
+std::string keepAliveProblem(const KeepAliveState& state);
+
 /// What `doctor` looks at, gathered by System.h (or by a test).
 struct Facts {
     std::string interfaceName;
@@ -75,6 +91,8 @@ struct Facts {
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
     DriverState driver;  ///< left empty by gatherFacts(): setup restarts Core Audio anyway
+    bool hasEnabledSend{false};  ///< as Setup::hasEnabledSend(); left empty by gatherFacts(), as keepAlive
+    KeepAliveState keepAlive;
 };
 
 std::vector<Finding> diagnose(const Facts& facts);

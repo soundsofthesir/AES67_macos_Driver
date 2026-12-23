@@ -458,12 +458,28 @@ echo '{"version": "1.0", "streams": [{"enabled": true, "sdp": {"port": "not a nu
 check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF "1 entry in $AES67_CONFIG_PATH can'"'"'t be read, and the driver skips it" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
 unset AES67_LOG_TOOL_PATH
 
+# doctor looks for the keepalive service of a send stream (#620). A file from
+# long ago stands in for the installed one. A Mac that has the service runs it
+touch -t 202601010000 "$DIR/keepalive.plist"
+rm -f "$AES67_PTP_CONFIG_PATH"
+AES67_CONFIG_PATH="$DIR/send.json" "$CTL" add send 239.69.250.2 --interface lo0 --no-restart >/dev/null
+serviceDoctor() {
+    AES67_CONFIG_PATH="$DIR/send.json" AES67_KEEPALIVE_PLIST="$DIR/keepalive.plist" "$CTL" doctor >"$DIR/out" 2>&1
+}
+if ! ps -axww -o command= | grep -q 'aes67ctl keepalive$'; then
+    serviceDoctor
+    check "doctor only warns for a keepalive service that doesn't run" '[ $? -eq 0 ] && grep -q "^warn  the keepalive service .*Login Items" "$DIR/out"'
+fi
+
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With
 # a file it can't use, it never starts IO
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" keepalive >/dev/null 2>"$DIR/err" &
 keepalive=$!
-sleep 12
+sleep 1
+serviceDoctor
+check "doctor doesn't warn while keepalive runs" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
+sleep 11
 kill "$keepalive"
 wait "$keepalive" 2>/dev/null
 check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'

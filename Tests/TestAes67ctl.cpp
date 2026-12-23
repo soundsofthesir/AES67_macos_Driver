@@ -551,6 +551,39 @@ void testDriverState() {
               levelText({true, true}) == "muted, volume 0", "muted and volume 0 are named");
 }
 
+void testKeepAliveService() {
+    std::cout << "#620: doctor names a keepalive service that doesn't run" << std::endl;
+    const std::string others = "/sbin/launchd\n/usr/sbin/coreaudiod\n-zsh\n/usr/local/bin/aes67ctl doctor\n";
+    CHECK(keepAliveRuns(0, others) == false, "no process of it");
+    CHECK(keepAliveRuns(0, others + "/usr/local/bin/aes67ctl keepalive\n") == true, "the service");
+    CHECK(keepAliveRuns(0, others + "aes67ctl keepalive  \n") == true, "one run by hand");
+    CHECK(keepAliveRuns(0, others + "/Users/x/my build/aes67ctl keepalive") == true, "from a path with a space");
+    CHECK(keepAliveRuns(0, others + "/x/not-aes67ctl keepalive\ntail -f /var/log/aes67driver-keepalive.log\n") == false,
+          "other commands with such a name don't count");
+    CHECK(!keepAliveRuns(1, others).has_value() && !keepAliveRuns(-1, "").has_value(), "unknown if ps fails");
+    CHECK(!keepAliveRuns(0, "-zsh\naes67ctl doctor\n").has_value(), "unknown if ps shows only this user's processes");
+    CHECK(!keepAliveRuns(0, others + "(aes67ctl)\n").has_value(), "unknown if ps hides the arguments");
+
+    Facts facts = healthy();
+    facts.hasEnabledSend = true;
+    facts.keepAlive = {true, false, 3600};
+    const auto findings = diagnose(facts);
+    CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "System Settings > General > Login Items"),
+          "an installed service that doesn't run warns, and says where to look");
+    const auto isQuiet = [](const Facts& given) { return !mentions(diagnose(given), Finding::Level::Warn, "keepalive"); };
+    Facts noSend = facts;
+    noSend.hasEnabledSend = false;
+    CHECK(isQuiet(noSend), "nothing without an enabled send stream");
+    facts.keepAlive = {false, false, 3600};
+    CHECK(isQuiet(facts), "nothing if it isn't installed, as in a build without it");
+    facts.keepAlive = {true, true, 3600};
+    CHECK(isQuiet(facts), "nothing if it runs");
+    facts.keepAlive = {true, std::nullopt, 3600};
+    CHECK(isQuiet(facts), "nothing if that isn't known");
+    facts.keepAlive = {true, false, 5};
+    CHECK(isQuiet(facts), "nothing just after the Mac started or the install");
+}
+
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
     std::vector<uint8_t> packet = {firstByte, 97, 0, 1, 0, 0, 0, 48, 1, 2, 3, 4};
     packet.insert(packet.end(), payload.begin(), payload.end());
@@ -2474,6 +2507,7 @@ int main() {
     testMissingInterfaces();
     testSeveralInterfaces();
     testDriverState();
+    testKeepAliveService();
     testPacketParsing();
     testPtpLog();
     testLockText();

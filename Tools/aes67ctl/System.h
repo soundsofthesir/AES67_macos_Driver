@@ -57,6 +57,9 @@ std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
 /// Core Audio doesn't answer by then, see coreAudioHangs().
 DriverState driverState();
 
+/// The installed keepalive service, for `doctor`. Works without root.
+KeepAliveState keepAliveState();
+
 /// Whether driverState() left a thread waiting for Core Audio. The process
 /// must then end with _exit(), as exit() would run beside that thread.
 bool coreAudioHangs();
