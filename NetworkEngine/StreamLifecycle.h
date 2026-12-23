@@ -101,6 +101,13 @@ public:
     /// The wait before the next try after a failed start; zero while isActive().
     std::chrono::milliseconds retryDelay() const { return retryDelay_; }
 
+    /// The time until the next try, zero if it is due. nullopt if none will
+    /// come: the last start worked, or a receiver has no IO.
+    std::optional<std::chrono::milliseconds> nextTryIn(Clock::time_point now, bool ioActive) const {
+        if (isActive() || !runsWith(ioActive)) return std::nullopt;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::max(retryAt_ - now, Clock::duration::zero()));
+    }
+
     /// Whether to call reopenSender() now because all sends fail (see
     /// SendFailureWatch). Call it about once a second.
     bool shouldReopenSender(Clock::time_point now) {
@@ -110,6 +117,13 @@ public:
     }
 
     bool isRunning() const { return receiver_ ? receiver_->isRunning() : transmitter_ && transmitter_->isRunning(); }
+
+    /// The time since the last start, of any kind; nullopt if it isn't running.
+    std::optional<std::chrono::milliseconds> runningFor(Clock::time_point now) const {
+        if (!isRunning()) return std::nullopt;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::max(now - startedAt_, Clock::duration::zero()));
+    }
 
     /// Puts the stream on other channels, running again afterwards if it ran
     /// before (`wasRunning`). A failure isn't noted: the caller tries the old
@@ -121,7 +135,9 @@ public:
         const auto route = [&](auto& endpoint) {
             return endpoint.updateMapping(mapping) && (!wasRunning || endpoint.isRunning() || endpoint.start());
         };
-        return receiver_ ? route(*receiver_) : route(*transmitter_);
+        const bool moved = receiver_ ? route(*receiver_) : route(*transmitter_);
+        if (moved && wasRunning) startedAt_ = Clock::now();
+        return moved;
     }
 
     /// The stream could not restart on its old channels either.
@@ -140,6 +156,7 @@ public:
 private:
     bool noteStart(bool started) {
         if (started) {
+            startedAt_ = Clock::now();
             sendFailures_.restarted();
             retryDelay_ = std::chrono::milliseconds(0);
             startFailure_.clear();
@@ -158,6 +175,7 @@ private:
     std::unique_ptr<Receiver> receiver_;
     std::unique_ptr<Transmitter> transmitter_;
     std::string startFailure_;  // never empty after a failed start: isActive() goes by it
+    Clock::time_point startedAt_{};
     Clock::time_point retryAt_{};
     std::chrono::milliseconds retryDelay_{0};
     SendFailureWatch sendFailures_;  // transmitters only
