@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <tuple>
 
 namespace AES67 {
 namespace Ptp {
@@ -35,6 +36,11 @@ std::string ipv4Text(uint32_t networkOrder) {
     char text[INET_ADDRSTRLEN] = "";
     ::inet_ntop(AF_INET, &networkOrder, text, sizeof(text));
     return text;
+}
+
+Timestamp timestampOf(uint64_t nanos) {
+    constexpr uint64_t kPerSecond = 1000000000ULL;
+    return Timestamp{nanos / kPerSecond, static_cast<uint32_t>(nanos % kPerSecond)};
 }
 
 double seconds(uint64_t nanos) { return static_cast<double>(nanos) / 1e9; }
@@ -84,35 +90,46 @@ bool TimeReceiver::openSockets() {
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
     event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
+    event.receiveDestination = true;  // for isStray()
     Socket::Options general = event;
     general.port = config_.generalPort;
     std::string failure;
-    if (!event_.open(event, &failure) || !general_.open(general, &failure)) {
-        event_.close();
-        general_.close();
+    bool opened = event_.open(event, &failure) && general_.open(general, &failure);
+    if (opened && config_.peerDelay) {
+        event.group = config_.peerGroup;
+        general.group = config_.peerGroup;
+        opened = peerEvent_.open(event, &failure) && peerGeneral_.open(general, &failure);
+    }
+    if (!opened) {
+        closeOpenSockets();
         startFailure_ = failure;
         return false;
     }
     startFailure_.clear();
+    timeToKeep_.listenAs(self_.clock.toString());
     // Opening them joined the group: nothing is left of an earlier rejoin
     joinDueNs_.reset();
     leftGroup_ = false;
     rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
-    otherDomains_.begin(nowNanos());
+    otherDomains_.begin(nowNanos(), self_.clock);
     lastAnnounceNs_ = nowNanos();
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
         AES67_LOGF("PTP: sending unmarked: cannot set DSCP %u (%s)", static_cast<unsigned>(config_.dscp),
                    markFailure.c_str());
     }
-    for (const auto& [socket, port] : {std::pair(&event_, config_.eventPort), std::pair(&general_, config_.generalPort)}) {
+    // Without peerDelay the last two are closed, and have nothing to report
+    const char* const peer = " for peer-to-peer delay";
+    for (const auto& [socket, port, use] :
+         {std::tuple(&event_, config_.eventPort, ""), std::tuple(&general_, config_.generalPort, ""),
+          std::tuple(&peerEvent_, config_.eventPort, peer), std::tuple(&peerGeneral_, config_.generalPort, peer)}) {
         if (!socket->timestampFailure().empty()) {
-            AES67_NOTICEF("PTP: no kernel receive times on port %u (%s): using the time the thread wakes, which can be "
-                          "tens of milliseconds late", static_cast<unsigned>(port), socket->timestampFailure().c_str());
+            AES67_NOTICEF("PTP: no kernel receive times on port %u%s (%s): using the time the thread wakes, which can be "
+                          "tens of milliseconds late", static_cast<unsigned>(port), use, socket->timestampFailure().c_str());
         }
         if (!socket->optionFailures().empty()) {
-            AES67_NOTICEF("PTP: cannot set socket options on port %u (%s)", static_cast<unsigned>(port),
+            AES67_NOTICEF("PTP: cannot set socket options on port %u%s (%s)", static_cast<unsigned>(port), use,
                           socket->optionFailures().c_str());
         }
     }
@@ -150,6 +167,11 @@ bool TimeReceiver::start() {
     delayTimes_.clear();
     logDelayInterval_ = 0;
     pathDelayMonitor_.reset();
+    peerDelay_ = PeerDelay{};
+    nextPeerRequestNs_ = 0;
+    loggedPeerState_ = PeerDelay::State::Waiting;
+    loggedNeighbour_.reset();
+    otherPeerLogged_ = false;
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = 0;
     ownMaster_.end();
@@ -176,6 +198,8 @@ bool TimeReceiver::reopen() {
     pairer_.reset();
     delayTimes_.clear();
     pathDelayMonitor_.restartRun();
+    peerDelay_.restart();
+    nextPeerRequestNs_ = 0;
     lastRequestUnicast_ = false;
     // The master may now be reached at another address (another subnet
     // after a replug): its next Announce pins the address again, and
@@ -204,8 +228,7 @@ bool TimeReceiver::startThread() {
     } catch (const std::exception& e) {
         AES67_LOGF("PTP: cannot start the receive thread (%s)", e.what());
         running_ = false;
-        event_.close();
-        general_.close();
+        closeOpenSockets();
         return false;
     }
     return true;
@@ -224,8 +247,14 @@ void TimeReceiver::closeSockets() {
     if (thread_.joinable()) {
         thread_.join();
     }
+    closeOpenSockets();
+}
+
+void TimeReceiver::closeOpenSockets() {
     event_.close();
     general_.close();
+    peerEvent_.close();
+    peerGeneral_.close();
 }
 
 TimeReceiver::Status TimeReceiver::status() const {
@@ -233,13 +262,25 @@ TimeReceiver::Status TimeReceiver::status() const {
     return status_;
 }
 
+std::optional<Servo::Estimate> TimeReceiver::followedTime() const {
+    auto time = servo_->estimate();
+    // With peerDelay the servo has no path delay of its own: its time is late by the last link's
+    if (time && config_.peerDelay) {
+        time->masterAnchorNs += static_cast<uint64_t>(std::llround(peerDelay_.delayNs().value_or(0.0)));
+    }
+    return time;
+}
+
 void TimeReceiver::publish() {
     Status s = counters_;
     if (servo_) {
         s.state = servo_->state();
         s.generation = generationBase_ + servo_->generation();
-        s.estimate = servo_->estimate();
+        s.estimate = followedTime();
         s.pathDelayNs = servo_->pathDelayNs();
+    }
+    if (config_.peerDelay && !ownMaster_.active()) {
+        s.pathDelayNs = peerDelay_.delayNs().value_or(0.0);
     }
     if (bestMaster_) {
         s.master = bestMaster_->selected();
@@ -248,6 +289,7 @@ void TimeReceiver::publish() {
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
     s.otherDomain = otherDomains_.hint();
+    s.ownTime = timeToKeep_.own();
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
         s.state = Servo::State::Locked;
@@ -263,11 +305,18 @@ void TimeReceiver::run() {
     while (running_) {
         // A pass that throws backs off and tries again (#113)
         const bool passed = runGuarded("PTP receiver", [this] {
-            pollfd fds[2] = {{event_.fd(), POLLIN, 0}, {general_.fd(), POLLIN, 0}};
-            ::poll(fds, 2, kPollMilliseconds);
+            pollfd fds[4] = {{event_.fd(), POLLIN, 0}, {general_.fd(), POLLIN, 0},
+                             {peerEvent_.fd(), POLLIN, 0}, {peerGeneral_.fd(), POLLIN, 0}};
+            ::poll(fds, config_.peerDelay ? 4 : 2, kPollMilliseconds);
+            // Before a Delay_Req is answered with our time
+            if (ownMaster_.active()) followSleep(hostTimeAsleepNanos());
             // Event first: a Sync is handled before its Follow_Up where both wait
             drain(event_);
             drain(general_);
+            if (config_.peerDelay) {
+                drain(peerEvent_);
+                drain(peerGeneral_);
+            }
             const uint64_t now = nowNanos();
             const bool changed = bestMaster_->tick(seconds(now));
             addresses_.forgetUntracked(*bestMaster_);
@@ -276,11 +325,21 @@ void TimeReceiver::run() {
             }
             servo_->tick(now);
             decideGrandmaster(now);
+            keepTime(now, hostTimeAsleepNanos());
             sendAsGrandmaster(now);
             sendDelayRequestIfDue(now);
+            sendPeerDelayRequestIfDue(now);
             rejoinAfterSilence(now);
             lookAtOtherDomains(now);
             if (const auto line = grandmasterWatch_.changeToLog(now)) AES67_NOTICEF("PTP: %s", line->c_str());
+            if (const auto dropped = delayAnswers_.droppedToLog(now)) {
+                AES67_NOTICEF("PTP: Delay_Req left unanswered since the last such line: %llu over the limit of %llu a "
+                              "second for one address, %llu over the limit of %llu a second in all",
+                              static_cast<unsigned long long>(dropped->overShare),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Share::kPerSecond),
+                              static_cast<unsigned long long>(dropped->overTotal),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Total::kPerSecond));
+            }
             publish();
         });
         if (!passed) {
@@ -293,11 +352,32 @@ void TimeReceiver::drain(Socket& socket) {
     uint8_t buffer[1500];  // an Ethernet frame: Announces may carry TLVs
     uint64_t ticks = 0;
     uint32_t source = 0;
+    const uint32_t group = ::inet_addr(config_.group.c_str());
+    const uint32_t peerGroup = config_.peerDelay ? ::inet_addr(config_.peerGroup.c_str()) : 0;
     for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
         const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
         if (received <= 0) return;
+        // Any of our sockets may get a packet sent to this Mac's own address.
+        // openSockets() has logged it if the kernel can't tell where they went
+        if (isStray(static_cast<MessageType>(buffer[0] & 0x0F), socket.destination(), group, peerGroup)) {
+            logStray(buffer, static_cast<size_t>(received), source, socket.destination());
+            continue;
+        }
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
+}
+
+void TimeReceiver::logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination) {
+    const auto message = parse(data, size);
+    if (!message || message->header.domain != config_.domain || !BestMaster::usable(*message) ||
+        message->header.source.clock == self_.clock) {
+        return;
+    }
+    // It sends to the group as well, and those Announces are used
+    if (bestMaster_->tracks(message->header.source)) return;
+    const auto line = grandmasterWatch_.dropped(*message->announce, ipv4Text(sourceAddress), ipv4Text(destination),
+                                                config_.group, nowNanos());
+    if (line) AES67_NOTICEF("PTP: %s", line->c_str());
 }
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {
@@ -310,7 +390,8 @@ void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks,
         silence_.heard(nowNanos(), logInterval);
     }
     if (!message) return;
-    if (message->header.type == MessageType::DelayReq && message->header.source == self_) {
+    if ((message->header.type == MessageType::DelayReq || message->header.type == MessageType::PdelayReq) &&
+        message->header.source == self_) {
         // Our own Delay_Req looped back: its kernel stamp may give t3 (#122).
         // Only from our own address: another host could copy our identity.
         if (hostTicks != 0 && sourceAddress != 0 && sourceAddress == selfAddress_) {
@@ -329,6 +410,8 @@ bool TimeReceiver::isFromNetwork(const std::optional<Message>& message, uint32_t
         const Header& header = message->header;
         // our own Delay_Req looped back,
         if (header.source.clock == self_.clock) return false;
+        // peer-to-peer delay messages, which have another group,
+        if (config_.peerDelay && isPeerDelay(header.type)) return false;
         // the answer to a unicast Delay_Req, which a switch forwards to us
         // whether or not it forwards the group,
         if (header.type == MessageType::DelayResp && lastRequestUnicast_ && message->requestingPort == self_) {
@@ -367,7 +450,10 @@ void TimeReceiver::leaveGroup(uint64_t nowNs) {
     std::string failure;
     const bool eventLeft = event_.leaveGroup(&failure);
     const bool generalLeft = general_.leaveGroup(&failure);
-    leftGroup_ = eventLeft && generalLeft;
+    // The peer delay group goes with it. Without peerDelay these two are closed, and this does nothing
+    const bool peerEventLeft = peerEvent_.leaveGroup(&failure);
+    const bool peerGeneralLeft = peerGeneral_.leaveGroup(&failure);
+    leftGroup_ = eventLeft && generalLeft && peerEventLeft && peerGeneralLeft;
     if (!leftGroup_) logRejoinFailure(failure);
 }
 
@@ -375,7 +461,9 @@ void TimeReceiver::joinGroupAgain(uint64_t nowNs) {
     std::string failure;
     const bool eventJoined = event_.joinGroup(&failure);
     const bool generalJoined = general_.joinGroup(&failure);
-    if (!eventJoined || !generalJoined) {
+    const bool peerEventJoined = peerEvent_.joinGroup(&failure);
+    const bool peerGeneralJoined = peerGeneral_.joinGroup(&failure);
+    if (!eventJoined || !generalJoined || !peerEventJoined || !peerGeneralJoined) {
         joinDueNs_ = nowNs + nanos(config_.rejoinGapSeconds);
         logRejoinFailure(failure);
         return;
@@ -394,13 +482,25 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
 }
 
 void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
-    if (otherDomains_.update(nowNs, master_.has_value() || ownMaster_.active())) {
-        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain).c_str());
+    // Also while this Mac is the grandmaster: devices on the other domain don't follow it (#602)
+    if (otherDomains_.update(nowNs, master_.has_value())) {
+        AES67_NOTICEF("PTP: %s", describe(otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
+    }
+    // Without peerDelay the next path delay line says so. With it there is none, and no new
+    // "locked" line either if the servo still holds the lock (#623)
+    if (config_.peerDelay && master_ && otherDomains_.ownMasterToLog()) {
+        AES67_NOTICEF("PTP: %s", describeOwnMaster(config_.domain).c_str());
     }
 }
 
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
     if (message.header.source.clock == self_.clock) return;  // from our own clock
+    if (config_.peerDelay && message.header.type == MessageType::PdelayReq) {
+        // In any domain: a link's delay is the same in all of them, and a
+        // transparent clock may ask in another than its masters use
+        answerPeerDelayReq(message, hostReceiveNs, sourceAddress);
+        return;
+    }
     if (message.header.domain != config_.domain) {
         if (BestMaster::usable(message)) {
             otherDomains_.heard(message.header.domain, message.announce->grandmasterIdentity,
@@ -414,6 +514,8 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
         case MessageType::FollowUp: onFollowUp(message); break;
         case MessageType::DelayResp: onDelayResp(message, sourceAddress); break;
         case MessageType::DelayReq: answerDelayReq(message, hostReceiveNs, sourceAddress); break;
+        case MessageType::PdelayResp:
+        case MessageType::PdelayRespFollowUp: onPeerDelayAnswer(message, hostReceiveNs, sourceAddress); break;
         default: break;
     }
 }
@@ -421,6 +523,7 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     // Even one BestMaster can't use: its sender is a master all the same
     lastAnnounceNs_ = nowNanos();
+    timeToKeep_.announceHeard();
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
     const uint64_t now = nowNanos();
@@ -428,7 +531,13 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
         const auto line = grandmasterWatch_.ignored(*message.announce, ipv4Text(sourceAddress), now);
         if (line) AES67_NOTICEF("PTP: %s", line->c_str());
     }
+    const bool wasFull = bestMaster_->wasFull();
     const bool changed = bestMaster_->onAnnounce(message, seconds(now));
+    if (!wasFull && bestMaster_->wasFull()) {  // once from start to stop
+        AES67_NOTICEF("PTP: the list of masters is full: over %zu announce on domain %u. If the network has fewer, a "
+                      "device sends false Announces",
+                      config_.bestMaster.maxForeignMasters, static_cast<unsigned>(config_.domain));
+    }
     addresses_.forgetUntracked(*bestMaster_);
     if (changed) {
         masterChanged();
@@ -462,8 +571,8 @@ void TimeReceiver::masterChanged() {
         // The same grandmaster by another sender: two boundary clocks are
         // separate clocks, so the line is kept only if this sender's Syncs
         // and Delay_Req exchanges show it is close enough (keptPathDelay).
-        // Only a locked line is worth keeping
-        if (servo_->state() != Servo::State::Acquiring) {
+        // Only a locked line is worth keeping, and with peerDelay there are no such exchanges
+        if (servo_->state() != Servo::State::Acquiring && !config_.peerDelay) {
             pathCheck_.emplace();
         } else {
             newTimeline();
@@ -531,7 +640,7 @@ void TimeReceiver::useSync(const SyncSample& sample) {
     servoGrandmaster_ = grandmaster_;
 }
 
-void TimeReceiver::PathCheck::onSync(double error) {
+void PathCheck::onSync(double error) {
     if (syncs == 0 || error > syncErrors[0]) {
         syncErrors[1] = syncs == 0 ? error : syncErrors[0];
         syncErrors[0] = error;
@@ -541,7 +650,7 @@ void TimeReceiver::PathCheck::onSync(double error) {
     ++syncs;
 }
 
-void TimeReceiver::PathCheck::onDelay(double residual) {
+void PathCheck::onDelay(double residual) {
     if (delays == 0 || residual < delayResiduals[0]) {
         delayResiduals[1] = delays == 0 ? residual : delayResiduals[0];
         delayResiduals[0] = residual;
@@ -686,7 +795,11 @@ TimeReceiver::DelayRespCheck TimeReceiver::checkDelayResp(const Message& message
 
 void TimeReceiver::onOwnDelayReq(const Message& message, uint64_t kernelReceiveNs) {
     if (!config_.kernelSendTimes || message.header.domain != config_.domain) return;
-    delayTimes_.onLoopback(message.header.sequenceId, kernelReceiveNs);
+    if (message.header.type == MessageType::PdelayReq) {
+        peerDelay_.onLoopback(message.header.sequenceId, kernelReceiveNs);
+    } else {
+        delayTimes_.onLoopback(message.header.sequenceId, kernelReceiveNs);
+    }
 }
 
 void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
@@ -775,8 +888,10 @@ void TimeReceiver::ignoreDelayResp(const char* reason) {
     ++ignoredDelayResps_;
     const uint64_t now = nowNanos();
     if (ignoredDelayRespLogNs_ != 0 && now - ignoredDelayRespLogNs_ < kIgnoredLogIntervalNs) return;
-    AES67_LOGF("PTP: ignored %llu Delay_Resp since the last report (latest: %s)",
-               static_cast<unsigned long long>(ignoredDelayResps_), reason);
+    // With peerDelay no Delay_Req goes out, so all of them are of the other kind
+    AES67_LOGF("PTP: ignored %llu %s since the last report (latest: %s)",
+               static_cast<unsigned long long>(ignoredDelayResps_), config_.peerDelay ? "Pdelay_Resp" : "Delay_Resp",
+               reason);
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = now;
 }
@@ -791,7 +906,7 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     // No point measuring the delay before there is a line to measure it
     // against: the servo follows this master, or is checking whether its
     // line can be kept for it
-    if (!master_ || (servoMaster_ != master_ && !pathCheck_) || nowNs < nextDelayNs_) {
+    if (config_.peerDelay || !master_ || (servoMaster_ != master_ && !pathCheck_) || nowNs < nextDelayNs_) {
         return;
     }
     judgeLastDelayReq(nowNs);
@@ -819,6 +934,79 @@ void TimeReceiver::sendDelayRequestIfDue(uint64_t nowNs) {
     scheduleDelayRequest(nowNs);
 }
 
+void TimeReceiver::sendPeerDelayRequestIfDue(uint64_t nowNs) {
+    // With or without a master, so that the delay is known when one comes
+    if (!config_.peerDelay || nowNs < nextPeerRequestNs_) return;
+    nextPeerRequestNs_ = nowNs + kPeerRequestIntervalNs;
+    peerDelay_.nextRequestDue(nowNs);
+    const uint16_t sequence = peerSequence_++;
+    const auto request = buildPdelayReq(self_, config_.domain, sequence);
+    const uint64_t beforeNs = nowNanos();
+    if (event_.sendTo(config_.peerGroup, config_.eventPort, request.data(), request.size())) {
+        peerDelay_.sent(sequence, beforeNs, nowNanos());
+    } else {
+        peerDelay_.sendFailed(errno, nowNs);
+    }
+    logPeerDelay();
+}
+
+void TimeReceiver::answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
+    PdelayAnswerLimit& limit =
+        peerDelay_.isNeighbour(message.header.source, sourceAddress) ? neighbourAnswers_ : otherPeerAnswers_;
+    if (!limit.allow(nowNanos())) return;
+    // Two-step, with both times from our host clock, and the request's
+    // correction field in the Follow_Up (11.4.3). The send time is read just
+    // before sendto(), as t3 of a Delay_Req is: too early only makes the link
+    // look longer to the neighbour
+    const uint8_t domain = message.header.domain;
+    const uint16_t sequence = message.header.sequenceId;
+    const auto answer =
+        buildPdelayResp(self_, domain, sequence, true, timestampOf(hostReceiveNs), message.header.source);
+    const uint64_t sentNs = nowNanos();
+    // Unanswered if it can't be sent: the neighbour asks again
+    if (!event_.sendTo(config_.peerGroup, config_.eventPort, answer.data(), answer.size())) return;
+    const auto followUp = buildPdelayRespFollowUp(self_, domain, sequence, timestampOf(sentNs), message.header.source,
+                                                  message.header.correction);
+    general_.sendTo(config_.peerGroup, config_.generalPort, followUp.data(), followUp.size());
+}
+
+void TimeReceiver::onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
+    if (!config_.peerDelay) return;
+    const auto outcome = message.header.type == MessageType::PdelayResp
+        ? peerDelay_.onResponse(message, self_, sourceAddress, hostReceiveNs)
+        : peerDelay_.onFollowUp(message, self_, sourceAddress);
+    logPeerDelay();
+    if (outcome == PeerDelay::Outcome::TooLong) ignoreDelayResp("over 0.5 ms, too long for one link");
+    if (outcome == PeerDelay::Outcome::Implausible) ignoreDelayResp("implausible path delay or turnaround");
+    if (outcome == PeerDelay::Outcome::OtherPort && !otherPeerLogged_) {
+        otherPeerLogged_ = true;
+        AES67_NOTICEF("PTP: peer delay: more than one port answers Pdelay_Req, the latest %s at %s: a device on the "
+                      "way does not support peer-to-peer delay, or an answer is forged",
+                      message.header.source.clock.toString().c_str(), ipv4Text(sourceAddress).c_str());
+    }
+}
+
+void TimeReceiver::logPeerDelay() {
+    const auto state = peerDelay_.state();
+    const auto& neighbour = peerDelay_.neighbour();
+    if (state == loggedPeerState_ && neighbour == loggedNeighbour_) return;
+    if (neighbour != loggedNeighbour_) otherPeerLogged_ = false;
+    loggedPeerState_ = state;
+    loggedNeighbour_ = neighbour;
+    if (state == PeerDelay::State::Measured) {
+        AES67_NOTICEF("PTP: peer delay: being measured, %s at %s answers Pdelay_Req",
+                      neighbour->port.clock.toString().c_str(), ipv4Text(neighbour->address).c_str());
+        return;
+    }
+    const auto delay = peerDelay_.delayNs();
+    char meanwhile[64] = "without a path delay";
+    if (delay) std::snprintf(meanwhile, sizeof(meanwhile), "with the last path delay, %.1f us", *delay / 1000.0);
+    const int error = peerDelay_.sendError();
+    AES67_NOTICEF("PTP: peer delay: %s%s; carrying on %s",
+                  error == 0 ? "no usable answer to Pdelay_Req" : "cannot send Pdelay_Req: ",
+                  error == 0 ? "" : std::strerror(error), meanwhile);
+}
+
 void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
     if (!config_.grandmaster) return;
     const auto selected = bestMaster_->selected();
@@ -834,14 +1022,40 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
         return;
     }
     // Not during holdover, which keeps the last master's time in case it returns
-    if (selected || servo_->state() != Servo::State::Acquiring ||
-        nowNs < lastAnnounceNs_ + nanos(config_.grandmasterAfterSeconds)) {
-        return;
-    }
+    const uint64_t asleepNs = hostTimeAsleepNanos();
+    const uint64_t waitNs =
+        timeToKeep_.waitNs(nanos(config_.grandmasterAfterSeconds), config_.logAnnounceInterval, nowNs, asleepNs);
+    if (selected || servo_->state() != Servo::State::Acquiring || nowNs < lastAnnounceNs_ + waitNs) return;
     newTimeline();
     grandmasterWatch_.forget();
-    groupSendFailureLogged_ = false;
-    ownMaster_.begin(nowNs, systemClockNanos());
+    groupSendFailures_.begin();
+    if (timeToKeep_.beginWith(ownMaster_, nowNs, asleepNs)) {
+        AES67_NOTICEF("PTP: this Mac goes on with %s",
+                      timeToKeep_.own() ? "the time it gave out before" : "the time of the grandmaster it followed");
+    } else {
+        ownMaster_.begin(nowNs, systemClockNanos(), asleepNs);
+    }
+}
+
+void TimeReceiver::keepTime(uint64_t nowNs, uint64_t asleepNs) {
+    if (!config_.grandmaster) return;
+    if (ownMaster_.active()) {
+        timeToKeep_.asMaster(ownMaster_, nowNs, asleepNs);
+    } else {
+        timeToKeep_.asReceiver(servo_->state(), generationBase_ + servo_->generation(), followedTime(), nowNs,
+                               asleepNs);
+    }
+}
+
+void TimeReceiver::followSleep(uint64_t asleepNs) {
+    const uint64_t sleptNs = ownMaster_.addSleep(asleepNs);
+    if (sleptNs == 0) return;
+    // For this Mac's streams it is a new timeline: published with the new time,
+    // so the offset is picked again once. On the network nothing starts again.
+    // We don't listen for another master first: any real grandmaster wins after
+    // two Announces, and followers that hold over are waiting for our Syncs
+    ++generationBase_;
+    AES67_NOTICEF("PTP: this Mac slept for %.1f s: its time as the grandmaster moves on by that", seconds(sleptNs));
 }
 
 void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
@@ -849,33 +1063,35 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
     if (ownMaster_.announceDue(nowNs)) {
         const Candidate own = ownMaster_.candidate(self_);
         sendToGroup(general_, config_.generalPort,
-                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce));
+                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce),
+                    SendFailures::Kind::Announce);
     }
     if (ownMaster_.syncDue(nowNs)) {
         const uint16_t sequence = syncSequence_++;
         const auto sync =
             buildSync(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval, true, Timestamp{});
         const uint64_t t1 = nowNanos();
-        if (!sendToGroup(event_, config_.eventPort, sync)) return;
+        const bool isSent = sendToGroup(event_, config_.eventPort, sync);
+        const uint64_t afterNs = nowNanos();
+        if (!isSent || !syncSendTime_.isGoodEnough(t1, afterNs)) return;
         sendToGroup(general_, config_.generalPort,
                     buildFollowUp(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval,
                                   ownMaster_.timeAt(t1)));
     }
 }
 
-bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes) {
-    if (socket.sendTo(config_.group, port, bytes.data(), bytes.size())) return true;
-    const int error = errno;
-    if (!groupSendFailureLogged_) {
-        groupSendFailureLogged_ = true;
-        AES67_NOTICEF("PTP: cannot send as the grandmaster on '%s' (%s), still trying", interfaceName_.c_str(),
-                      std::strerror(error));
+bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                               SendFailures::Kind kind) {
+    const bool isSent = socket.sendTo(config_.group, port, bytes.data(), bytes.size());
+    const int error = isSent ? 0 : errno;
+    if (const auto change = groupSendFailures_.sent(kind, isSent, nowNanos())) {
+        AES67_NOTICEF("PTP: %s", describe(*change, interfaceName_, std::strerror(error)).c_str());
     }
-    return false;
+    return isSent;
 }
 
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
-    if (!ownMaster_.active()) return;
+    if (!ownMaster_.active() || !delayAnswers_.allow(sourceAddress, hostReceiveNs, nowNanos())) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
     // The answer carries the request's correction field (IEEE 1588-2008 11.3).
     // Only one to the group gives an interval (13.3.2.11, table 24)

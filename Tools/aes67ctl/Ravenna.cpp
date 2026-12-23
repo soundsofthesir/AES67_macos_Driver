@@ -12,22 +12,43 @@ namespace Ctl {
 namespace {
 
 constexpr size_t kMaxNameLength = 128;
+constexpr size_t kMaxProblemLength = 200;
 constexpr auto kFinishPoll = std::chrono::milliseconds(10);
 
 std::string notRead(const std::string& address, const std::string& name, const std::string& why) {
     return "RAVENNA stream  " + address + "  " + forLog(name, kMaxNameLength) + "\n    " + why + "\n";
 }
 
-std::optional<DiscoveredSession> describe(const std::string& url, const std::string& address,
-                                          std::chrono::milliseconds timeout) {
-    RTSPClient client(url);
-    client.setTimeout(static_cast<int>(timeout.count()));
-    const auto sdp = client.describe();
-    if (!sdp) return std::nullopt;
-    return DiscoveredSession{*sdp, client.getLastResponse().body, address, std::chrono::steady_clock::now()};
+}  // namespace
+
+std::string unreadableText(const std::string& problem) {
+    return "its description can't be read: " + forLog(problem, kMaxProblemLength);
 }
 
-}  // namespace
+bool isSdpWithoutAudio(const std::string& text) {
+    return text.rfind("v=0", 0) == 0 && text.find("\nm=audio") == std::string::npos;
+}
+
+RavennaStreams::Reply RavennaStreams::describe(const std::string& url, const std::string& address,
+                                               const std::string& interfaceAddress,
+                                               std::chrono::milliseconds timeout) {
+    RTSPClient client(url);
+    client.setInterfaceAddress(interfaceAddress);
+    client.setTimeout(static_cast<int>(timeout.count()));
+    const auto sdp = client.describe();
+    const RTSPResponse& response = client.getLastResponse();
+    Reply reply;
+    if (sdp) {
+        reply.session = DiscoveredSession{*sdp, response.body, address, std::chrono::steady_clock::now()};
+        return reply;
+    }
+    // Without "v=0" at its start, what the device sent is no description
+    if (!response.isSuccess() || response.body.rfind("v=0", 0) != 0) return reply;
+    reply.withoutAudio = isSdpWithoutAudio(response.body);
+    reply.sdpText = response.body;
+    SDPParser::parseString(response.body, &reply.problem);
+    return reply;
+}
 
 std::string ravennaUrl(const std::string& address, uint16_t port, const std::string& name) {
     static const std::string kUnreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
@@ -46,8 +67,8 @@ std::string ravennaUrl(const std::string& address, uint16_t port, const std::str
     return url;
 }
 
-RavennaStreams::RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout)
-    : finder_(std::move(finder)), timeout_(timeout) {}
+RavennaStreams::RavennaStreams(MdnsFinder finder, std::string interfaceAddress, std::chrono::milliseconds timeout)
+    : finder_(std::move(finder)), interfaceAddress_(std::move(interfaceAddress)), timeout_(timeout) {}
 
 RavennaStreams::Found RavennaStreams::take(Clock::time_point now) {
     const auto services = finder_();
@@ -57,7 +78,7 @@ RavennaStreams::Found RavennaStreams::take(Clock::time_point now) {
     return found;
 }
 
-RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
+RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking, bool stoppedEarly) {
     const auto services = finder_();
     const auto end = Clock::now() + asking;
     Found found;
@@ -76,7 +97,7 @@ RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
             continue;
         }
         found.failures += notRead(service.addresses.front(), service.name,
-                                  "not read over RTSP before browse ended: browse for longer");
+                                  "not read over RTSP " + outOfTime(stoppedEarly));
     }
     return found;
 }
@@ -88,18 +109,26 @@ void RavennaStreams::collect(const std::vector<MdnsService>& services, Clock::ti
         }
         const Reply reply = asked.reply.get();
         asked.at = now;
-        if (reply) {
+        if (reply.session || reply.withoutAudio) {
             asked.answered = true;
-            found.sessions.push_back(*reply);
+            if (reply.session) found.sessions.push_back(*reply.session);
             continue;
         }
         ++asked.failures;
+        if (!reply.problem.empty()) {
+            asked.unreadable = UnreadableStream{reply.sdpText, asked.address, reply.problem,
+                                                notRead(asked.address, name, unreadableText(reply.problem))};
+        }
         const auto service = std::find_if(services.begin(), services.end(),
                                           [&name = name](const MdnsService& s) { return s.name == name; });
         // Its other addresses come first
         const bool triedAll = service == services.end() || asked.failures >= service->addresses.size();
         if (triedAll && !asked.printed) {
-            found.failures += notRead(asked.address, name, "no stream description over RTSP");
+            if (asked.unreadable) {
+                found.unreadable.push_back(*asked.unreadable);
+            } else {
+                found.failures += notRead(asked.address, name, "no stream description over RTSP");
+            }
             asked.printed = true;
         }
     }
@@ -138,7 +167,7 @@ void RavennaStreams::ask(const std::vector<MdnsService>& services, Clock::time_p
         Asked& asked = asked_[service.name];
         asked.address = address;
         asked.reply = std::async(std::launch::async, describe, ravennaUrl(address, service.port, service.name),
-                                 address, timeout_);
+                                 address, interfaceAddress_, timeout_);
     }
 }
 

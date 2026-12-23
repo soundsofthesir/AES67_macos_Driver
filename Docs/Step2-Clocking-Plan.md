@@ -1,13 +1,13 @@
 # Step 2: Clocking Redesign Plan
 
-| Clock | Drives | Source today |
+| Clock | Drives | Source before step 2 |
 |---|---|---|
 | Core Audio device clock | When Core Audio reads and writes the device | libASPL default `GetZeroTimeStampImpl`: the Mac's host clock at the nominal rate |
-| RX consume thread | When received packets move into the ring buffers | `steady_clock` timer, now steered to the sender's packet rate (step 1) |
+| RX consume thread | When received packets move into the ring buffers | `steady_clock` timer, steered to the sender's packet rate (step 1) |
 | TX thread | When packets are sent | `steady_clock` timer at a fixed 1 ms |
 | Remote sender | When packets arrive | Its PTP-locked media clock |
 
-Consequences: sender-versus-Mac drift accumulates in the ring buffers until they under- or overflow; received RTP timestamps are ignored, so latency is not fixed and streams are not sample-aligned with each other; transmitted RTP timestamps start at 0, so PTP-aligned receivers (Dante in AES67 mode, RAVENNA) cannot play them; two apps recording at once drain each other's input.
+Consequences before step 2: sender-versus-Mac drift accumulates in the ring buffers until they under- or overflow; received RTP timestamps are ignored, so latency is not fixed and streams are not sample-aligned with each other; transmitted RTP timestamps start at 0, so PTP-aligned receivers (Dante in AES67 mode, RAVENNA) cannot play them; two apps recording at once drain each other's input.
 
 ## Goal
 
@@ -83,7 +83,7 @@ Override `GetZeroTimeStampImpl`:
 
 - At `StartIO`, choose `mediaBase` (a multiple of the period near the current media position), so device sample time `T = M - mediaBase` starts near 0.
 - Zero timestamp: `k = floor((media(now) - mediaBase) / P)`, return `sampleTime = k * P`, `hostTime = host(mediaBase + k * P)`, `seed = generation`.
-- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, on an interface restart, or when no master is selected outside holdover (#110).
+- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, when the interface is gone or can't be opened, or when no master is selected outside holdover (#110). An interface change that the receiver can reopen its sockets after keeps it (#139). Core Audio is told of changes to both from a thread that StopIO does not wait for (`Driver/HalNotifier.h`, #529).
 - Sample rate changes rebase `mediaBase`.
 
 ### RX: playout by timestamp
@@ -148,7 +148,7 @@ The card also has an NMOS tab, so streams there may be managed through NMOS (IS-
   - No lock held across calls.
 - Servo: (host ticks, PTP ns) pairs into a windowed least-squares fit or a PI loop with a frequency integrator, with minimum-delay outlier rejection (software timestamps are positively skewed). It outputs the MediaClock model directly.
 - t3 (Delay_Req send time) is taken in userspace just before `sendto`. An early t3 only makes a delay look longer, which the servo's minimum filter discards; a late one would make it look shorter, which the filter would keep. Any remaining bias can be absorbed by a calibration offset. The `kernelSendTime` setting in `ptp.json` (#122, off by default) takes t3 instead from the kernel stamp on our own multicast Delay_Req as it loops back, when that stamp falls within the `sendto` call. macOS takes that stamp on its input thread, so it may be late; the setting stays off until it is measured on hardware (#143).
-- Holdover on master loss keeps the last rate; re-acquisition slews if the error is small, otherwise steps (new seed).
+- Holdover on master loss keeps the last rate; re-acquisition slews if the error is small, otherwise picks a new offset between PTP time and the media clock. The clock itself never steps, so the seed stays.
 - Diagnostics snapshot (state, master, offset, rate, path delay, counters) for the Manager app once the control path exists.
 
 #### Lessons from marcnnn's fork (reviewed October 2026)
@@ -172,7 +172,7 @@ Only needed for streams not on the device's clock: a different PTP domain, or se
 - **libsamplerate** (BSD-2): smooth ratio changes, no allocation after setup.
 - **soxr** (LGPL): lower latency.
 
-The repo is GPL-3.0, so GPL options such as zita-resampler are also acceptable. Run the ASRC on the receive thread, never the IO thread, and drive its ratio from the playout buffer's position error.
+The repo is MIT, so GPL libraries such as zita-resampler can't be used. Run the ASRC on the receive thread, never the IO thread, and drive its ratio from the playout buffer's position error.
 
 ## What this replaces
 
@@ -254,15 +254,15 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 - Implementation:
   - **Measurement.** Each accepted packet's margin is how far ahead of the read point its end landed: `position + frames - (arrival - link offset)`, using the kernel arrival time and the sub-sample clock position. If the local clock is fast relative to the sender, margins shrink; if slow, they grow.
   - **`ClockServo`** (`NetworkEngine/Clock/ClockServo.h`) is a PI loop on that margin. Jitter only ever delays packets, so it measures the largest margin in each 100 ms window, then takes the median of the last 5 windows: under heavy jitter a window can hold no undelayed packet, and one such window must not kick the rate. It is critically damped at 0.1 rad/s (settles in about 40 s), clamped to +/-2000 ppm, and integrates over the nominal window period so an outage does not weigh one stale error by its length.
-  - **`RecoveredClockSource`** chooses the reference: the first stream to report. Other streams are ignored until the reference has been silent for 1 s, when the next one takes over at the current rate. A stopped reference is released with the rate held. When a stream's margins jump (its placement re-anchored, the shared network mapping moved, or the timeline restarted), the servo re-learns its reference margin bumplessly, folding the proportional term into the integral so the rate does not step.
-  - **Device.** `AES67Device` owns the source. Rate updates call `MediaClock::setRate` at the current host time, under the clock write lock. A timeline restart (IO start, sample rate change) resets the source first, so no rate steered against the old timeline lands on the new one. Correction (2026-10-03): this originally said TX runs on the same clock and so is frequency-locked to the received stream. It did not: TX was still paced by the host clock and read Core Audio's output first-in-first-out, so with a drifting sender the output rings would slowly fill or drain. Phase 5's media-paced transmitter (below) makes it true, which may be what the Riedel's "synton" play mode needs.
+  - **`RecoveredClockSource`** chooses the reference: the first stream to report. Other streams are ignored until the reference has been silent for 1 s, when the next one takes over at the current rate. A stopped reference is released with the rate held. With a stream named by `clockSource` in `streams.json`, only that one reports, so none takes over, and the clock has a domain made from its sender (#170). When a stream's margins jump (its placement re-anchored, the shared network mapping moved, or the timeline restarted), the servo re-learns its reference margin bumplessly, folding the proportional term into the integral so the rate does not step.
+  - **Device.** `AES67Device` owns the source. Rate updates call `MediaClock::setRate` at the current host time, under the clock write lock. While PTP has the clock, the rate is refused, and the servo starts again from the rate in force each time, so it adds up no error. When PTP lets go, the stream carries on from the rate the clock has (#514). A timeline restart (IO start, sample rate change) resets the source first, so no rate steered against the old timeline lands on the new one. Correction (2026-10-03): this originally said TX runs on the same clock and so is frequency-locked to the received stream. It did not: TX was still paced by the host clock and read Core Audio's output first-in-first-out, so with a drifting sender the output rings would slowly fill or drain. Phase 5's media-paced transmitter (below) makes it true, which may be what the Riedel's "synton" play mode needs.
 - Result:
   - `Tests/TestClockRecovery.cpp` runs the real `RtpPlacement` against a simulated drifting sender. Without the servo, a 100 ppm sender re-anchors repeatedly. With it, 8 hours at +/-100 ppm gave no re-anchors and no drops, latency constant to +/-1 sample once settled, the rate within 0.5 ppm of the sender's, and no rate step above 5 ppm. A 1000 ppm sender acquired without leaving the window; 3 ms of jitter stayed locked.
   - Over multicast loopback through a real `RTPReceiver`, with a faster test servo (1 rad/s), a sender 1500 ppm fast re-anchored without recovery. With recovery it played with 0 re-anchors and 0 silent samples, and the clock ran at the sender's rate to within about 40 ppm averaged over 3 s. `TestCriticalPathRegressions` checks the real device steers its clock and returns to nominal on an IO restart.
   - Key tests were checked by mutation (no median filter, non-bumpless reacquire, takeover without the silence check, takeover resetting the rate, time-weighted integral), and the suites run clean under ThreadSanitizer.
   - Real HAL (2026-10-03): with two host-only streams from a real-time priority sender 200 ppm fast, Core Audio's measured device rate converged on +200 ppm. It peaked at +228 ppm around 17 s, paying back the phase error built up during acquisition, then decayed (+204 ppm by 55 s). Audio was continuous: 0 re-anchors and 0 breaks in 2.88 M samples. In a first run, every 3 s window from 25 s on was within 8.3 ppm of +200 (most within 3 ppm). Only one coreaudiod restart was used for the whole session.
   - Pending: criterion 3 on the Riedel.
-  - Limitation: one reference clock. A second sender on an unrelated clock still drifts against the device and re-anchors; its re-anchors of the shared mapping make the reference re-learn its margin rather than kick the rate. PTP (phase 4) or ASRC (phase 6) handles it.
+  - Limitation: one reference clock. A second sender on an unrelated clock still drifts against the device and re-anchors; if the reference follows the shared mapping, the second sender's drift re-anchors move it too, and it re-learns its margin rather than kick the rate. A reference with its own anchor stays where it is (#543). When another sender's timestamps jump by more than two link offsets, every stream that doesn't jump with it stays where it is. A smaller jump looks like drift: a stream on the shared mapping goes along, and if that puts it outside its window it is silent for 50 ms and then goes back to its place with an anchor of its own. PTP (phase 4) or ASRC (phase 6) handles it.
 
 ### Phase 4: PTP
 
@@ -279,19 +279,20 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - The media clock runs at the servo's rate, and phase error is removed by a rate correction of at most 100 ppm over about 2 s.
     - Taking over picks the whole-sample offset nearest the clock as it is, so there is no jump and no new seed.
     - A new PTP timeline (another master, a step) or a phase error over 1 ms picks a new offset instead.
-    - Before lock, and while a new master is acquired, the rate is held.
+    - Before lock, and while a new master is acquired, the rate is held. When PTP stops being followed, the phase correction is taken out of it first (#508).
     - While PTP has the clock, the recovered source does not steer it.
     - Clock stability is reported from lock, and the clock domain from the grandmaster identity and domain.
   - **Off by default.** `ptp.json` (next to `streams.json`) turns it on: `{"enabled": true, "interface": "en0", "domain": 0, "hybrid": false}`. Anything malformed leaves it off. The receiver retries every 2 s until its interface exists.
   - **RX and TX on PTP time** (5b):
     - While PTP has the clock, the device fixes the shared network time mapping at PTP's offset. Receivers place each packet by its timestamp (minus the stream's mediaclk offset) at PTP time plus the offset, whenever it arrives.
     - Placement never moves a fixed mapping. A stream off PTP time gets an anchor of its own, but only after a sustained run: one straggler stamped before its sender moved onto PTP earns nothing. Such a stream goes back to PTP's mapping once its packets have landed inside PTP's playout window for as long as any run must last (50 ms), each with a quarter of a link offset to spare at both ends, whether or not its own anchor still holds them. Packets nearer an edge than that leave it on its own anchor, so it cannot go back and forth. Before #315 it never went back, and a spell of late packets left it off PTP time for good. A new PTP offset makes every receiver start over against it.
+    - Known limitation (#564): after PTP lets go, the mapping stays fixed at PTP's last offset. If the packets of two receive streams of one sender then no longer fit it, for example after the Mac slept, each stream takes an anchor from the arrival of its own packets. The two can be a few ms apart until IO restarts or PTP locks again, and the log doesn't say so. This was found by reading the code.
     - Transmitters stamp `M - K + mediaclk`, and carry on unbroken from the last timestamp if PTP lets go.
-    - Once a grandmaster is followed, TX streams announce `ts-refclk:ptp=IEEE1588-2008:<grandmaster>:<domain>` (AES67's form, as Dante and RAVENNA write it) and `mediaclk:direct=<offset>`. A new grandmaster re-announces them with a new session version.
+    - Once a grandmaster is followed, TX streams announce `ts-refclk:ptp=IEEE1588-2008:<grandmaster>:<domain>` (AES67's form, as Dante and RAVENNA write it) and `mediaclk:direct=<offset>`. A new grandmaster re-announces them with a new session version. When PTP lets go of the clock they announce `ts-refclk:localmac` again. A shorter loss of lock changes nothing.
     - Result: TX into our own RX through the fixed mapping lands every sample at the position it was sent from. On loopback with a scripted master, the device's TX packets arrive 3 to 22 samples after the master's time reaches their end (send latency only).
   - **Ready for hardware** (2026-10-05):
-    - When the PTP interface changes (new address, link down and up, adapter replugged), the receiver opens its sockets again on it and keeps its servo, which holds over until Syncs return, so lock and the timeline survive a link flap (#139). A different master behind the new link is still never mistaken for the old one: the servo's timeline belongs to a grandmaster, and a new grandmaster identity starts a new timeline. If the interface is gone, or its sockets cannot be opened, the receiver stops: PTP lets go of the clock, which keeps its rate unless a received stream steers it, and is reported unlocked. PTP also lets go when holdover expires, or when lock has been lost for as long as the holdover limit (60 s); a shorter loss of lock keeps PTP's offset (#153).
-    - Transitions are logged (`log stream --info --predicate 'subsystem == "com.aes67driver"'`): receiving, locked to which grandmaster with path delay and rate, not locked, each new offset, interface changes, and another domain that has a master when ours has none (#321).
+    - When the PTP interface changes (new address, link down and up, adapter replugged), the receiver opens its sockets again on it and keeps its servo, which holds over until Syncs return, so lock and the timeline survive a link flap (#139). A different master behind the new link is still never mistaken for the old one: the servo's timeline belongs to a grandmaster, and a new grandmaster identity starts a new timeline. If the interface is gone, or its sockets cannot be opened, the receiver stops: PTP lets go of the clock, which keeps its rate unless a received stream steers it, and is reported unlocked. If it was locked, the log says `PTP: not locked (interface not usable)` once (#563), and `PTP: not locked since interface '...' came back` when the receiver starts again. PTP also lets go when holdover expires, or when lock has been lost for as long as the holdover limit (60 s); a shorter loss of lock keeps PTP's offset (#153).
+    - Transitions are logged (`/usr/bin/log stream --info --predicate 'subsystem == "com.aes67driver"'`): receiving, locked to which grandmaster with path delay and rate, not locked, each new offset, interface changes, and another domain that has a master when ours has none (#321).
     - SDP lines end in CRLF (RFC 4566).
   - Pending: a hardware run (needs sign-off: the slave sends Delay_Req), and criterion 4 with a Dante or RAVENNA receiver.
 
@@ -301,12 +302,12 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 - Exit: TX to RX loopback sample-exact; criterion 4 with a Dante or RAVENNA receiver.
 - Brought forward (2026-10-03) so TX streams can be announced over SAP whenever configured, which needs TX to run continuously. Implemented so far:
   - **TxBuffer.** Each TX stream owns a `TimestampedAudioBuffer`, published through `TxRouting` (the same lock-free table as `RxRouting`). `OnWriteMixedOutput` writes the mix into it at media position `origin + sampleTime`. The 128 SPSC output rings are gone.
-  - **Media-paced sender.** The packet holding `[M, M + F)` is sent at `hostAt(M + F)` (`mach_wait_until`), with `F` = sample rate × ptime. Unwritten positions go out as silence. A thread that falls more than 4 packets behind skips to the current packet rather than bursting late packets.
+  - **Media-paced sender.** The packet holding `[M, M + F)` is sent at `hostAt(M + F)` (`mach_wait_until`), with `F` = sample rate × ptime. Unwritten positions go out as silence. A thread that falls more than 4 packets behind skips to the current packet rather than bursting late packets. Packets under 1 ms get the same 4 ms, up to 16 packets (#540).
   - **RTP timestamps.** `ts = M + offset`, starting at a random value (RFC 3550). On a timeline restart the offset is adjusted so timestamps and sequence numbers continue without a jump. With PTP (phase 4), the offset becomes the SDP mediaclk offset.
   - **Continuous.** Transmitters run whenever their stream is configured, not just while Core Audio IO runs. The built-in TX test stream is no longer created, so nothing transmits unasked.
   - **Media positions are never reused.** A timeline restart starts 2^20 frames beyond the old position, so no buffer slot from an earlier timeline can read as current. Device sample time still restarts at 0.
   - **A timeline restart keeps PTP time (#103).** `restartTimeline` (`Clock/TimelineRestart.h`) moves an offset PTP has fixed by the same 2^20 frames and keeps the clock's sub-sample phase and rate, so PTP time maps to the same instant before and after. `PtpClockControl` takes the carried offset as its own for the new timeline. Picking one from its next estimate would move the offset by the estimate's noise. The mapping is tagged with the clock generation it is for and written before the new clock is published, so no thread pairs one timeline's clock with another's offset. The transmitter keeps its packet grid where it was in PTP time, so the timestamps carry on without a step. A new sample rate still drops the offset: PTP samples at another rate are another offset.
-  - **Timestamp steps carry the RTP marker.** When the timestamps do move (onto or off PTP time, a new PTP offset, skipped packets) the first packet after the move has M=1. The receiver follows a marked step once the stream has stepped correctly once, and an unmarked one once it has stepped correctly for 8 packets in a row. It drops any other step (it may be a stream of another packet size, #59, which never steps correctly, marked or not). A transmitter that stalls and skips soon after it starts loses only the jumps before its first correct step (#301). To other receivers the marker is RTP's start-of-talkspurt bit: a third-party receiver may refill its jitter buffer at a marked packet, as it would for any stream that starts again.
+  - **Timestamp steps carry the RTP marker.** When the timestamps do move (onto or off PTP time, a new PTP offset, skipped packets) the first packet after the move has M=1. The receiver follows a marked step once the stream has stepped correctly once, and an unmarked one once it has stepped correctly for 8 packets in a row. It drops any other step (it may be a stream of another packet size, #59, which never steps correctly, marked or not). A transmitter that stalls and skips soon after it starts loses only the jumps before its first correct step (#301). To other receivers the marker is RTP's start-of-talkspurt bit: a third-party receiver may refill its jitter buffer at a marked packet, as it would for any stream that starts again. This differs from RFC 3551, section 4.1, which says that a sender without silence suppression leaves the bit at 0. Whether any receiver minds has to be tested with real devices (#28).
 - Result:
   - `Tests/TestTxMediaClock.cpp` writes samples whose values are their own media positions:
     - every packet holds the next F positions, at a fixed offset from its RTP timestamp
@@ -319,7 +320,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 - SAP announcements (2026-10-03), the reason TX was brought forward:
   - **`SAPAnnouncer`** (RFC 2974) announces each TX stream at once, re-announces it every 30 s randomised by +/-1/3, and sends a deletion (same message ID hash) on removal or shutdown.
   - **Announced SDP.** `StreamManager` announces from the stream's own interface and TTL, with `recvonly`, the interface address in `o=`, framecount from the rate, and a random session ID saved with the stream.
-  - **Clock reference.** Until PTP, it signals the Mac's own clock with `ts-refclk:localmac=<interface MAC>` (RFC 7273) rather than claiming a PTP reference.
+  - **Clock reference.** Until PTP, it signals the Mac's own clock with `ts-refclk:localmac=<interface MAC>` (from ST 2110, not in RFC 7273) rather than claiming a PTP reference.
   - **Dante prefix.** TX groups outside Dante's default AES67 prefix (239.69.0.0/16) are logged: marcnnn found with a WING that Dante lists such streams but never subscribes.
   - **Tests.** Live tests announce on a test port with TTL 0. A capture on en0 during the full suite sees no test traffic leave the Mac. Earlier TX tests used TTL 32 and did reach the LAN; that is fixed.
 - Lessons from marcnnn's fork, which transmitted to a WING (Dante):
@@ -337,8 +338,6 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - the stream is stable across driver restarts
   - **`ts-refclk` must follow the live grandmaster.** Bump the SDP version and re-announce when the grandmaster changes.
 - Pending:
-  - **The real HAL.** In particular, measure the background coalescing above while no client is running.
-  - **PTP-derived timestamps**, with `ts-refclk:ptp=` and a real `mediaclk` offset (phase 4).
   - **Criterion 4** with a Dante or RAVENNA receiver.
 
 ### Phase 6 (optional): ASRC for foreign-clock streams

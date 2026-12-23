@@ -16,8 +16,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <ostream>
 #include <thread>
 #include <vector>
 
@@ -52,6 +54,33 @@ RtpPlacement::Config config(uint32_t mediaClockOffset = 0) {
     c.linkOffsetFrames = kLinkOffset;
     return c;
 }
+
+// Packet times and rates that real senders use, all with 8 ms latency
+struct Format {
+    const char* name;
+    uint32_t frames;
+    int64_t linkOffset;
+    int64_t switchFrames;  // 50 ms
+
+    // Rounded up: at 44.1 kHz 50 ms is no whole number of packets
+    int runPackets() const { return static_cast<int>((switchFrames + frames - 1) / frames); }
+    // How old a copy can be and still leave a run as it is: 16 packets or 16 ms
+    int copyPackets() const { return std::max(16, static_cast<int>(switchFrames * 16 / 50 / frames)); }
+    RtpPlacement::Config config() const {
+        RtpPlacement::Config c;
+        c.linkOffsetFrames = linkOffset;
+        c.sourceSwitchFrames = switchFrames;
+        return c;
+    }
+};
+constexpr Format kFormats[] = {
+    {"48 kHz, 1 ms", 48, 384, 2400},
+    {"48 kHz, 125 us", 6, 384, 2400},
+    {"44.1 kHz, 1 ms", 48, 353, 2205},
+    {"44.1 kHz, 125 us", 6, 353, 2205},
+    {"96 kHz, 1 ms", 96, 768, 4800},
+    {"96 kHz, 125 us", 12, 768, 4800},
+};
 
 // A packet's margin: how far its end lands ahead of the read point on arrival
 int64_t marginOf(const RtpPlacement::Result& r, int64_t localNow) {
@@ -302,6 +331,596 @@ void testNewSenderIsFollowedAfter50ms() {
     }
 }
 
+// #455: the same at other packet times and rates, and with a packet lost
+void testNewSenderIsFollowedInEveryFormat() {
+    std::cout << "A new sender is followed after 50 ms at 125 us packets, at 96 kHz and with a lost packet" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const bool sameTimeline : {true, false}) {
+            for (const bool losesOne : {false, true}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                // The timestamps wrap around halfway through the new sender's run
+                uint32_t ts = 0u - static_cast<uint32_t>(20 + runPackets / 2) * format.frames;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                uint32_t newTs = sameTimeline ? ts : 2000000000u;
+                int followedAt = -1;
+                for (int i = 0; i < 2 * runPackets && followedAt < 0; ++i, newTs += format.frames, now += format.frames) {
+                    if (losesOne && i == 10) continue;
+                    if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                        followedAt = i;
+                    }
+                }
+                // 50 ms of audio must arrive, so a lost packet costs one more
+                CHECK(followedAt == runPackets - 1 + (losesOne ? 1 : 0),
+                      format.name << (sameTimeline ? ", same timeline" : ", unrelated timestamps")
+                                  << (losesOne ? ", one lost" : "") << ": followed at packet " << followedAt);
+            }
+        }
+    }
+}
+
+// #507: every packet arrives twice (a mirror port, or two joined paths), the
+// second copy up to 16 packets or 16 ms after the first (#526). The copies are
+// dropped, and a new sender or a jump by the same one is followed as soon as
+// without them
+void testChangeIsFollowedWhenEveryPacketArrivesTwice() {
+    std::cout << "A new sender or a timestamp jump is followed after 50 ms when every packet arrives twice" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
+            for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {  // packets between a packet and its copy
+                if (copyAge > format.copyPackets()) continue;
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                const auto expected =
+                    newSsrc == kSsrcA ? RtpPlacement::Verdict::Early : RtpPlacement::Verdict::Foreign;
+                uint32_t newTs = 2000000000u;
+                int followedAt = -1;
+                int wrongVerdicts = 0;
+                uint64_t dropped = 0;
+                for (int i = 0; i < 2 * runPackets && followedAt < 0; ++i, newTs += format.frames, now += format.frames) {
+                    const auto r = stream.place(newTs, newSsrc, format.frames, now);
+                    if (r.verdict == RtpPlacement::Verdict::Accepted) {
+                        followedAt = i;
+                        break;
+                    }
+                    ++dropped;
+                    wrongVerdicts += r.verdict != expected;
+                    if (i < copyAge) continue;
+                    const auto copy = stream.place(newTs - static_cast<uint32_t>(copyAge) * format.frames, newSsrc,
+                                                   format.frames, now + 1);
+                    ++dropped;
+                    wrongVerdicts += copy.verdict != expected;
+                }
+                const char* change = newSsrc == kSsrcA ? ", timestamp jump" : ", new sender";
+                CHECK(followedAt == runPackets - 1, format.name << change << ", copies " << copyAge
+                                                                << " packets old: followed at packet " << followedAt);
+                const uint64_t counted = newSsrc == kSsrcA ? stream.earlyDrops() : stream.foreignDrops();
+                CHECK(wrongVerdicts == 0 && counted == dropped,
+                      format.name << change << ", copies " << copyAge << " packets old: " << counted << " of " << dropped
+                                  << " drops counted, " << wrongVerdicts << " with another verdict");
+            }
+        }
+    }
+}
+
+// #507: a sender that jumps back a few packets during its run looks like
+// copies until it passes where it was. It must still be followed after that
+void testSenderThatJumpsBackIsFollowed() {
+    std::cout << "A sender that jumps back a few packets during its run is still followed" << std::endl;
+
+    constexpr int kJumpAt = 30;
+    for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
+        for (const int back : {1, 2, 5, 16, 40}) {
+            NetworkTimeMapping mapping;
+            RtpPlacement stream(config(), mapping);
+            uint32_t ts = 5000;
+            int64_t now = 30000;
+            for (int i = 0; i < 20; ++i, ts += kFrames, now += kFrames) stream.place(ts, kSsrcA, kFrames, now);
+
+            uint32_t newTs = 2000000000u;
+            int followedAt = -1;
+            int acceptedAfter = 0;
+            for (int i = 0; i < 4 * kSwitchPackets; ++i, newTs += kFrames, now += kFrames) {
+                if (i == kJumpAt) newTs -= static_cast<uint32_t>(back) * kFrames;
+                const bool accepted =
+                    stream.place(newTs, newSsrc, kFrames, now).verdict == RtpPlacement::Verdict::Accepted;
+                if (accepted && followedAt < 0) followedAt = i;
+                acceptedAfter += accepted;
+            }
+            // At most 16 packets pass for copies, then a full run
+            CHECK(followedAt >= 0 && followedAt < kJumpAt + 16 + kSwitchPackets,
+                  "back " << back << " packets: followed at packet " << followedAt);
+            CHECK(acceptedAfter == 4 * kSwitchPackets - followedAt,
+                  "back " << back << " packets: and plays on (accepted " << acceptedAfter << ")");
+        }
+    }
+}
+
+// #526: with 125 us packets a jump back of up to 16 ms and one packet looks
+// like copies. The sender is followed after at most that much longer, and a
+// longer jump back starts a new run at once
+void testSenderThatJumpsBackIsFollowedInEveryFormat() {
+    std::cout << "A sender that jumps back once, by less or more than 16 ms, is still followed in every format" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        const int jumpAt = runPackets * 3 / 5;  // 30 ms into the run
+        for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
+            for (const int back : {1, 16, 17, 18, 40, 118, 119, 129, 130, 320}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                uint32_t newTs = 2000000000u;
+                int followedAt = -1;
+                int acceptedAfter = 0;
+                for (int i = 0; i < 4 * runPackets; ++i, newTs += format.frames, now += format.frames) {
+                    if (i == jumpAt) newTs -= static_cast<uint32_t>(back) * format.frames;
+                    const bool accepted =
+                        stream.place(newTs, newSsrc, format.frames, now).verdict == RtpPlacement::Verdict::Accepted;
+                    if (accepted && followedAt < 0) followedAt = i;
+                    acceptedAfter += accepted;
+                }
+                // The first packet after the jump is back - 1 packets older than the last one
+                const int ignored = back - 1 <= format.copyPackets() ? back : 0;
+                CHECK(followedAt >= 0 && followedAt < jumpAt + ignored + runPackets,
+                      format.name << ", back " << back << " packets: followed at packet " << followedAt);
+                CHECK(acceptedAfter == 4 * runPackets - followedAt,
+                      format.name << ", back " << back << " packets: and plays on (accepted " << acceptedAfter << ")");
+            }
+        }
+    }
+}
+
+// #526: copies in a burst sent all at once must not help it: it still replaces
+// no sender and takes no stream back to PTP's mapping (#429, #455)
+void testForgedBurstWithRepeatsMovesNothing() {
+    std::cout << "A burst in which every packet comes twice moves nothing" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int64_t frames = format.frames;
+        const int burstPackets = 4 * format.runPackets();
+        for (const int step : {1, 0, -1}) {
+            // Another sender's burst, while the stream plays
+            {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+                for (int i = 0; i < 2 * burstPackets; ++i) {
+                    stream.place(ts + static_cast<uint32_t>(i / 2 * step), kSsrcB, format.frames, now - frames / 2);
+                }
+                CHECK(stream.foreignDrops() == static_cast<uint64_t>(2 * burstPackets) && stream.reanchors() == 0,
+                      format.name << ", step " << step << ": the whole burst should be dropped (dropped "
+                                  << stream.foreignDrops() << ")");
+                CHECK(stream.place(ts, kSsrcA, format.frames, now).verdict == RtpPlacement::Verdict::Accepted,
+                      format.name << ", step " << step << ": the sender in use should play on");
+            }
+            // A burst that fits PTP's window, while the stream is off PTP time
+            {
+                NetworkTimeMapping mapping;
+                const int64_t k = 3000000;
+                mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+                RtpPlacement stream(format.config(), mapping);
+                const int64_t transit = 50;
+                const int64_t late = 2 * format.linkOffset + transit;
+                int64_t p = 700000;  // PTP time of the stream's next packet, in samples
+                const auto placeNext = [&] {
+                    const auto r =
+                        stream.place(static_cast<uint32_t>(p), kSsrcA, format.frames, p + frames + k + late);
+                    p += frames;
+                    return r.verdict == RtpPlacement::Verdict::Accepted;
+                };
+                for (int i = 0; i < 2 * format.runPackets(); ++i) placeNext();
+                CHECK(stream.reanchors() == 1, format.name << ", step " << step << ": the stream is off PTP time");
+
+                const int64_t burstArrival = p + frames / 2 + k + late;
+                const int64_t forged = burstArrival - transit - frames - k;  // on time by PTP
+                for (int i = 0; i < 2 * burstPackets; ++i) {
+                    stream.place(static_cast<uint32_t>(forged + i / 2 * step), kSsrcA, format.frames, burstArrival);
+                }
+                int accepted = 0;
+                for (int i = 0; i < 20; ++i) accepted += placeNext();
+                CHECK(accepted == 20 && stream.reanchors() == 1,
+                      format.name << ", step " << step << ": the stream should play on where it was (accepted "
+                                  << accepted << ", re-anchors " << stream.reanchors() << ")");
+            }
+        }
+    }
+}
+
+// #539: the stream is joined while every packet arrives twice, so old copies
+// come from the start. The first sender is confirmed as soon as without them
+void testFirstSenderIsConfirmedWhenEveryPacketArrivesTwice() {
+    std::cout << "A first sender is confirmed when every packet arrives twice" << std::endl;
+
+    for (const Format& format : kFormats) {
+        for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {
+            if (copyAge > format.copyPackets()) continue;
+            NetworkTimeMapping mapping;
+            RtpPlacement stream(format.config(), mapping);
+            const int64_t anchor = 30000 - static_cast<int64_t>(format.frames) - 5000;
+            uint32_t ts = 5000;
+            int64_t now = 30000;
+            int confirmedAt = -1;
+            for (int i = 0; i < 2 * format.runPackets(); ++i, ts += format.frames, now += format.frames) {
+                stream.place(ts, kSsrcA, format.frames, now);
+                if (confirmedAt < 0 && stream.isForeign(kSsrcB)) confirmedAt = i;
+                stream.place(ts - static_cast<uint32_t>(copyAge) * format.frames, kSsrcA, format.frames,
+                             now + format.frames - 1);
+            }
+            CHECK(confirmedAt == RtpPlacement::kSourceSwitchPackets - 1,
+                  format.name << ", copies " << copyAge << " packets old: confirmed at packet " << confirmedAt);
+            CHECK(mapping.anchored() && mapping.offset() == anchor && stream.reanchors() == 0,
+                  format.name << ", copies " << copyAge << " packets old: it anchors the mapping where it plays");
+        }
+    }
+}
+
+// #539: the same for a new sender after a reset. A new packet of its has to
+// complete the change: a copy would anchor the stream as late as it is old
+void testNewSenderAfterAResetIsFollowedWhenEveryPacketArrivesTwice() {
+    std::cout << "A new sender after a reset is followed when every packet arrives twice" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {
+            if (copyAge > format.copyPackets()) continue;
+            for (const int64_t copyDelay : {int64_t{1}, static_cast<int64_t>(format.frames) - 1}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+                mapping.reset(NetworkTimeMapping::kAnyTimeline);
+                stream.reset();
+
+                uint32_t newTs = 2000000000u;
+                int followedAt = -1;
+                int inPlace = 0;
+                for (int i = 0; i < 3 * runPackets; ++i, newTs += format.frames, now += format.frames) {
+                    const auto r = stream.place(newTs, kSsrcB, format.frames, now);
+                    if (r.verdict == RtpPlacement::Verdict::Accepted) {
+                        if (followedAt < 0) followedAt = i;
+                        inPlace += r.position == now - format.frames;
+                    }
+                    stream.place(newTs - static_cast<uint32_t>(copyAge) * format.frames, kSsrcB, format.frames,
+                                 now + copyDelay);
+                }
+                CHECK(followedAt == runPackets,
+                      format.name << ", copies " << copyAge << " packets old, " << copyDelay
+                                  << " frames after a packet: followed at packet " << followedAt);
+                CHECK(inPlace == 3 * runPackets - followedAt && stream.reanchors() == 0,
+                      format.name << ", copies " << copyAge << " packets old, " << copyDelay
+                                  << " frames after a packet: every packet plays as it arrives (" << inPlace << ")");
+            }
+        }
+    }
+}
+
+// #539: what the copies' limit costs a sender that really jumps back before it
+// is confirmed. Up to 16 ms and one packet passes for copies
+void testSenderThatJumpsBackIsConfirmed() {
+    std::cout << "A sender that jumps back before it is confirmed is confirmed once it passes where it was" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const int back : {1, 16, 17, 18, 40, 118, 119, 129, 130}) {
+            // The first packet after the jump is back - 1 packets older than the last one
+            const bool passesForCopies = back - 1 <= format.copyPackets();
+            {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                int confirmedAt = -1;
+                for (int i = 0; i < runPackets && confirmedAt < 0; ++i, ts += format.frames, now += format.frames) {
+                    if (i == 2) ts -= static_cast<uint32_t>(back) * format.frames;
+                    stream.place(ts, kSsrcA, format.frames, now);
+                    if (stream.isForeign(kSsrcB)) confirmedAt = i;
+                }
+                CHECK(confirmedAt == RtpPlacement::kSourceSwitchPackets - 1 + (passesForCopies ? back : 2),
+                      format.name << ", first sender, back " << back << " packets: confirmed at packet " << confirmedAt);
+            }
+            {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+                stream.reset();
+                const int jumpAt = runPackets * 3 / 5;  // 30 ms into the old sender's silence
+                uint32_t newTs = 2000000000u;
+                int followedAt = -1;
+                for (int i = 0; i < 3 * runPackets && followedAt < 0; ++i, newTs += format.frames, now += format.frames) {
+                    if (i == jumpAt) newTs -= static_cast<uint32_t>(back) * format.frames;
+                    if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                        followedAt = i;
+                    }
+                }
+                // A jump that passes for copies doesn't start the 50 ms again
+                CHECK(followedAt == (passesForCopies ? std::max(runPackets, jumpAt + back) : jumpAt + runPackets),
+                      format.name << ", after a reset, back " << back << " packets: followed at packet " << followedAt);
+            }
+        }
+    }
+}
+
+// #539: after a reset the confirmed sender may only be late (#107). A burst
+// from another one must not replace it, not even if it comes again after 50 ms
+void testBurstWithRepeatsAfterAResetReplacesNoSender() {
+    std::cout << "A burst in which every packet comes twice replaces no sender after a reset" << std::endl;
+
+    for (const Format& format : kFormats) {
+        for (const int copyAge : {0, 16, 17, 40, 117, 128}) {
+            if (copyAge > format.copyPackets()) continue;
+            for (const bool copiesAfterSwitchTime : {false, true}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+                mapping.reset(NetworkTimeMapping::kAnyTimeline);
+                stream.reset();
+
+                const int burstPackets = 4 * format.runPackets();
+                const uint32_t forged = 2000000000u;
+                const uint32_t age = static_cast<uint32_t>(copyAge) * format.frames;
+                for (int i = 0; i < burstPackets; ++i) {
+                    const uint32_t forgedTs = forged + static_cast<uint32_t>(i) * format.frames;
+                    stream.place(forgedTs, kSsrcB, format.frames, now);
+                    if (!copiesAfterSwitchTime) stream.place(forgedTs - age, kSsrcB, format.frames, now);
+                }
+                if (copiesAfterSwitchTime) {
+                    now += format.switchFrames;
+                    const uint32_t last = forged + static_cast<uint32_t>(burstPackets - 1) * format.frames;
+                    for (int i = 0; i < burstPackets; ++i) stream.place(last - age, kSsrcB, format.frames, now);
+                }
+                const char* when = copiesAfterSwitchTime ? " packets old, 50 ms later" : " packets old";
+                CHECK(stream.foreignDrops() == static_cast<uint64_t>(2 * burstPackets) && !mapping.anchored(),
+                      format.name << ", copies " << copyAge << when << ": the whole burst should be dropped (dropped "
+                                  << stream.foreignDrops() << ")");
+                CHECK(stream.place(ts, kSsrcA, format.frames, now).verdict == RtpPlacement::Verdict::Accepted,
+                      format.name << ", copies " << copyAge << when << ": the confirmed sender should play on");
+            }
+        }
+    }
+}
+
+// #552: where a stream stands when senders compete for it
+enum class Contest {
+    InUse,       // its confirmed sender has just stopped
+    AfterReset,  // the same, and placement started over
+    Unconfirmed  // it has heard one stray packet
+};
+constexpr Contest kContests[] = {Contest::InUse, Contest::AfterReset, Contest::Unconfirmed};
+
+const char* nameOf(Contest contest) {
+    switch (contest) {
+        case Contest::InUse: return ", old sender silent";
+        case Contest::AfterReset: return ", after a reset";
+        case Contest::Unconfirmed: return ", no sender yet";
+    }
+    return "";
+}
+
+// The packet, counted from 0, on which a sender that is alone is followed
+int followedAlone(Contest contest, const Format& format) {
+    switch (contest) {
+        case Contest::InUse: return format.runPackets() - 1;
+        case Contest::AfterReset: return format.runPackets();
+        case Contest::Unconfirmed: return RtpPlacement::kSourceSwitchPackets - 1;
+    }
+    return -1;
+}
+
+void startContest(Contest contest, const Format& format, NetworkTimeMapping& mapping, RtpPlacement& stream,
+                  int64_t& now) {
+    if (contest == Contest::Unconfirmed) {
+        stream.place(77777777, kSsrcA, format.frames, now);
+        now += format.frames;
+        return;
+    }
+    uint32_t ts = 5000;
+    for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+        stream.place(ts, kSsrcA, format.frames, now);
+    }
+    if (contest == Contest::AfterReset) {
+        mapping.reset(NetworkTimeMapping::kAnyTimeline);
+        stream.reset();
+    }
+}
+
+// #552: packets of others between a new sender's own must not set its run back
+void testNewSenderIsFollowedBetweenStrayPackets() {
+    std::cout << "A new sender is followed as soon as if it were alone while stray packets come" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const Contest contest : kContests) {
+            for (const bool newSsrcEachTime : {false, true}) {
+                for (const int every : {2, 5, 16, runPackets * 4 / 5}) {  // packets; the last is 40 ms
+                    NetworkTimeMapping mapping;
+                    RtpPlacement stream(format.config(), mapping);
+                    int64_t now = 30000;
+                    startContest(contest, format, mapping, stream, now);
+
+                    uint32_t newTs = 2000000000u;
+                    uint32_t strays = 0;
+                    int followedAt = -1;
+                    // The strays come for half a run before the new sender starts
+                    for (int i = -runPackets / 2; i < 4 * runPackets && followedAt < 0; ++i, now += format.frames) {
+                        if ((i + runPackets) % every == 0) {
+                            stream.place(3000000000u + strays * 1000003u, 0x1000u + (newSsrcEachTime ? strays : 0),
+                                         format.frames, now - format.frames / 2);
+                            ++strays;
+                        }
+                        if (i < 0) continue;
+                        if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                            followedAt = i;
+                        }
+                        newTs += format.frames;
+                    }
+                    CHECK(followedAt == followedAlone(contest, format),
+                          format.name << nameOf(contest) << ", a stray every " << every << " packets"
+                                      << (newSsrcEachTime ? ", each from another SSRC" : "")
+                                      << ": followed at packet " << followedAt);
+                }
+            }
+        }
+    }
+}
+
+// #552: with senders of equal strength one wins, as soon as if it were alone,
+// and it stays. More of them than the runs placement keeps make no difference
+void testOneOfSeveralEqualSendersWins() {
+    std::cout << "One of several senders that send equally often is followed, and kept" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const Contest contest : kContests) {
+            for (const int senders : {2, RtpPlacement::kSenderRuns, RtpPlacement::kSenderRuns + 1, 20}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                int64_t now = 30000;
+                startContest(contest, format, mapping, stream, now);
+
+                int winner = -1;
+                int followedAt = -1;
+                int changes = 0;
+                int missed = 0;  // packets of the winner that did not play
+                for (int i = 0; i < 8 * runPackets; ++i, now += format.frames) {
+                    for (int k = 0; k < senders; ++k) {
+                        const uint32_t ts = static_cast<uint32_t>(k + 1) * 200000000u +
+                                            static_cast<uint32_t>(i) * format.frames;
+                        const bool accepted = stream.place(ts, 0x1000u + static_cast<uint32_t>(k), format.frames,
+                                                           now + k * static_cast<int64_t>(format.frames) / senders)
+                                                  .verdict == RtpPlacement::Verdict::Accepted;
+                        if (accepted && k != winner) {
+                            if (winner < 0) {
+                                followedAt = i;
+                            } else {
+                                ++changes;
+                            }
+                            winner = k;
+                        } else if (!accepted && k == winner) {
+                            ++missed;
+                        }
+                    }
+                }
+                CHECK(followedAt == followedAlone(contest, format),
+                      format.name << nameOf(contest) << ", " << senders << " senders: one followed at packet "
+                                  << followedAt);
+                CHECK(changes == 0 && missed == 0, format.name << nameOf(contest) << ", " << senders << " senders: "
+                                                               << changes << " changes after that, " << missed
+                                                               << " of its packets dropped");
+            }
+        }
+    }
+}
+
+// #552: the stream's own sender moves its timestamps while another one sends.
+// It keeps the stream, though the other one's run started before its own
+void testOwnSenderIsFollowedWhileAnotherSends() {
+    std::cout << "The sender in use is followed to new timestamps while another one sends" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        const auto late = static_cast<uint32_t>(-3 * format.linkOffset);
+        const auto early = static_cast<uint32_t>(3 * format.linkOffset);
+        for (const uint32_t jump : {2000000000u, late, early}) {
+            for (const int every : {1, runPackets * 4 / 5}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                ts += jump;
+                int followedAt = -1;
+                int accepted = 0;
+                int othersAccepted = 0;
+                for (int i = 0; i < 4 * runPackets; ++i, ts += format.frames, now += format.frames) {
+                    if (i % every == 0) {
+                        othersAccepted += stream.place(3000000000u + static_cast<uint32_t>(i) * format.frames, kSsrcB,
+                                                       format.frames, now - format.frames / 2)
+                                              .verdict == RtpPlacement::Verdict::Accepted;
+                    }
+                    if (stream.place(ts, kSsrcA, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                        if (followedAt < 0) followedAt = i;
+                        ++accepted;
+                    }
+                }
+                const auto by = static_cast<int32_t>(jump);
+                CHECK(followedAt == runPackets - 1 && accepted == 4 * runPackets - followedAt,
+                      format.name << ", jump " << by << ", another's packet every " << every
+                                  << ": followed at packet " << followedAt << ", " << accepted << " played");
+                CHECK(othersAccepted == 0, format.name << ", jump " << by << ", another's packet every " << every << ": "
+                                                       << othersAccepted << " of the other's played");
+            }
+        }
+    }
+}
+
+// #552: that must not let a few late packets of the old sender hold the stream
+void testLatePacketsOfTheOldSenderHoldNoStream() {
+    std::cout << "A new sender is followed while a few late packets of the old one still come" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        NetworkTimeMapping mapping;
+        RtpPlacement stream(format.config(), mapping);
+        uint32_t ts = 5000;
+        int64_t now = 30000;
+        for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+            stream.place(ts, kSsrcA, format.frames, now);
+        }
+
+        ts -= static_cast<uint32_t>(3 * format.linkOffset);
+        uint32_t newTs = 2000000000u;
+        int followedAt = -1;
+        for (int i = 0; i < 4 * runPackets && followedAt < 0; ++i) {
+            if (i % 5 == 0) stream.place(ts, kSsrcA, format.frames, now - 1);
+            if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                followedAt = i;
+            }
+            ts += format.frames;
+            newTs += format.frames;
+            now += format.frames;
+        }
+        CHECK(followedAt == runPackets - 1, format.name << ": followed at packet " << followedAt);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Restarts
 // ---------------------------------------------------------------------------
@@ -417,6 +1036,309 @@ void testUnconfirmedStreamIsPlacedAgain() {
     }
     CHECK(mapping.offset() == shared, "and the shared mapping stays");
     CHECK(b.reanchors() == 0 && b.foreignDrops() == 0, "with no re-anchor or foreign packet");
+}
+
+// ---------------------------------------------------------------------------
+// Without PTP, two or three streams on one mapping (#543)
+// ---------------------------------------------------------------------------
+
+// The formats above, and the shortest and longest latency setting
+constexpr Format kSharedFormats[] = {
+    {"48 kHz, 1 ms", 48, 384, 2400},
+    {"48 kHz, 125 us", 6, 384, 2400},
+    {"44.1 kHz, 1 ms, 2 ms latency", 48, 88, 2205},
+    {"44.1 kHz, 1 ms, 20 ms latency", 48, 882, 2205},
+    {"96 kHz, 125 us", 12, 768, 4800},
+    {"192 kHz, 1 ms, 2 ms latency", 192, 384, 9600},
+    {"192 kHz, 1 ms, 20 ms latency", 192, 3840, 9600},
+};
+
+constexpr uint32_t kUnrelated = 1500000000u;  // from timestamps that the shared mapping fits
+
+// One stream: what it sends, and how it plays
+struct SharedStream {
+    RtpPlacement placement;
+    const Format& format;
+    uint32_t ssrc;
+    uint32_t timestamp;
+    int64_t next{0};     // where the next packet plays if the stream doesn't move
+    int packets{0};
+    int refused{0};      // packets that didn't play
+    int jumps{0};        // packets that played anywhere but after the one before
+    RtpPlacement::Result last{};
+
+    SharedStream(const Format& f, NetworkTimeMapping& mapping, uint32_t source, uint32_t firstTimestamp)
+        : placement(f.config(), mapping), format(f), ssrc(source), timestamp(firstTimestamp) {}
+
+    void send(int64_t arrival) {
+        last = placement.place(timestamp, ssrc, format.frames, arrival);
+        timestamp += format.frames;
+        if (last.verdict == RtpPlacement::Verdict::Accepted) {
+            jumps += packets > 0 && last.position != next;
+            next = last.position;
+        } else {
+            ++refused;
+        }
+        next += format.frames;
+        ++packets;
+    }
+    // Streams that start together can be placed again once, when the first of
+    // them anchors the mapping. Count from here
+    void startCounting() { refused = jumps = 0; }
+    bool undisturbed() const { return refused == 0 && jumps == 0 && placement.reanchors() == 0; }
+};
+
+std::ostream& operator<<(std::ostream& out, const SharedStream& s) {
+    return out << "refused " << s.refused << ", jumps " << s.jumps << ", re-anchors " << s.placement.reanchors();
+}
+
+void testOwnAnchorStaysWhenAnotherStreamDrifts() {
+    std::cout << "A stream with its own anchor stays where it is when another one drifts (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int direction : {1, -1}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000);
+            SharedStream sameClock(f, mapping, 0xCCCC0003, 1000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            const int64_t start = 1000000;
+            const auto jitter = static_cast<int64_t>(f.linkOffset / 16);
+            int64_t largestStep = 0;
+            bool aligned = true;
+            // About 1000 ppm, for three times the drift that takes A out of its window
+            const auto packets = static_cast<int>(3 * f.linkOffset * 960 / f.frames);
+            for (int i = 0; i < packets; ++i) {
+                const int64_t now = start + int64_t{i} * f.frames;
+                const int64_t drift = direction * int64_t{i} * f.frames / 960;
+                const uint64_t before = a.placement.reanchors();
+                if (i == 20) b.startCounting();
+                a.send(now + drift + (i * 7 % 5) * jitter / 4);
+                if (a.placement.reanchors() != before) {
+                    const auto& why = a.placement.lastReanchor();
+                    CHECK(why.movedShared, f.name << ": A moves the shared mapping");
+                    largestStep = std::max<int64_t>(largestStep, std::llabs(why.offsetAfter - why.offsetBefore));
+                }
+                sameClock.send(now + drift + (i * 3 % 5) * jitter / 4);
+                aligned = aligned && (sameClock.last.verdict != RtpPlacement::Verdict::Accepted ||
+                                      a.last.verdict != RtpPlacement::Verdict::Accepted ||
+                                      sameClock.last.position == a.last.position);
+                b.send(now + (i % 5) * jitter / 4);
+            }
+            CHECK(a.placement.reanchors() + sameClock.placement.reanchors() >= 2,
+                  f.name << ": the shared mapping moves (" << a << ")");
+            CHECK(b.undisturbed(), f.name << ", drift " << direction << ": B plays on unmoved (" << b << ")");
+            CHECK(!sameClock.placement.hasOwnAnchor() && aligned,
+                  f.name << ", drift " << direction << ": a stream on A's clock goes along with it");
+            CHECK(largestStep <= f.linkOffset * 3 / 2 + 1,
+                  f.name << ": drift makes steps of up to 1.5 link offsets (" << largestStep << ")");
+        }
+    }
+}
+
+void testRestartLeavesOtherStreamsAlone() {
+    std::cout << "A sender that restarts moves no other stream (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const uint32_t restartAt : {3000000000u, 500000u}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000);
+            SharedStream follower(f, mapping, 0xCCCC0003, 1000);
+            SharedStream follower2(f, mapping, 0xDDDD0004, 1000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            int64_t now = 1000000;
+            const auto step = [&] {
+                a.send(now);
+                follower.send(now + 5);
+                follower2.send(now + 9);
+                b.send(now + 3);
+                now += f.frames;
+            };
+            for (int i = 0; i < 20; ++i) step();
+            for (SharedStream* s : {&a, &follower, &follower2, &b}) s->startCounting();
+            CHECK(!follower.placement.hasOwnAnchor() && b.placement.hasOwnAnchor(), f.name << ": the setup");
+            a.timestamp = restartAt;
+            for (int i = 0; i < 6 * f.runPackets(); ++i) {
+                // Another sender's packet is the first the follower gets after every move
+                follower.placement.place(77, 0xEEEE0005, f.frames, now);
+                step();
+                follower.placement.place(77, 0xEEEE0005, f.frames, now);
+            }
+            CHECK(a.refused == f.runPackets() - 1 && a.placement.reanchors() == 1,
+                  f.name << ": A plays again after 50 ms, and goes on (" << a << ")");
+            CHECK(follower.undisturbed(), f.name << ": a stream on the shared mapping plays on unmoved (" << follower << ")");
+            CHECK(follower2.undisturbed() && follower2.last.position == follower.last.position,
+                  f.name << ": so does another, still aligned with it (" << follower2 << ")");
+            CHECK(b.undisturbed(), f.name << ": and one with its own anchor (" << b << ")");
+        }
+    }
+}
+
+// A jump of up to two link offsets looks like drift, so the streams on the
+// shared mapping go along, and out of their windows. They must not move the
+// mapping back: each side would push the other out in turn
+void testJumpThatLooksLikeDriftSettles() {
+    std::cout << "After a jump of 1.1 to 1.9 link offsets every stream plays on (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int tenths : {11, 15, 19, -11, -15, -19}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream follower(f, mapping, 0xCCCC0003, 1000000);
+            SharedStream follower2(f, mapping, 0xDDDD0004, 1000000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            int64_t now = 1000000;
+            const auto step = [&] {
+                a.send(now);
+                follower.send(now + 1);
+                follower2.send(now + 2);
+                b.send(now + 3);
+                now += f.frames;
+            };
+            for (int i = 0; i < 20; ++i) step();
+            for (SharedStream* s : {&a, &follower, &follower2, &b}) s->startCounting();
+            a.timestamp += static_cast<uint32_t>(f.linkOffset * tenths / 10);
+            for (int i = 0; i < 20 * f.runPackets(); ++i) step();
+            CHECK(a.refused == f.runPackets() - 1 && a.placement.reanchors() == 1,
+                  f.name << ", " << tenths << ": A is silent for 50 ms once (" << a << ")");
+            for (const SharedStream* s : {&follower, &follower2}) {
+                CHECK(s->refused < f.runPackets() && s->placement.reanchors() == 1 && s->jumps == 0,
+                      f.name << ", " << tenths << ": so is a stream on the shared mapping, and then plays where it did ("
+                             << *s << ")");
+            }
+            CHECK(follower.last.position == follower2.last.position,
+                  f.name << ", " << tenths << ": two of them stay aligned");
+            CHECK(b.undisturbed(), f.name << ", " << tenths << ": one with its own anchor plays on (" << b << ")");
+        }
+    }
+}
+
+// Pushed out from a place near the edge of its window, a stream must not go
+// back there: a little more jitter would take its packets outside
+void testStreamNearTheEdgeIsPlacedAnew() {
+    std::cout << "A stream that is pushed out from the edge of its window is placed anew (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // it arrives late, or early
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream b(f, mapping, kSsrcB, 1000000);
+            const int64_t link = f.linkOffset;
+            const int jumpAt = 20;
+            const int settled = jumpAt + 3 * f.runPackets();
+            for (int i = 0; i < settled + 4 * f.runPackets(); ++i) {
+                const int64_t now = 1000000 + int64_t{i} * f.frames;
+                if (i == jumpAt) {
+                    CHECK(b.refused == 0 && !b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup (" << b << ")");
+                    a.timestamp += static_cast<uint32_t>(side * link * 3 / 2);
+                }
+                if (i == settled) b.startCounting();
+                a.send(now);
+                // 1/16 to 3/16 of a link offset from the edge, and at last over it
+                const int64_t off = link * 13 / 16 + (i * 7 % 5) * link / 32 + (i >= settled ? link / 8 : 0);
+                b.send(now + side * off);
+            }
+            CHECK(b.placement.hasOwnAnchor() && b.placement.reanchors() == 1,
+                  f.name << ", side " << side << ": it gets its own anchor once (" << b << ")");
+            const int64_t after = b.placement.lastReanchor().marginAfter;
+            CHECK(after == link, f.name << ", side " << side << ": in the middle of its window (" << after << ")");
+            CHECK(b.refused == 0 && b.jumps == 0, f.name << ", side " << side << ": and loses no more packets (" << b << ")");
+        }
+    }
+}
+
+// A stream with its own anchor drifts out of its window, at a moment when its
+// packets happen to fit the shared mapping. A late packet or two on the way
+// must not pass for a jump of its timestamps, or it would go over to the
+// mapping of another clock
+void testLatePacketOfADriftingStreamIsNoJump() {
+    std::cout << "A late packet doesn't take a drifting stream to the shared mapping (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // its packets come later and later, or earlier
+            for (const int late : {1, 2}) {
+                NetworkTimeMapping mapping;
+                const int64_t link = f.linkOffset;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                // Out of the shared window by half a link offset, until it has drifted
+                SharedStream b(f, mapping, kSsrcB, 1000000 + static_cast<uint32_t>(side * link * 3 / 2));
+                int refusedAt = -1;
+                const auto packets = static_cast<int>(3 * link * 240 / f.frames / 2);
+                for (int i = 0; i < packets; ++i) {
+                    const int64_t now = 1000000 + int64_t{i} * f.frames;
+                    a.send(now);
+                    if (i == 10) CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup");
+                    const bool isLate = refusedAt >= 0 && (i == refusedAt + 10 || (late == 2 && i == refusedAt + 30));
+                    b.send(now + side * int64_t{i} * f.frames / 240 + (isLate ? link * 3 / 4 : 0));
+                    if (refusedAt < 0 && b.refused > 0) refusedAt = i;
+                }
+                CHECK(refusedAt > 0 && b.placement.reanchors() == 1,
+                      f.name << ", side " << side << ": it drifts out once (" << b << ")");
+                CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ", " << late << " late: it keeps its own anchor");
+                CHECK(b.last.verdict == RtpPlacement::Verdict::Accepted && a.undisturbed(),
+                      f.name << ", side " << side << ": both play on (" << a << ")");
+            }
+        }
+    }
+}
+
+// The streams of one sender restart with it. They were aligned and must be
+// again, also if one of them restarts after the first has moved the mapping
+void testStreamsThatRestartTogetherStayAligned() {
+    std::cout << "Streams of one sender are aligned again after it restarts (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        const auto tenth = static_cast<int32_t>(f.linkOffset / 10);
+        for (const int32_t jump : {2000000000, 19 * tenth, 15 * tenth, 11 * tenth, -11 * tenth, -15 * tenth, -19 * tenth}) {
+            for (const int later : {0, 3, 2 * f.runPackets()}) {
+                NetworkTimeMapping mapping;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                SharedStream a2(f, mapping, kSsrcB, 1000000);
+                int64_t now = 1000000;
+                const int packets = 6 * f.runPackets();
+                for (int i = 0; i < 20 + packets; ++i, now += f.frames) {
+                    if (i == 20) a.timestamp += static_cast<uint32_t>(jump);
+                    if (i == 20 + later) a2.timestamp = a.timestamp;
+                    a.send(now);
+                    a2.send(now + 1);
+                }
+                CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a2.last.verdict == RtpPlacement::Verdict::Accepted &&
+                          a.last.position == a2.last.position,
+                      f.name << ", jump " << jump << ", " << later << " packets later: aligned ("
+                             << a.last.position - a2.last.position << " off)");
+                CHECK(!a.placement.hasOwnAnchor() && !a2.placement.hasOwnAnchor(),
+                      f.name << ", jump " << jump << ", " << later << " packets later: both on the shared mapping");
+                // The first one's jump can silence it once, and its own once more
+                CHECK(a2.refused < 2 * f.runPackets(), f.name << ": the second is silent for 100 ms at most (" << a2 << ")");
+            }
+        }
+    }
+}
+
+// A restart and another stream's move at the same moment: A read the offset,
+// and the other thread moves it before A does (#112, #275)
+void testRestartThatLosesTheRaceLeavesOthersAlone() {
+    std::cout << "Two senders that restart at the same moment move no other stream (#543)" << std::endl;
+    const Format& f = kSharedFormats[0];
+    NetworkTimeMapping mapping;
+    SharedStream a(f, mapping, kSsrcA, 1000);
+    SharedStream b(f, mapping, kSsrcB, kUnrelated);
+    SharedStream follower(f, mapping, 0xCCCC0003, 1000);
+    int64_t now = 1000000;
+    const auto step = [&] {
+        a.send(now);
+        follower.send(now + 5);
+        b.send(now + 3);
+        now += f.frames;
+    };
+    for (int i = 0; i < 20; ++i) step();
+    for (SharedStream* s : {&a, &b, &follower}) s->startCounting();
+    const int64_t before = mapping.offset();
+    int64_t winner = 0;
+    mapping.beforeReanchorIf = [&](NetworkTimeMapping& m) {
+        winner = before + 700000;
+        CHECK(m.reanchorIf(before, winner), "the other stream moves the mapping first");
+    };
+    a.timestamp = 3000000000u;
+    for (int i = 0; i < 6 * f.runPackets(); ++i) step();
+    CHECK(winner != 0 && mapping.offset() == winner, "the winner's offset stands");
+    CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a.placement.hasOwnAnchor(),
+          "A plays by an anchor of its own (" << a << ")");
+    CHECK(a.refused <= 2 * f.runPackets(), "after a second run at most (" << a << ")");
+    CHECK(follower.undisturbed() && b.undisturbed(), "the others play on (" << follower << "; " << b << ")");
 }
 
 // ---------------------------------------------------------------------------
@@ -822,6 +1744,166 @@ void testPtpMappingIsRejoinedWhenBothFit() {
     CHECK(mapping.offset() == k && mapping.fixed(), "PTP's mapping is never moved");
 }
 
+// #455: a burst whose timestamps hardly advance, or go backwards, can fit
+// PTP's window, though all of it arrives between two packets of a stream that
+// is off PTP time. It must not move the stream
+void testForgedBurstDoesNotRejoinPtp() {
+    std::cout << "PTP mapping: a burst with nearly equal timestamps does not take a stream back" << std::endl;
+    for (const int step : {1, 0, -1}) {
+        NetworkTimeMapping mapping;
+        const int64_t k = 3000000;
+        mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+        RtpPlacement stream(config(), mapping);
+        const int64_t transit = 50;
+        const int64_t late = 2 * kLinkOffset + transit;
+        int64_t p = 700000;  // PTP time of the stream's next packet, in samples
+        const auto arrival = [&] { return p + kFrames + k + late; };
+        for (int i = 0; i < 2 * kSwitchPackets; ++i, p += kFrames) {
+            stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival());
+        }
+        CHECK(stream.reanchors() == 1, "step " << step << ": the stream is off PTP time, on its own anchor");
+
+        const int64_t burstArrival = arrival() - kFrames / 2;
+        const int64_t forged = burstArrival - transit - kFrames - k;  // on time by PTP
+        for (int i = 0; i < 4 * kSwitchPackets; ++i) {
+            stream.place(static_cast<uint32_t>(forged + i * step), kSsrcA, kFrames, burstArrival);
+        }
+        CHECK(stream.reanchors() == 1, "step " << step << ": the burst should move nothing (re-anchors "
+                                               << stream.reanchors() << ")");
+
+        int accepted = 0;
+        for (int i = 0; i < 20; ++i, p += kFrames) {
+            const auto r = stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, arrival());
+            accepted += r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k + late;
+        }
+        CHECK(accepted == 20, "step " << step << ": the stream should play on where it was (accepted " << accepted << ")");
+    }
+}
+
+// #455: a real stream still goes back after 50 ms, whatever the network does
+// to its packets. Its timestamps wrap around halfway through the run
+void testPtpMappingIsRejoinedInEveryFormat() {
+    std::cout << "PTP mapping: a real stream goes back after 50 ms with loss, jitter, repeats and a wraparound"
+              << std::endl;
+    struct Network {
+        const char* name;
+        bool losesOne;
+        bool jitters;
+        bool repeats;
+    };
+    constexpr Network kNetworks[] = {
+        {"clean", false, false, false},
+        {"one lost", true, false, false},
+        {"jitter", false, true, false},
+        {"every packet twice", false, false, true},
+    };
+    for (const Format& format : kFormats) {
+        for (const Network& network : kNetworks) {
+            const int runPackets = format.runPackets();
+            const int64_t frames = format.frames;
+            NetworkTimeMapping mapping;
+            const int64_t k = 3000000;
+            mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+            RtpPlacement stream(format.config(), mapping);
+            const int64_t transit = 50;
+            const int64_t late = 2 * format.linkOffset + transit;
+            int64_t p = (int64_t{1} << 32) - (20 + 2 * runPackets + runPackets / 2) * frames;
+            const auto placeNext = [&](int64_t arrivesAfterItsEnd) {
+                const auto r = stream.place(static_cast<uint32_t>(p), kSsrcA, format.frames,
+                                            p + frames + k + arrivesAfterItsEnd);
+                return r.verdict == RtpPlacement::Verdict::Accepted && r.position == p + k;
+            };
+            for (int i = 0; i < 20; ++i, p += frames) placeNext(transit);
+            for (int i = 0; i < 2 * runPackets; ++i, p += frames) placeNext(late);
+            CHECK(stream.reanchors() == 1, format.name << ", " << network.name << ": late packets take it off PTP time");
+
+            int backAt = -1;
+            bool staysBack = true;
+            for (int i = 0; i < 2 * runPackets; ++i, p += frames) {
+                if (network.losesOne && i == 10) continue;
+                const int64_t jitter = network.jitters ? (i % 4) * format.linkOffset / 16 : 0;
+                const bool onPtp = placeNext(transit + jitter);
+                if (onPtp && backAt < 0) backAt = i;
+                staysBack = staysBack && (backAt < 0 || onPtp);
+                if (network.repeats) placeNext(transit + jitter);
+            }
+            // 50 ms of audio must arrive, so a lost packet costs one more
+            CHECK(backAt == runPackets - 1 + (network.losesOne ? 1 : 0),
+                  format.name << ", " << network.name << ": back at packet " << backAt);
+            CHECK(staysBack && stream.reanchors() == 2, format.name << ", " << network.name << ": and stays there");
+        }
+    }
+}
+
+// #507: the runs that take a stream off PTP's mapping and back onto it last
+// as long when every packet arrives twice. An old copy is too late for PTP's
+// window even when the stream is on time, and must not break the run back
+void testPtpMappingIsLeftAndRejoinedWithCopies() {
+    std::cout << "PTP mapping: a stream leaves and goes back after 50 ms when every packet arrives twice" << std::endl;
+    for (const Format& format : kFormats) {
+        for (const int copyAge : {0, 3, 16, 17, 40, 117, 128}) {  // packets between a packet and its copy
+            if (copyAge > format.copyPackets()) continue;
+            const int runPackets = format.runPackets();
+            const int64_t frames = format.frames;
+            NetworkTimeMapping mapping;
+            const int64_t k = 3000000;
+            mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+            RtpPlacement stream(format.config(), mapping);
+            const int64_t transit = 50;
+            const int64_t late = 2 * format.linkOffset + transit;
+            int64_t p = 700000;  // PTP time of the next packet, in samples
+            // Places packets and their copies; returns the first at which the stream had re-anchored
+            const auto run = [&](int packets, int64_t arrivesAfterItsEnd) {
+                const uint64_t before = stream.reanchors();
+                int movedAt = -1;
+                for (int i = 0; i < packets; ++i, p += frames) {
+                    const int64_t arrival = p + frames + k + arrivesAfterItsEnd;
+                    stream.place(static_cast<uint32_t>(p), kSsrcA, format.frames, arrival);
+                    if (movedAt < 0 && stream.reanchors() != before) movedAt = i;
+                    stream.place(static_cast<uint32_t>(p - copyAge * frames), kSsrcA, format.frames, arrival + 1);
+                }
+                return movedAt;
+            };
+            run(20, transit);
+            CHECK(stream.reanchors() == 0, format.name << ", copies " << copyAge << " packets old: on PTP's mapping");
+            const int leftAt = run(2 * runPackets, late);
+            CHECK(leftAt == runPackets - 1 && stream.reanchors() == 1,
+                  format.name << ", copies " << copyAge << " packets old: left at packet " << leftAt);
+            const int backAt = run(2 * runPackets, transit);
+            const RtpPlacement::Reanchor back = stream.lastReanchor();
+            CHECK(backAt == runPackets - 1 && stream.reanchors() == 2 && back.backToPtp && back.runPackets == runPackets,
+                  format.name << ", copies " << copyAge << " packets old: back at packet " << backAt << " after a run of "
+                              << back.runPackets);
+        }
+    }
+}
+
+// #507: a sender that jumps back a few packets on its way back, and still
+// fits PTP's window, goes back once it has passed where it was
+void testPtpMappingIsRejoinedAfterAJumpBack() {
+    std::cout << "PTP mapping: a stream that jumps back 3 packets during its run still goes back" << std::endl;
+    NetworkTimeMapping mapping;
+    const int64_t k = 3000000;
+    mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+    RtpPlacement stream(config(), mapping);
+    const int64_t transit = 50;
+    const int64_t late = 2 * kLinkOffset + transit;
+    constexpr int kBack = 3;
+    int64_t p = 700000;
+    for (int i = 0; i < 2 * kSwitchPackets; ++i, p += kFrames) {
+        stream.place(static_cast<uint32_t>(p), kSsrcA, kFrames, p + kFrames + k + late);
+    }
+    CHECK(stream.reanchors() == 1, "late packets take it off PTP time");
+
+    int backAt = -1;
+    for (int i = 0; i < 2 * kSwitchPackets; ++i, p += kFrames) {
+        const int64_t stamped = p - (i >= 30 ? kBack * kFrames : 0);
+        const auto r = stream.place(static_cast<uint32_t>(stamped), kSsrcA, kFrames, p + kFrames + k + transit);
+        if (backAt < 0 && r.verdict == RtpPlacement::Verdict::Accepted && r.position == stamped + k) backAt = i;
+    }
+    CHECK(backAt == kSwitchPackets - 1 + kBack && stream.reanchors() == 2, "back at packet " << backAt);
+}
+
 void testFixReplacesAnArrivalAnchor() {
     std::cout << "PTP fixing the mapping replaces an arrival anchor; a timeline restart clears it" << std::endl;
     NetworkTimeMapping mapping;
@@ -1037,6 +2119,10 @@ int main() {
     testPtpMappingIgnoresStragglers();
     testPtpMappingIsRejoinedAfterALateRun();
     testPtpMappingIsRejoinedWhenBothFit();
+    testForgedBurstDoesNotRejoinPtp();
+    testPtpMappingIsRejoinedInEveryFormat();
+    testPtpMappingIsLeftAndRejoinedWithCopies();
+    testPtpMappingIsRejoinedAfterAJumpBack();
     testFixReplacesAnArrivalAnchor();
     testReanchorLosesToFix();
     testConcurrentReanchorsDoNotDoubleCorrect();
@@ -1055,11 +2141,31 @@ int main() {
     testInterleavedSecondSource();
     testForgedBurstDoesNotReplaceTheSender();
     testNewSenderIsFollowedAfter50ms();
+    testNewSenderIsFollowedInEveryFormat();
+    testChangeIsFollowedWhenEveryPacketArrivesTwice();
+    testSenderThatJumpsBackIsFollowed();
+    testSenderThatJumpsBackIsFollowedInEveryFormat();
+    testForgedBurstWithRepeatsMovesNothing();
+    testFirstSenderIsConfirmedWhenEveryPacketArrivesTwice();
+    testNewSenderAfterAResetIsFollowedWhenEveryPacketArrivesTwice();
+    testSenderThatJumpsBackIsConfirmed();
+    testBurstWithRepeatsAfterAResetReplacesNoSender();
+    testNewSenderIsFollowedBetweenStrayPackets();
+    testOneOfSeveralEqualSendersWins();
+    testOwnSenderIsFollowedWhileAnotherSends();
+    testLatePacketsOfTheOldSenderHoldNoStream();
     testRestartWithNewTimestampsReanchors();
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();
     testUnrelatedClockGetsOwnAnchor();
     testUnconfirmedStreamIsPlacedAgain();
+    testOwnAnchorStaysWhenAnotherStreamDrifts();
+    testRestartLeavesOtherStreamsAlone();
+    testJumpThatLooksLikeDriftSettles();
+    testStreamNearTheEdgeIsPlacedAnew();
+    testLatePacketOfADriftingStreamIsNoJump();
+    testStreamsThatRestartTogetherStayAligned();
+    testRestartThatLosesTheRaceLeavesOthersAlone();
     testDriftIsBounded();
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();

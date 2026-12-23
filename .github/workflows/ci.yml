@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft runs only the Linux jobs. ready_for_review starts the rest.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -12,104 +14,132 @@ permissions:
 env:
   ASPL_VERSION: v3.1.2
 
-# A new push to a PR cancels its older run; runs on main always finish, so
-# every merge gets a result
+# A new push to a PR cancels its older run. On main a run that has started
+# finishes, and a newer waiting run replaces an older waiting one, so the
+# newest commit always gets a result.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   changes:
-    # A PR that changes only Markdown skips the build and test jobs. Their
-    # checks report skipped, or success from docs-only-skip, and branch
-    # protection accepts both. Pushes, schedules and any other file run all.
+    # Each job runs only for a change that it can test. The rules are in
+    # .github/scripts/ci-jobs.sh. Without outputs, everything runs: on
+    # workflow_dispatch, for a push to main that changes more than text, and
+    # when this job fails.
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      docs_only: ${{ steps.diff.outputs.docs_only }}
-      no_cpp: ${{ steps.diff.outputs.no_cpp }}
+      text_only: ${{ steps.jobs.outputs.text_only }}
+      clang_tidy: ${{ steps.jobs.outputs.clang_tidy }}
+      # JSON lists: the macOS jobs to run, and the checks for skipped-checks
+      # to report
+      macos_jobs: ${{ steps.jobs.outputs.macos_jobs }}
+      skipped_checks: ${{ steps.jobs.outputs.skipped_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      # The PR merge commit's first parent is the base branch tip. Renames are
-      # listed as a delete and an add, so a file renamed to .md runs full CI.
-      # Deleting any file runs full CI too: README.md is installed and
-      # checked by check-install.sh. An empty or failed diff runs full CI.
-      # -z: git quotes names with non-ASCII characters otherwise.
-      # no_cpp is for clang-tidy, which reads only .cpp and .cc files.
-      - id: diff
-        if: github.event_name == 'pull_request'
+      # The PR merge commit's first parent is the base branch tip. A push to
+      # main is compared with the last commit that passed the tests: code before
+      # it may have failed, or this run replaced its waiting run, and then the
+      # push is not text only.
+      # Renames are listed as a delete and an add. -z: git quotes names with
+      # non-ASCII characters otherwise.
+      # A draft gets no result for a check that did not run, and neither does
+      # a PR into another branch: its base can change to main later, and then
+      # its list of changes was the wrong one.
+      - id: jobs
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          MAY_REPORT: ${{ github.event_name == 'push' || (github.base_ref == 'main' && !github.event.pull_request.draft) }}
         run: |
-          changed=0
-          docs_only=true
-          no_cpp=true
-          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
-            echo "$status $path"
-            changed=1
-            [ "$status" = D ] && docs_only=false
-            case "$path" in
-              *.md) ;;
-              *) docs_only=false ;;
-            esac
-            case "$path" in
-              *.cpp|*.cc|.github/workflows/ci.yml|.github/scripts/clang-tidy-changed.py) no_cpp=false ;;
-            esac
-          done < <(git diff --no-renames --name-status -z HEAD^1 HEAD)
-          if [ "$changed" = 1 ] && [ "$docs_only" = true ]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          base=HEAD^1
+          if [ "$EVENT" = push ]; then
+            base="$(.github/scripts/last-tested-commit.sh)" || exit 0
+            [ -n "$base" ] || exit 0
+            git fetch --no-tags --depth 1 origin "$base" || exit 0
           fi
-          if [ "$changed" = 1 ] && [ "$no_cpp" = true ]; then
-            echo "no_cpp=true" >> "$GITHUB_OUTPUT"
-          fi
+          git diff --no-renames --name-status -z "$base" HEAD > "$RUNNER_TEMP/changes"
+          .github/scripts/ci-jobs.sh "$EVENT" "$MAY_REPORT" < "$RUNNER_TEMP/changes" > "$RUNNER_TEMP/jobs"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/jobs"
 
-  docs-only-skip:
+  skipped-checks:
     # A skipped matrix job reports its name with the matrix unexpanded, so the
-    # required macOS and Linux checks would never arrive. This job reports
-    # them instead on docs-only PRs. Keep the names in step with those jobs.
+    # required macOS and Linux checks would never arrive. This job reports the
+    # ones that the changes job left out.
     name: ${{ matrix.check }}
     needs: changes
-    if: needs.changes.outputs.docs_only == 'true'
+    if: needs.changes.outputs.skipped_checks != '' && needs.changes.outputs.skipped_checks != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       matrix:
-        check:
-          - macOS (release)
-          - macOS (sanitizers)
-          - macOS (thread-sanitizer)
-          - Linux portable tests (g++)
-          - Linux portable tests (clang++)
+        check: ${{ fromJSON(needs.changes.outputs.skipped_checks) }}
     steps:
-      - run: echo "Only Markdown changed"
+      - run: echo "Nothing changed that this check tests"
+
+      # The .pkg shows these two texts. macOS (release) compares them with the
+      # package; what a change of text can break is checked here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.check == 'macOS (release)'
+        with:
+          persist-credentials: false
+
+      - name: Licence texts
+        if: matrix.check == 'macOS (release)'
+        run: |
+          [ -s LICENSE ] || { echo "LICENSE is empty" >&2; exit 1; }
+          grep -q "Victor Gaydov" Installer/third-party-licenses.txt ||
+            { echo "libASPL's notice is missing" >&2; exit 1; }
 
   macos:
     name: macOS (${{ matrix.name }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    # A draft leaves the required checks missing, not skipped or passed
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.macos_jobs != '[]' }}
     # macos-14 runners are no longer offered ("configuration not supported")
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The configuration the README tells people to build: universal, Release
-          - name: release
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
-          # ASan + UBSan over the whole suite, arm64 only to keep it quick
-          - name: sanitizers
-            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64
-          # Data races between the network, audio and clock threads
-          - name: thread-sanitizer
-            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE_THREAD=ON -DCMAKE_OSX_ARCHITECTURES=arm64
+        name: ${{ fromJSON(needs.changes.outputs.macos_jobs || '["release", "sanitizers", "thread-sanitizer"]') }}
+    env:
+      CCACHE_VERSION: 4.14.4
+      CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The sanitizer jobs leave out the Manager app: swiftc gets no sanitizer
+      # flags, so they would build the same app as the release job.
+      - name: Choose the configuration
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          case "$NAME" in
+            # The configuration the README tells people to build: universal,
+            # Release. Also the spikes in Tools/. Without that option, CI
+            # compiles only one of their files, ClockProbeClient.cpp, through
+            # AES67ClockProbeClientCompile.
+            release) args="-DCMAKE_BUILD_TYPE=Release -DBUILD_SPIKES=ON" ;;
+            # ASan + UBSan over the whole suite, arm64 only to keep it quick
+            sanitizers) args="-DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_MANAGER_APP=OFF" ;;
+            # Data races between the network, audio and clock threads
+            thread-sanitizer) args="-DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE_THREAD=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_MANAGER_APP=OFF" ;;
+            *) echo "Unknown configuration: $NAME" >&2; exit 1 ;;
+          esac
+          echo "CMAKE_ARGS=$args" >> "$GITHUB_ENV"
 
       # libASPL isn't in Homebrew. Build the pinned release universal and for
       # the same deployment target as the driver, so the linker does not warn
@@ -119,17 +149,65 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
           cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
           cmake --install aspl-build
+
+      # ccache runs the preprocessor for every file, and reuses an object file
+      # only when the result, the compiler and the flags are the same. Its
+      # direct mode is off: it skips the preprocessor, and can miss a new header
+      # that is found earlier in the include path than the old one. ccache keeps
+      # nothing from a compile that failed, and prints stored warnings again. Most of
+      # the sources are compiled for several test programs, so it helps
+      # without a stored cache too.
+      # Only a push to main saves a cache, and it starts from an empty one, so
+      # main compiles everything itself. PRs only read. GitHub also keeps what
+      # a PR's run saves, from a fork or not, out of reach of main and other PRs.
+      - name: Install ccache
+        id: ccache
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ccache.tar.gz" \
+            "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/ccache-$CCACHE_VERSION-darwin.tar.gz"
+          echo "$CCACHE_SHA256  $RUNNER_TEMP/ccache.tar.gz" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/ccache-bin"
+          tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP/ccache-bin" --strip-components=1
+          # CMake calls /usr/bin/c++, which only starts the selected Xcode's
+          # compiler and stays the same when that one changes. So ccache is
+          # given the hash of the real compiler instead of checking c++ itself.
+          clang="$(xcrun -f clang++)"
+          compiler="$(shasum -a 256 "$clang" | cut -d' ' -f1)"
+          [[ "$compiler" =~ ^[0-9a-f]{64}$ ]] || { echo "No hash for the compiler '$clang'" >&2; exit 1; }
+          {
+            echo "CCACHE=$RUNNER_TEMP/ccache-bin/ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+            echo "CCACHE_NODIRECT=1"
+            # One build needs about 30 to 50 MB. Every push to main saves three
+            # caches, and the repository's 10 GB also hold the fuzz corpus.
+            echo "CCACHE_MAXSIZE=100M"
+          } >> "$GITHUB_ENV"
+          # The compiler, the flags with the sanitizer, and libASPL
+          id="$({ echo "$compiler $ASPL_VERSION $CCACHE_VERSION $CMAKE_ARGS"; cat CMakeLists.txt; } | shasum -a 256 | cut -c1-16)"
+          echo "key=ccache-macos-15-$NAME-$id" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the compiler cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}-${{ github.sha }}
+          restore-keys: ${{ steps.ccache.outputs.key }}-
 
       # CMAKE_PREFIX_PATH rather than a sudo install into /usr/local: the
       # prefix is all find_path/find_library need, and nothing is left behind
@@ -137,11 +215,21 @@ jobs:
         run: >
           cmake -S . -B build
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_CXX_COMPILER_LAUNCHER="$CCACHE"
           -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
-          ${{ matrix.cmake_args }}
+          ${{ env.CMAKE_ARGS }}
 
       - name: Build
-        run: cmake --build build -j "$(sysctl -n hw.ncpu)"
+        run: |
+          cmake --build build -j "$(sysctl -n hw.ncpu)"
+          "$CCACHE" --show-stats --verbose
+
+      - name: Save the compiler cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}-${{ github.sha }}
 
       # Network tests share multicast groups and ports, so Tests/CMakeLists.txt
       # gives them a resource lock and -j runs the rest in parallel.
@@ -167,16 +255,25 @@ jobs:
 
       # Two copies of one test binary at once, as when two checkouts run the
       # suite side by side: each must keep to its own ports (#254). Runs even
-      # when an earlier test step failed, so its result is still reported
+      # when an earlier test step failed, so its result is still reported.
+      # The two PTP tests, which mostly wait, run beside each other. The first
+      # test stays alone: it paces audio packets, and a busy runner makes them late
       - name: Two copies at once
         if: always() && matrix.name == 'release'
         env:
           AES67_TEST_RELAXED_TIMING: "1"
         run: |
+          two_copies() {
+            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$1"
+          }
           status=0
-          for test in TestCriticalPathRegressions TestPtpTimeReceiver TestPtpClockSource TestSAPAnnouncer; do
-            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$test" || status=1
-          done
+          two_copies TestCriticalPathRegressions || status=1
+          two_copies TestPtpTimeReceiver > "$RUNNER_TEMP/two-time-receivers.log" 2>&1 &
+          time_receivers=$!
+          two_copies TestPtpClockSource || status=1
+          wait "$time_receivers" || status=1
+          cat "$RUNNER_TEMP/two-time-receivers.log"
+          two_copies TestSAPAnnouncer || status=1
           exit "$status"
 
       # The report and the log a failing test wrote, kept even when the step
@@ -229,7 +326,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' }}
         run: |
           status=0
-          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh; do
+          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh Tests/test-control-probe-scripts.sh; do
             echo "== $test"
             bash "$test" || status=1
           done
@@ -240,7 +337,7 @@ jobs:
     # ASan + UBSan with a second standard library and compiler
     name: Linux portable tests (${{ matrix.cxx }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.text_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -262,11 +359,15 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: Tests/Linux/run-portable-tests.sh build-linux
 
-      # Every input in Tests/Fuzz/corpus, once, through the parser fuzz targets
+      # Every input in Tests/Fuzz/corpus, once, through the fuzz targets
       # (libFuzzer needs clang). Open-ended fuzzing runs nightly in fuzz.yml.
       - name: Replay fuzz corpus
         if: matrix.cxx == 'clang++'
         run: Tests/Fuzz/run-fuzzers.sh 0 build-fuzz
+
+      - name: Test the fuzz script
+        if: matrix.cxx == 'clang++'
+        run: Tests/Fuzz/test-run-fuzzers.sh
 
   coverage:
     # The portable suite again, instrumented: which parser and config code the
@@ -274,7 +375,7 @@ jobs:
     # on every PR; this is the half that changes most.
     name: Portable coverage
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.text_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -362,6 +463,31 @@ jobs:
       - name: actionlint
         run: actionlint
 
+      - name: Release, libASPL and fuzz report scripts
+        run: .github/scripts/test-workflow-scripts.sh
+
+      - name: Rules for the jobs to run
+        run: .github/scripts/test-ci-jobs.sh
+
+      - name: Every test is in the lists that run it
+        run: .github/scripts/check-test-lists.sh
+
+      - name: Manager app texts
+        run: python3 .github/scripts/check-localization.py
+
+      # zsh has a log command of its own, so the one from macOS needs its path
+      # or sudo. This skips what follows // at the start of a line or after a
+      # space, and two sets of design notes.
+      - name: Commands that read the log
+        run: |
+          found=0
+          git grep -nP '^(?:(?!(?:^|\s)//).)*(?<!sudo )(?<![\w/])log (show|stream)\b' -- \
+            '*.md' '*.html' '*.sh' '*.cpp' '*.h' '*.swift' \
+            ':!Docs/Spikes' ':!Docs/ControlChannel-Plan.md' || found=$?
+          # 1 is no match. Anything above that is an error of git grep.
+          if [ "$found" = 0 ]; then echo "Write /usr/bin/log in the lines above" >&2; fi
+          [ "$found" = 1 ]
+
       # Only the lines this change adds: about ten older files still have
       # trailing whitespace. HEAD^1 is the base branch on a PR, and the commit
       # before on main.
@@ -394,7 +520,7 @@ jobs:
     # the Linux tests so that the required macOS jobs get a runner first.
     name: clang-tidy (changed lines)
     needs: [changes, linux-portable]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.no_cpp != 'true' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.clang_tidy != 'false' }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -408,12 +534,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
@@ -425,6 +551,7 @@ jobs:
           cmake -S . -B build-tidy -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DBUILD_SPIKES=ON
           -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
 
       - name: Fetch the base branch
@@ -451,7 +578,7 @@ jobs:
     # job so a failure shows by name on the PR; ctest also runs it locally.
     name: PTP servo scenarios
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.text_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

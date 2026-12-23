@@ -15,6 +15,11 @@
 // exits. Lane 0 is the table's own ports. When every lane is taken, the
 // process waits for one, and gives up after kLaneWaitLimit.
 //
+// TestPtpTimeReceiver claims its lanes on ports of its own (kLaneLockPort).
+// CI runs two copies of it beside two copies of TestPtpClockSource, and four
+// processes would not fit in one set of three lanes. The two binaries' ports
+// differ in every lane, so they may hold the same one.
+//
 
 #pragma once
 
@@ -36,13 +41,18 @@ namespace AES67 {
 namespace TestSupport {
 
 inline constexpr int kTestPortLanes = 3;
-inline constexpr uint16_t kLaneLockPort = 32760;  // 32760-32762, below every system-assigned port
+// The first of kTestPortLanes ports, below every system-assigned port:
+// 32760-32762, and 32763-32765 for TestPtpTimeReceiver (Tests/CMakeLists.txt)
+#ifndef AES67_TEST_LANE_LOCK_PORT
+#define AES67_TEST_LANE_LOCK_PORT 32760
+#endif
+inline constexpr uint16_t kLaneLockPort = AES67_TEST_LANE_LOCK_PORT;
 inline constexpr std::chrono::minutes kLaneWaitLimit{5};
 
 // How far one lane moves a binary's ports. Each stride is at least the span
 // of ports the lane-0 row uses, so lanes never overlap, and the top lane
 // stays clear of the next row (Tests/CMakeLists.txt).
-inline constexpr int kRtpLaneStride = 300;                // 15000, 16000, 22000, 23000 and 24000 rows: under 300 ports each
+inline constexpr int kRtpLaneStride = 300;                // 15000, 16000, 17000, 22000, 23000 and 24000 rows: under 300 ports each
 inline constexpr int kCriticalPathRtpLaneStride = 2000;  // 25000-26999, lanes 1 and 2 in 27000-30999
 inline constexpr int kPtpLaneStride = 30;                 // the three PTP pairs at 31319-31348
 inline constexpr int kSapLaneStride = 20;                 // the two SAP ports at 19875 and 19885
@@ -142,6 +152,7 @@ struct PortRow {
 };
 inline constexpr PortRow kIntegrationAudioPathRtpRow{"TestIntegrationAudioPath RTP", 15000, 15299, kRtpLaneStride, 16000};
 inline constexpr PortRow kLoadTestRtpRow{"LoadTest RTP", 16000, 16299, kRtpLaneStride, 17000};
+inline constexpr PortRow kStreamRecoveryRtpRow{"TestStreamRecovery RTP", 17000, 17299, kRtpLaneStride, 18000};
 inline constexpr PortRow kSapRow{"SAP", 19875, 19894, kSapLaneStride, 20000};
 inline constexpr PortRow kClockRecoveryRtpRow{"TestClockRecovery RTP", 22000, 22299, kRtpLaneStride, 23000};
 inline constexpr PortRow kHalExceptionsRtpRow{"TestHalExceptions RTP", 23000, 23299, kRtpLaneStride, 24000};
@@ -151,7 +162,7 @@ inline constexpr PortRow kCriticalPathRtpRow{"TestCriticalPathRegressions RTP", 
 inline constexpr PortRow kPtpRow{"PTP", 31319, 31348, kPtpLaneStride, kLaneLockPort};
 inline constexpr PortRow kPortRows[] = {kIntegrationAudioPathRtpRow, kLoadTestRtpRow,     kSapRow,
                                         kClockRecoveryRtpRow,        kHalExceptionsRtpRow, kTxMediaClockRtpRow,
-                                        kCriticalPathRtpRow,         kPtpRow};
+                                        kCriticalPathRtpRow,         kPtpRow,             kStreamRecoveryRtpRow};
 
 /// A lane-0 port from a row, moved to this process's lane. A port outside
 /// the row would land in another row's lanes, so the test stops there.

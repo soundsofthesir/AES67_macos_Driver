@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Builds the libFuzzer targets for the parsers that read untrusted input
-# (network packets and hand-edited config files) and runs them.
+# Builds the libFuzzer targets for the code that reads untrusted input (the
+# parsers of network packets and hand-edited config files, what aes67ctl reads
+# from the network, and what a receive stream and the PTP receiver do with a
+# packet once it is parsed) and runs them.
 #
 #   Tests/Fuzz/run-fuzzers.sh [seconds] [build-dir]
 #
@@ -10,8 +12,10 @@
 # build dir, crashes to <build-dir>/crashes. When a crash is fixed, add its
 # input to Tests/Fuzz/corpus/<target>/.
 #
-# Needs clang with the libFuzzer runtime (the clang package on Linux; Xcode's
-# clang or Homebrew LLVM on macOS) and, on Linux, the libuuid headers.
+# Needs clang with the libFuzzer runtime and, on Linux, the libuuid and
+# libcurl headers. On Linux that is the clang package. Apple's clang has no
+# libFuzzer, so on a Mac use LLVM from Homebrew (not tried yet):
+#   CXX="$(brew --prefix llvm)/bin/clang++" Tests/Fuzz/run-fuzzers.sh
 
 set -euo pipefail
 
@@ -57,7 +61,9 @@ fuzz() {
         "$OUT/$name" -runs=0 -artifact_prefix="$OUT/crashes/$name-" "$seeds" || status=$?
     else
         mkdir -p "$OUT/corpus/$corpus"
+        # -fork passes over hangs and too much memory unless told not to (#536)
         "$OUT/$name" -fork="$JOBS" -max_total_time="$SECONDS_PER_TARGET" -max_len=4096 -timeout=10 \
+            -ignore_timeouts=0 -ignore_ooms=0 \
             -print_final_stats=1 -artifact_prefix="$OUT/crashes/$name-" \
             "$OUT/corpus/$corpus" "$seeds" || status=$?
     fi
@@ -67,17 +73,31 @@ fuzz() {
 
 fuzz FuzzSdpParser       sdp          Tests/Fuzz/FuzzSdpParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpMessages     ptp          Tests/Fuzz/FuzzPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
+fuzz FuzzPtpReceiver     ptpreceiver  Tests/Fuzz/FuzzPtpReceiver.cpp NetworkEngine/PTP/PtpBestMaster.cpp \
+                                      NetworkEngine/PTP/PtpMessages.cpp NetworkEngine/PTP/PtpServo.cpp
 fuzz FuzzRtpPacket       rtp          Tests/Fuzz/FuzzRtpPacket.cpp NetworkEngine/RTP/RtpPacket.cpp
+fuzz FuzzRtpReceiver     rtpreceiver  Tests/Fuzz/FuzzRtpReceiver.cpp NetworkEngine/RTP/RTPReceiver.cpp \
+                                      NetworkEngine/RTP/RtpPlacement.cpp \
+                                      NetworkEngine/Clock/TimestampedAudioBuffer.cpp \
+                                      NetworkEngine/Clock/RecoveredClockSource.cpp Shared/Types.cpp
+fuzz FuzzRtcp            rtcp         Tests/Fuzz/FuzzRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp \
+                                      NetworkEngine/RTP/RtcpSession.cpp
 fuzz FuzzSapAnnouncement sap          Tests/Fuzz/FuzzSapAnnouncement.cpp NetworkEngine/Discovery/SAPListener.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzRtspClient      rtsp         Tests/Fuzz/FuzzRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
-                                      Driver/SDPParser.cpp Shared/Types.cpp
+                                      NetworkEngine/NetworkUtils.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzJson            json         Tests/Fuzz/FuzzJson.cpp NetworkEngine/Json.cpp
 fuzz FuzzStreamConfig    streamconfig Tests/Fuzz/FuzzStreamConfig.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/Json.cpp \
                                       NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpSettings     ptpsettings  Tests/Fuzz/FuzzPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp \
                                       NetworkEngine/Json.cpp
+fuzz FuzzPacketProbe     rtp          Tests/Fuzz/FuzzPacketProbe.cpp Tools/aes67ctl/PacketProbe.cpp \
+                                      NetworkEngine/RTP/RtpPacket.cpp
+fuzz FuzzNmos            nmos         Tests/Fuzz/FuzzNmos.cpp Tools/aes67ctl/Nmos.cpp Tools/aes67ctl/HttpGet.cpp \
+                                      Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
+                                      NetworkEngine/Json.cpp NetworkEngine/NetworkUtils.cpp \
+                                      Driver/SDPParser.cpp Shared/Types.cpp
 
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"

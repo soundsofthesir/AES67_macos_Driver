@@ -1,0 +1,34 @@
+registry
+api_ver=v1.2,v1.3
+api_proto=http
+api_auth=falseHTTP/1.1 200 OK
+X-Paging-Limit: 4
+X-Paging-Since: 0:15
+
+[{"label":"Stage","version":"1:0","manifest_href":"http://10.0.0.5:8080/stage.sdp","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"None","version":"1:0","manifest_href":null,"transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"Dash","version":"1:0","manifest_href":"http://10.0.0.5:8080/dash","transport":"urn:x-nmos:transport:dash","subscription":{"active":true}},7]HTTP/1.1 200 OK
+x-paging-since:  0:0 
+
+[{"label":"Desk","version":"1:0","manifest_href":"http://10.0.0.5:8080/desk.sdp","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":false}}]HTTP/1.1 200 OK
+
+v=0
+o=- 1 1 IN IP4 10.0.0.5
+s=Stage
+c=IN IP4 239.69.1.1/32
+t=0 0
+m=audio 5004 RTP/AVP 97
+a=rtpmap:97 L24/48000/2
+a=ptime:1
+a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0
+a=mediaclk:direct=0
+HTTP/1.1 200 OK
+
+v=0
+o=- 1 1 IN IP4 10.0.0.5
+s=Desk
+c=IN IP4 239.69.1.1/32
+t=0 0
+m=audio 5004 RTP/AVP 97
+a=rtpmap:97 L24/48000/2
+a=ptime:1
+a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0
+a=mediaclk:direct=0

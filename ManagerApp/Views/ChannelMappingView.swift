@@ -14,8 +14,8 @@ enum ChannelViewMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .simple: return "Simple"
-        case .advanced: return "Advanced"
+        case .simple: return localized("Simple")
+        case .advanced: return localized("Advanced")
         }
     }
 }
@@ -23,11 +23,12 @@ enum ChannelViewMode: String, CaseIterable {
 struct ChannelMappingView: View {
     @ObservedObject var driverManager: DriverManager
     @State private var selectedChannel: Int? = nil
-    @State private var selectedStream: StreamInfo? = nil
+    @State private var selectedStreamID: UUID? = nil
     @State private var hoveredChannel: Int? = nil
     @State private var viewMode: ChannelViewMode = .simple
+    @State private var gridDirection: StreamDirection = .receive
+    @State private var showingClearConfirmation = false
 
-    private let totalChannels = 128
     private let channelsPerRow = 16
     private let rows = 8
 
@@ -37,6 +38,11 @@ struct ChannelMappingView: View {
             headerView
 
             Divider()
+
+            if !driverManager.overlaps.isEmpty {
+                overlapWarning
+                Divider()
+            }
 
             // Content based on view mode
             Group {
@@ -50,6 +56,14 @@ struct ChannelMappingView: View {
             .frame(maxHeight: .infinity)
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .confirmationDialog("Clear All Mappings", isPresented: $showingClearConfirmation) {
+            Button("Clear All Mappings", role: .destructive) {
+                driverManager.clearMappings(streamIDs: driverManager.streams.map(\.id))
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("All mappings will be removed from the app.")
+        }
     }
 
     // MARK: - Header View
@@ -61,9 +75,15 @@ struct ChannelMappingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("\(usedChannelCount)/128 channels assigned")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                // The Simple view has these counts in its summary
+                if viewMode == .advanced {
+                    Text(localized("Inputs: %1$lld/128, outputs: %2$lld/128",
+                                   driverManager.usedInputCount, driverManager.usedOutputCount))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .accessibilityLabel(localized("Inputs: %1$lld of 128, outputs: %2$lld of 128",
+                                                      driverManager.usedInputCount, driverManager.usedOutputCount))
+                }
             }
 
             Spacer()
@@ -83,13 +103,46 @@ struct ChannelMappingView: View {
             // Legend (only shown in advanced mode)
             if viewMode == .advanced {
                 HStack(spacing: 16) {
-                    LegendItem(color: .gray.opacity(0.2), label: "Available")
-                    LegendItem(color: .blue, label: "Assigned")
-                    LegendItem(color: .green, label: "Selected")
+                    LegendItem(color: .gray.opacity(0.2), label: localized("Available"))
+                    LegendItem(color: .blue, label: localized("Assigned"))
+                    LegendItem(color: .green, label: localized("Selected"))
                 }
+                .accessibilityHidden(true)  // each channel says what its colour means
             }
+
+            DoneButton()
         }
         .padding()
+    }
+
+    private var overlapWarning: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                // About five lines, so that the mapping stays on screen
+                if driverManager.overlaps.count > 5 {
+                    ScrollView { overlapList }
+                        .frame(height: 100)
+                } else {
+                    overlapList
+                }
+                Text(mappingOverlapFix)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .font(.callout)
+        .padding()
+    }
+
+    private var overlapList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(driverManager.overlaps, id: \.key) { overlap in
+                Text(overlap.text)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Simple View
@@ -113,20 +166,12 @@ struct ChannelMappingView: View {
 
     private var summaryCard: some View {
         HStack(spacing: 24) {
-            // Channels Used
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Channels Used")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(usedChannelCount)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(.blue)
-                    Text("/ 128")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                }
-            }
+            usedChannelsView(localized("Inputs"), count: driverManager.usedInputCount)
+
+            Divider()
+                .frame(height: 50)
+
+            usedChannelsView(localized("Outputs"), count: driverManager.usedOutputCount)
 
             Divider()
                 .frame(height: 50)
@@ -145,43 +190,30 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
-
-            Divider()
-                .frame(height: 50)
-
-            // Available Channels
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Available")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(availableChannelCount)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(availableChannelCount > 0 ? .green : .orange)
-                    Text("channels")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                }
-            }
+            .voiceOver(label: localized("Streams Mapped"), value: localized("%1$lld of %2$lld", mappedStreamCount, driverManager.streams.count))
 
             Spacer()
-
-            // Visual Progress
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("Utilization")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                ProgressView(value: Double(usedChannelCount), total: 128)
-                    .progressViewStyle(.linear)
-                    .frame(width: 120)
-                Text("\(Int(Double(usedChannelCount) / 128.0 * 100))%")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
         }
         .padding()
         .background(Color(nsColor: .textBackgroundColor))
         .cornerRadius(12)
+    }
+
+    private func usedChannelsView(_ title: String, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(count)")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .foregroundColor(.blue)
+                Text("/ 128")
+                    .font(.headline)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .voiceOver(label: title, value: localized("%1$lld of %2$lld", count, deviceChannelLimit))
     }
 
     private var streamAssignmentsSection: some View {
@@ -195,6 +227,7 @@ struct ChannelMappingView: View {
                 ForEach(driverManager.streams) { stream in
                     SimpleStreamRow(
                         stream: stream,
+                        mapping: stream.mapping,
                         color: colorForStream(stream),
                         onAutoMap: { autoMapStream(stream) },
                         onClearMapping: { clearMapping(for: stream) }
@@ -209,6 +242,7 @@ struct ChannelMappingView: View {
             Image(systemName: "waveform.path")
                 .font(.system(size: 48))
                 .foregroundColor(.secondary.opacity(0.5))
+                .accessibilityHidden(true)
 
             Text("No Streams Added")
                 .font(.headline)
@@ -234,6 +268,7 @@ struct ChannelMappingView: View {
                 Button(action: autoMapAllStreams) {
                     HStack {
                         Image(systemName: "wand.and.stars")
+                            .accessibilityHidden(true)
                         Text("Auto-Map All Streams")
                     }
                     .frame(maxWidth: .infinity)
@@ -241,9 +276,10 @@ struct ChannelMappingView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(unmappedStreamCount == 0)
 
-                Button(action: clearAllMappings) {
+                Button(action: { showingClearConfirmation = true }) {
                     HStack {
                         Image(systemName: "trash")
+                            .accessibilityHidden(true)
                         Text("Clear All Mappings")
                     }
                     .frame(maxWidth: .infinity)
@@ -255,6 +291,7 @@ struct ChannelMappingView: View {
                 Button(action: { viewMode = .advanced }) {
                     HStack {
                         Image(systemName: "square.grid.3x3")
+                            .accessibilityHidden(true)
                         Text("Advanced View")
                     }
                     .frame(maxWidth: .infinity)
@@ -267,7 +304,9 @@ struct ChannelMappingView: View {
                 HStack {
                     Image(systemName: "info.circle")
                         .foregroundColor(.blue)
-                    Text("\(unmappedStreamCount) stream\(unmappedStreamCount == 1 ? "" : "s") not yet mapped. Click 'Auto-Map All' to assign channels automatically.")
+                        .accessibilityHidden(true)
+                    Text(localized("%lld streams not yet mapped. Click 'Auto-Map All' to assign channels automatically.",
+                                   unmappedStreamCount))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -281,16 +320,22 @@ struct ChannelMappingView: View {
     private var advancedGridView: some View {
         HStack(alignment: .top, spacing: 20) {
             // Channel Grid
-            VStack(alignment: .leading, spacing: 12) {
-                Text("128-Channel Device Layout")
-                    .font(.headline)
-                    .padding(.horizontal)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("128-Channel Device Layout")
+                                .font(.headline)
+                            Spacer()
+                            DirectionPicker(direction: $gridDirection)
+                        }
 
-                channelGridView
-                    .padding(.horizontal)
+                        channelGridView(proxy)
 
-                channelInfoBar
+                        channelInfoBar
+                    }
                     .padding(.horizontal)
+                }
             }
             .frame(maxWidth: .infinity)
 
@@ -298,12 +343,10 @@ struct ChannelMappingView: View {
 
             // Stream List & Controls
             VStack(alignment: .leading, spacing: 12) {
-                Text("Active Streams")
+                Text("Streams")
                     .font(.headline)
 
-                streamListView
-
-                Spacer()
+                streamListView  // takes the height that the controls leave
 
                 if let stream = selectedStream {
                     mappingControlsView(for: stream)
@@ -316,7 +359,8 @@ struct ChannelMappingView: View {
 
     // MARK: - Channel Grid View
 
-    private var channelGridView: some View {
+    /// `proxy` scrolls to the channel that the arrow keys choose
+    private func channelGridView(_ proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 2) {
             ForEach(0..<rows, id: \.self) { row in
                 HStack(spacing: 2) {
@@ -325,6 +369,7 @@ struct ChannelMappingView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary)
                         .frame(width: 30, alignment: .trailing)
+                        .accessibilityHidden(true)
 
                     // Channel cells
                     ForEach(0..<channelsPerRow, id: \.self) { col in
@@ -334,9 +379,9 @@ struct ChannelMappingView: View {
                             mapping: mappingForChannel(channelNum),
                             isSelected: selectedChannel == channelNum,
                             isHovered: hoveredChannel == channelNum,
-                            isInSelectedStream: isChannelInSelectedStream(channelNum)
+                            selectedStreamName: isChannelInSelectedStream(channelNum) ? selectedStream?.name : nil
                         )
-                        .onTapGesture {
+                        .selectable(isSelected: selectedChannel == channelNum) {
                             handleChannelTap(channelNum)
                         }
                         .onHover { hovering in
@@ -344,6 +389,7 @@ struct ChannelMappingView: View {
                         }
                     }
                 }
+                .id(gridRowID(row))
             }
 
             // Column labels
@@ -358,38 +404,53 @@ struct ChannelMappingView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Device Channels")
         .padding(8)
         .background(Color(nsColor: .textBackgroundColor))
         .cornerRadius(8)
+        .arrowKeySelection(selected: selectedChannel, count: deviceChannelLimit, columns: channelsPerRow) {
+            hoveredChannel = nil  // the info bar shows the selected channel
+            handleChannelTap($0)
+            proxy.scrollTo(gridRowID($0 / channelsPerRow))
+        }
     }
+
+    /// Not the number alone: the channel cells have those as their IDs
+    private func gridRowID(_ row: Int) -> String { "row \(row)" }
 
     // MARK: - Channel Info Bar
 
     private var channelInfoBar: some View {
         HStack {
             if let channel = hoveredChannel ?? selectedChannel {
-                Text("Channel \(channel)")
+                Text(localized("Channel %lld", channel))
                     .font(.system(.body, design: .monospaced))
                     .fontWeight(.semibold)
 
                 if let mapping = mappingForChannel(channel) {
                     Text("*")
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
                     Text(mapping.streamName)
                         .foregroundColor(.blue)
-                    Text("(Stream Ch \(channel - Int(mapping.deviceChannelStart)))")
+                    Text(localized("(Stream Ch %lld)", channel - Int(mapping.deviceChannelStart)))
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .accessibilityLabel(localized("Stream channel %lld", channel - Int(mapping.deviceChannelStart)))
                 } else {
                     Text("*")
                         .foregroundColor(.secondary)
+                        .accessibilityHidden(true)
                     Text("Available")
                         .foregroundColor(.secondary)
                 }
             } else {
                 Text("Hover over a channel for details")
                     .foregroundColor(.secondary)
+                    .accessibilityLabel("Select a channel for details")
             }
 
             Spacer()
@@ -402,20 +463,34 @@ struct ChannelMappingView: View {
     // MARK: - Stream List View
 
     private var streamListView: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                ForEach(driverManager.streams) { stream in
-                    StreamMappingRow(
-                        stream: stream,
-                        isSelected: selectedStream?.id == stream.id,
-                        color: colorForStream(stream)
-                    )
-                    .onTapGesture {
-                        selectedStream = stream
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(driverManager.streams) { stream in
+                        StreamMappingRow(
+                            stream: stream,
+                            mapping: stream.mapping,
+                            isSelected: selectedStreamID == stream.id,
+                            color: colorForStream(stream)
+                        )
+                        .selectable(isSelected: selectedStreamID == stream.id) {
+                            selectStream(stream)
+                        }
                     }
                 }
             }
+            .arrowKeySelection(selected: driverManager.streams.firstIndex { $0.id == selectedStreamID },
+                               count: driverManager.streams.count) { index in
+                let stream = driverManager.streams[index]
+                selectStream(stream)
+                proxy.scrollTo(stream.id)
+            }
         }
+    }
+
+    private func selectStream(_ stream: StreamInfo) {
+        selectedStreamID = stream.id
+        gridDirection = stream.direction ?? gridDirection
     }
 
     // MARK: - Mapping Controls
@@ -431,8 +506,9 @@ struct ChannelMappingView: View {
                 Text(stream.name)
                     .font(.subheadline)
                     .fontWeight(.medium)
+                    .lineLimit(2)
 
-                Text("\(stream.numChannels) channels")
+                Text(localized("%lld channels", Int(stream.numChannels)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -442,8 +518,11 @@ struct ChannelMappingView: View {
                     Text("Current Mapping:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text("Device Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
+                    Text(directedRangeText(mapping, direction: stream.direction)
+                         ?? localized("Device Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                       count: mapping.deviceChannelCount)))
                         .font(.system(.body, design: .monospaced))
+                        .accessibilityLabel(spokenMapping(mapping, direction: stream.direction))
                 }
                 .padding(8)
                 .background(Color.blue.opacity(0.1))
@@ -467,12 +546,9 @@ struct ChannelMappingView: View {
 
     // MARK: - Computed Properties
 
-    private var usedChannelCount: Int {
-        driverManager.totalChannelsUsed
-    }
-
-    private var availableChannelCount: Int {
-        totalChannels - usedChannelCount
+    /// The selected stream as it is now, so that a new or cleared mapping shows
+    private var selectedStream: StreamInfo? {
+        driverManager.streams.first { $0.id == selectedStreamID }
     }
 
     private var mappedStreamCount: Int {
@@ -486,26 +562,12 @@ struct ChannelMappingView: View {
     // MARK: - Helper Functions
 
     private func mappingForChannel(_ channel: Int) -> ChannelMappingInfo? {
-        for stream in driverManager.streams {
-            if let mapping = stream.mapping {
-                let start = Int(mapping.deviceChannelStart)
-                let end = start + Int(mapping.deviceChannelCount)
-                if channel >= start && channel < end {
-                    return mapping
-                }
-            }
-        }
-        return nil
+        streamOnChannel(channel, direction: gridDirection, streams: driverManager.streams)?.mapping
     }
 
     private func isChannelInSelectedStream(_ channel: Int) -> Bool {
-        guard let stream = selectedStream,
-              let mapping = stream.mapping else {
-            return false
-        }
-        let start = Int(mapping.deviceChannelStart)
-        let end = start + Int(mapping.deviceChannelCount)
-        return channel >= start && channel < end
+        guard let stream = selectedStream else { return false }
+        return streamOnChannel(channel, direction: gridDirection, streams: [stream]) != nil
     }
 
     private func colorForStream(_ stream: StreamInfo) -> Color {
@@ -529,7 +591,7 @@ struct ChannelMappingView: View {
     }
 
     private func clearMapping(for stream: StreamInfo) {
-        driverManager.clearMapping(streamID: stream.id)
+        driverManager.clearMappings(streamIDs: [stream.id])
     }
 
     private func autoMapAllStreams() {
@@ -537,13 +599,22 @@ struct ChannelMappingView: View {
         let unmapped = driverManager.streams.filter { $0.mapping == nil }
         driverManager.autoAssignMappings(streamIDs: unmapped.map(\.id))
     }
+}
 
-    private func clearAllMappings() {
-        for stream in driverManager.streams {
-            if stream.mapping != nil {
-                driverManager.clearMapping(streamID: stream.id)
-            }
+// MARK: - Direction Picker
+
+/// Whether a channel grid shows the device's inputs or its outputs
+struct DirectionPicker: View {
+    @Binding var direction: StreamDirection
+
+    var body: some View {
+        Picker("Direction", selection: $direction) {
+            Text("Inputs").tag(StreamDirection.receive)
+            Text("Outputs").tag(StreamDirection.send)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 180)
     }
 }
 
@@ -551,6 +622,8 @@ struct ChannelMappingView: View {
 
 struct SimpleStreamRow: View {
     let stream: StreamInfo
+    /// Passed on its own, as in StreamMappingRow
+    let mapping: ChannelMappingInfo?
     let color: Color
     let onAutoMap: () -> Void
     let onClearMapping: () -> Void
@@ -571,15 +644,15 @@ struct SimpleStreamRow: View {
 
                 HStack(spacing: 8) {
                     // Channel count
-                    Label("\(stream.numChannels) ch", systemImage: "waveform")
+                    Label(localized("%lld ch", Int(stream.numChannels)), systemImage: "waveform")
                         .font(.caption)
                         .foregroundColor(.secondary)
 
                     // Mapping status
-                    if let mapping = stream.mapping {
+                    if let mapping {
                         let range = channelRangeText(start: mapping.deviceChannelStart,
                                                      count: mapping.deviceChannelCount)
-                        Label("Ch \(range)",
+                        Label(directedRangeText(mapping, direction: stream.direction) ?? localized("Ch %@", range),
                               systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
@@ -590,17 +663,20 @@ struct SimpleStreamRow: View {
                     }
                 }
             }
+            .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping,
+                                                                      direction: stream.direction))
 
             Spacer()
 
             // Actions
-            if stream.mapping != nil {
+            if mapping != nil {
                 Button(action: onClearMapping) {
                     Image(systemName: "xmark.circle")
                         .foregroundColor(.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Clear mapping")
+                .accessibilityLabel("Clear mapping")
             } else {
                 Button("Auto-Map", action: onAutoMap)
                     .buttonStyle(.bordered)
@@ -612,7 +688,7 @@ struct SimpleStreamRow: View {
         .cornerRadius(8)
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(stream.mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
+                .strokeBorder(mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
         )
     }
 }
@@ -624,7 +700,8 @@ struct ChannelCell: View {
     let mapping: ChannelMappingInfo?
     let isSelected: Bool
     let isHovered: Bool
-    let isInSelectedStream: Bool
+    /// Nil when the selected stream does not use this channel
+    let selectedStreamName: String?
 
     var body: some View {
         ZStack {
@@ -642,13 +719,15 @@ struct ChannelCell: View {
             }
         }
         .frame(height: 28)
-        .help("Channel \(channelNumber)\(mapping != nil ? " - \(mapping!.streamName)" : "")")
+        .help(localized("Channel %lld", channelNumber) + (mapping.map { " - \($0.streamName)" } ?? ""))
+        .voiceOver(label: localized("Channel %lld", channelNumber),
+                   value: spokenDeviceChannel(streamName: mapping?.streamName, selectedStreamName: selectedStreamName))
     }
 
     private var backgroundColor: Color {
         if isSelected {
             return .green.opacity(0.8)
-        } else if isInSelectedStream {
+        } else if selectedStreamName != nil {
             return .green.opacity(0.4)
         } else if mapping != nil {
             return .blue.opacity(0.6)
@@ -676,6 +755,9 @@ struct ChannelCell: View {
 
 struct StreamMappingRow: View {
     let stream: StreamInfo
+    /// Passed on its own: two StreamInfo values with the same id are equal, so
+    /// SwiftUI may not redraw the row when only the mapping in it changes
+    let mapping: ChannelMappingInfo?
     let isSelected: Bool
     let color: Color
 
@@ -691,8 +773,10 @@ struct StreamMappingRow: View {
                     .fontWeight(isSelected ? .semibold : .regular)
                     .lineLimit(1)
 
-                if let mapping = stream.mapping {
-                    Text("Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
+                if let mapping {
+                    Text(directedRangeText(mapping, direction: stream.direction)
+                         ?? localized("Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                count: mapping.deviceChannelCount)))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
@@ -715,6 +799,8 @@ struct StreamMappingRow: View {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isSelected ? Color.blue : Color.clear, lineWidth: 1)
         )
+        .voiceOver(label: stream.name, value: spokenMappingRow(channels: stream.numChannels, mapping: mapping,
+                                                                  direction: stream.direction))
     }
 }
 
@@ -741,6 +827,6 @@ struct LegendItem: View {
 #if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
 #Preview {
     ChannelMappingView(driverManager: DriverManager())
-        .frame(width: 1200, height: 800)
+        .frame(width: 900, height: 600)
 }
 #endif

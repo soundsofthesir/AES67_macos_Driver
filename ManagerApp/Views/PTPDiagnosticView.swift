@@ -3,20 +3,29 @@ import AppKit
 
 // MARK: - PTP Health Status
 
-enum PTPHealth: String {
-    case excellent = "Excellent"  // Locked, offset < 100ns
-    case good = "Good"            // Locked, offset < 1000ns
-    case degraded = "Degraded"    // Locked but high offset/jitter
-    case notLocked = "Not Locked" // Not synchronized
-    case noMaster = "No Master"   // No PTP master found
+enum PTPHealth {
+    case excellent  // Locked, offset < 100ns
+    case good       // Locked, offset < 1000ns
+    case degraded   // Locked but high offset/jitter
+    case notLocked  // Not synchronized
+    case noMaster   // No PTP master found
+
+    var label: String {
+        switch self {
+        case .excellent: return localized("Excellent")
+        case .good: return localized("Good")
+        case .degraded: return localized("Degraded")
+        case .notLocked: return localized("Not Locked")
+        case .noMaster: return localized("No Master")
+        }
+    }
 }
 
 struct PTPDiagnosticView: View {
     @EnvironmentObject var driverManager: DriverManager
     @State private var ptpDiagnostics: PTPDiagnostics?
-    @State private var showCopiedFeedback: Bool = false
-    @State private var isTestingConnectivity: Bool = false
-    @State private var connectivityTestResult: ConnectivityTestResult?
+    @State private var isTestingPorts = false
+    @State private var portStates: [UInt16: PortState] = [:]
 
     // MARK: - PTP Health Computed Property
 
@@ -49,7 +58,7 @@ struct PTPDiagnosticView: View {
                 .frame(width: 12, height: 12)
                 .shadow(color: healthColor.opacity(0.5), radius: 4)
 
-            Text("PTP Status: \(ptpHealth.rawValue)")
+            Text(localized("PTP Status: %@", ptpHealth.label))
                 .font(.headline)
 
             Spacer()
@@ -71,15 +80,15 @@ struct PTPDiagnosticView: View {
     private var healthStatusDescription: String {
         switch ptpHealth {
         case .excellent:
-            return "Sub-microsecond sync"
+            return localized("Sub-microsecond sync")
         case .good:
-            return "Synchronized"
+            return localized("Synchronized")
         case .degraded:
-            return "High offset detected"
+            return localized("High offset detected")
         case .notLocked:
-            return "Awaiting lock"
+            return localized("Awaiting lock")
         case .noMaster:
-            return "No clock source"
+            return localized("No clock source")
         }
     }
 
@@ -102,11 +111,11 @@ struct PTPDiagnosticView: View {
                         .foregroundColor(.secondary)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        GuidanceRow(icon: "network", text: "Check network connection and cable")
-                        GuidanceRow(icon: "switch.2", text: "Ensure PTP-capable switch is configured correctly")
-                        GuidanceRow(icon: "arrow.triangle.branch", text: "Verify multicast routing is enabled (IGMP snooping)")
-                        GuidanceRow(icon: "flame", text: "Check firewall settings for PTP ports (319, 320)")
-                        GuidanceRow(icon: "clock", text: "Confirm a PTP grandmaster is running on the network")
+                        GuidanceRow(icon: "network", text: localized("Check network connection and cable"))
+                        GuidanceRow(icon: "switch.2", text: localized("Ensure PTP-capable switch is configured correctly"))
+                        GuidanceRow(icon: "arrow.triangle.branch", text: localized("Verify multicast routing is enabled (IGMP snooping)"))
+                        GuidanceRow(icon: "flame", text: localized("Check firewall settings for PTP ports (319, 320)"))
+                        GuidanceRow(icon: "clock", text: localized("Confirm a PTP grandmaster is running on the network"))
                     }
                 }
                 .padding(.vertical, 4)
@@ -128,10 +137,10 @@ struct PTPDiagnosticView: View {
                         .foregroundColor(.secondary)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        GuidanceRow(icon: "timer", text: "Wait 30-60 seconds for initial synchronization")
-                        GuidanceRow(icon: "waveform.path.ecg", text: "Check for network congestion or packet loss")
-                        GuidanceRow(icon: "number", text: "Verify PTP domain matches your network (currently: \(currentDomain))")
-                        GuidanceRow(icon: "chart.line.uptrend.xyaxis", text: "Monitor Sync/Follow-Up message counts increasing")
+                        GuidanceRow(icon: "timer", text: localized("Wait 30-60 seconds for initial synchronization"))
+                        GuidanceRow(icon: "waveform.path.ecg", text: localized("Check for network congestion or packet loss"))
+                        GuidanceRow(icon: "number", text: localized("Verify PTP domain matches your network (currently: %@)", "\(currentDomain)"))
+                        GuidanceRow(icon: "chart.line.uptrend.xyaxis", text: localized("Monitor Sync/Follow-Up message counts increasing"))
                     }
 
                     if syncMessagesReceived == 0 {
@@ -155,19 +164,19 @@ struct PTPDiagnosticView: View {
 
                     Divider()
 
-                    Text("Current offset: \(Int(currentOffset)) ns (target: < 1000 ns)")
+                    Text(localized("Current offset: %lld ns (target: < 1000 ns)", Int(currentOffset)))
                         .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        GuidanceRow(icon: "network.badge.shield.half.filled", text: "Check for network asymmetry or congestion")
-                        GuidanceRow(icon: "switch.2", text: "Ensure boundary clocks are properly configured")
-                        GuidanceRow(icon: "cable.connector", text: "Verify cable quality and connection integrity")
-                        GuidanceRow(icon: "cpu", text: "Reduce system load if CPU usage is high")
+                        GuidanceRow(icon: "network.badge.shield.half.filled", text: localized("Check for network asymmetry or congestion"))
+                        GuidanceRow(icon: "switch.2", text: localized("Ensure boundary clocks are properly configured"))
+                        GuidanceRow(icon: "cable.connector", text: localized("Verify cable quality and connection integrity"))
+                        GuidanceRow(icon: "cpu", text: localized("Reduce system load if CPU usage is high"))
                     }
 
                     if offsetStdDev > 100 {
-                        Text("High jitter detected (\(Int(offsetStdDev)) ns) - indicates network instability.")
+                        Text(localized("High jitter detected (%lld ns) - indicates network instability.", Int(offsetStdDev)))
                             .font(.caption)
                             .foregroundColor(.orange)
                             .padding(.top, 4)
@@ -193,7 +202,7 @@ struct PTPDiagnosticView: View {
                             Text("Offset")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text("\(Int(currentOffset)) ns")
+                            Text(localized("%lld ns", Int(currentOffset)))
                                 .font(.system(.body, design: .monospaced))
                         }
 
@@ -201,7 +210,7 @@ struct PTPDiagnosticView: View {
                             Text("Jitter")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text("\(Int(offsetStdDev)) ns")
+                            Text(localized("%lld ns", Int(offsetStdDev)))
                                 .font(.system(.body, design: .monospaced))
                         }
 
@@ -209,7 +218,7 @@ struct PTPDiagnosticView: View {
                             Text("Freq Offset")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text(String(format: "%.3f ppm", frequencyOffset))
+                            Text(localized("%@ ppm", String(format: "%.3f", frequencyOffset)))
                                 .font(.system(.body, design: .monospaced))
                         }
                     }
@@ -228,228 +237,44 @@ struct PTPDiagnosticView: View {
         }
     }
 
-    // MARK: - Firewall Guidance Section
+    // MARK: - Network Ports
 
-    @ViewBuilder
-    private var firewallGuidanceSection: some View {
-        if firewallBlockingPTP || firewallBlockingRTP {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("macOS firewall may be blocking network audio traffic.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                        .font(.subheadline.weight(.semibold))
-
-                    Divider()
-
-                    Text("Required Ports:")
-                        .font(.headline)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        PortInfoRow(protocolName: "PTP Event", port: "UDP 319", blocked: firewallBlockingPTP)
-                        PortInfoRow(protocolName: "PTP General", port: "UDP 320", blocked: firewallBlockingPTP)
-                        PortInfoRow(protocolName: "RTP Audio", port: "UDP 5004+", blocked: firewallBlockingRTP)
-                        PortInfoRow(protocolName: "SAP Discovery", port: "UDP 9875", blocked: false)
-                    }
-                    .padding(.leading, 4)
-
-                    Divider()
-
-                    Text("How to Fix:")
-                        .font(.headline)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        GuidanceRow(icon: "1.circle.fill", text: "Open System Settings > Network > Firewall")
-                        GuidanceRow(icon: "2.circle.fill", text: "Click 'Options...' to view firewall options")
-                        GuidanceRow(icon: "3.circle.fill", text: "Add AES67 Manager to allowed apps, or use Terminal commands below")
-                    }
-
-                    Divider()
-
-                    HStack(spacing: 12) {
-                        Button(action: openFirewallSettings) {
-                            Label("Open Firewall Settings", systemImage: "gear")
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button(action: copyFirewallCommands) {
-                            Label(showCopiedFeedback ? "Copied!" : "Copy Fix Commands", systemImage: showCopiedFeedback ? "checkmark" : "doc.on.doc")
-                        }
-                        .buttonStyle(.bordered)
-                        .animation(.easeInOut(duration: 0.2), value: showCopiedFeedback)
-
-                        Spacer()
-
-                        Button(action: testConnectivity) {
-                            if isTestingConnectivity {
-                                ProgressView()
-                                    .scaleEffect(0.7)
-                                    .frame(width: 16, height: 16)
-                                Text("Testing...")
-                            } else {
-                                Label("Test Connectivity", systemImage: "antenna.radiowaves.left.and.right")
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isTestingConnectivity)
-                    }
-
-                    // Show connectivity test result
-                    if let result = connectivityTestResult {
-                        connectivityTestResultView(result)
-                    }
-                }
-                .padding(.vertical, 4)
-            } label: {
-                Label("Firewall Configuration Needed", systemImage: "flame.fill")
-                    .foregroundColor(.orange)
-            }
-        }
-    }
-
-    // MARK: - Connectivity Test Result View
-
-    @ViewBuilder
-    private func connectivityTestResultView(_ result: ConnectivityTestResult) -> some View {
-        GroupBox {
+    private var portsSection: some View {
+        GroupBox("Network Ports") {
             VStack(alignment: .leading, spacing: 8) {
+                portRow(localized("PTP event"), 319)
+                portRow(localized("PTP general"), 320)
+                portRow(localized("RTP audio"), 5004)
+                portRow(localized("SAP discovery"), 9875)
+
                 HStack {
-                    Image(systemName: result.success ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(result.success ? .green : .red)
-                    Text(result.success ? "Connectivity Test Passed" : "Connectivity Test Failed")
-                        .font(.subheadline.weight(.semibold))
+                    Button("Test Ports", action: testPorts)
+                        .disabled(isTestingPorts)
+                    Button("Open Firewall Settings", action: openFirewallSettings)
                 }
-
-                if !result.details.isEmpty {
-                    ForEach(result.details, id: \.self) { detail in
-                        Text("- \(detail)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                Text("Tested at: \(formatTime(result.timestamp))")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
             }
-            .padding(.vertical, 4)
         }
     }
 
-    // MARK: - Firewall Helper Functions
+    private func portRow(_ name: String, _ port: UInt16) -> some View {
+        StatusRow(title: localized("%1$@ (UDP %2$@):", name, "\(port)"), status: portStates[port]?.text ?? "")
+    }
 
     private func openFirewallSettings() {
-        // Try the modern System Settings URL first (macOS 13+)
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Firewall") {
-            NSWorkspace.shared.open(url)
-        } else if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") {
-            // Fallback for newer macOS versions
-            NSWorkspace.shared.open(url)
-        }
+        if let url = URL(string: firewallSettingsAddress), NSWorkspace.shared.open(url) { return }
+        driverManager.showAlert(title: localized("The Firewall Settings Can't Be Opened"), message: "")
     }
 
-    private func copyFirewallCommands() {
-        let appPath = Bundle.main.bundlePath
-        let commands = """
-        # AES67 Manager Firewall Configuration Commands
-        # Run these commands in Terminal with administrator privileges
+    private func testPorts() {
+        isTestingPorts = true
 
-        # Allow AES67 Manager through the macOS Application Firewall
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "\(appPath)"
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "\(appPath)"
-
-        # Verify the app is allowed
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --listapps | grep -i aes67
-
-        # Alternative: If using pf firewall, add these rules to /etc/pf.conf
-        # pass in quick proto udp from any to any port 319  # PTP Event
-        # pass in quick proto udp from any to any port 320  # PTP General
-        # pass in quick proto udp from any to any port 5004:5100  # RTP Audio range
-        # pass in quick proto udp from any to any port 9875 # SAP Discovery
-
-        # To temporarily disable firewall for testing (NOT recommended for production):
-        # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off
-        # Re-enable with:
-        # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
-        """
-
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(commands, forType: .string)
-
-        // Show feedback
-        showCopiedFeedback = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            showCopiedFeedback = false
-        }
-    }
-
-    private func testConnectivity() {
-        isTestingConnectivity = true
-        connectivityTestResult = nil
-
-        // Perform connectivity test on background thread
         DispatchQueue.global(qos: .userInitiated).async {
-            var details: [String] = []
-            var success = true
-
-            // Test PTP ports
-            let ptpEventResult = testPort(319, protocolName: "PTP Event")
-            details.append(ptpEventResult.message)
-            if !ptpEventResult.success { success = false }
-
-            let ptpGeneralResult = testPort(320, protocolName: "PTP General")
-            details.append(ptpGeneralResult.message)
-            if !ptpGeneralResult.success { success = false }
-
-            // Test RTP port
-            let rtpResult = testPort(5004, protocolName: "RTP Audio")
-            details.append(rtpResult.message)
-            if !rtpResult.success { success = false }
-
-            // Test SAP port
-            let sapResult = testPort(9875, protocolName: "SAP Discovery")
-            details.append(sapResult.message)
-            if !sapResult.success { success = false }
+            let ports: [UInt16] = [319, 320, 5004, 9875]
+            let states = Dictionary(uniqueKeysWithValues: ports.map { ($0, checkUDPPort($0)) })
 
             DispatchQueue.main.async {
-                self.connectivityTestResult = ConnectivityTestResult(
-                    success: success,
-                    details: details,
-                    timestamp: Date()
-                )
-                self.isTestingConnectivity = false
-            }
-        }
-    }
-
-    private func testPort(_ port: Int, protocolName: String) -> (success: Bool, message: String) {
-        // Create a UDP socket and try to bind to the port
-        let socketFd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard socketFd >= 0 else {
-            return (false, "\(protocolName) (UDP \(port)): Failed to create socket")
-        }
-        defer { close(socketFd) }
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(port).bigEndian
-        addr.sin_addr.s_addr = INADDR_ANY
-
-        let bindResult = withUnsafePointer(to: &addr) { addrPtr in
-            addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
-                Darwin.bind(socketFd, sockaddrPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-
-        if bindResult == 0 {
-            return (true, "\(protocolName) (UDP \(port)): OK - Port accessible")
-        } else {
-            let errorCode = errno
-            if errorCode == EADDRINUSE {
-                return (true, "\(protocolName) (UDP \(port)): OK - Port in use (likely by this app)")
-            } else if errorCode == EACCES {
-                return (false, "\(protocolName) (UDP \(port)): BLOCKED - Permission denied (firewall?)")
-            } else {
-                return (false, "\(protocolName) (UDP \(port)): Error \(errorCode)")
+                portStates = states
+                isTestingPorts = false
             }
         }
     }
@@ -457,10 +282,6 @@ struct PTPDiagnosticView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("PTP Diagnostic Information")
-                    .font(.title2)
-                    .fontWeight(.bold)
-
                 if ptpDiagnostics != nil {
                     healthIndicator
                     healthGuidance
@@ -469,58 +290,70 @@ struct PTPDiagnosticView: View {
                 // Connection Status
                 GroupBox("Connection Status") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Connected to PTP Master:", status: text(ptpDiagnostics?.isConnected) { $0 ? "Yes" : "No" })
-                        StatusRow(title: "Locked:", status: text(ptpDiagnostics?.isLocked) { $0 ? "Yes" : "No" })
-                        StatusRow(title: "Master Clock ID:", status: text(ptpDiagnostics?.masterClockID))
-                        StatusRow(title: "PTP Domain:", status: text(ptpDiagnostics?.currentDomain))
-                        StatusRow(title: "Clock Class:", status: text(ptpDiagnostics?.clockClass))
+                        StatusRow(title: localized("Connected to PTP Master:"), status: text(ptpDiagnostics?.isConnected) { $0 ? localized("Yes") : localized("No") })
+                        StatusRow(title: localized("Locked:"), status: text(ptpDiagnostics?.isLocked) { $0 ? localized("Yes") : localized("No") })
+                        StatusRow(title: localized("Master Clock ID:"), status: text(ptpDiagnostics?.masterClockID))
+                        StatusRow(title: localized("PTP Domain:"), status: text(ptpDiagnostics?.currentDomain))
+                        StatusRow(title: localized("Clock Class:"), status: text(ptpDiagnostics?.clockClass))
                     }
                 }
 
                 // Network Diagnostics
                 GroupBox("Network Diagnostics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Firewall Blocking PTP:", status: text(ptpDiagnostics?.firewallBlockingPTP) { $0 ? "Yes" : "No" }, invertColors: true)
-                        StatusRow(title: "Firewall Blocking RTP:", status: text(ptpDiagnostics?.firewallBlockingRTP) { $0 ? "Yes" : "No" }, invertColors: true)
-                        StatusRow(title: "Last Message Type:", status: text(ptpDiagnostics?.lastMessageReceived))
-                        StatusRow(title: "Last Message Time:", status: text(ptpDiagnostics?.lastMessageTime, formatTime))
+                        StatusRow(title: localized("Last Message Type:"), status: text(ptpDiagnostics?.lastMessageReceived))
+                        StatusRow(title: localized("Last Message Time:"), status: text(ptpDiagnostics?.lastMessageTime, formatTime))
                     }
                 }
 
-                // Firewall Guidance (shown when firewall is blocking)
-                firewallGuidanceSection
+                portsSection
 
                 // Quality Metrics
                 GroupBox("Quality Metrics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Current Offset (ns):", status: text(ptpDiagnostics?.currentOffset) { "\(Int($0))" })
-                        StatusRow(title: "Mean Offset (ns):", status: text(ptpDiagnostics?.meanOffset) { "\(Int($0))" })
-                        StatusRow(title: "Offset Std Dev (ns):", status: text(ptpDiagnostics?.offsetStdDev) { "\(Int($0))" })
-                        StatusRow(title: "Frequency Offset (PPM):", status: text(ptpDiagnostics?.frequencyOffset) { String(format: "%.3f", $0) })
+                        StatusRow(title: localized("Current Offset (ns):"), status: text(ptpDiagnostics?.currentOffset) { "\(Int($0))" })
+                        StatusRow(title: localized("Mean Offset (ns):"), status: text(ptpDiagnostics?.meanOffset) { "\(Int($0))" })
+                        StatusRow(title: localized("Offset Std Dev (ns):"), status: text(ptpDiagnostics?.offsetStdDev) { "\(Int($0))" })
+                        StatusRow(title: localized("Frequency Offset (PPM):"), status: text(ptpDiagnostics?.frequencyOffset) { String(format: "%.3f", $0) })
                     }
                 }
 
                 // Message Counts
                 GroupBox("Message Counts") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Sync Messages Received:", status: text(ptpDiagnostics?.syncMessagesReceived))
-                        StatusRow(title: "Follow-Up Messages Received:", status: text(ptpDiagnostics?.followUpMessagesReceived))
-                        StatusRow(title: "Delay Requests Sent:", status: text(ptpDiagnostics?.delayReqMessagesSent))
-                        StatusRow(title: "Delay Responses Received:", status: text(ptpDiagnostics?.delayRespMessagesReceived))
-                        StatusRow(title: "Announce Messages Received:", status: text(ptpDiagnostics?.announceMessagesReceived))
+                        StatusRow(title: localized("Sync Messages Received:"), status: text(ptpDiagnostics?.syncMessagesReceived))
+                        StatusRow(title: localized("Follow-Up Messages Received:"), status: text(ptpDiagnostics?.followUpMessagesReceived))
+                        StatusRow(title: localized("Delay Requests Sent:"), status: text(ptpDiagnostics?.delayReqMessagesSent))
+                        StatusRow(title: localized("Delay Responses Received:"), status: text(ptpDiagnostics?.delayRespMessagesReceived))
+                        StatusRow(title: localized("Announce Messages Received:"), status: text(ptpDiagnostics?.announceMessagesReceived))
                     }
                 }
 
                 // Error Counters
                 GroupBox("Error Counters") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "State Transitions:", status: text(ptpDiagnostics?.stateTransitions))
-                        StatusRow(title: "Ignored Announces:", status: text(ptpDiagnostics?.ignoredAnnounce))
-                        StatusRow(title: "Domain Mismatch Errors:", status: text(ptpDiagnostics?.domainMismatchErrors))
+                        StatusRow(title: localized("State Transitions:"), status: text(ptpDiagnostics?.stateTransitions))
+                        StatusRow(title: localized("Ignored Announces:"), status: text(ptpDiagnostics?.ignoredAnnounce))
+                        StatusRow(title: localized("Domain Mismatch Errors:"), status: text(ptpDiagnostics?.domainMismatchErrors))
                     }
                 }
             }
             .padding()
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("PTP Diagnostic Information")
+                        .font(.title2)
+                        .fontWeight(.bold)
+                    Spacer()
+                    DoneButton()
+                }
+                .padding()
+
+                Divider()
+            }
+            .background(.bar)
         }
         .frame(minWidth: 550, minHeight: 700)
     }
@@ -535,14 +368,6 @@ struct PTPDiagnosticView: View {
     
     private var currentDomain: Int {
         return ptpDiagnostics?.currentDomain ?? 0
-    }
-    
-    private var firewallBlockingPTP: Bool {
-        return ptpDiagnostics?.firewallBlockingPTP ?? false
-    }
-    
-    private var firewallBlockingRTP: Bool {
-        return ptpDiagnostics?.firewallBlockingRTP ?? false
     }
     
     private var currentOffset: Double {
@@ -562,7 +387,7 @@ struct PTPDiagnosticView: View {
     }
     
     private func text<Value>(_ value: Value?, _ format: (Value) -> String = { "\($0)" }) -> String {
-        value.map(format) ?? "Unknown"
+        value.map(format) ?? localized("Unknown")
     }
 
     private func formatTime(_ date: Date) -> String {
@@ -576,9 +401,6 @@ struct PTPDiagnosticView: View {
 struct StatusRow: View {
     let title: String
     let status: String
-    /// When true, "Yes" is bad (red) and "No" is good (green).
-    /// Used for rows like "Firewall Blocking PTP" where "Yes" means a problem.
-    var invertColors: Bool = false
 
     var body: some View {
         HStack {
@@ -589,12 +411,13 @@ struct StatusRow: View {
                 .foregroundColor(statusColor)
                 .fontWeight(.semibold)
         }
+        .voiceOver(label: spokenTitle(title), value: spokenSign(status))
     }
 
     private var statusColor: Color {
-        if status == "Yes" { return invertColors ? .red : .green }
-        if status == "No" { return invertColors ? .green : .red }
-        if status == "Unknown" { return .orange }
+        if status == localized("Yes") { return .green }
+        if status == localized("No") { return .red }
+        if status == localized("Unknown") { return .orange }
         return .primary
     }
 }
@@ -611,6 +434,7 @@ struct GuidanceRow: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .frame(width: 16)
+                .accessibilityHidden(true)
 
             Text(text)
                 .font(.caption)
@@ -618,48 +442,6 @@ struct GuidanceRow: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-}
-
-// MARK: - Port Info Row Helper
-
-struct PortInfoRow: View {
-    let protocolName: String
-    let port: String
-    let blocked: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: blocked ? "xmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundColor(blocked ? .red : .green)
-                .font(.caption)
-
-            Text("\(protocolName):")
-                .font(.caption)
-                .foregroundColor(.primary)
-
-            Text(port)
-                .font(.caption.monospaced())
-                .foregroundColor(.secondary)
-
-            if blocked {
-                Text("BLOCKED")
-                    .font(.caption2.weight(.bold))
-                    .foregroundColor(.red)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(Color.red.opacity(0.15))
-                    .cornerRadius(4)
-            }
-        }
-    }
-}
-
-// MARK: - Connectivity Test Result
-
-struct ConnectivityTestResult {
-    let success: Bool
-    let details: [String]
-    let timestamp: Date
 }
 
 #if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
@@ -673,15 +455,6 @@ struct ConnectivityTestResult {
 #Preview("No Master") {
     let view = PTPDiagnosticView()
     return view
-        .environmentObject(DriverManager())
-}
-#endif
-
-#if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
-#Preview("Firewall Blocked") {
-    // Note: In real usage, this preview would need a mock DriverManager
-    // that provides ptpDiagnostics with firewallBlockingPTP = true
-    PTPDiagnosticView()
         .environmentObject(DriverManager())
 }
 #endif

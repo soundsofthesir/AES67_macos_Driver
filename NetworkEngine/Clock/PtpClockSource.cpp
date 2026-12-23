@@ -1,7 +1,9 @@
 /// @file PtpClockSource.cpp
 
 #include "PtpClockSource.h"
+#include "AnnouncedGrandmaster.h"
 #include "HostTime.h"
+#include "../SendDescription.h"
 #include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
 
@@ -14,6 +16,22 @@ PtpClockControl::Config controlConfigFor(const PtpClockSource::Config& config) {
     PtpClockControl::Config control = config.control;
     control.unfollowedLimitSeconds = config.receiver.servo.holdoverLimitSeconds;
     return control;
+}
+
+// The confirmed grandmaster, not the latest Announce's: a new one behind the
+// same sender is advertised when the servo resets for it
+std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::Status& received) {
+    if (!received.master) {
+        return std::nullopt;
+    }
+    return received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
+}
+
+uint64_t hostNowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
+
+// The grandmaster the lock line names
+Ptp::ClockIdentity grandmasterInLockLine(const Ptp::TimeReceiver::Status& received) {
+    return received.isGrandmaster ? received.master->sender.clock : received.master->announce.grandmasterIdentity;
 }
 
 } // namespace
@@ -29,7 +47,11 @@ PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std
       offsetWriter_(std::move(offsetWriter)),
       offsetReader_(std::move(offsetReader)),
       receiver_(config_.receiver),
-      control_(controlConfigFor(config_)) {}
+      control_(controlConfigFor(config_)) {
+    if (!config_.ownTimePath.empty()) {
+        ownTimeFile_.emplace(config_.ownTimePath, Ptp::OwnTimeFile::thisBoot(), config_.receiver.domain);
+    }
+}
 
 PtpClockSource::~PtpClockSource() { stop(); }
 
@@ -47,12 +69,8 @@ uint32_t PtpClockSource::clockDomainFor(const Ptp::ClockIdentity& grandmaster, u
 
 uint32_t PtpClockSource::nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
                                          uint32_t current) {
-    if (received.master) {
-        // The confirmed grandmaster, not the latest Announce's: a new one
-        // behind the same sender is advertised when the servo resets for it
-        const Ptp::ClockIdentity& grandmaster =
-            received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
-        const uint32_t selected = clockDomainFor(grandmaster, domain);
+    if (const auto grandmaster = selectedGrandmaster(received)) {
+        const uint32_t selected = clockDomainFor(*grandmaster, domain);
         // The first domain comes with the first lock; after that it follows
         // the selected grandmaster, locked or not (#110)
         return locked || current != 0 ? selected : 0;
@@ -120,26 +138,54 @@ PtpClockSource::Status PtpClockSource::status() const {
 }
 
 void PtpClockSource::run() {
+    // When the interface last changed under the receiver, until it starts again.
+    // The loss of a lock has a line of its own, so a missing interface isn't
+    // logged after one
+    bool wasLocked = false;
+    // Logged on the first failure and whenever the reason changes, not on every retry
+    const auto logStartFailure = [this](const std::string& reason) {
+        if (reason == loggedStartFailure_) return;
+        loggedStartFailure_ = reason;
+        AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(), reason.c_str());
+    };
     std::unique_lock<std::mutex> lock(wakeMutex_);
     while (!stopping_) {
         lock.unlock();
         // A pass that throws waits the retry period and tries again (#113)
-        const bool passed = runGuarded("PtpClockSource", [this] {
+        const bool passed = runGuarded("PtpClockSource", [&] {
+            if (ownTimeFile_ && !ownTimeLoaded_) {
+                ownTimeLoaded_ = true;
+                if (const auto saved = ownTimeFile_->load(hostNowNanos(), hostTimeAsleepNanos())) {
+                    receiver_.resume(saved->identity, saved->time);
+                }
+            }
             if (interfaceChanged_.exchange(false)) {
+                if (receiving_.load(std::memory_order_relaxed)) wasLocked = locked_.load(std::memory_order_relaxed);
                 restartReceiver();
             }
-            if (!receiving_.load(std::memory_order_relaxed) && interfaceExists()) {
-                if (receiver_.start()) {
+            if (!receiving_.load(std::memory_order_relaxed)) {
+                if (!interfaceExists()) {
+                    if (!wasLocked) {
+                        logStartFailure(config_.receiver.networkInterface.empty()
+                                            ? "no network interface has a route to the PTP group"
+                                            : "there is no such network interface now");
+                    }
+                } else if (receiver_.start()) {
+                    // Without a master no other line follows, and aes67ctl status would
+                    // go on showing "interface not usable" or the failed start
+                    if (wasLocked) {
+                        AES67_NOTICEF("PTP: not locked since interface '%s' came back", interfaceName().c_str());
+                        wasLocked = false;
+                    } else if (!loggedStartFailure_.empty()) {
+                        AES67_NOTICEF("PTP: not locked since PTP started on '%s'", interfaceName().c_str());
+                    }
                     loggedStartFailure_.clear();
                     receiving_.store(true, std::memory_order_release);
                     AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
                                static_cast<unsigned>(config_.receiver.domain),
                                receiver_.identity().clock.toString().c_str());
-                } else if (receiver_.startFailure() != loggedStartFailure_) {
-                    // Logged on the first failure and whenever the reason changes, not on every retry
-                    loggedStartFailure_ = receiver_.startFailure();
-                    AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(),
-                                  loggedStartFailure_.c_str());
+                } else {
+                    logStartFailure(receiver_.startFailure());
                 }
             }
             if (receiving_.load(std::memory_order_relaxed)) {
@@ -181,7 +227,10 @@ void PtpClockSource::restartReceiver() {
     receiving_.store(false, std::memory_order_release);
     // Let go of the clock, as on holdover expiry: the receiver comes back on
     // a new servo timeline, and if the interface is gone for good a received
-    // stream steers the clock meanwhile (#153)
+    // stream steers the clock meanwhile (#153). Not followed from here on:
+    // take the phase correction out of the rate first, as no step() will
+    // (#508). Guarded: the rest must be published even if the writer throws
+    runGuarded("PtpClockSource", [this] { steer(clock_.snapshot(), PtpReference{}); });
     activeTimeline_.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
@@ -189,15 +238,45 @@ void PtpClockSource::restartReceiver() {
         status_.offset.reset();
         status_.receiver.otherDomain.reset();  // nothing is heard on any domain now
     }
-    publishLock(false, 0);
+    // No step() sees this loss of lock. aes67ctl status shows the last of these
+    // lines (#563). Not on a retry: the receiver isn't running then
+    if (locked_.load(std::memory_order_acquire)) {
+        AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", "interface not usable");
+    }
+    publishLock(false, 0, std::nullopt);
 }
 
-void PtpClockSource::publishLock(bool locked, uint32_t domain) {
-    // Both exchanged unconditionally: either may have changed
+void PtpClockSource::publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster) {
+    // All set unconditionally: any may have changed. The grandmaster can go
+    // on its own, when lock was lost a while ago and PTP now lets go
+    bool grandmasterChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        grandmasterChanged = status_.announcedGrandmaster != grandmaster;
+        status_.announcedGrandmaster = grandmaster;
+    }
     const bool lockChanged = locked_.exchange(locked, std::memory_order_acq_rel) != locked;
     const bool domainChanged = clockDomain_.exchange(domain, std::memory_order_acq_rel) != domain;
-    if ((lockChanged || domainChanged) && listener_) {
+    if ((lockChanged || domainChanged || grandmasterChanged) && listener_) {
         listener_();
+    }
+}
+
+void PtpClockSource::steer(const MediaClock::Snapshot& clock, const PtpReference& reference) {
+    // The device writes a carried offset before it publishes the timeline
+    // it is for, so it is there for any snapshot of that timeline
+    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
+    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
+    if (update.offsetChanged) {
+        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
+                   static_cast<long long>(*control_.offset()), clock.generation, reference.generation,
+                   control_.phaseErrorSamples());
+        if (offsetWriter_) {
+            offsetWriter_(clock.generation, *control_.offset());
+        }
+    }
+    if (update.samplesPerTick) {
+        writer_(clock.generation, *update.samplesPerTick);
     }
 }
 
@@ -212,27 +291,16 @@ void PtpClockSource::step() {
     }
 
     const MediaClock::Snapshot clock = clock_.snapshot();
-    // The device writes a carried offset before it publishes the timeline
-    // it is for, so it is there for any snapshot of that timeline
-    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
-    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
-    if (update.offsetChanged) {
-        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
-                   static_cast<long long>(*control_.offset()), clock.generation, received.generation,
-                   control_.phaseErrorSamples());
-        if (offsetWriter_) {
-            offsetWriter_(clock.generation, *control_.offset());
-        }
-    }
-    if (update.samplesPerTick) {
-        writer_(clock.generation, *update.samplesPerTick);
-    }
+    steer(clock, reference);
+    // On this thread, which holds no lock here, and not on the receiver's (#601)
+    if (ownTimeFile_) ownTimeFile_->keep(receiver_.identity().clock.toString(), received.ownTime, hostNowNanos());
 
     const bool locked = reference.following;
     const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,
                                             clockDomain_.load(std::memory_order_acquire));
     activeTimeline_.store(control_.active() ? kActiveBit | clock.generation : 0, std::memory_order_release);
     bool wasGrandmaster = false;
+    std::optional<Ptp::ClockIdentity> grandmaster;
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
         wasGrandmaster = status_.receiver.isGrandmaster;
@@ -240,24 +308,47 @@ void PtpClockSource::step() {
         status_.active = control_.active();
         status_.offset = control_.offset();
         status_.phaseErrorSamples = control_.phaseErrorSamples();
+        grandmaster = nextAnnouncedGrandmaster(control_.active(), reference.following, selectedGrandmaster(received),
+                                               status_.announcedGrandmaster);
     }
     if (received.isGrandmaster && !wasGrandmaster) {
-        // Also straight from holdover, with no change of lock. aes67ctl status
-        // shows the last line that starts "PTP: locked"
-        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
-                      received.master->sender.clock.toString().c_str(),
-                      static_cast<unsigned>(config_.receiver.domain));
+        logLock(received);  // also straight from holdover, with no change of lock
     } else if (locked != locked_.load(std::memory_order_acquire)) {
         if (locked && received.master) {
-            AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm",
-                       received.master->announce.grandmasterIdentity.toString().c_str(),
-                       received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
-                       received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+            logLock(received);
         } else if (!locked) {
             AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
         }
     }
-    publishLock(locked, domain);
+    publishLock(locked, domain, grandmaster);
+
+    // Again once a day (#613). Not in holdover, and not while an Announce names
+    // a new grandmaster that isn't followed yet
+    const bool isSteady = locked && received.state == Ptp::Servo::State::Locked && received.master &&
+                          (!grandmaster || *grandmaster == grandmasterInLockLine(received));
+    if (lockLine_.isDue(isSteady, std::chrono::steady_clock::now())) {
+        logLock(received);
+        // aes67ctl sdp looks for this line after the lock line. StreamManager
+        // logged it when it was told, in publishLock()
+        if (grandmaster) {
+            const SdpPtpClock announced{SDPSession{}.ptpVersion, grandmaster->toString(), config_.receiver.domain};
+            AES67_NOTICEF("%s", grandmasterLogLine(announced, true).c_str());
+        }
+    }
+}
+
+// aes67ctl status shows the last line that starts "PTP: locked"
+void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received) {
+    const std::string grandmaster = grandmasterInLockLine(received).toString();
+    if (received.isGrandmaster) {
+        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
+                      grandmaster.c_str(), static_cast<unsigned>(config_.receiver.domain));
+    } else {
+        AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm", grandmaster.c_str(),
+                      received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
+                      received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+    }
+    lockLine_.logged(std::chrono::steady_clock::now());
 }
 
 std::string PtpClockSource::interfaceName() const {

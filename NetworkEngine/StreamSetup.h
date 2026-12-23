@@ -10,6 +10,7 @@
 
 #include "StreamConfig.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,11 +36,17 @@ struct StreamRequest {
     std::string networkInterface;    ///< "en10"; required
     std::string name;                ///< session name; empty = a default from the group
     uint8_t ttl{32};
+    // The format. aes67ctl changes it only for a receive stream (#580)
+    uint8_t payloadType{97};
+    std::string encoding{"L24"};
+    uint32_t sampleRate{48000};
+    double packetTimeMs{1.0};
 };
 
-/// A complete entry for `request`: L24, 48 kHz, 1 ms packets, a new stream
-/// ID and, for a send stream, a random session ID and `interfaceAddress` as
-/// its source. nullopt with `error` set if the request can't be a stream.
+/// A complete entry for `request`: its format, a new stream ID and, for a
+/// send stream, a random session ID and `interfaceAddress` as its source.
+/// nullopt with `error` set if the request can't be a stream, or the driver
+/// would refuse its format.
 std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
                                                  const std::string& interfaceAddress,
                                                  std::string* error);
@@ -54,13 +61,31 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
                                                            uint16_t firstDeviceChannel,
                                                            std::string* error);
 
+/// The interface that the driver uses now for a stream's setting and address,
+/// or "" if that isn't known.
+using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
-/// device channels overlap another entry of the same direction.
+/// device channels overlap another entry of the same direction, disabled
+/// ones included. Only channels that an enabled entry it replaces already
+/// shares with a disabled one may stay shared. The new entry keeps the
+/// "trimDb" of the one it replaces. A send stream also keeps its session ID,
+/// with a higher version. A receive stream keeps its source address, unless
+/// `stream` has one, comes from another sender's description, or is on
+/// another interface (#629). `interfaceOf` tells that for an old entry without
+/// an interface or with an address as its setting; if it can't, the source
+/// address stays.
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
-                                                       std::string* error);
+                                                       std::string* error,
+                                                       const InterfaceOf& interfaceOf = {});
+
+/// The receive stream in `existing` that addStream() would replace with
+/// `stream` although its format or channel count differs, with both formats
+/// (#590). Empty if there is none.
+std::string replacedReceiveFormat(const std::vector<SavedStreamEntry>& existing, const PersistedStreamConfig& stream);
 
 /// The send streams `request` is written as (#171): `request` itself when it
 /// has at most kMaxStreamChannels channels, otherwise parts of that many (the
@@ -79,6 +104,10 @@ std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request
 /// the file, so files written before this rule follow it too. An entry that
 /// can't be read is part of a split only if those fields can still be read.
 ///
+/// The first part keeps the session ID of the send stream it replaces, and the
+/// others count on from it. All get new ones if another send stream has one
+/// of those.
+///
 /// The parts of an earlier add of the same name with its first part on the
 /// same address and port are replaced, every part of it; another entry on
 /// the first part's address and port is replaced too, as addStream() does.
@@ -91,9 +120,34 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
                                                            const std::string& interfaceAddress,
                                                            std::string* error);
 
+/// "clockSource" in the text of a streams.json, as
+/// StreamConfigManager::loadClockSource() reads it: automatic if there is
+/// none, or one the driver ignores.
+ClockSourceSetting clockSourceOf(const std::string& fileText);
+
+/// The rate the driver starts the device at for these entries: 48 kHz if an
+/// enabled one has it, else the first enabled one's. nullopt without any.
+std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries);
+
+/// Whether the device can run at `rate`: AES67Device::kSupportedSampleRates.
+bool isDeviceRate(uint32_t rate);
+
+/// "48 kHz", "44.1 kHz"
+std::string rateText(uint32_t sampleRate);
+
+/// Why a stream at `sampleRate` wouldn't play beside `entries`: they start the
+/// device at another rate. Empty if they don't.
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate);
+
+/// Why the driver would no longer play streams of `before` once the file holds
+/// `after`: the device would start at another rate (#515). It names those
+/// streams. Empty if all that play now still do, or are no longer in the file.
+std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after);
+
 /// The lowest device channel (0-based) from which `request.channels`
 /// channels are free in `request`'s direction, ignoring the entry `request`
-/// would replace and disabled entries. nullopt if no such run is left.
+/// would replace. A disabled entry holds its channels. nullopt if no such
+/// run is left.
 std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& existing,
                                          const StreamRequest& request);
 
@@ -110,7 +164,7 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
 std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "");
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
-/// "kernelSendTime", "grandmaster", "expectedGrandmasters" and "servo" as
+/// "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters" and "servo" as
 /// `existing`, the file's text now (nullopt if there is no file), has
 /// them: the same values, and in "servo" the same order, but not the same
 /// spacing. nullopt with `error` set if `existing` isn't a JSON object, so
@@ -118,6 +172,19 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::
 /// and leave PTP off.
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error);
+
+/// ptp.json text that turns PTP on for `networkInterface`, with "grandmaster"
+/// as `isOn` and every other field as `existing` has it, also those this
+/// version doesn't know (#591). "domain" and "hybrid" change only if `domain`
+/// has a value and `hybrid` is true. nullopt with `error` set as for ptpFileText().
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error);
+
+/// `existing`, the text of a ptp.json, with "enabled" false and every other
+/// field as it is, also those this version doesn't know (#590). nullopt with
+/// `error` set if it isn't a JSON object.
+std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error);
 
 /// A dotted-quad IPv4 multicast address (224.0.0.0/4), nothing looser.
 bool isMulticastIPv4(const std::string& text);

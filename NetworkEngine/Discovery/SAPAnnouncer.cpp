@@ -73,18 +73,22 @@ std::vector<uint8_t> SAPAnnouncer::buildPacket(const std::string& sdp, uint32_t 
 }
 
 bool SAPAnnouncer::announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress,
-                            uint8_t ttl) {
+                            uint8_t ttl, bool newSocket, bool fromAddress) {
     if (sdp.size() > kMaxSdpBytes) {
         withdraw(id);  // it describes the stream as it was
         return false;
     }
+    const Route route{interfaceAddress, ttl, fromAddress};
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (newSocket) {
+            closeSocket(route);  // the next send opens it again
+        }
         auto existing = sessions_.find(id);
         if (existing != sessions_.end() && existing->second.sdp != sdp) {
             send(existing->second, true);
         }
-        Session session{sdp, interfaceAddress, ttl, std::chrono::steady_clock::now() + jitteredInterval()};
+        Session session{sdp, route, std::chrono::steady_clock::now() + jitteredInterval()};
         send(session, false);
         sessions_[id] = std::move(session);
         closeUnusedSockets();  // the session's old address, if it moved
@@ -148,9 +152,9 @@ std::chrono::steady_clock::duration SAPAnnouncer::jitteredInterval() {
         std::chrono::duration<double, std::milli>(static_cast<double>(config_.interval.count()) * factor(random_)));
 }
 
-int SAPAnnouncer::socketFor(const std::string& interfaceAddress, uint8_t ttl) {
-    const auto key = std::make_pair(interfaceAddress, ttl);
-    auto it = sockets_.find(key);
+int SAPAnnouncer::socketFor(const Route& route) {
+    const std::string& interfaceAddress = route.interfaceAddress;
+    auto it = sockets_.find(route);
     if (it != sockets_.end()) {
         return it->second;
     }
@@ -159,17 +163,37 @@ int SAPAnnouncer::socketFor(const std::string& interfaceAddress, uint8_t ttl) {
         AES67_LOGF("SAPAnnouncer: socket() failed (errno=%d: %s)", errno, std::strerror(errno));
         return -1;
     }
-    ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+    ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &route.ttl, sizeof(route.ttl));
     if (!interfaceAddress.empty()) {
         in_addr address{};
         address.s_addr = ::inet_addr(interfaceAddress.c_str());
         if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &address, sizeof(address)) < 0) {
+            // It would send by the default route instead, and stay there once the address is back
             AES67_LOGF("SAPAnnouncer: IP_MULTICAST_IF %s failed (errno=%d: %s)", interfaceAddress.c_str(), errno,
                        std::strerror(errno));
+            ::close(fd);
+            return -1;
+        }
+        sockaddr_in from{};
+        from.sin_family = AF_INET;
+        from.sin_addr = address;
+        if (route.fromAddress && ::bind(fd, reinterpret_cast<const sockaddr*>(&from), sizeof(from)) < 0) {
+            AES67_LOGF("SAPAnnouncer: can't send from %s (errno=%d: %s)", interfaceAddress.c_str(), errno,
+                       std::strerror(errno));
+            ::close(fd);
+            return -1;
         }
     }
-    sockets_[key] = fd;
+    sockets_[route] = fd;
     return fd;
+}
+
+void SAPAnnouncer::closeSocket(const Route& route) {
+    const auto it = sockets_.find(route);
+    if (it != sockets_.end()) {
+        ::close(it->second);
+        sockets_.erase(it);
+    }
 }
 
 void SAPAnnouncer::closeUnusedSockets() {
@@ -177,7 +201,7 @@ void SAPAnnouncer::closeUnusedSockets() {
     // address it had been on kept a socket open (#72)
     for (auto it = sockets_.begin(); it != sockets_.end();) {
         const bool used = std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& entry) {
-            return std::make_pair(entry.second.interfaceAddress, entry.second.ttl) == it->first;
+            return entry.second.route == it->first;
         });
         if (used) {
             ++it;
@@ -208,20 +232,24 @@ uint32_t defaultSourceAddress(const sockaddr_in& destination) {
 }  // namespace
 
 void SAPAnnouncer::send(const Session& session, bool deletion) {
-    const int fd = socketFor(session.interfaceAddress, session.ttl);
-    if (fd < 0) {
-        return;
-    }
     sockaddr_in destination{};
     destination.sin_family = AF_INET;
     destination.sin_port = htons(config_.port);
     destination.sin_addr.s_addr = ::inet_addr(config_.group.c_str());
-    const uint32_t origin = session.interfaceAddress.empty() ? defaultSourceAddress(destination)
-                                                             : ::inet_addr(session.interfaceAddress.c_str());
+    const std::string& interfaceAddress = session.route.interfaceAddress;
+    const uint32_t origin = interfaceAddress.empty() ? defaultSourceAddress(destination)
+                                                     : ::inet_addr(interfaceAddress.c_str());
     const auto packet = buildPacket(session.sdp, origin, deletion);
-    if (::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&destination),
-                 sizeof(destination)) < 0) {
+    // The socket may be on an interface that has gone, though its address is
+    // back on a new one: if a send fails, try once more from a new socket
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const int fd = socketFor(session.route);
+        if (fd < 0 || ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&destination),
+                               sizeof(destination)) >= 0) {
+            return;
+        }
         AES67_LOGF("SAPAnnouncer: sendto failed (errno=%d: %s)", errno, std::strerror(errno));
+        closeSocket(session.route);
     }
 }
 

@@ -88,4 +88,10 @@ struct JsonValue::Member {
     JsonValue value;
 };
 
+/// A file's text without the UTF-8 byte order mark some editors start it with.
+inline std::string_view withoutByteOrderMark(std::string_view text) {
+    constexpr std::string_view kMark = "\xEF\xBB\xBF";
+    return text.substr(0, kMark.size()) == kMark ? text.substr(kMark.size()) : text;
+}
+
 } // namespace AES67

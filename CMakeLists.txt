@@ -167,8 +167,12 @@ set(DRIVER_SOURCES
 
 # Network Engine source files
 set(NETWORK_SOURCES
+    NetworkEngine/ChannelAllocator.cpp
     NetworkEngine/StreamChannelMapper.cpp
+    NetworkEngine/StreamAnnouncer.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/SendDescription.cpp
+    NetworkEngine/StreamsFile.cpp
     NetworkEngine/StreamConfig.cpp
     NetworkEngine/Json.cpp
     NetworkEngine/RTP/SimpleRTP.cpp
@@ -188,6 +192,7 @@ set(NETWORK_SOURCES
     NetworkEngine/PTP/PtpServo.cpp
     NetworkEngine/PTP/PtpSocket.cpp
     NetworkEngine/PTP/PtpTimeReceiver.cpp
+    NetworkEngine/PTP/PtpOwnTimeFile.cpp
     NetworkEngine/PTP/PtpSettings.cpp
     NetworkEngine/NetworkUtils.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
@@ -263,13 +268,23 @@ endif()
 # Manager App (SwiftUI - macOS only)
 # ============================================================================
 
+option(BUILD_MANAGER_APP "Build and install the Manager app" ON)
+
 if(APPLE)
-    add_custom_target(ManagerApp ALL
-        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/build.sh
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp
-        COMMENT "Building AES67 Manager App (SwiftUI)"
-        VERBATIM
-    )
+    if(BUILD_MANAGER_APP)
+        add_custom_target(ManagerApp ALL
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/build.sh
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp
+            COMMENT "Building AES67 Manager App (SwiftUI)"
+            VERBATIM
+        )
+
+        # Install the Manager app to /Applications
+        install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/AES67Manager.app
+            DESTINATION "/Applications"
+            USE_SOURCE_PERMISSIONS
+        )
+    endif()
 
     # Installer target (explicit only — not part of ALL)
     add_custom_target(installer
@@ -287,12 +302,6 @@ if(APPLE)
     install(PROGRAMS Installer/uninstall.sh
         DESTINATION "/usr/local/bin"
         RENAME aes67driver-uninstall
-    )
-
-    # Install the Manager app to /Applications
-    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/AES67Manager.app
-        DESTINATION "/Applications"
-        USE_SOURCE_PERMISSIONS
     )
 endif()
 
@@ -397,7 +406,7 @@ if(APPLE)
 endif()
 message(STATUS "  RTP: SimpleRTP (minimal implementation)")
 message(STATUS "  libASPL: ${ASPL_INCLUDE_DIR}")
-message(STATUS "  Manager App: ManagerApp target (SwiftUI)")
+message(STATUS "  Manager App: ${BUILD_MANAGER_APP}")
 message(STATUS "  Installer: make installer")
 message(STATUS "  Tests: ${BUILD_TESTS}")
 message(STATUS "  Examples: ${BUILD_EXAMPLES}")

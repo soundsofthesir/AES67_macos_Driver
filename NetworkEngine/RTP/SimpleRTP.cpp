@@ -48,31 +48,40 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
-bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender) {
+bool RTPSocket::failOpen(const char* what, int error) {
+    if (sockfd_ >= 0) {
+        ::close(sockfd_);
+        sockfd_ = -1;
+    }
+    openFailure_ = std::string(what) + " (" + strerror(error) + ")";
+    return false;
+}
+
+bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender,
+                             int receiveBufferBytes) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Allow multiple sockets to bind to same port (for multiple streams)
     // macOS/BSD requires both SO_REUSEADDR and SO_REUSEPORT for UDP port sharing
     int reuse = 1;
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEADDR failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEPORT failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
 
     // Bind to the port on every address. Bound to the group, this socket would
@@ -85,11 +94,13 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     bindAddr.sin_port = htons(port);
 
     if (bind(sockfd_, (struct sockaddr*)&bindAddr, sizeof(bindAddr)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: bind() failed on port %u (errno=%d: %s)\n",
                 port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen(error == EADDRINUSE ? "another app uses the port and doesn't share it. Quit that app, or "
+                                              "give the stream another port"
+                                            : "the port can't be opened",
+                        error);
     }
 
     // A unicast stream needs no join: the socket bound to INADDR_ANY above
@@ -101,11 +112,10 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     joinedInterfaceIndex_ = interfaceIndex;
     inGroup_ = false;
     if (isMulticast() && !joinGroup()) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: joining %s:%u on interface %u failed (errno=%d: %s)\n",
                 multicastIP, port, interfaceIndex, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the multicast group can't be joined", error);
     }
 
     // Set non-blocking mode
@@ -137,9 +147,7 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
                 multicastIP, port, errno, strerror(errno));
     }
 
-    // Increase receive buffer size (4 MB for high channel counts)
-    int rcvbuf = 4 * 1024 * 1024;
-    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &receiveBufferBytes, sizeof(receiveBufferBytes)) < 0) {
         logOptionFailure("cannot set SO_RCVBUF, using the default size", multicastIP, port);
     }
 
@@ -156,6 +164,20 @@ bool RTPSocket::joinGroup() {
     if (inGroup_) {
         return true;
     }
+    inGroup_ = addMembership();
+    // For one sender this can also mean that the socket is still in the group:
+    // a leave fails with it too while the interface is gone (#562). Leave
+    // then, or every later join fails as well
+    if (!inGroup_ && sender_.s_addr != 0 && errno == EADDRNOTAVAIL && dropMembership()) {
+        inGroup_ = addMembership();
+    }
+    if (!inGroup_ && errno == EADDRINUSE) {
+        inGroup_ = true;  // already in the group
+    }
+    return inGroup_;
+}
+
+bool RTPSocket::addMembership() const {
     // Join on the interface by index, not address: a new address on the
     // interface (DHCP renewal, Wi-Fi roam) leaves the membership intact.
     // Index 0 means "let the routing table choose", which only the
@@ -172,13 +194,13 @@ bool RTPSocket::joinGroup() {
         source->sin_family = AF_INET;
         source->sin_len = sizeof(struct sockaddr_in);
         source->sin_addr = sender_;
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
     } else if (sender_.s_addr != 0) {
         struct ip_mreq_source mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_sourceaddr = sender_;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     } else if (joinedInterfaceIndex_ != 0) {
         struct group_req join {};
         join.gr_interface = joinedInterfaceIndex_;
@@ -186,22 +208,32 @@ bool RTPSocket::joinGroup() {
         group->sin_family = AF_INET;
         group->sin_len = sizeof(struct sockaddr_in);
         group->sin_addr = multicastAddr_.sin_addr;
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
     } else {
         struct ip_mreq mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     }
-    return inGroup_;
 }
 
 bool RTPSocket::leaveGroup() {
+    lostMembership_ = false;
     if (!inGroup_) {
         return true;
     }
+    inGroup_ = !dropMembership();
+    // EADDRNOTAVAIL: not in the group any more, or the interface is gone. The
+    // system can drop a membership without telling the socket (#562)
+    if (inGroup_ && errno == EADDRNOTAVAIL) {
+        inGroup_ = false;
+        lostMembership_ = true;
+    }
+    return !inGroup_;
+}
+
+bool RTPSocket::dropMembership() const {
     // On the interface it was joined on. This also ends a join for one sender
-    int left = 0;
     if (joinedInterfaceIndex_ != 0) {
         struct group_req leave {};
         leave.gr_interface = joinedInterfaceIndex_;
@@ -209,24 +241,24 @@ bool RTPSocket::leaveGroup() {
         group->sin_family = AF_INET;
         group->sin_len = sizeof(struct sockaddr_in);
         group->sin_addr = multicastAddr_.sin_addr;
-        left = setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave));
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave)) == 0;
     } else {
         struct ip_mreq mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        left = setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+        return setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     }
-    inGroup_ = left != 0;
-    return !inGroup_;
 }
 
-bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl) {
+bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl,
+                                in_addr source) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Multicast and unicast sends take their TTL and interface from
@@ -238,11 +270,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     const int ttlResult = isMulticast ? setsockopt(sockfd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl))
                                       : setsockopt(sockfd_, IPPROTO_IP, IP_TTL, &unicastTTL, sizeof(unicastTTL));
     if (ttlResult < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: setting TTL %u failed for %s:%u (errno=%d: %s)\n",
                 ttl, multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the TTL can't be set", error);
     }
 
     // Send on the interface by index (0 lets the routing table choose), so a
@@ -250,11 +281,21 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     if (interfaceIndex != 0) {
         const int option = isMulticast ? IP_MULTICAST_IFINDEX : IP_BOUND_IF;
         if (setsockopt(sockfd_, IPPROTO_IP, option, &interfaceIndex, sizeof(interfaceIndex)) < 0) {
+            const int error = errno;
             fprintf(stderr, "AES67 RTP openTransmitter: binding to interface %u failed for %s:%u (errno=%d: %s)\n",
                     interfaceIndex, multicastIP, port, errno, strerror(errno));
-            ::close(sockfd_);
-            sockfd_ = -1;
-            return false;
+            return failOpen("the network interface can't be used", error);
+        }
+    }
+
+    // Only for an address that was asked for: bound to it, a socket can't send
+    // once the interface has another
+    if (source.s_addr != 0) {
+        struct sockaddr_in from {};
+        from.sin_family = AF_INET;
+        from.sin_addr = source;
+        if (bind(sockfd_, reinterpret_cast<const struct sockaddr*>(&from), sizeof(from)) < 0) {
+            return failOpen("the address to send from can't be used", errno);
         }
     }
 
@@ -266,10 +307,9 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
 
     // A full send buffer must not hold up the transmit thread
     if (!setNonBlocking(sockfd_)) {
+        const int error = errno;
         logOptionFailure("cannot make the send socket non-blocking", multicastIP, port);
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the network socket can't be set up", error);
     }
 
     isReceiver_ = false;
@@ -342,7 +382,7 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     // Receive into buffer, with the kernel's arrival timestamp
     struct iovec iov{buffer, bufferSize};
-    char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
+    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
     struct sockaddr_in from {};
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
@@ -380,14 +420,21 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
         return -1;
     }
 
-    if ((isMulticast() && destination.s_addr != multicastAddr_.sin_addr.s_addr) ||
-        (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr)) {
-        return 0;  // sent to the port, but not to this stream
+    // Sent to the port, but not to this stream
+    if (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr) {
+        return 0;
+    }
+    if ((isMulticast() || onlyItsAddress()) && destination.s_addr != multicastAddr_.sin_addr.s_addr) {
+        if (!isMulticast() && !IN_MULTICAST(ntohl(destination.s_addr))) {
+            sentElsewhere_.fetch_add(1, std::memory_order_relaxed);
+        }
+        return 0;
     }
 
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {
         return kUnreadable;
     }
+    packet.source = from.sin_addr;
 
     return bytesReceived;
 }

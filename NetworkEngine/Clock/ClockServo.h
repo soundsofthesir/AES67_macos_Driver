@@ -114,10 +114,23 @@ public:
         settledSeconds_ = 0.0;
     }
 
+    /// The clock runs at `ratio`, which this servo didn't set: start again
+    /// from that rate. The margin error so far says nothing about it (#514).
+    void startFrom(double ratio) noexcept {
+        reset();
+        ratio_ = ratio;
+        integral_ = std::clamp(1.0 - ratio, -config_.maxRatioOffset, config_.maxRatioOffset) / integralGain_;
+    }
+
+    /// The stream was silent, so its margin may have drifted: keep the rate
+    /// and the reference, but settle again before settled() is true.
+    void unsettle() noexcept { settledSeconds_ = 0.0; }
+
     double ratio() const noexcept { return ratio_; }
     bool acquired() const noexcept { return acquired_; }
     /// The margin has held near its reference long enough that the rate
-    /// is no longer being pulled. False again after reset() or reacquire().
+    /// is no longer being pulled. False again after reset(), reacquire() or
+    /// startFrom().
     bool settled() const noexcept { return acquired_ && settledSeconds_ >= config_.settleSeconds; }
 
 private:

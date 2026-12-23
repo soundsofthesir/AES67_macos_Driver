@@ -12,6 +12,7 @@
 #include "TimingStats.h"
 #include "TxContext.h"
 #include "TxTimeline.h"
+#include <algorithm>
 #include <optional>
 #include "../../Driver/AudioThreadPriority.h"
 #include <thread>
@@ -52,12 +53,14 @@ public:
     /// @param context Media clock and the routing the IO thread writes through.
     /// @param networkInterface Interface name ("en0") or IP to bind multicast. Empty = default.
     /// @param dscp DSCP mark on sent packets, 0 to 63.
+    /// @param trimDb Level correction of the sent audio, in dB.
     RTPTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         TxContext context,
         const std::string& networkInterface = "",
-        uint8_t dscp = kDscpRtp
+        uint8_t dscp = kDscpRtp,
+        double trimDb = 0.0
     );
 
     ~RTPTransmitter();
@@ -70,7 +73,15 @@ public:
     // Control
     //
 
-    bool start();
+    /// @param isReopening A new socket because every send failed (#562). That can
+    /// go on for days, so its line isn't kept on disk (#613).
+    bool start(bool isReopening = false);
+
+    /// Why the last start() failed, in words for the user. Empty if it didn't,
+    /// or if there was no memory for the text. The caller keeps start() from
+    /// running meanwhile.
+    const std::string& startFailure() const { return startFailure_; }
+
     void stop();
     bool isRunning() const { return running_.load(); }
 
@@ -114,7 +125,20 @@ public:
 
     /// Packets more than this many behind are skipped rather than sent late,
     /// so a descheduled thread leaves a gap instead of a burst.
+    /// This is the limit for packets of 1 ms or longer.
     static constexpr int64_t kMaxLatePackets = 4;
+
+    /// The same limit for packets of `framesPerPacket` frames. Packets under
+    /// 1 ms get as many as fit in the 4 ms that 1 ms packets have, so a thread
+    /// that is 0.5 ms late doesn't cost 125 us packets any audio (#540). At
+    /// most 16, so that a receiver that buffers 20 packets still gets the
+    /// oldest packet of a burst in time.
+    static constexpr int64_t maxLatePackets(uint32_t framesPerPacket, uint32_t sampleRate) {
+        constexpr int64_t kMaxLateMs = 4;
+        constexpr int64_t kMostLatePackets = 16;
+        return std::clamp(kMaxLateMs * sampleRate / (int64_t{1000} * framesPerPacket), kMaxLatePackets,
+                          kMostLatePackets);
+    }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     /// Tests only, not compiled into the driver: every start() fails, as on an
@@ -151,8 +175,11 @@ private:
     ChannelMapping mapping_;
     TxContext context_;
     std::string networkInterface_;
+    std::string startFailure_;
     const uint8_t dscp_;
+    const float trimGain_;
     const uint32_t framesPerPacket_;
+    const int64_t maxLatePackets_;
     // Next packet's media position and RTP offset; kept across stop and
     // start so a restart does not erase the outage (#146)
     TxTimeline timeline_;

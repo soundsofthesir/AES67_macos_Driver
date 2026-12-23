@@ -291,7 +291,8 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         if (error) *error = why;
         return Settings{};
     };
-    const auto fields = FlatObjectParser(json).parse(reason);
+    const std::string text(withoutByteOrderMark(json));  // the parser keeps a reference to it
+    const auto fields = FlatObjectParser(text).parse(reason);
     if (!fields) return fail(reason);
 
     Settings s;
@@ -321,6 +322,9 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         } else if (key == "grandmaster") {
             if (!std::holds_alternative<bool>(value)) return fail("\"grandmaster\" must be true or false");
             s.grandmaster = std::get<bool>(value);
+        } else if (key == "peerDelay") {
+            if (!std::holds_alternative<bool>(value)) return fail("\"peerDelay\" must be true or false");
+            s.peerDelay = std::get<bool>(value);
         } else if (key == "expectedGrandmasters") {
             const auto* const names = std::get_if<std::vector<std::string>>(&value);
             // An empty list could mean any or none
@@ -341,6 +345,8 @@ Settings Settings::parse(const std::string& json, std::string* error) {
             s.unknownKeys.push_back(key);  // no error, so a newer file still works here
         }
     }
+    // Hybrid mode is about where Delay_Req goes, and with peerDelay there are none
+    if (s.peerDelay && s.unicastDelayRequests) return fail("\"peerDelay\" and \"hybrid\" can't both be true");
     if (error) error->clear();
     return s;
 }

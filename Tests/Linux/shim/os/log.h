@@ -2,10 +2,13 @@
 // messages go to stderr so test output still shows what the driver logged;
 // AES67_QUIET_LOG=1 (set by Tests/Fuzz/run-fuzzers.sh) drops them.
 #pragma once
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
 typedef void* os_log_t;
+// An enum, as on macOS: a number doesn't convert to it
+enum os_log_type_t : uint8_t { OS_LOG_TYPE_DEFAULT = 0x00, OS_LOG_TYPE_INFO = 0x01, OS_LOG_TYPE_ERROR = 0x10 };
 
 static inline os_log_t os_log_create(const char*, const char*) { return nullptr; }
 

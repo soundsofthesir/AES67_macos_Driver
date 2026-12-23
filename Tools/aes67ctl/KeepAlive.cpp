@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -94,6 +95,7 @@ private:
 int keepAlive(const std::function<std::optional<bool>()>& wantsIO) {
     SilentIO io;
     bool wanted = false;
+    NewProblems startProblems;
     for (;;) {
         if (const auto answer = wantsIO()) wanted = *answer;
         const auto device = findDevice();
@@ -105,11 +107,10 @@ int keepAlive(const std::function<std::optional<bool>()>& wantsIO) {
             std::cout << "keepalive: stopped" << std::endl;
         }
         if (wanted && device && !io.running()) {
-            if (io.start(*device)) {
-                std::cout << "keepalive: running IO on the AES67 device" << std::endl;
-            } else {
-                std::cerr << "keepalive: couldn't start IO on the AES67 device" << std::endl;
-            }
+            // Tried again each time round, and logged once until it works (#613)
+            const std::string problem = io.start(*device) ? "" : "keepalive: couldn't start IO on the AES67 device";
+            if (problem.empty()) std::cout << "keepalive: running IO on the AES67 device" << std::endl;
+            if (startProblems.isNews(problem)) std::cerr << problem << std::endl;
         }
         std::this_thread::sleep_for(kPollInterval);
     }

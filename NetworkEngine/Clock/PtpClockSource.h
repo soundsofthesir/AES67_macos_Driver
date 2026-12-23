@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include "LockLineRepeat.h"
 #include "MediaClock.h"
 #include "PtpClockControl.h"
+#include "../PTP/PtpOwnTimeFile.h"
 #include "../PTP/PtpTimeReceiver.h"
 #include "../NetworkMonitor.h"
 #include <atomic>
@@ -21,18 +23,21 @@ namespace AES67 {
 
 /// Runs a PTP time receiver and, a few times a second, steers the media
 /// clock to it (PtpClockControl). When the receiver's interface changes (a
-/// new address, link down and up, an adapter replugged) the receiver starts
-/// again on it as it is now, as streams do; meanwhile PTP lets go of the
-/// clock, which keeps its rate unless a received stream steers it. PTP also
-/// lets go when holdover expires, or when lock has been lost for as long as
-/// the holdover limit (#153). The device applies each rate through
+/// new address, link down and up, an adapter replugged) the receiver opens
+/// its sockets again on it as it is now and keeps its servo, which holds over
+/// until Syncs return (#139). If the interface is gone, or its sockets cannot
+/// be opened, the receiver stops and PTP lets go of the clock, which keeps
+/// PTP's last rate unless a received stream steers it. PTP also lets go when
+/// holdover expires, or when lock has been lost for as long as the holdover
+/// limit (#153). The device applies each rate through
 /// RateWriter, which must ignore a rate meant for a timeline that has since
 /// restarted. While active() the device must not let other sources steer.
 class PtpClockSource {
 public:
     /// Apply `samplesPerTick` if the clock is still on timeline `clockGeneration`.
     using RateWriter = std::function<void(uint32_t clockGeneration, double samplesPerTick)>;
-    /// Lock or clock domain changed (the device tells Core Audio).
+    /// Lock, clock domain or the announced grandmaster changed (the device
+    /// tells Core Audio and the send streams).
     using ChangeListener = std::function<void()>;
     /// A new offset (media position minus PTP time, samples) for timeline
     /// `clockGeneration`: the device fixes its network time mapping at it.
@@ -44,9 +49,11 @@ public:
     struct Config {
         Ptp::TimeReceiver::Config receiver;
         PtpClockControl::Config control;
+        std::chrono::milliseconds lockLineInterval{LockLineRepeat::kInterval};  // shorter in tests
         std::chrono::milliseconds period{125};
         std::chrono::milliseconds retryPeriod{2000};  // receiver start attempts
         NetworkMonitor::Config monitor;               // watches the receiver's interface
+        std::string ownTimePath;                      // for OwnTimeFile; "": a restart doesn't keep the Mac's own time
     };
 
     struct Status {
@@ -54,6 +61,9 @@ public:
         bool active{false};
         std::optional<int64_t> offset;  // media position minus PTP time, in samples
         double phaseErrorSamples{0.0};
+        // What send streams name as their clock: set on lock, kept until PTP
+        // lets go of the clock (AnnouncedGrandmaster.h)
+        std::optional<Ptp::ClockIdentity> announcedGrandmaster;
     };
 
     PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate, RateWriter writer,
@@ -100,10 +110,12 @@ private:
 
     void run();
     void step();
+    void steer(const MediaClock::Snapshot& clock, const PtpReference& reference);
     bool interfaceExists() const;
     std::string interfaceName() const;  // for logs
     void restartReceiver();
-    void publishLock(bool locked, uint32_t domain);
+    void logLock(const Ptp::TimeReceiver::Status& received);
+    void publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster);
 
     const Config config_;
     const MediaClock& clock_;
@@ -113,11 +125,14 @@ private:
     const OffsetWriter offsetWriter_;
     const OffsetReader offsetReader_;
     Ptp::TimeReceiver receiver_;
+    std::optional<Ptp::OwnTimeFile> ownTimeFile_;  // run thread only, as is ownTimeLoaded_
+    bool ownTimeLoaded_{false};
     PtpClockControl control_;  // run thread only
 
     std::atomic<bool> receiving_{false};
     std::atomic<uint64_t> receiverRestarts_{0};
     std::atomic<bool> interfaceChanged_{false};
+    LockLineRepeat lockLine_{config_.lockLineInterval};  // run thread only
     std::string loggedStartFailure_;  // run thread only: the last start failure logged
     std::unique_ptr<NetworkMonitor> monitor_;
     // kActiveBit plus the clock generation PTP set the offset for; 0 while not active

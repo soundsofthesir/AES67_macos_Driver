@@ -13,7 +13,7 @@
 // Usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S]
 //                 [--json PATH] [--interface NAME] [--ttl N]
 //                 [--stream-priority time-constraint|precedence|send-precedence|receive-precedence]
-//                 [--computation-us US]
+//                 [--computation-us US] [--packet-us 125|250|1000]
 //
 
 #include "RxTestSupport.h"
@@ -28,12 +28,18 @@
 #include "../Shared/Types.h"
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/route.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +47,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -59,7 +66,6 @@ constexpr uint32_t kDeviceChannels = 128;
 constexpr int kMaxStreams = static_cast<int>(kDeviceChannels / kStreamChannels);
 constexpr int kFirstPort = 16000;  // this binary's row in Tests/TestPorts.h; stream i uses kFirstPort + 2i
 constexpr double kSampleRate = 48000.0;
-constexpr int kPacketTimeMs = 1;  // every stream, so the stream threads wake every 1 ms
 
 struct Options {
     int streams{16};
@@ -74,7 +80,9 @@ struct Options {
     // threads only (#300, #309)
     std::string streamPriority{"time-constraint"};
     long computationUs{0};  // time-constraint computation of the stream threads; 0: half the period (#309)
+    long packetUs{1000};    // packet time of every stream; the stream threads wake once a packet (#540)
 
+    uint32_t framesPerPacket() const { return static_cast<uint32_t>(kSampleRate * packetUs / 1e6); }
     bool sendPrecedence() const { return streamPriority == "precedence" || streamPriority == "send-precedence"; }
     bool receivePrecedence() const {
         return streamPriority == "precedence" || streamPriority == "receive-precedence";
@@ -131,8 +139,12 @@ bool parseOptions(int argc, char** argv, Options& options) {
                  options.streamPriority == "send-precedence" || options.streamPriority == "receive-precedence";
         } else if (arg == "--computation-us") {
             // Below the stream threads' period
-            ok = parseInteger(value, 50, kPacketTimeMs * 1000 - 1, whole);
+            ok = parseInteger(value, 50, 999, whole);
             options.computationUs = whole;
+        } else if (arg == "--packet-us") {
+            // AES67's packet times that are a whole number of microseconds
+            ok = parseInteger(value, 125, 1000, whole) && (whole == 125 || whole == 250 || whole == 1000);
+            options.packetUs = whole;
         } else if (arg == "--ttl") {
             ok = parseInteger(value, 0, 255, whole);
             options.ttl = static_cast<int>(whole);
@@ -145,9 +157,13 @@ bool parseOptions(int argc, char** argv, Options& options) {
                       << "' (--streams 1 to " << kMaxStreams
                       << ", --buffer 16 to 4096, --seconds above 0, --warmup at least 0, --ttl 0 to 255,\n"
                       << "  --stream-priority time-constraint, precedence, send-precedence or receive-precedence,\n"
-                      << "  --computation-us 50 to 999)\n";
+                      << "  --computation-us 50 to 999, --packet-us 125, 250 or 1000)\n";
             return false;
         }
+    }
+    if (options.computationUs >= options.packetUs) {
+        std::cerr << "--computation-us must be below the packet time, " << options.packetUs << " us\n";
+        return false;
     }
     if (options.computationUs > 0 && options.streamPriority == "precedence") {
         std::cerr << "--computation-us does nothing with --stream-priority precedence: no stream thread is "
@@ -157,7 +173,7 @@ bool parseOptions(int argc, char** argv, Options& options) {
     return true;
 }
 
-SDPSession streamSdp(int index, uint16_t port, uint8_t ttl) {
+SDPSession streamSdp(int index, uint16_t port, const Options& options) {
     SDPSession sdp;
     sdp.sessionName = "Load " + std::to_string(index + 1);
     sdp.connectionAddress = "239.69.95." + std::to_string(index + 1);
@@ -166,11 +182,11 @@ SDPSession streamSdp(int index, uint16_t port, uint8_t ttl) {
     sdp.sampleRate = 48000;
     sdp.numChannels = kStreamChannels;
     sdp.payloadType = RTP::PT_AES67_L24;
-    sdp.ptime = kPacketTimeMs;
-    sdp.framecount = 48;
+    sdp.ptime = static_cast<double>(options.packetUs) / 1000.0;
+    sdp.framecount = options.framesPerPacket();
     sdp.originAddress = "127.0.0.1";
     sdp.ptpDomain = 0;
-    sdp.ttl = ttl;
+    sdp.ttl = static_cast<uint8_t>(options.ttl);
     return sdp;
 }
 
@@ -237,13 +253,14 @@ struct ReanchorEvent {
 // the receive side; both are read after the threads stop.
 struct StreamProbe {
     StreamProbe(int index, const std::atomic<bool>& measuring, const std::atomic<uint64_t>& startHost,
-                const NetworkTimeMapping& mapping)
-        : index_(index), measuring_(measuring), startHost_(startHost), mapping_(mapping) {
+                const NetworkTimeMapping& mapping, const Options& options)
+        : index_(index), measuring_(measuring), startHost_(startHost), mapping_(mapping),
+          frames_(options.framesPerPacket()), slots_(static_cast<size_t>(kSlotsUs / options.packetUs)) {
         events.reserve(kMaxEvents);
     }
 
     static constexpr size_t kMaxEvents = 64;
-    static constexpr size_t kSlots = 1024;  // packets the receive side can look back on
+    static constexpr long kSlotsUs = 1024000;  // how far the receive side can look back: 1024 packets of 1 ms
 
     // Transmit thread
     Histogram wake;     // woke for the packet, after its due time
@@ -273,7 +290,7 @@ struct StreamProbe {
     static void onSending(void* context, uint32_t timestamp, uint64_t dueHost) {
         auto* self = static_cast<StreamProbe*>(context);
         // A seqlock: the key is cleared while the slot is rewritten
-        Slot& slot = self->slots_[slotOf(timestamp)];
+        Slot& slot = self->slots_[self->slotOf(timestamp)];
         slot.key.store(0, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         slot.dueHost.store(dueHost, std::memory_order_relaxed);
@@ -283,7 +300,7 @@ struct StreamProbe {
 
     static void onSent(void* context, uint32_t timestamp, uint64_t sentHost) {
         auto* self = static_cast<StreamProbe*>(context);
-        Slot& slot = self->slots_[slotOf(timestamp)];
+        Slot& slot = self->slots_[self->slotOf(timestamp)];
         slot.sentHost.store(sentHost, std::memory_order_release);
         const uint64_t dueHost = slot.dueHost.load(std::memory_order_relaxed);  // this thread wrote it
         if (self->measuring_.load(std::memory_order_relaxed)) self->sent.record(toUs(sentHost - dueHost));
@@ -299,7 +316,7 @@ struct StreamProbe {
         if (!self->measuring_.load(std::memory_order_relaxed)) return;
 
         self->handled.record(toUs(handledHost > arrivalHost ? handledHost - arrivalHost : 0));
-        const Slot& slot = self->slots_[slotOf(timestamp)];
+        const Slot& slot = self->slots_[self->slotOf(timestamp)];
         const bool keyBefore = slot.key.load(std::memory_order_acquire) == keyOf(timestamp);
         const uint64_t dueHost = slot.dueHost.load(std::memory_order_relaxed);
         const uint64_t sentHost = slot.sentHost.load(std::memory_order_acquire);
@@ -344,7 +361,7 @@ private:
                                 : -static_cast<int64_t>(toUs(earlier - later));
     }
     // Consecutive packets step by a packet's frames, so each gets its own slot
-    static size_t slotOf(uint32_t timestamp) { return (timestamp / TestSupport::kFramesPerPacket) % kSlots; }
+    size_t slotOf(uint32_t timestamp) const { return (timestamp / frames_) % slots_.size(); }
     static uint64_t keyOf(uint32_t timestamp) { return (uint64_t{1} << 32) | timestamp; }
 
     const int index_;
@@ -352,7 +369,8 @@ private:
     const std::atomic<uint64_t>& startHost_;
     const NetworkTimeMapping& mapping_;
     int64_t lastSharedOffset_{NetworkTimeMapping::kUnset};
-    std::vector<Slot> slots_ = std::vector<Slot>(kSlots);
+    const uint32_t frames_;  // in a packet
+    std::vector<Slot> slots_;
 };
 
 // The streams' histograms merged
@@ -493,6 +511,51 @@ long long kernelUdpDrops() {
     return drops;
 }
 
+// Packets the kernel dropped from the loopback interface's input queue,
+// before UDP saw them, since boot. When that queue passes
+// net.link.generic.system.rcvq_burst_limit packets, the kernel drops the
+// oldest until rcvq_trim_pct percent of the limit is left (#309).
+// kernelUdpDrops() does not include them. Multicast that this Mac sends to
+// itself comes back through lo0 whatever the interface. Empty if the counter
+// could not be read. Needs no root.
+std::optional<uint64_t> loopbackQueueDrops() {
+    const unsigned int index = if_nametoindex("lo0");
+    if (index == 0) return std::nullopt;
+    int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, static_cast<int>(index)};
+    size_t size = 0;
+    if (sysctl(mib, 6, nullptr, &size, nullptr, 0) != 0) return std::nullopt;
+    std::vector<char> buffer(size);
+    if (sysctl(mib, 6, buffer.data(), &size, nullptr, 0) != 0) return std::nullopt;
+    // Every message starts with its length, version and type
+    if_msghdr2 message{};
+    for (size_t at = 0; at + offsetof(if_msghdr2, ifm_addrs) <= size; at += message.ifm_msglen) {
+        std::memcpy(&message, buffer.data() + at, std::min(sizeof(message), size - at));
+        if (message.ifm_msglen == 0) return std::nullopt;
+        if (message.ifm_type == RTM_IFINFO2 && message.ifm_index == index && at + sizeof(message) <= size) {
+            const uint64_t drops = message.ifm_data.ifi_iqdrops;  // copied: the struct is packed to 4 bytes
+            return drops;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<int> sysctlInt(const char* name) {
+    int value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value)) return std::nullopt;
+    return value;
+}
+
+// A value for the printout or, with "null" as the text for a missing one, for the JSON
+template <typename T>
+std::string textOr(const std::optional<T>& value, const char* missing) {
+    return value ? std::to_string(*value) : missing;
+}
+
+double unixSeconds() {
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 double cpuSeconds() {
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
@@ -585,7 +648,12 @@ struct Result {
     uint64_t ioLateCycles{0};
     uint64_t ioUnderruns{0};
     bool ioTimeConstraint{false};
-    long long kernelDrops{-1};
+    std::optional<long long> kernelDrops;
+    std::optional<uint64_t> loopbackQueueDrops;
+    std::optional<int> rcvqBurstLimit;  // as sysctl reports them
+    std::optional<int> rcvqTrimPct;
+    double startedUnix{0};  // when measuring started and ended, to find the kernel's log messages
+    double endedUnix{0};
     int timeConstraintThreads{-1};
     Spread wake;     // send: woke for a due packet, after its due time
     Spread sent;     // send: sendto() returned, after the packet's due time
@@ -617,6 +685,7 @@ std::string toJson(const Result& r) {
     out << "{\n"
         << "  \"streams\": " << r.options.streams << ",\n"
         << "  \"seconds\": " << r.wallSeconds << ",\n"
+        << "  \"packetUs\": " << r.options.packetUs << ",\n"
         << "  \"bufferFrames\": " << r.options.bufferFrames << ",\n"
         << "  \"cpuPercent\": " << r.cpuPercent << ",\n"
         << "  \"txSent\": " << r.tx.sent << ",\n"
@@ -636,7 +705,12 @@ std::string toJson(const Result& r) {
         << "  \"ioLateCycles\": " << r.ioLateCycles << ",\n"
         << "  \"ioUnderruns\": " << r.ioUnderruns << ",\n"
         << "  \"ioTimeConstraint\": " << (r.ioTimeConstraint ? "true" : "false") << ",\n"
-        << "  \"kernelDrops\": " << r.kernelDrops << ",\n"
+        << "  \"kernelDrops\": " << textOr(r.kernelDrops, "null") << ",\n"
+        << "  \"loopbackQueueDrops\": " << textOr(r.loopbackQueueDrops, "null") << ",\n"
+        << "  \"rcvqBurstLimit\": " << textOr(r.rcvqBurstLimit, "null") << ",\n"
+        << "  \"rcvqTrimPct\": " << textOr(r.rcvqTrimPct, "null") << ",\n"
+        << "  \"startedUnix\": " << std::fixed << r.startedUnix << ",\n"
+        << "  \"endedUnix\": " << r.endedUnix << std::defaultfloat << ",\n"
         << "  \"timeConstraintStreamThreads\": " << r.timeConstraintThreads << ",\n"
         << "  \"streamThreads\": " << 2 * r.options.streams << ",\n"
         << "  \"streamPriority\": \"" << r.options.streamPriority << "\",\n"
@@ -680,8 +754,8 @@ std::string toJson(const Result& r) {
 
 void printResult(const Result& r) {
     std::cout << "Load test: " << r.options.streams << " send and " << r.options.streams << " receive streams of "
-              << kStreamChannels << " channels, " << r.options.bufferFrames << "-frame IO buffer, " << r.wallSeconds
-              << " s measured\n"
+              << kStreamChannels << " channels, " << r.options.packetUs << " us packets, "
+              << r.options.bufferFrames << "-frame IO buffer, " << r.wallSeconds << " s measured\n"
               << "  CPU                 " << r.cpuPercent << " % of one core\n"
               << "  Sent                " << r.tx.sent << " (skipped " << r.tx.skipped << ", timeline restarts "
               << r.tx.restarts << ")\n"
@@ -693,7 +767,9 @@ void printResult(const Result& r) {
               << "  Re-anchors, resyncs " << r.rx.reanchors << ", " << r.rx.timestampResyncs << "\n"
               << "  IO cycles           " << r.ioCycles << " (late " << r.ioLateCycles << ", underruns "
               << r.ioUnderruns << ", time-constraint " << (r.ioTimeConstraint ? "yes" : "no") << ")\n"
-              << "  Kernel UDP drops    " << r.kernelDrops << "\n"
+              << "  Kernel UDP drops    " << textOr(r.kernelDrops, "unknown") << "\n"
+              << "  Loopback queue drops " << textOr(r.loopbackQueueDrops, "unknown") << " (sysctl rcvq_burst_limit "
+              << textOr(r.rcvqBurstLimit, "unknown") << ", rcvq_trim_pct " << textOr(r.rcvqTrimPct, "unknown") << ")\n"
               << "  Stream threads      " << r.options.streamPriority << ", computation "
               << (r.options.computationUs > 0 ? std::to_string(r.options.computationUs) + " us" : "half the period")
               << "\n"
@@ -723,7 +799,6 @@ void printResult(const Result& r) {
 Result run(const Options& options) {
     Result result;
     result.options = options;
-    const auto ttl = static_cast<uint8_t>(options.ttl);
 
     TestSupport::RxHarness harness;
     TxRouting txRouting;
@@ -762,9 +837,9 @@ Result run(const Options& options) {
     for (int i = 0; i < options.streams; ++i) {
         const uint16_t port =
             TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
-        const SDPSession sdp = streamSdp(i, port, ttl);
+        const SDPSession sdp = streamSdp(i, port, options);
 
-        auto probe = std::make_unique<StreamProbe>(i, measuring, measureStartHost, harness.networkTime);
+        auto probe = std::make_unique<StreamProbe>(i, measuring, measureStartHost, harness.networkTime, options);
         probe->linkOffsetUs = linkOffsetUs;
         auto rx = std::make_unique<RTPReceiver>(sdp, streamMapping(sdp.sessionName + " RX", i), harness.context(),
                                                 options.interfaceName);
@@ -784,7 +859,7 @@ Result run(const Options& options) {
     for (int i = 0; i < options.streams; ++i) {
         const uint16_t port =
             TestSupport::rowPort(TestSupport::kLoadTestRtpRow, kFirstPort + 2 * i);
-        const SDPSession sdp = streamSdp(i, port, ttl);
+        const SDPSession sdp = streamSdp(i, port, options);
         auto tx = std::make_unique<RTPTransmitter>(sdp, streamMapping(sdp.sessionName + " TX", i),
                                                    TxContext{harness.clock, txRouting}, options.interfaceName);
         tx->sendLatenessObserverForTesting = &StreamProbe::onWake;
@@ -805,6 +880,8 @@ Result run(const Options& options) {
     // Measure
     const TxCounts txBefore = txCounts(transmitters);
     const auto rxBefore = rxCountsEach(receivers);
+    const auto queueDropsBefore = loopbackQueueDrops();
+    result.startedUnix = unixSeconds();
     const uint64_t underrunsBefore = inputUnderruns.load();
     const uint64_t cyclesBefore = io.cycles();
     const uint64_t lateCyclesBefore = io.lateCycles();
@@ -824,6 +901,9 @@ Result run(const Options& options) {
     result.ioUnderruns = inputUnderruns.load() - underrunsBefore;
     result.ioCycles = io.cycles() - cyclesBefore;
     result.ioLateCycles = io.lateCycles() - lateCyclesBefore;
+    // After the IO counts, so that reading it doesn't add to their time
+    const auto queueDropsAfter = loopbackQueueDrops();
+    result.endedUnix = unixSeconds();
     const long long dropsAfter = kernelUdpDrops();
     // Counted while every stream thread runs
     result.timeConstraintThreads = countTimeConstraintThreads(io.machThread());
@@ -838,7 +918,12 @@ Result run(const Options& options) {
     result.tx = {txAfter.sent - txBefore.sent, txAfter.skipped - txBefore.skipped,
                  txAfter.restarts - txBefore.restarts};
     result.rx = rxDelta(rxBefore, rxAfter);
-    if (dropsBefore >= 0 && dropsAfter >= 0) result.kernelDrops = dropsAfter - dropsBefore;
+    if (dropsBefore >= 0 && dropsAfter >= dropsBefore) result.kernelDrops = dropsAfter - dropsBefore;
+    if (queueDropsBefore && queueDropsAfter && *queueDropsAfter >= *queueDropsBefore) {
+        result.loopbackQueueDrops = *queueDropsAfter - *queueDropsBefore;
+    }
+    result.rcvqBurstLimit = sysctlInt("net.link.generic.system.rcvq_burst_limit");
+    result.rcvqTrimPct = sysctlInt("net.link.generic.system.rcvq_trim_pct");
     const auto offsetUs = static_cast<uint64_t>(linkOffsetUs);
     result.wake = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.wake; }, offsetUs);
     result.sent = spreadOf(probes, [](const StreamProbe& p) -> const Histogram& { return p.sent; }, offsetUs);
@@ -874,7 +959,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: LoadTest [--streams N] [--seconds S] [--buffer FRAMES] [--warmup S] [--json PATH] "
                      "[--interface NAME] [--ttl N]\n"
                      "       [--stream-priority time-constraint|precedence|send-precedence|receive-precedence] "
-                     "[--computation-us US]\n";
+                     "[--computation-us US] [--packet-us 125|250|1000]\n";
         return 2;
     }
 

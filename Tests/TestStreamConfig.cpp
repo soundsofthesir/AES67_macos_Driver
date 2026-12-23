@@ -2,13 +2,16 @@
 /// @brief The JSON reader/writer and streams.json save/load (#65, #66, #67).
 
 #include "../NetworkEngine/Json.h"
+#include "../NetworkEngine/ReadFile.h"
 #include "../NetworkEngine/StreamConfig.h"
+#include "../Shared/DeviceIdentity.h"
 #include "TestPorts.h"
 #include "TestSkip.h"
 #include "UnprivilegedUser.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <clocale>
 #include <cmath>
 #include <csignal>
@@ -340,6 +343,9 @@ void testBadValuesOnlyLoseTheirEntry() {
         {"dscp 64 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": 64")},
         {"dscp -1 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": -1")},
         {"dscp as a string (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": \"34\"")},
+        {"trimDb 20.5 (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": 20.5")},
+        {"trimDb -21 (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": -21")},
+        {"trimDb as a string (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": \"3\"")},
     };
 
     for (const auto& c : cases) {
@@ -390,6 +396,30 @@ void testDscpIsOptionalAndRoundTrips() {
     CHECK(loaded.entries[2].config->dscp == 63, "63 is kept, got " << int(loaded.entries[2].config->dscp));
 }
 
+void testTrimIsOptionalAndRoundTrips() {
+    std::cout << "#172: a stream's trim defaults to 0 dB and a set value is saved" << std::endl;
+    CHECK(entryText(makeConfig("Plain")).find("trimDb") == std::string::npos, "0 dB is not written");
+
+    const std::string path = testDir() + "/trim.json";
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    const std::vector<double> trims = {0.0, -6.5, kMinTrimDb, kMaxTrimDb};
+    std::vector<PersistedStreamConfig> configs;
+    for (const double trim : trims) {
+        configs.push_back(makeConfig("Trim"));
+        configs.back().trimDb = trim;
+    }
+    CHECK(manager.saveConfig(configs), "should save");
+    const LoadedStreamConfig loaded = manager.loadConfig();
+    CHECK(loaded.entries.size() == trims.size(), "every entry should come back");
+    if (loaded.entries.size() != trims.size()) return;
+    for (size_t i = 0; i < trims.size(); ++i) {
+        const auto& config = loaded.entries[i].config;
+        CHECK(config && config->trimDb == trims[i], trims[i] << " dB should be kept");
+        CHECK(config && config->otherFields.empty(), "trimDb is a known field");
+    }
+}
+
 void testClockReferencesRoundTrip() {
     std::cout << "#376: ptpVersion and further ts-refclk values are saved only when set" << std::endl;
     const PersistedStreamConfig plain = makeConfig("Plain");
@@ -419,17 +449,22 @@ void testClockReferencesRoundTrip() {
     CHECK(many && many->size() == 1 && !(*many)[0].config, "more references than the parser keeps are refused");
 }
 
-void testCorruptFileIsBackedUpAndKept() {
-    std::cout << "A corrupt file is copied to .bak and left in place" << std::endl;
+void testCorruptFileAndBackupAreLeftAlone() {
+    std::cout << "#629: a corrupt file is left in place, and so is the user's .bak" << std::endl;
     const std::string path = testDir() + "/streams.json";
     const std::string text = R"({"version": "1.0", "streams": [{"sdp": {"ptime": .}}]})";
+    const std::string good = fileWithEntries({entryText(makeConfig("Good"))});
     writeFile(path, text);
+    writeFile(path + ".bak", good);
     StreamConfigManager manager;
     manager.setConfigPath(path);
     const LoadedStreamConfig loaded = manager.loadConfig();
     CHECK(loaded.status == LoadedStreamConfig::Status::Corrupt, "\"ptime\": . is not JSON");
     CHECK(readFile(path) == text, "the original file should be left alone");
-    CHECK(readFile(path + ".bak") == text, "a copy should be in .bak");
+    CHECK(readFile(path + ".bak") == good, "the backup should be left alone");
+    std::filesystem::remove(path + ".bak");
+    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "still corrupt");
+    CHECK(!std::filesystem::exists(path + ".bak"), "and none is made");
 
     writeFile(path, R"({"version": "1.0"})");
     CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "no streams array is corrupt");
@@ -592,6 +627,88 @@ void testLatencySetting() {
     unsetenv("AES67_CONFIG_PATH");
 }
 
+// #170: what may steer the device clock
+void testClockSourceSetting() {
+    std::cout << "#170: clockSource is read, checked and kept across saves" << std::endl;
+    using Kind = ClockSourceSetting::Kind;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Automatic, "automatic without a file");
+    const struct {
+        const char* text;
+        Kind kind;
+        const char* stream;
+    } cases[] = {
+        {R"({"streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "auto", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "ptp", "streams": []})", Kind::Ptp, ""},
+        {R"({"clockSource": "mac", "streams": []})", Kind::Mac, ""},
+        {R"({"clockSource": "239.69.1.1:5004", "streams": []})", Kind::Stream, "239.69.1.1:5004"},
+        {R"({"clockSource": "239.69.1.1", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:0", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:65536", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1.1:5004 ", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "239.69.1:5004", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "PTP", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": "", "streams": []})", Kind::Automatic, ""},
+        {R"({"clockSource": 1, "streams": []})", Kind::Automatic, ""},
+        {R"({"version": "2.0", "clockSource": "mac", "streams": []})", Kind::Automatic, ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const ClockSourceSetting setting = StreamConfigManager::loadClockSource();
+        CHECK(setting.kind == c.kind && setting.stream == c.stream, c.text << " is read as expected");
+    }
+
+    writeFile(path, R"({"version": "1.0", "clockSource": "mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadClockSource().kind == Kind::Mac, "a save keeps clockSource");
+    unsetenv("AES67_CONFIG_PATH");
+}
+
+// #172: the device's name, and the UID that goes with it
+void testDeviceNameSetting() {
+    std::cout << "#172: deviceName is read, checked and kept across saves" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+    CHECK(StreamConfigManager::loadDeviceName().empty(), "no name without a file");
+    const std::string longest(StreamConfigManager::kMaxDeviceNameBytes, 'n');
+    const struct {
+        std::string text;
+        std::string name;
+    } cases[] = {
+        {R"({"streams": []})", ""},
+        {R"({"deviceName": "Stage left Mac", "streams": []})", "Stage left Mac"},
+        {R"({"deviceName": "B\u00fchne", "streams": []})", "B\xC3\xBChne"},
+        {"{\"deviceName\": \"" + longest + "\", \"streams\": []}", longest},
+        {"{\"deviceName\": \"" + longest + "n\", \"streams\": []}", ""},
+        {R"({"deviceName": "", "streams": []})", ""},
+        {R"({"deviceName": "  ", "streams": []})", ""},
+        {R"({"deviceName": "a\nb", "streams": []})", ""},
+        {R"({"deviceName": 7, "streams": []})", ""},
+        {R"({"version": "2.0", "deviceName": "Newer", "streams": []})", ""},
+    };
+    for (const auto& c : cases) {
+        writeFile(path, c.text);
+        const std::string name = StreamConfigManager::loadDeviceName();
+        CHECK(name == c.name, c.text << " should give <" << c.name << "> (got <" << name << ">)");
+    }
+
+    writeFile(path, R"({"version": "1.0", "deviceName": "Stage left Mac", "streams": []})");
+    StreamConfigManager manager;
+    CHECK(manager.saveConfig({makeConfig("Added")}), "should save");
+    CHECK(StreamConfigManager::loadDeviceName() == "Stage left Mac", "a save keeps deviceName");
+    unsetenv("AES67_CONFIG_PATH");
+
+    CHECK(deviceUIDFor("") == "com.aes67.driver.device", "without a name the UID stays as it always was");
+    CHECK(deviceUIDFor("Mac A") != deviceUIDFor("Mac B"), "two names have two UIDs");
+    CHECK(isDriverDeviceUID(deviceUIDFor("")) && isDriverDeviceUID(deviceUIDFor("Mac A")),
+          "the device is recognised with and without a name");
+    CHECK(!isDriverDeviceUID("com.aes67.driver.device2") && !isDriverDeviceUID("BuiltInSpeakerDevice"),
+          "other devices are not");
+}
+
 // #174: whether send streams send RTCP reports
 void testRtcpSetting() {
     std::cout << "#174: rtcp is off unless streams.json turns it on, and is kept across saves" << std::endl;
@@ -710,13 +827,11 @@ void testBrokenFileIsNotSavedOver() {
         CHECK(readFile(path) == text, "<" << text << "> should stay as it was without a load first");
         CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "<" << text << "> is corrupt");
         CHECK(!manager.saveConfig({makeConfig("Over")}), "a save after loading <" << text << "> should fail too");
-        CHECK(readFile(path) == text && readFile(path + ".bak") == text, "<" << text << "> should stay, with its copy in .bak");
+        CHECK(readFile(path) == text, "<" << text << "> should stay");
     }
 
-    const std::string backup = readFile(path + ".bak");
     writeFile(path, "");
     CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Missing, "an empty file counts as none");
-    CHECK(!backup.empty() && readFile(path + ".bak") == backup, "and is not copied over the .bak");
     CHECK(manager.saveConfig({makeConfig("Fresh")}), "an empty file should be saved over");
     CHECK(manager.loadConfig().entries.size() == 1, "and load then");
     std::filesystem::remove(path);
@@ -754,25 +869,49 @@ void testSymlinkedFileLoadsButIsNotSavedOver() {
     CHECK(std::filesystem::is_symlink(linkPath) && !std::filesystem::exists(realPath), "the broken link should be left alone");
 }
 
-void testBackupDoesNotFollowSymlink() {
-    std::cout << "#160: the copy of a corrupt file is not written through a symlink at .bak" << std::endl;
-    const std::string dir = testDir();
-    const std::string path = dir + "/streams.json";
-    const std::string victim = dir + "/victim";
-    writeFile(path, "not json");
-    writeFile(victim, "precious");
-    std::filesystem::create_symlink(victim, path + ".bak");
+// #629: with two "streams" lists only the last is read, so a save would lose the first
+void testRepeatedStreamsListIsNotSavedOver() {
+    std::cout << "#629: a file with two \"streams\" lists loads, and is not saved over" << std::endl;
+    const std::string path = testDir() + "/streams.json";
+    const std::string text = "{\"version\": \"1.0\", \"streams\": [" + entryText(makeConfig("First")) +
+                             "], \"streams\": [" + entryText(makeConfig("Last")) + "]}";
+    writeFile(path, text);
     StreamConfigManager manager;
     manager.setConfigPath(path);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "the file is corrupt");
-    CHECK(readFile(victim) == "precious", "the link's target should be as it was");
+    const LoadedStreamConfig loaded = manager.loadConfig();
+    CHECK(loaded.status == LoadedStreamConfig::Status::Loaded && loaded.entries.size() == 1 && loaded.entries[0].config &&
+              loaded.entries[0].config->sdp.sessionName == "Last",
+          "the last list should load");
+    std::string error;
+    CHECK(!manager.saveConfig({makeConfig("Over")}, {}, &error) &&
+              error.find("more than one \"streams\" list") != std::string::npos,
+          "a save should be refused, saying why: " << error);
+    CHECK(readFile(path) == text, "the file should stay as it was");
+    CHECK(!StreamConfigManager::whyNotLoad(text), "nothing keeps it from being read");
+}
 
-    std::filesystem::remove(path + ".bak");
-    chmod(path.c_str(), 0600);
-    CHECK(manager.loadConfig().status == LoadedStreamConfig::Status::Corrupt, "still corrupt");
-    struct stat st{};
-    CHECK(stat((path + ".bak").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
-          "the copy should be no more readable than the file");
+// #629: the keepalive service opens the file without waiting, and a pipe
+// without a writer then reads like an empty file
+void testPipeIsNotAnEmptyFile() {
+    std::cout << "#629: a pipe is not read as an empty file" << std::endl;
+    const std::string dir = testDir();
+    const std::string pipe = dir + "/pipe";
+    const std::string link = dir + "/link";
+    CHECK(mkfifo(pipe.c_str(), 0644) == 0, "the pipe should be made");
+    std::filesystem::create_symlink(pipe, link);
+    std::string contents = "old";
+    CHECK(readFileUpTo(link, 100, contents, O_NONBLOCK) == kNotRegularFile && contents.empty(),
+          "a link to a pipe is refused");
+    CHECK(readErrorText(kNotRegularFile, 100) == "it isn't a regular file", "got: " << readErrorText(kNotRegularFile, 100));
+    CHECK(readFileUpTo(dir, 100, contents, O_NONBLOCK) == EISDIR, "and so is a directory");
+
+    std::filesystem::remove(link);
+    writeFile(dir + "/file", "text");
+    std::filesystem::create_symlink(dir + "/file", link);
+    CHECK(readFileUpTo(link, 100, contents, O_NONBLOCK) == 0 && contents == "text", "a link to a file is read");
+    std::filesystem::remove(link);
+    std::filesystem::remove(pipe);
+    std::filesystem::remove(dir + "/file");
 }
 
 void testDirectoryIsCheckedBeforeSaving() {
@@ -918,19 +1057,23 @@ int main() {
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();
     testDscpIsOptionalAndRoundTrips();
+    testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
-    testCorruptFileIsBackedUpAndKept();
+    testCorruptFileAndBackupAreLeftAlone();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();
     testFileVersion();
     testLatencySetting();
+    testClockSourceSetting();
+    testDeviceNameSetting();
     testRtcpSetting();
     testSaveIsAtomic();
     testAtomicWriteLetsEveryoneRead();
     testAtomicSaveFlushesCurrentDirectoryForRelativePath();
     testBrokenFileIsNotSavedOver();
     testSymlinkedFileLoadsButIsNotSavedOver();
-    testBackupDoesNotFollowSymlink();
+    testRepeatedStreamsListIsNotSavedOver();
+    testPipeIsNotAnEmptyFile();
     testDirectoryIsCheckedBeforeSaving();
     testFileSizeLimit();
     testByteOrderMarkIsIgnored();

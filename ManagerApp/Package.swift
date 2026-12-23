@@ -18,6 +18,9 @@ let package = Package(
         .executableTarget(
             name: "AES67Manager",
             path: ".",
+            // build.sh puts the .lproj folders in the app bundle. A build of
+            // this package has no bundle, and shows the keys, which are English.
+            exclude: ["Resources"],
             sources: [
                 "AES67ManagerApp.swift",
                 "Views/ContentView.swift",
@@ -30,10 +33,13 @@ let package = Package(
                 "Views/PTPDiagnosticView.swift",
                 "Views/ChannelMappingView.swift",
                 "Views/ChannelMapDiagnosticView.swift",
+                "Models/Localization.swift",
                 "Models/AppSettings.swift",
                 "Models/StreamInfo.swift",
+                "Models/SystemChecks.swift",
                 "Models/ChannelRange.swift",
                 "Models/StreamValidation.swift",
+                "Models/SDPImport.swift",
                 "Models/ConfigurationStore.swift",
                 "Models/DriverManager.swift",
                 "Models/SpokenText.swift",

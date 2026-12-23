@@ -16,12 +16,14 @@ struct StreamInfo: Identifiable, Hashable {
     var port: UInt16
     var sourceIP: String?
     var ttl: UInt8 = 32
+    var direction: StreamDirection?  // nil when not known
 
     // Audio format
     var encoding: String  // "L16" or "L24"
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8 = 97
+    var packetTimeMs: Double = 1.0
 
     // PTP
     var ptpDomain: Int = 0
@@ -52,6 +54,19 @@ struct ChannelMappingInfo: Codable {
     var streamChannelCount: UInt16
     var deviceChannelStart: UInt16
     var deviceChannelCount: UInt16
+}
+
+extension ChannelMappingInfo {
+    /// Maps all channels of `stream` to the device channels from `start`
+    init(_ stream: StreamInfo, start: UInt16) {
+        self.init(
+            streamID: stream.id,
+            streamName: stream.name,
+            streamChannelCount: stream.numChannels,
+            deviceChannelStart: start,
+            deviceChannelCount: stream.numChannels
+        )
+    }
 }
 
 struct StreamStatistics {
@@ -186,13 +201,20 @@ extension StreamInfo {
 
 struct DriverConfiguration: Codable {
     /// Raise this when an older app would lose or misread something in the
-    /// file. Files from before the field count as 1; 2 added it and `ttl`.
+    /// file. Files from before the field count as 1; 2 added it, `ttl`,
+    /// `packetTimeMs` and `direction`.
     static let currentSchemaVersion = 2
 
     var schemaVersion: Int? = DriverConfiguration.currentSchemaVersion
     var version: String = "1.0.7"
     var streams: [StreamConfig] = []
     var mappings: [ChannelMappingInfo] = []
+}
+
+extension DriverConfiguration {
+    init(_ streams: [StreamInfo]) {
+        self.init(streams: streams.map { StreamConfig($0) }, mappings: streams.compactMap { $0.mapping })
+    }
 }
 
 struct StreamConfig: Codable {
@@ -202,10 +224,12 @@ struct StreamConfig: Codable {
     var multicastIP: String
     var port: UInt16
     var ttl: UInt8?  // not in schema 1
+    var direction: String?  // "send" or "receive"; not in schema 1
     var encoding: String
     var sampleRate: UInt32
     var numChannels: UInt16
     var payloadType: UInt8
+    var packetTimeMs: Double?  // not in schema 1
     var ptpDomain: Int
 }
 
@@ -218,10 +242,12 @@ extension StreamConfig {
             multicastIP: stream.multicastIP,
             port: stream.port,
             ttl: stream.ttl,
+            direction: stream.direction?.rawValue,
             encoding: stream.encoding,
             sampleRate: stream.sampleRate,
             numChannels: stream.numChannels,
             payloadType: stream.payloadType,
+            packetTimeMs: stream.packetTimeMs,
             ptpDomain: stream.ptpDomain
         )
     }
@@ -234,13 +260,16 @@ extension StreamInfo {
             id: id,
             name: config.name,
             description: config.description,
-            multicastIP: config.multicastIP,
+            // Older versions could save an address with a space after it
+            multicastIP: config.multicastIP.trimmingCharacters(in: .whitespacesAndNewlines),
             port: config.port,
             ttl: config.ttl ?? 32,
+            direction: config.direction.flatMap { StreamDirection(rawValue: $0) },
             encoding: config.encoding,
             sampleRate: config.sampleRate,
             numChannels: config.numChannels,
             payloadType: config.payloadType,
+            packetTimeMs: config.packetTimeMs ?? 1.0,
             ptpDomain: config.ptpDomain,
             mapping: mappings.first { $0.streamID == id }
         )

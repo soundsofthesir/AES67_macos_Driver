@@ -109,6 +109,76 @@ void testReceiveStream() {
     CHECK(config->mapping.deviceChannelStart == 0 && config->sdp.numChannels == 1, "one channel on input 1");
 }
 
+void testReceiveFormat() {
+    std::cout << "#580: a receive stream added by its group can have another format" << std::endl;
+    const JsonValue plain = StreamConfigManager::configToJSON(build(receiveRequest()));
+    const JsonValue* const saved = plain.find("sdp");
+    const std::string text = saved ? saved->dump() : "";
+    CHECK(text == R"({
+  "sessionName": "239.69.1.1",
+  "sessionInfo": "",
+  "sessionID": 0,
+  "sessionVersion": 0,
+  "originUsername": "-",
+  "originAddress": "",
+  "connectionAddress": "239.69.1.1",
+  "ttl": 32,
+  "port": 5004,
+  "payloadType": 97,
+  "encoding": "L24",
+  "sampleRate": 48000,
+  "numChannels": 2,
+  "ptime": 1,
+  "framecount": 48,
+  "sourceAddress": "",
+  "ptpDomain": 0,
+  "ptpMasterMAC": "",
+  "mediaClockType": "direct=0",
+  "direction": "recvonly"
+})", "without a format it is saved as before: " << text);
+
+    StreamRequest request = receiveRequest();
+    request.payloadType = 98;
+    request.encoding = "L16";
+    request.sampleRate = 96000;
+    request.packetTimeMs = 0.125;
+    const auto read = reread({{build(request), StreamConfigManager::configToJSON(build(request))}});
+    CHECK(read.size() == 1 && read[0].config, "the driver reads the entry back");
+    if (read.size() == 1 && read[0].config) {
+        const SDPSession& sdp = read[0].config->sdp;
+        CHECK(sdp.payloadType == 98 && sdp.encoding == "L16" && sdp.sampleRate == 96000 && sdp.ptime == 0.125 &&
+                  sdp.framecount == 12,
+              "with the format asked for, and 12 frames in a packet");
+    }
+    request = receiveRequest();
+    request.packetTimeMs = 0.333;
+    CHECK(build(request).sdp.framecount == 16, "333 us is 16 frames");
+
+    const auto refused = [](const StreamRequest& wrong, const std::string& expectedError) {
+        std::string error;
+        CHECK(!buildStream(wrong, "", &error) && error.find(expectedError) != std::string::npos,
+              "expected <" << expectedError << ">, got <" << error << ">");
+    };
+    request = receiveRequest();
+    request.encoding = "AM824";
+    refused(request, "Unsupported encoding: AM824");
+    request = receiveRequest();
+    request.payloadType = 11;
+    refused(request, "Payload type must be 96-127");
+    request = receiveRequest();
+    request.packetTimeMs = 20;
+    refused(request, "Packet time (ptime)");
+    request = receiveRequest();
+    request.sampleRate = 32000;
+    refused(request, "the device can't run at 32 kHz");
+    request = receiveRequest();
+    request.sampleRate = 96000;
+    request.channels = 8;
+    refused(request, "8 channels don't fit in one packet");
+    request.packetTimeMs = 0.25;
+    CHECK(build(request).sdp.framecount == 24, "8 channels at 96 kHz fit in shorter packets");
+}
+
 void testInvalidRequests() {
     std::cout << "Requests that can't be a stream are refused with a reason" << std::endl;
     const auto refused = [](StreamRequest request, const std::string& address, const std::string& expected) {
@@ -150,6 +220,137 @@ void testAddReplacesTheSameStream() {
     CHECK(read.size() == 2 && read[1].config && read[1].config->sdp.numChannels == 1, "the new one is written");
 }
 
+void testReplacingKeepsTheTrim() {
+    std::cout << "#172: adding a stream again keeps its trim, and gives it to no other stream" << std::endl;
+    PersistedStreamConfig trimmed = build(sendRequest("239.69.1.2"));
+    trimmed.trimDb = -6.5;
+    auto entries = addStream({}, trimmed, nullptr);
+    entries = addStream(entries.value_or(std::vector<SavedStreamEntry>{}), build(receiveRequest("239.69.1.2")), nullptr);
+    entries = addStream(entries.value_or(std::vector<SavedStreamEntry>{}), build(sendRequest("239.69.1.2")), nullptr);
+    auto read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(read.size() == 2 && read[0].config && read[0].config->trimDb == 0.0, "the receive stream has none");
+    CHECK(read.size() == 2 && read[1].config && read[1].config->trimDb == -6.5, "the send stream keeps it");
+
+    // Now as the first of two parts, and again: the parts are taken out first
+    for (int i = 0; i < 2; ++i) {
+        StreamRequest wide = sendRequest("239.69.1.2");
+        wide.channels = 16;
+        entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), wide, kAddress, nullptr);
+        read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+        CHECK(read.size() == 3 && read[1].config && read[1].config->trimDb == -6.5, "the first part keeps it");
+        CHECK(read.size() == 3 && read[2].config && read[2].config->trimDb == 0.0, "the second part has none");
+    }
+}
+
+/// The session IDs of the send streams in `entries`
+std::vector<uint64_t> sessionIDs(const std::optional<std::vector<SavedStreamEntry>>& entries) {
+    std::vector<uint64_t> ids;
+    for (const auto& entry : reread(entries.value_or(std::vector<SavedStreamEntry>{}))) {
+        if (entry.config && directionOf(entry) == Direction::Send) ids.push_back(entry.config->sdp.sessionID);
+    }
+    return ids;
+}
+
+void testReplacingKeepsTheSessionID() {
+    std::cout << "#629: a send stream that is added again keeps its session ID, with a higher version" << std::endl;
+    using IDs = std::vector<uint64_t>;
+    PersistedStreamConfig saved = build(sendRequest());
+    saved.sdp.sessionID = 1000;
+    saved.sdp.sessionVersion = 7;
+    const std::vector<SavedStreamEntry> file = addStream({}, saved, nullptr).value_or(std::vector<SavedStreamEntry>{});
+
+    StreamRequest mono = sendRequest();
+    mono.channels = 1;
+    const auto again = addSendStream(file, mono, kAddress, nullptr);
+    CHECK(sessionIDs(again) == IDs{1000}, "the ID is kept, also with another channel count");
+    CHECK(again && again->size() == 1 && (*again)[0].config && (*again)[0].config->sdp.sessionVersion == 8,
+          "and the version goes up");
+    CHECK(sessionIDs(addStream(file, build(mono), nullptr)) == IDs{1000}, "addStream() keeps it too");
+
+    StreamRequest otherPort = sendRequest();
+    otherPort.port = 5006;
+    otherPort.firstDeviceChannel = 8;
+    const auto two = sessionIDs(addSendStream(file, otherPort, kAddress, nullptr));
+    CHECK(two.size() == 2 && two[0] == 1000 && two[1] != 1000, "a stream on another port gets its own");
+
+    StreamRequest wide = sendRequest();
+    wide.channels = 24;
+    const auto split = addSendStream(file, wide, kAddress, nullptr);
+    CHECK(sessionIDs(split) == (IDs{1000, 1001, 1002}), "the parts of a split count on from it");
+    CHECK(sessionIDs(addSendStream(split.value_or(file), wide, kAddress, nullptr)) == (IDs{1000, 1001, 1002}),
+          "and keep theirs when the split is added again");
+    CHECK(sessionIDs(addSendStream(split.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
+          "one stream in its place has the first part's");
+    const auto single = addSendStream(split.value_or(file), mono, kAddress, nullptr);
+    CHECK(sessionIDs(addSendStream(single.value_or(file), wide, kAddress, nullptr)) == (IDs{1000, 1001, 1002}),
+          "and split again, the parts have the same IDs as before");
+
+    // Another send stream has the ID that the second part would get
+    StreamRequest neighbour = sendRequest("239.69.1.40");
+    neighbour.firstDeviceChannel = 100;
+    PersistedStreamConfig other = build(neighbour);
+    other.sdp.sessionID = 1001;
+    const auto both = addStream(file, other, nullptr).value_or(std::vector<SavedStreamEntry>{});
+    const auto ids = sessionIDs(addSendStream(both, wide, kAddress, nullptr));
+    CHECK(ids.size() == 4 && ids[0] == 1001 && ids[1] != 1000 && ids[1] != 1001 && ids[2] != 1001 && ids[3] != 1001,
+          "the split gets new IDs rather than one in use");
+    CHECK(sessionIDs(addSendStream(both, mono, kAddress, nullptr)) == (IDs{1001, 1000}), "which one stream needs not");
+
+    // An entry that can't be read holds its ID too, as a newer version may run it
+    const auto unreadable = StreamConfigManager::fromJSON(R"({"version": "1.0", "streams": [
+        {"enabled": true, "sdp": {"sessionName": "Odd", "port": "not a number", "sessionID": 1001,
+         "connectionAddress": "239.69.1.50", "direction": "sendonly"}, "mapping": {}}
+    ]})");
+    CHECK(unreadable && unreadable->size() == 1 && !(*unreadable)[0].config, "the entry can't be read");
+    const auto withOdd = addStream(unreadable.value_or(std::vector<SavedStreamEntry>{}), saved, nullptr);
+    const auto fresh = sessionIDs(addSendStream(withOdd.value_or(file), wide, kAddress, nullptr));
+    CHECK(fresh.size() == 3 && fresh[0] != 1000 && fresh[0] != 1001 && fresh[1] != 1001 && fresh[2] != 1001,
+          "so the split gets new IDs");
+    CHECK(sessionIDs(addSendStream(withOdd.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
+          "and one stream keeps its own");
+}
+
+void testReplacingKeepsTheSourceAddress() {
+    std::cout << "#629: a receive stream that is added again keeps its source address" << std::endl;
+    InterfaceOf interfaceOf;
+    const auto sourceAfter = [&interfaceOf](const std::string& savedInterface, const std::string& savedSource,
+                                            const PersistedStreamConfig& added) {
+        PersistedStreamConfig saved = build(receiveRequest());
+        saved.networkInterface = savedInterface;
+        saved.sdp.sourceAddress = savedSource;
+        const auto entries = addStream({{saved, StreamConfigManager::configToJSON(saved)}}, added, nullptr, interfaceOf);
+        const auto read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+        return read.size() == 1 && read[0].config ? read[0].config->sdp.sourceAddress : std::string("not added");
+    };
+    const PersistedStreamConfig plain = build(receiveRequest());
+    CHECK(sourceAfter("en9", "192.0.2.5", plain) == "192.0.2.5", "on the same interface");
+    for (const std::string setting : {"", "auto", "192.0.2.7"}) {
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "and if the old one was set to <" << setting << ">");
+        std::string now = "en9";
+        interfaceOf = [&](const std::string& asked, const std::string& group) {
+            return asked == setting && group == "239.69.1.1" ? now : std::string("wrong question");
+        };
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "<" << setting << "> is en9 now");
+        now = "";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "where <" << setting << "> is can't be told");
+        now = "en8";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain).empty(), "not if <" << setting << "> is another interface now");
+        interfaceOf = nullptr;
+    }
+    CHECK(sourceAfter("en8", "192.0.2.5", plain).empty(), "not from another interface, where the sender has another");
+    CHECK(sourceAfter("en9", "0.0.0.0", plain).empty() && sourceAfter("en9", "odd", plain).empty(),
+          "nor one that means any sender");
+
+    PersistedStreamConfig given = plain;
+    given.sdp.sourceAddress = "192.0.2.6";
+    CHECK(sourceAfter("en9", "192.0.2.5", given) == "192.0.2.6", "a new one wins");
+    PersistedStreamConfig announced = plain;
+    announced.sdp.originAddress = "192.0.2.6";
+    CHECK(sourceAfter("en9", "192.0.2.5", announced).empty(), "and so does another sender's description");
+    announced.sdp.originAddress = "192.0.2.5";
+    CHECK(sourceAfter("en9", "192.0.2.5", announced) == "192.0.2.5", "but not the same sender's");
+}
+
 void testAddRefusesOverlappingChannels() {
     std::cout << "Adding a stream whose device channels another stream uses is refused" << std::endl;
     auto entries = addStream({}, build(sendRequest("239.69.1.2")), nullptr);
@@ -157,10 +358,74 @@ void testAddRefusesOverlappingChannels() {
     const auto clash = addStream(*entries, build(sendRequest("239.69.1.3")), &error);
     CHECK(!clash.has_value(), "outputs 1-2 are taken");
     CHECK(error.find("1-2") != std::string::npos, "the error names the channels (got '" << error << "')");
+    StreamRequest escape = sendRequest("239.69.1.2");
+    escape.name = "Evil\x1b[2J";
+    CHECK(!addStream(addStream({}, build(escape), nullptr).value_or(std::vector<SavedStreamEntry>{}),
+                     build(sendRequest("239.69.1.3")), &error) &&
+              error.find("are used by Evil?[2J") != std::string::npos,
+          "a saved name can't put escape codes in the error (#554)");
     StreamRequest next = sendRequest("239.69.1.3");
     next.firstDeviceChannel = 2;
     CHECK(addStream(*entries, build(next), nullptr).has_value(), "outputs 3-4 are free");
     CHECK(addStream(*entries, build(receiveRequest()), nullptr).has_value(), "inputs are separate from outputs");
+}
+
+// #517: the driver reserves a disabled stream's channels
+void testDisabledStreamHoldsItsChannels() {
+    std::cout << "#517: a disabled stream's channels are refused, and adding it again replaces it" << std::endl;
+    StreamRequest parked = receiveRequest("239.69.2.20");
+    parked.name = "Parked";
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+    disabled.raw = StreamConfigManager::configToJSON(*disabled.config);
+
+    std::string error;
+    CHECK(!addStream({disabled}, build(receiveRequest("239.69.2.21")), &error), "inputs 1-2 are held");
+    CHECK(error.find("1-2") != std::string::npos && error.find("disabled stream Parked") != std::string::npos,
+          "the error names the channels and the disabled stream (got '" << error << "')");
+    CHECK(addStream({disabled}, build(sendRequest()), nullptr).has_value(), "outputs 1-2 are free");
+
+    const auto replaced = addStream({disabled}, build(parked), &error);
+    CHECK(replaced.has_value(), "the same group and port replaces the disabled stream: " << error);
+    if (!replaced) return;
+    const auto read = reread(*replaced);
+    CHECK(read.size() == 1 && read[0].config && read[0].config->enabled, "with one that is enabled");
+}
+
+// #517: older versions could put a stream on a disabled one's channels. Adding
+// that stream again must still work.
+void testStreamAlreadyOnDisabledChannelsStays() {
+    std::cout << "#517: a stream already on a disabled one's channels can be added again there" << std::endl;
+    StreamRequest parked = receiveRequest("239.69.2.20");  // inputs 1-2
+    parked.name = "Parked";
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+    const SavedStreamEntry running{build(receiveRequest("239.69.2.21")), {}};
+    StreamRequest elsewhere = receiveRequest("239.69.2.21");
+    elsewhere.firstDeviceChannel = 2;
+    const SavedStreamEntry moving{build(elsewhere), {}};
+    StreamRequest half = receiveRequest("239.69.2.21");
+    half.channels = 1;
+    const SavedStreamEntry onInput1{build(half), {}};
+
+    const PersistedStreamConfig again = build(receiveRequest("239.69.2.21"));
+    std::string error;
+    const std::vector<std::vector<SavedStreamEntry>> files{{disabled, running}, {running, disabled}};
+    for (const auto& file : files) {
+        const auto added = addStream(file, again, &error);
+        CHECK(added && added->size() == 2, "it stays on inputs 1-2, in either file order: " << error);
+    }
+    const auto refused = [&again](const std::vector<SavedStreamEntry>& file, const char* what) {
+        std::string reason;
+        CHECK(!addStream(file, again, &reason) && reason.find("disabled stream Parked") != std::string::npos,
+              what << " is refused (got '" << reason << "')");
+    };
+    refused({disabled}, "a new stream");
+    refused({disabled, moving}, "a stream that moves there from inputs 3-4");
+    refused({disabled, onInput1}, "a stream that had only input 1");
+    SavedStreamEntry off = running;
+    off.config->enabled = false;
+    refused({disabled, off}, "a stream that was disabled there too");
 }
 
 void testFirstFreeChannel() {
@@ -186,7 +451,8 @@ void testFirstFreeChannel() {
 
     SavedStreamEntry disabled{build(mono), {}};
     disabled.config->enabled = false;
-    CHECK(firstFreeChannel({disabled}, second) == 0, "a disabled stream holds no channels");
+    CHECK(firstFreeChannel({disabled}, second) == 1, "a disabled stream holds its channels");
+    CHECK(firstFreeChannel({disabled}, mono) == 0, "unless it is the stream being replaced");
 
     std::vector<SavedStreamEntry> full;
     for (int i = 0; i < 16; ++i) {
@@ -196,6 +462,64 @@ void testFirstFreeChannel() {
         full = *addStream(full, build(eight), nullptr);
     }
     CHECK(!firstFreeChannel(full, second).has_value(), "all 128 inputs taken: none free");
+}
+
+/// `entries` with another stream, at `rate`
+std::vector<SavedStreamEntry> withStream(const std::vector<SavedStreamEntry>& entries, StreamRequest request,
+                                         uint32_t rate) {
+    request.firstDeviceChannel = firstFreeChannel(entries, request).value_or(0);
+    PersistedStreamConfig config = build(request);
+    config.sdp.sampleRate = rate;
+    return addStream(entries, config, nullptr).value_or(entries);
+}
+
+void testAddingAtAnotherRateSilencesSavedStreams() {
+    std::cout << "#515: a new 48 kHz stream takes the device from saved streams at another rate" << std::endl;
+    CHECK(!startRate({}), "no streams, no rate");
+    const auto high = withStream({}, receiveRequest(), 96000);
+    CHECK(startRate(high) == 96000u, "the first stream's rate without one at 48 kHz");
+    const auto both = withStream(high, sendRequest(), 48000);
+    CHECK(startRate(both) == 48000u, "48 kHz wins, whatever the order");
+
+    const std::string why = silencedByRate(high, both);
+    CHECK(why.find("239.69.1.1 on 239.69.1.1:5004") != std::string::npos && why.find("96 kHz") != std::string::npos &&
+              why.find("start at 48 kHz") != std::string::npos,
+          "it names the stream and both rates, got: " << why);
+    CHECK(silencedByRate({}, both).empty(), "nothing saved before: nothing to silence");
+    CHECK(silencedByRate(both, withStream(both, sendRequest("239.69.1.9"), 48000)).empty(),
+          "the 96 kHz stream is silent already");
+    CHECK(silencedByRate(high, withStream(high, receiveRequest(), 48000)).empty(), "the stream itself is replaced");
+    CHECK(silencedByRate(high, withStream(high, sendRequest(), 44100)).empty(), "the device stays at 96 kHz");
+
+    auto off = high;
+    off.front().config->enabled = false;
+    CHECK(silencedByRate(off, withStream(off, sendRequest(), 48000)).empty(), "a disabled stream doesn't play anyway");
+    const auto odd = withStream({}, receiveRequest(), 32000);
+    CHECK(silencedByRate(odd, withStream(odd, sendRequest(), 48000)).empty(), "nor does one the device can't run at");
+}
+
+void testRateClash() {
+    std::cout << "#580: a stream at another rate than the device's would be silent" << std::endl;
+    const auto normal = withStream({}, receiveRequest(), 48000);
+    CHECK(rateClash({}, 96000).empty(), "no streams, no clash");
+    CHECK(rateClash(normal, 48000).empty(), "nor at the same rate");
+    const std::string why = rateClash(withStream(normal, receiveRequest("239.69.1.9"), 96000), 96000);
+    CHECK(why.find("it is 96 kHz") == 0 && why.find("run the device at 48 kHz") != std::string::npos, "got: " << why);
+    CHECK(rateClash(withStream(normal, receiveRequest(), 96000), 96000).empty(), "the only stream is replaced");
+}
+
+void testClockSourceOf() {
+    std::cout << "#515: clockSource is read from the file text as the driver reads it" << std::endl;
+    const auto of = [](const std::string& value, const std::string& version = "1.0") {
+        return clockSourceOf("{\"version\": \"" + version + "\", \"clockSource\": " + value + ", \"streams\": []}");
+    };
+    using Kind = ClockSourceSetting::Kind;
+    CHECK(of("\"mac\"").kind == Kind::Mac && of("\"ptp\"").kind == Kind::Ptp, "mac and ptp");
+    CHECK(of("\"239.69.1.1:5004\"").stream == "239.69.1.1:5004", "a stream");
+    CHECK(of("\"MAC\"").kind == Kind::Automatic && of("1").kind == Kind::Automatic, "a value the driver ignores");
+    CHECK(of("\"mac\", \"clockSource\": \"ptp\"").kind == Kind::Ptp, "the last one if it is there twice (#629)");
+    CHECK(of("\"mac\"", "2.0").kind == Kind::Automatic, "a version the driver doesn't load");
+    CHECK(clockSourceOf("").kind == Kind::Automatic && clockSourceOf("{\"streams\": []}").kind == Kind::Automatic, "none");
 }
 
 void testUnreadableEntriesAreKept() {
@@ -255,7 +579,7 @@ void testPtpFileKeepsTheOptionalSettings() {
     std::cout << "A rewritten ptp.json keeps dscp, kernelSendTime, grandmaster and servo" << std::endl;
     std::string error;
     const std::string before = R"({"enabled": false, "interface": "en0", "domain": 1, "hybrid": true,
-        "dscp": 10, "kernelSendTime": true, "grandmaster": true,
+        "dscp": 10, "kernelSendTime": true, "grandmaster": true, "peerDelay": true,
         "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
         "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
     const auto text = ptpFileText(before, "en9", 3, false, &error);
@@ -269,11 +593,16 @@ void testPtpFileKeepsTheOptionalSettings() {
           "and the old servo settings");
     CHECK(settings.dscp == 10 && settings.kernelSendTime, "and the old DSCP and send time settings");
     CHECK(settings.grandmaster, "and whether the Mac may be the grandmaster (#380)");
+    CHECK(settings.peerDelay, "and peer-to-peer delay (#349)");
+    CHECK(!ptpFileText(before, "en9", 3, true, &error) && error.find("peerDelay") != std::string::npos,
+          "which hybrid mode can't be added to (" << error << ")");
     CHECK(settings.expectedGrandmasters.size() == 1, "and the only grandmaster to follow (#150)");
     CHECK(text->find("40.50") != std::string::npos && text->find("1.5e5") != std::string::npos &&
               text->find("later") != std::string::npos,
           "as they were written, with those the driver doesn't know: " << *text);
     CHECK(ptpFileText(*text, "en9", 3, false, &error) == text, "rewriting it again changes nothing");
+    CHECK(ptpFileText("\xEF\xBB\xBF" + before, "en9", 3, false, &error) == text,
+          "a byte order mark is skipped (#629): " << error);
 
     const struct {
         const char* existing;
@@ -295,6 +624,125 @@ void testPtpFileKeepsTheOptionalSettings() {
         CHECK(!ptpFileText(r.existing, "en9", 3, false, &error) && error.find(r.reason) != std::string::npos,
               "refused, nothing to write: " << r.existing << " (" << error << ")");
     }
+}
+
+// #590: setup --no-ptp without a stream turns PTP off, and only that
+void testPtpFileOff() {
+    std::cout << "PTP is turned off in ptp.json, and the other fields stay" << std::endl;
+    std::string error;
+    const std::string before = R"({"interface": "en0", "enabled": true, "domain": 5, "hybrid": true, "dscp": 10,
+        "grandmaster": true, "later": "x", "servo": {"windowSeconds": 40.50}, "enabled": true})";
+    const auto text = ptpFileTextOff(before, &error);
+    CHECK(text.has_value(), "text for a file with PTP on (" << error << ")");
+    if (!text) return;
+    CHECK(text->find("\"enabled\"") == text->rfind("\"enabled\"") && text->find("40.50") != std::string::npos &&
+              text->find("later") != std::string::npos,
+          "a repeated \"enabled\" goes, and the rest is as written: " << *text);
+    const auto off = Ptp::Settings::parse(*text, &error);
+    CHECK(error.empty() && !off.enabled && off.networkInterface == "en0" && off.domain == 5 &&
+              off.unicastDelayRequests && off.grandmaster,
+          "the driver reads it as off, with the same settings (" << error << ")");
+    CHECK(ptpFileTextOff(*text, &error) == text, "turning it off again changes nothing");
+    // The driver refuses a list in a field it doesn't know, so only the text is checked
+    const auto list = ptpFileTextOff(R"({"enabled": true, "later": ["x"]})", &error);
+    CHECK(list && list->find("[\"x\"]") != std::string::npos, "a list stays too: " << list.value_or(error));
+    for (const char* bad : {"", "not json", "[]"}) {
+        error.clear();
+        CHECK(!ptpFileTextOff(bad, &error) && error.rfind("not ", 0) == 0, "refused: " << bad << " (" << error << ")");
+    }
+}
+
+// #591: --ptp-grandmaster and --no-ptp-grandmaster change one setting
+void testPtpFileGrandmaster() {
+    std::cout << "Turning the grandmaster on or off keeps the other fields of ptp.json" << std::endl;
+    std::string error;
+    const auto fresh = ptpFileTextGrandmaster(std::nullopt, "en9", std::nullopt, false, true, &error);
+    CHECK(fresh.has_value(), "text for a new file (" << error << ")");
+    if (!fresh) return;
+    auto settings = Ptp::Settings::parse(*fresh, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 0 && !settings.unicastDelayRequests,
+          "PTP on en9, domain 0, with the grandmaster on (" << error << ")");
+
+    const std::string before = R"({"enabled": false, "interface": "en0", "domain": 5, "hybrid": true, "dscp": 10,
+        "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"], "later": 7, "servo": {"windowSeconds": 40.50}})";
+    const auto on = ptpFileTextGrandmaster(before, "en9", std::nullopt, false, true, &error);
+    CHECK(on.has_value(), "text for a file with settings (" << error << ")");
+    if (!on) return;
+    settings = Ptp::Settings::parse(*on, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 5 && settings.unicastDelayRequests && settings.dscp == 10 &&
+              settings.expectedGrandmasters.size() == 1 && settings.servo.windowSeconds == 40.5,
+          "the driver reads the same settings, with the grandmaster on (" << error << ")");
+    CHECK(on->find("\"later\": 7") != std::string::npos, "a field this version doesn't know stays: " << *on);
+
+    // A later setup without the option
+    const auto later = ptpFileText(on, "en9", 5, true, &error);
+    CHECK(later && Ptp::Settings::parse(*later).grandmaster, "a later setup leaves it on (" << error << ")");
+
+    const auto off = ptpFileTextGrandmaster(on, "en9", 3, false, false, &error);
+    CHECK(off.has_value(), "text to turn it off (" << error << ")");
+    if (!off) return;
+    settings = Ptp::Settings::parse(*off, &error);
+    CHECK(error.empty() && settings.enabled && !settings.grandmaster && settings.domain == 3 &&
+              settings.unicastDelayRequests && settings.dscp == 10,
+          "off again, on the domain that was given (" << error << ")");
+    CHECK(off->find("\"grandmaster\"") == off->rfind("\"grandmaster\""), "and named once: " << *off);
+
+    for (const char* bad : {"", "[]", R"({"dscp": 64})", R"({"peerDelay": true, "hybrid": true})"}) {
+        error.clear();
+        CHECK(!ptpFileTextGrandmaster(bad, "en9", std::nullopt, false, true, &error) && !error.empty(),
+              "refused: " << bad << " (" << error << ")");
+    }
+}
+
+// #590: setup --receive on the group of a stream added as announced made it silent
+void testReplacedReceiveFormat() {
+    std::cout << "A receive stream with another format is noticed before it is replaced" << std::endl;
+    const PersistedStreamConfig wanted = build(receiveRequest());
+    const auto replaced = [&wanted](const PersistedStreamConfig& saved) {
+        const std::vector<SavedStreamEntry> existing{SavedStreamEntry{saved, {}}};
+        return replacedReceiveFormat(existing, wanted);
+    };
+    CHECK(replacedReceiveFormat({}, wanted).empty(), "nothing is saved");
+    PersistedStreamConfig saved = build(receiveRequest());
+    saved.sdp.sessionName = "Desk";
+    saved.sdp.sourceAddress = "192.0.2.5";
+    CHECK(replaced(saved).empty(), "the same format: " << replaced(saved));
+
+    PersistedStreamConfig announced = saved;
+    announced.sdp.numChannels = 8;
+    announced.sdp.payloadType = 98;
+    const std::string text = replaced(announced);
+    CHECK(text == "239.69.1.1:5004 has the receive stream Desk (8 ch, L24, 48 kHz, 1 ms packets, payload type 98), "
+                  "and the new one is 2 ch, L24, 48 kHz, 1 ms packets, payload type 97",
+          "both formats are named: " << text);
+
+    PersistedStreamConfig other = saved;
+    other.sdp.payloadType = 98;
+    CHECK(!replaced(other).empty(), "another payload type");
+    other = saved;
+    other.sdp.encoding = "L16";
+    CHECK(!replaced(other).empty(), "another encoding");
+    other = saved;
+    other.sdp.sampleRate = 96000;
+    CHECK(!replaced(other).empty(), "another rate");
+    other = saved;
+    other.sdp.ptime = 0.125;
+    CHECK(!replaced(other).empty(), "another packet time");
+    other = announced;
+    other.enabled = false;
+    CHECK(!replaced(other).empty(), "a disabled stream counts too");
+
+    other = announced;
+    other.sdp.port = 5006;
+    CHECK(replaced(other).empty(), "another port isn't replaced");
+    other = announced;
+    other.sdp.connectionAddress = "239.69.1.9";
+    CHECK(replaced(other).empty(), "nor another group");
+    other = announced;
+    other.sdp.direction = "sendonly";
+    CHECK(replaced(other).empty(), "nor a send stream");
 }
 
 }  // namespace
@@ -421,6 +869,35 @@ void testReAddingASplitStreamReplacesItsParts() {
           "the receive stream on .3 is kept");
 }
 
+// #517: as testStreamAlreadyOnDisabledChannelsStays(), for the parts that
+// addSendStream() replaces
+void testSplitAlreadyOnDisabledChannelsStays() {
+    std::cout << "#517: a split stream already on a disabled one's channels can be added again" << std::endl;
+    StreamRequest parked = sendRequest("239.69.1.40");
+    parked.name = "Parked";
+    parked.firstDeviceChannel = 8;  // outputs 9-10, in the second part
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+
+    std::string error;
+    CHECK(!addSendStream({disabled}, deskRequest(16), kAddress, &error) &&
+              error.find("disabled stream Parked") != std::string::npos,
+          "a new split stream is refused (got '" << error << "')");
+
+    auto file = addSendStream({}, deskRequest(16), kAddress, &error).value_or(std::vector<SavedStreamEntry>{});
+    file.push_back(disabled);
+    const auto again = addSendStream(file, deskRequest(16), kAddress, &error);
+    CHECK(again && again->size() == 3, "both parts are replaced where they are: " << error);
+
+    StreamRequest moved = deskRequest(16);
+    moved.firstDeviceChannel = 16;
+    file = addSendStream({}, moved, kAddress, &error).value_or(std::vector<SavedStreamEntry>{});
+    file.push_back(disabled);
+    CHECK(!addSendStream(file, deskRequest(16), kAddress, &error) &&
+              error.find("disabled stream Parked") != std::string::npos,
+          "a split stream that moves there is refused (got '" << error << "')");
+}
+
 void testSplitNeverTakesAnotherStreamsAddress() {
     std::cout << "#171: a later part never replaces another stream on its address and port" << std::endl;
     const auto refused = [](const std::vector<SavedStreamEntry>& existing, const std::string& expected) {
@@ -445,6 +922,10 @@ void testSplitNeverTakesAnotherStreamsAddress() {
     sameName.name = "Desk";
     const auto withDesk = addStream({}, build(sameName), nullptr).value_or(std::vector<SavedStreamEntry>{});
     refused(withDesk, "has the send stream Desk");
+    StreamRequest escape = monitor;
+    escape.name = "Evil\x1b[2J";
+    refused(addStream({}, build(escape), nullptr).value_or(std::vector<SavedStreamEntry>{}),
+            "has the send stream Evil?[2J");
     std::string error;
     const auto narrow = sends(addSendStream(withDesk, deskRequest(2), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
     CHECK(narrow.size() == 2 && narrow[0].sdp.connectionAddress == "239.69.1.3",
@@ -757,20 +1238,33 @@ int main() {
     testNameMustFitTheAnnouncement();
     testEachStreamGetsItsOwnIDs();
     testReceiveStream();
+    testReceiveFormat();
     testInvalidRequests();
     testAddReplacesTheSameStream();
+    testReplacingKeepsTheTrim();
+    testReplacingKeepsTheSessionID();
+    testReplacingKeepsTheSourceAddress();
     testAddRefusesOverlappingChannels();
+    testDisabledStreamHoldsItsChannels();
+    testStreamAlreadyOnDisabledChannelsStays();
     testFirstFreeChannel();
+    testAddingAtAnotherRateSilencesSavedStreams();
+    testRateClash();
+    testClockSourceOf();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
     testRemoveSplitTakesEveryPart();
     testRemoveSplitFoundFromAnyPart();
     testPtpFile();
     testPtpFileKeepsTheOptionalSettings();
+    testPtpFileOff();
+    testPtpFileGrandmaster();
+    testReplacedReceiveFormat();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();
     testReAddingASplitStreamReplacesItsParts();
+    testSplitAlreadyOnDisabledChannelsStays();
     testSplitNeverTakesAnotherStreamsAddress();
     testRemoveNineChannelSplit();
     testRemoveThreeAndMorePartSplits();

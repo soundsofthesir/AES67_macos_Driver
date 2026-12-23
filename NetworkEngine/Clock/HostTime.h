@@ -50,6 +50,25 @@ inline uint64_t hostTimeNow() noexcept {
     return mach_absolute_time();
 }
 
+/// How long the Mac has been asleep since it started, in nanoseconds. Host
+/// time stands still in sleep and mach_continuous_time() doesn't. The thread
+/// can be held up between the reads, so the closest of three tries counts. The
+/// result is too low by at most the time that try took, and never too high.
+inline uint64_t hostTimeAsleepNanos() noexcept {
+    uint64_t asleep = 0;
+    uint64_t shortest = UINT64_MAX;
+    for (int i = 0; i < 3; ++i) {
+        const uint64_t before = mach_absolute_time();
+        const uint64_t continuous = mach_continuous_time();
+        const uint64_t after = mach_absolute_time();
+        if (after - before < shortest) {
+            shortest = after - before;
+            asleep = continuous > after ? continuous - after : 0;
+        }
+    }
+    return HostTimebase::current().ticksToNanos(asleep);
+}
+
 /// Converts an SO_TIMESTAMP_MONOTONIC kernel receive timestamp to host ticks.
 ///
 /// The kernel always stamps in the machine's native ticks. An x86_64 process

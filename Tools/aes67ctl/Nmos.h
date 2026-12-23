@@ -69,12 +69,14 @@ public:
     Found take(Clock::time_point now);
 
     /// The rest, before browse ends, as RavennaStreams::finish()
-    Found finish(std::chrono::milliseconds asking = kFinishAsking);
+    Found finish(std::chrono::milliseconds asking = kFinishAsking, bool stoppedEarly = false);
 
     /// Whether any answer is still to come
     bool waiting() const { return running() > 0; }
 
 private:
+    friend struct NmosStreamsTestAccess;  // Tests/Fuzz/FuzzNmos.cpp
+
     struct Service {
         MdnsService mdns;
         bool registry{false};
@@ -96,7 +98,8 @@ private:
 
     struct Description {
         std::optional<DiscoveredSession> session;
-        std::string problem;  ///< "" without a session: it has no audio
+        std::string problem;  ///< the line to print; "" without a session: it has no audio
+        std::optional<UnreadableStream> unreadable{};  ///< without its text
     };
     struct Stream {
         enum class State { Waiting, Asked, Read, Failed };

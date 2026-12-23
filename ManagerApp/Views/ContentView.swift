@@ -8,19 +8,20 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var driverManager: DriverManager
-    @State private var selectedStream: StreamInfo?
+    @State private var selectedStreamID: UUID?
     @State private var showChannelMapping = false
     @State private var showChannelDiagnostic = false
 
     var body: some View {
         NavigationSplitView {
             // Sidebar - Stream List
-            StreamListView(selectedStream: $selectedStream)
+            StreamListView(selectedStreamID: $selectedStreamID)
                 .frame(minWidth: 250)
         } detail: {
             // Main content area
-            if let stream = selectedStream {
-                StreamDetailView(stream: stream)
+            if let stream = driverManager.streams.first(where: { $0.id == selectedStreamID }) {
+                StreamDetailView(stream: stream, mapping: stream.mapping)
+                    .id(stream.id)  // the level meters are set up again for each stream
             } else {
                 EmptyStateView()
             }
@@ -29,7 +30,7 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button(action: { driverManager.showAddStreamSheet = true }) {
-                    Label("Add Stream", systemImage: "plus")
+                    Label("Add Send Stream", systemImage: "plus")
                 }
 
                 Button(action: { driverManager.importSDPFile() }) {
@@ -59,7 +60,7 @@ struct ContentView: View {
                     Circle()
                         .fill(driverManager.isDriverLoaded ? Color.green : Color.red)
                         .frame(width: 8, height: 8)
-                    Text(driverManager.isDriverLoaded ? "Driver Active" : "Driver Not Found")
+                    Text(driverManager.isDriverLoaded ? localized("Driver Loaded") : localized("Driver Not Loaded"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -71,12 +72,24 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showChannelMapping) {
             ChannelMappingView(driverManager: driverManager)
-                .frame(minWidth: 1200, minHeight: 800)
+                .frame(minWidth: 900, idealWidth: 900, minHeight: 600, idealHeight: 600)
         }
         .sheet(isPresented: $showChannelDiagnostic) {
             ChannelMapDiagnosticView()
                 .environmentObject(driverManager)
         }
+    }
+}
+
+/// Closes the sheet it is in. A sheet has no close button of its own.
+struct DoneButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button("Done") {
+            dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
     }
 }
 
@@ -88,13 +101,16 @@ struct EmptyStateView: View {
             Image(systemName: "waveform.circle")
                 .font(.system(size: 80))
                 .foregroundColor(.secondary)
+                .accessibilityHidden(true)
 
-            Text("No Streams Active")
+            Text(driverManager.streams.isEmpty ? localized("No Streams Added") : localized("No Stream Selected"))
                 .font(.title2)
                 .fontWeight(.medium)
 
-            Text("Add an AES67 stream to get started")
-                .foregroundColor(.secondary)
+            if driverManager.streams.isEmpty {
+                Text("Add an AES67 stream to get started")
+                    .foregroundColor(.secondary)
+            }
 
             HStack(spacing: 16) {
                 Button("Import SDP File") {
@@ -102,7 +118,7 @@ struct EmptyStateView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Add Manually") {
+                Button("Add Send Stream") {
                     driverManager.showAddStreamSheet = true
                 }
             }

@@ -2,7 +2,9 @@
 
 `LoadTest` runs N send streams and N receive streams of 8 channels in one process, the way the driver runs them inside coreaudiod. Receive stream i plays send stream i. A real-time thread plays Core Audio's IO cycle through `AES67IOHandler`: every buffer it reads all receive streams and writes all send streams. At 16 streams that is the device's 128 channels each way, 16,000 packets a second each way.
 
-It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s.
+It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), at 4 with 125 us packets (`--packet-us 125`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s. In the case with 125 us packets those are only a warning.
+
+In that case, read TX skipped and TX wake late: they show whether short packets are skipped because their thread was late (#540). Late, early and lost packets there can come from the delivery problem of #309, because the case handles 64,000 packets a second.
 
 ## Running it on a Mac
 
@@ -22,9 +24,10 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 | `--interface` | system default | Interface the streams send and listen on, such as `en0` |
 | `--ttl` | 0 | Multicast TTL |
 | `--stream-priority` | `time-constraint` | `precedence` gives the stream threads the high-precedence fallback instead of the time-constraint policy. `send-precedence` and `receive-precedence` give it to the send threads only or the receive threads only. The IO thread keeps time-constraint |
-| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their 1 ms period. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
+| `--packet-us` | 1000 | Packet time of every stream: 125, 250 or 1000 us. At 125 us each stream has 8,000 packets a second each way |
+| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their period, the packet time. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
 
-Run it as root, or from a terminal app that has Local Network permission (System Settings > Privacy & Security > Local Network). Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
+Run it as root, or from Terminal, which macOS allows without asking. Another terminal app needs Local Network permission on macOS 15 or later: turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
 The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 nothing leaves the Mac. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
 
@@ -35,12 +38,14 @@ All counts cover the measured time only.
 | Field | Meaning |
 |---|---|
 | CPU | The process's user plus system time over wall time, as a percentage of one core |
-| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind or passed over when the media clock restarted; and media clock timeline restarts they followed |
+| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind (16 with 250 and 125 us packets) or passed over when the media clock restarted; and media clock timeline restarts they followed |
 | Received, lost, late, malformed | From the receivers: packets read with a valid header (late ones included), sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read some or all of them) |
 | Early, foreign | Packets dropped for arriving too far ahead of playout, and packets from another sender (SSRC) on the stream's group |
 | Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it followed: marked ones after one correct step, any after 8 in a row |
 | IO underruns | IO cycles in which at least one receive stream had no audio for part of the buffer, from its first packet on |
 | Kernel drops | The change in `netstat -s -p udp` "dropped due to full socket buffers", for the whole machine |
+| Loopback queue drops | Packets the kernel dropped from the loopback interface's input queue, before UDP and so not in Kernel drops: the change in `lo0`'s input drop counter (`ifi_iqdrops`), for the whole machine. See below |
+| Queue drops in the kernel log | The same drops as the kernel logged them during the measured time, on any interface. In the workflow's summary only |
 | Stream threads | The policy the stream threads asked for, from `--stream-priority`, and the computation from `--computation-us` when set |
 | Time-constraint threads | Stream threads the kernel gave the time-constraint policy, out of 2N |
 | TX wake late p99 / max | How far past each packet's due time its transmit thread was when it woke for it, over every wake, including those that then skipped packets |
@@ -53,6 +58,16 @@ All counts cover the measured time only.
 | Unmatched / before sendto returned | Received packets the send side has no record of, and packets the receiver judged before their `sendto` returned, which have no sendto-to-arrival time |
 
 The JSON also has how long the receive thread took to place each packet after it arrived (`rxHandledLate*`), packets judged (`rxJudged`), early drops of packets that arrived a link offset or more late (`rxEarlyInTransit`), and the first 64 re-anchors of each stream (`rxReanchorEvents`): when, which stream, shared or private, and how late the packet that caused it arrived. Latencies are in 1 us steps up to 100 ms and 1 ms steps up to 2 s. A p99 of 2,000,000 us means at least 2 s.
+
+### Loopback queue drops
+
+When an interface's input queue passes `net.link.generic.system.rcvq_burst_limit` packets (8192 by default), macOS drops the oldest ones until `rcvq_trim_pct` percent of the limit is left (80 by default). At the defaults that is 1640 packets each time the queue passes the limit by one packet. The receivers count them as lost, and Kernel drops stays at 0. This rule is the likely cause of the losses in multiples of 1640 seen in CI, but no run has confirmed it yet. The load test does not subtract them from the lost count, and they don't make it fail. The two numbers can differ by packets still in the queue when measuring starts or ends.
+
+The printout and the JSON (`rcvqBurstLimit`, `rcvqTrimPct`) have both limits as `sysctl` reports them. In Apple's published source for macOS 15 (xnu-11417.140.69), reading `rcvq_trim_pct` returns the burst limit by mistake, so expect 8192 there, not 80. A value that can't be read is `unknown`, or `null` in the JSON. The JSON's `startedUnix` and `endedUnix` are when measuring started and ended. To see the kernel's own messages for a run on a Mac:
+
+```bash
+sudo log show --last 5m --predicate 'processID == 0 AND eventMessage CONTAINS "burst limit"'
+```
 
 ## What the 16-stream runs found (#300)
 

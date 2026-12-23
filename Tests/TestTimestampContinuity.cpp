@@ -177,15 +177,66 @@ void testGapSkipsTheTimestampCheck() {
 }
 
 void testNewSource() {
-    std::cout << "Another SSRC starts over" << std::endl;
+    std::cout << "Another SSRC starts from nothing, and keeps its steps when it is followed" << std::endl;
     Stream s;
     s.start(TimestampContinuity::kProvenSteps);
+    const TimestampContinuity::Packet first = s.packet;
     s.packet.ssrc = kSource + 1;
-    CHECK(s.sendNext(1000) == Verdict::Accept && s.is(State::Unproven, 0),
-          "accepted even next in sequence with a jump, and unproven");
+    CHECK(s.sendNext(1000) == Verdict::Accept, "accepted even next in sequence with a jump");
     CHECK(s.sendNext(1000) == Verdict::Drop, "its own early jump is dropped");
-    s.packet.ssrc = kSource;
-    CHECK(s.sendNext() == Verdict::Accept && s.is(State::Unproven, 0), "the first source is unproven when it is back");
+    CHECK(s.sendNext() == Verdict::Accept && s.sendNext() == Verdict::Accept, "its correct steps are accepted");
+    CHECK(s.is(State::Proven, 0), "the source in use stays proven");
+    s.continuity.follow(s.packet.ssrc);
+    CHECK(s.is(State::Unproven, 2), "once followed, its own two steps count and not the first source's");
+    CHECK(s.sendNext(1000, true) == Verdict::Follow, "so its marked jump is followed");
+    s.continuity.follow(s.packet.ssrc);
+    CHECK(s.is(State::Unproven, 2), "following the source in use changes nothing");
+
+    s.packet = first;
+    CHECK(s.sendNext(1000) == Verdict::Follow, "the first source has lost nothing");
+    s.packet.ssrc = kSource + 2;
+    CHECK(s.sendNext() == Verdict::Accept && s.sendNext(1000) == Verdict::Drop,
+          "but a third one takes over its record, and starts from nothing");
+    CHECK(s.is(State::Unproven, 2), "and the source in use keeps its steps");
+}
+
+// #457: the check runs before placement refuses another sender's packets
+void testStrayPacketsTakeNothingAway() {
+    std::cout << "Packets from other sources take nothing from the one in use" << std::endl;
+    Stream s;
+    TimestampContinuity::Packet stray{kSource + 1, 7, 7000, kFrames, false};
+    CHECK(s.send() == Verdict::Accept, "the first packet is accepted");
+    for (uint32_t i = 0; i < TimestampContinuity::kProvenSteps; ++i) {
+        ++stray.ssrc;  // another one each time
+        s.continuity.onPacket(stray);
+        CHECK(s.sendNext() == Verdict::Accept, "correct step " << i + 1 << " is accepted");
+    }
+    CHECK(s.is(State::Proven, 0), "the steps count with a stray packet before each");
+
+    s.continuity.onPacket(stray);
+    CHECK(s.sendNext(1000) == Verdict::Follow, "a jump straight after a stray packet is followed");
+    s.continuity.onPacket(stray);
+    CHECK(s.sendNext() == Verdict::Accept && s.sendNext(1000) == Verdict::Follow, "and one a packet later");
+
+    Stream early;
+    early.start(1);
+    early.continuity.onPacket(stray);
+    CHECK(early.sendNext(1000, true) == Verdict::Follow, "a marked jump is still followed after one correct step");
+    early.continuity.onPacket(stray);
+    CHECK(early.sendNext(1000) == Verdict::Drop, "an unmarked one is still dropped");
+}
+
+void testWrongPacketSizeAmongStrayPackets() {
+    std::cout << "Stray packets don't let a stream of another packet size through (#59)" << std::endl;
+    Stream s;
+    s.start(0);
+    TimestampContinuity::Packet stray{kSource + 1, 7, 7000, kFrames, false};
+    int dropped = 0;
+    for (int i = 0; i < 100; ++i) {
+        s.continuity.onPacket(stray);
+        if (s.sendNext(kFrames, i % 2 == 0) == Verdict::Drop) ++dropped;
+    }
+    CHECK(dropped == 100 && s.is(State::Unproven, 0), "all but the first packet (" << dropped << " of 100)");
 }
 
 void testStepIsThePreviousPacketsFrames() {
@@ -232,6 +283,8 @@ int main() {
     testMarker();
     testGapSkipsTheTimestampCheck();
     testNewSource();
+    testStrayPacketsTakeNothingAway();
+    testWrongPacketSizeAmongStrayPackets();
     testStepIsThePreviousPacketsFrames();
     testWrongPacketSizeIsNeverProven();
     testReset();

@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Checks.h"
+#include "RunCommand.h"
+#include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
 #include <chrono>
 #include <optional>
@@ -13,18 +15,18 @@
 namespace AES67 {
 namespace Ctl {
 
-/// Run `argv` (no shell) and return its exit status, with stdout in `output`.
-int run(const std::vector<std::string>& argv, std::string* output = nullptr);
-
 struct InterfaceInfo {
     bool exists{false};
-    bool up{false};
+    bool up{false};  ///< by its flags, which a port without a cable can have too
     std::string ipv4;
 };
 InterfaceInfo interfaceInfo(const std::string& name);
 
+/// Every IPv4 address this Mac has now; empty if they can't be read.
+std::vector<std::string> localIPv4Addresses();
+
 /// Facts for `doctor`. `groups` are checked for a route that bypasses the
-/// interface, `configured` for a bridge.
+/// interface, `configured` for a bridge, a link and an IPv4 address.
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
                   const std::vector<ConfiguredInterface>& configured = {});
 
@@ -44,8 +46,22 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 /// Restart coreaudiod so the driver reads its files again.
 bool restartCoreAudio(std::string* error);
 
-/// The driver's device, by UID, if Core Audio has it.
-std::optional<AudioObjectID> findDevice();
+/// The driver's device, by UID and whatever its name, if Core Audio has it.
+/// `isCertain` is set to whether Core Audio listed every device, so that no
+/// device means there is none.
+std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
+
+/// The driver as Core Audio has it now. Waits a few seconds at most: empty if
+/// Core Audio doesn't answer by then, see coreAudioHangs(). After that it is
+/// empty at once.
+DriverState driverState();
+
+/// The installed keepalive service, for `doctor`. Works without root.
+KeepAliveState keepAliveState();
+
+/// Whether driverState() left a thread waiting for Core Audio. The process
+/// must then end with _exit(), as exit() would run beside that thread.
+bool coreAudioHangs();
 
 /// The installed driver bundle's version, "0.1.0 build 19", or "" if the
 /// driver isn't installed.
@@ -62,16 +78,16 @@ bool waitForDevice(std::chrono::seconds timeout);
 /// Make the driver's device the default output.
 bool setDefaultOutput(std::string* error);
 
-/// Whether the driver's device is the default output.
-bool isDefaultOutput();
-
 /// When coreaudiod (and so the driver) last started, as `log show --start`
 /// takes it ("2026-11-18 15:08:16"), or "" if it isn't running.
 std::string coreAudioStartTime();
 
 /// The driver's last PTP lock change, path delay message, and messages about
-/// another domain and an ignored grandmaster since `start` (see coreAudioStartTime).
+/// another domain, an ignored grandmaster, a failed start and failed sends since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
+
+/// This Mac and its running driver, for `sdp`.
+SdpSources sdpSources();
 
 /// This Mac's short host name, for stream names.
 std::string shortHostName();

@@ -20,13 +20,16 @@ struct SampleRateMismatchAlert: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
                 .foregroundColor(.orange)
+                .accessibilityHidden(true)
 
             // Title
             Text("Sample Rate Mismatch")
                 .font(.headline)
 
             // Description
-            Text("The stream uses **\(formatRate(Double(streamRate)))** but the device is set to **\(formatRate(deviceRate))**.")
+            // A LocalizedStringKey, because Text shows the ** of a String as they are
+            Text(LocalizedStringKey(localized("The stream uses **%1$@** but the device is set to **%2$@**.",
+                                              formatRate(Double(streamRate)), formatRate(deviceRate))))
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
 
@@ -45,7 +48,8 @@ struct SampleRateMismatchAlert: View {
                 Button(action: onChangeDevice) {
                     HStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("Change Device to \(formatRate(Double(streamRate)))")
+                            .accessibilityHidden(true)
+                        Text(localized("Change Device to %@", formatRate(Double(streamRate))))
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -70,12 +74,12 @@ struct SampleRateMismatchAlert: View {
         if rate >= 1000 {
             let khz = rate / 1000.0
             if khz.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(khz)) kHz"
+                return localized("%@ kHz", "\(Int(khz))")
             } else {
-                return String(format: "%.1f kHz", khz)
+                return localized("%@ kHz", String(format: "%.1f", khz))
             }
         }
-        return "\(Int(rate)) Hz"
+        return localized("%@ Hz", "\(Int(rate))")
     }
 }
 
@@ -106,7 +110,7 @@ struct AddStreamView: View {
             VStack(spacing: 0) {
                 // Header
                 HStack {
-                    Text("Add AES67 Stream")
+                    Text("Add Send Stream")
                         .font(.title2)
                         .fontWeight(.bold)
                     Spacer()
@@ -152,6 +156,8 @@ struct AddStreamView: View {
                             Text("TTL")
                             Spacer()
                             Stepper("\(ttl)", value: $ttl, in: 1...255)
+                                .accessibilityLabel("TTL")
+                                .accessibilityValue("\(ttl)")
                                 .frame(width: 120)
                         }
                     }
@@ -161,6 +167,8 @@ struct AddStreamView: View {
                             Text("Channels")
                             Spacer()
                             Stepper("\(numChannels)", value: $numChannels, in: 1...deviceChannelLimit)
+                                .accessibilityLabel("Channels")
+                                .accessibilityValue("\(numChannels)")
                                 .frame(width: 120)
                         }
 
@@ -170,29 +178,33 @@ struct AddStreamView: View {
                             Picker("", selection: $sampleRate) {
                                 ForEach(sampleRates, id: \.self) { rate in
                                     HStack {
-                                        Text("\(rate) Hz")
-                                        if rate != Int(driverManager.currentDeviceSampleRate) {
+                                        Text(localized("%lld Hz", rate))
+                                        if let deviceRate, rate != Int(deviceRate) {
                                             Image(systemName: "exclamationmark.circle")
                                                 .foregroundColor(.orange)
+                                                .accessibilityLabel("Differs from device")
                                         }
                                     }
                                     .tag(rate)
                                 }
                             }
                             .pickerStyle(.menu)
+                            .accessibilityLabel("Sample Rate")
                             .frame(width: 150)
                         }
 
                         // Sample rate warning indicator
-                        if sampleRate != Int(driverManager.currentDeviceSampleRate) {
+                        if let deviceRate, sampleRate != Int(deviceRate) {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(.orange)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Sample rate differs from device")
                                         .font(.caption)
                                         .foregroundColor(.orange)
-                                    Text("Device is set to \(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))")
+                                    Text(localized("Device is set to %@",
+                                                   DriverManager.formatSampleRate(deviceRate)))
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
@@ -209,6 +221,7 @@ struct AddStreamView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+                            .accessibilityLabel("Encoding")
                             .frame(width: 150)
                         }
                     }
@@ -218,19 +231,23 @@ struct AddStreamView: View {
                             Text("PTP Domain")
                             Spacer()
                             Stepper("\(ptpDomain)", value: $ptpDomain, in: 0...127)
+                                .accessibilityLabel("PTP Domain")
+                                .accessibilityValue("\(ptpDomain)")
                                 .frame(width: 120)
                         }
                     }
 
                     Section("Channel Mapping") {
-                        HStack {
-                            Text("Current device sample rate:")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))
-                                .font(.caption)
-                                .fontWeight(.medium)
+                        if let deviceRate {
+                            HStack {
+                                Text("Current device sample rate:")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text(DriverManager.formatSampleRate(deviceRate))
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                            }
                         }
 
                         Text("Stream will be mapped to first available device channels")
@@ -272,20 +289,20 @@ struct AddStreamView: View {
                 }
                 .padding()
             }
-            .frame(width: 500, height: 650)
-            .blur(radius: showMismatchAlert ? 2 : 0)
-            .disabled(showMismatchAlert)
+            .frame(width: 500, height: 600)
+            .blur(radius: mismatchedDeviceRate != nil ? 2 : 0)
+            .disabled(mismatchedDeviceRate != nil)
 
             // Sample rate mismatch overlay
-            if showMismatchAlert {
+            if let mismatchedDeviceRate {
                 Color.black.opacity(0.3)
                     .ignoresSafeArea()
 
                 SampleRateMismatchAlert(
                     streamRate: UInt32(sampleRate),
-                    deviceRate: driverManager.currentDeviceSampleRate,
+                    deviceRate: mismatchedDeviceRate,
                     onChangeDevice: {
-                        handleChangeDeviceSampleRate()
+                        addStream(changesDeviceRate: true)
                     },
                     onCancel: {
                         showMismatchAlert = false
@@ -295,110 +312,106 @@ struct AddStreamView: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: showMismatchAlert)
+        .animation(.easeInOut(duration: 0.2), value: mismatchedDeviceRate != nil)
+        .onChange(of: mismatchedDeviceRate != nil) { isShown in
+            // Otherwise it would come back with the driver, without a click
+            if !isShown { showMismatchAlert = false }
+        }
+    }
+
+    /// Nil when no driver is loaded
+    private var deviceRate: Double? { driverManager.currentDeviceSampleRate }
+
+    /// The device's rate while the mismatch overlay shows. The overlay goes
+    /// away when the driver does, or when the device gets the stream's rate.
+    private var mismatchedDeviceRate: Double? {
+        guard showMismatchAlert, let deviceRate, sampleRate != Int(deviceRate) else { return nil }
+        return deviceRate
     }
 
     // MARK: - Validation
 
+    /// The typed address, without the spaces that a paste can add
+    private var address: String {
+        multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isPortEmpty: Bool {
+        port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var multicastIPError: String? {
-        let trimmed = multicastIP.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.components(separatedBy: ".")
-        guard parts.count == 4 else { return "Must be a valid IPv4 address (e.g. 239.0.0.1)" }
-        for part in parts {
-            guard let octet = Int(part), octet >= 0, octet <= 255 else {
-                return "Each octet must be 0-255"
-            }
-        }
-        guard let first = Int(parts[0]), first >= 224, first <= 239 else {
-            return "Multicast range is 224.0.0.0 - 239.255.255.255"
-        }
-        return nil
+        address.isEmpty ? nil : streamAddressProblem(address, direction: .send)
     }
 
     private var portError: String? {
-        let trimmed = port.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        guard let portNum = Int(trimmed) else { return "Port must be a number" }
-        guard portNum >= 1024, portNum <= 65535 else { return "Port must be 1024-65535" }
-        return nil
+        isPortEmpty ? nil : streamPortProblem(portNumber(port), direction: .send)
+    }
+
+    private var duplicateError: String? {
+        portNumber(port).flatMap {
+            duplicateStreamProblem(address: address, port: $0, direction: .send, streams: driverManager.streams)
+        }
     }
 
     private var isValid: Bool {
         !streamName.isEmpty &&
-        !multicastIP.isEmpty &&
-        !port.isEmpty &&
+        !address.isEmpty &&
+        !isPortEmpty &&
         multicastIPError == nil &&
         portError == nil &&
+        duplicateError == nil &&
         packetError == nil &&
         freeChannelProblem == nil
     }
 
     private var freeChannelProblem: String? {
-        driverManager.freeChannelProblem(count: UInt16(numChannels))
+        driverManager.freeChannelProblem(count: UInt16(numChannels), direction: .send)
     }
 
     private var packetError: String? {
         packetSizeProblem(channels: UInt16(numChannels), sampleRate: UInt32(sampleRate), encoding: encoding,
-                          direction: .send)
+                          packetTimeMs: standardPacketTimeMs(sampleRate: UInt32(sampleRate)), direction: .send)
+            ?? sendChannelProblem(channels: UInt16(numChannels), direction: .send)
     }
 
     private var validationFailureReason: String? {
-        if streamName.isEmpty { return "Stream name is required" }
-        if multicastIP.isEmpty { return "Multicast IP is required" }
-        if port.isEmpty { return "Port is required" }
+        if streamName.isEmpty { return localized("Stream name is required") }
+        if address.isEmpty { return localized("Multicast IP is required") }
+        if isPortEmpty { return localized("Port is required") }
         if let err = multicastIPError { return err }
         if let err = portError { return err }
+        if let err = duplicateError { return err }
         if let err = packetError { return err }
         return freeChannelProblem
     }
 
-    private func addStream() {
-        guard let portNum = UInt16(port) else { return }
+    private func addStream(changesDeviceRate: Bool = false) {
+        guard let portNum = portNumber(port) else { return }
 
-        // Check for sample rate mismatch before adding
-        if sampleRate != Int(driverManager.currentDeviceSampleRate) {
-            showMismatchAlert = true
-            return
-        }
-
-        // No mismatch, add directly
-        performAddStream(portNum: portNum)
-    }
-
-    private func handleChangeDeviceSampleRate() {
-        guard let portNum = UInt16(port) else { return }
-
-        // Change device sample rate
-        if driverManager.setDeviceSampleRate(Double(sampleRate)) {
-            showMismatchAlert = false
-            // Now add the stream
-            performAddStream(portNum: portNum)
-        }
-    }
-
-    private func performAddStream(portNum: UInt16) {
-        let result = driverManager.addStream(
+        let stream = StreamInfo(
+            id: UUID(),
             name: streamName,
-            multicastIP: multicastIP,
-            port: portNum,
-            numChannels: UInt16(numChannels),
-            sampleRate: UInt32(sampleRate),
-            encoding: encoding,
-            direction: .send,
-            ttl: UInt8(ttl),
-            ptpDomain: ptpDomain,
             description: streamDescription.isEmpty ? nil : streamDescription,
-            bypassSampleRateCheck: true
+            multicastIP: address,
+            port: portNum,
+            ttl: UInt8(ttl),
+            encoding: encoding,
+            sampleRate: UInt32(sampleRate),
+            numChannels: UInt16(numChannels),
+            packetTimeMs: standardPacketTimeMs(sampleRate: UInt32(sampleRate)),
+            ptpDomain: ptpDomain
         )
 
-        switch result {
-        case .success:
+        switch driverManager.addStream(stream, direction: .send, changesDeviceRate: changesDeviceRate) {
+        case nil:
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .noFreeChannels, .invalidChannelCount, .packetTooLarge:
-            break
+        case .refused(let problem) where changesDeviceRate:
+            driverManager.showAlert(title: problem, message: "")
+        case .refused, .notSaved:
+            showMismatchAlert = false
         }
     }
 }

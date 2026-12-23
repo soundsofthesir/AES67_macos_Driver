@@ -46,7 +46,10 @@ body:
     id: stream
     attributes:
       label: Stream format
+      description: For PTP only, write "none".
       placeholder: 8 ch, L24, 48 kHz, 1 ms
+    validations:
+      required: true
   - type: dropdown
     id: result
     attributes:
@@ -61,7 +64,7 @@ body:
     id: details
     attributes:
       label: What you tested and heard
-      description: How long each test ran, any clicks or gaps, and the times from the PTP tests.
+      description: The result for each direction, which channel you sent and where you heard it, and the app you used. Also how long each test ran, any clicks or gaps, and the times from the PTP tests.
     validations:
       required: true
   - type: dropdown
@@ -79,7 +82,7 @@ body:
     id: grandmaster
     attributes:
       label: PTP grandmaster
-      placeholder: Maker, model and domain
+      placeholder: Maker, model, domain, and clock identity if the device shows it
   - type: input
     id: switch
     attributes:
@@ -115,7 +118,7 @@ body:
     id: report
     attributes:
       label: report.txt
-      description: It has the driver, macOS and Mac versions.
+      description: It has the driver, macOS and Mac versions, and your streams, with what other devices say about theirs, such as a user name, a description, attributes and clocks. PTP clock names in it contain hardware addresses. If the script says that the file is too long, write "attached" here and drag it into the next field.
       render: text
     validations:
       required: true
@@ -123,7 +126,9 @@ body:
     id: log
     attributes:
       label: driver.log
-      description: Drag the file here, or paste the part from the time of the test.
+      description: Drag the file here, also if you found nothing in it. It can say why a stream was silent. PTP clock names in it contain hardware addresses.
+    validations:
+      required: true
   - type: checkboxes
     id: privacy
     attributes:

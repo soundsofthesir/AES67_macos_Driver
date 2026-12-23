@@ -3,6 +3,7 @@
 
 add_executable(aes67ctl
     main.cpp
+    Args.cpp
     Browse.cpp
     Checks.cpp
     Dante.cpp
@@ -13,7 +14,10 @@ add_executable(aes67ctl
     System.cpp
     PacketProbe.cpp
     PlayCheck.cpp
+    RunCommand.cpp
     KeepAlive.cpp
+    SendSdp.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/RTSPClient.cpp
@@ -22,6 +26,7 @@ add_executable(aes67ctl
     ${CMAKE_SOURCE_DIR}/NetworkEngine/PTP/PtpSettings.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/NetworkUtils.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/NetworkInterfaceDetection.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/ChannelAllocator.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamChannelMapper.cpp
     ${CMAKE_SOURCE_DIR}/Driver/SDPParser.cpp
     ${CMAKE_SOURCE_DIR}/Shared/Types.cpp

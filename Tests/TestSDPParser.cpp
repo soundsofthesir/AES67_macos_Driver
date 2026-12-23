@@ -464,6 +464,56 @@ void testPacketTimingValidation() {
     std::cout << "PASSED\n";
 }
 
+// AES67's "1 millisecond" packet at 44.1 kHz holds 48 frames, and its a=ptime
+// is 1.09 (#509). Senders that write 1 may mean 44, 45 or 48 frames. The other
+// packet times have the frame counts of 48 kHz too (#522).
+void testPacketsAt44100() {
+    std::cout << "Test: packets at 44.1 kHz... ";
+
+    auto accepted = [](double ptime, uint32_t sampleRate) {
+        SDPSession s;
+        s.sampleRate = sampleRate;
+        s.ptime = ptime;
+        std::vector<size_t> counts;
+        for (size_t frames = 0; frames <= kMaxFramesPerPacket; ++frames) {
+            if (acceptsPacketFrames(s, frames)) counts.push_back(frames);
+        }
+        return counts;
+    };
+    using Counts = std::vector<size_t>;
+    assert((accepted(1.0, 44100) == Counts{44, 45, 48}));
+    assert((accepted(1.088, 44100) == Counts{48}));
+    assert((accepted(1.09, 44100) == Counts{48, 49}));
+    assert((accepted(0.125, 44100) == Counts{5, 6}));
+    assert((accepted(0.25, 44100) == Counts{11, 12}));
+    for (const double third : {0.33, 0.333, 0.3333, 1.0 / 3.0}) {
+        assert((accepted(third, 44100) == Counts{14, 15, 16}));
+    }
+    assert((accepted(4.0, 44100) == Counts{176, 177, 192}));
+    // Not the name of a packet time: only the calculated counts
+    assert((accepted(0.75, 44100) == Counts{33, 34}));
+    assert((accepted(2.0, 44100) == Counts{88, 89}));
+    assert((accepted(0.272, 44100) == Counts{12}));
+    assert((accepted(4.35, 44100) == Counts{191, 192}));
+    // Nothing changes at other rates
+    assert((accepted(0.25, 48000) == Counts{12}));
+    assert((accepted(0.333, 48000) == Counts{16}));
+    assert((accepted(4.0, 48000) == Counts{192}));
+    assert((accepted(0.5, 88200) == Counts{44, 45}));
+    assert((accepted(4.0, 88200) == Counts{352, 353}));
+    assert((accepted(1.0, 48000) == Counts{48}));
+    assert((accepted(1.0, 88200) == Counts{88, 89}));
+
+    // A new send stream has the standard's packet, and says so
+    const SDPSession cd = SDPParser::createDefaultTxSession("CD", "10.0.0.5", "239.69.1.1", 5004, 2, 44100);
+    assert(cd.framecount == 48 && framesPerPacket(cd) == 48);
+    assert(SDPParser::generate(cd).find("a=ptime:1.09\r\n") != std::string::npos);
+    const SDPSession studio = SDPParser::createDefaultTxSession("48k", "10.0.0.5", "239.69.1.1", 5004, 2, 48000);
+    assert(studio.framecount == 48 && SDPParser::generate(studio).find("a=ptime:1\r\n") != std::string::npos);
+
+    std::cout << "PASSED\n";
+}
+
 // Only encodings the RTP path implements, and dynamic payload types (the RTP
 // header field is 7 bits; 96-127 are the dynamic range) are accepted (#117)
 void testEncodingAndPayloadTypeValidation() {
@@ -673,6 +723,10 @@ void testNumericRanges() {
         {"session ID 2^64", with("- 1311768467 1 ", "- 18446744073709551616 1 ")},
         {"session version -5", with("- 1311768467 1 ", "- 1311768467 -5 ")},
         {"start time -1", with("t=0 0", "t=-1 0")},
+        {"only a start time, -1", with("t=0 0", "t=-1")},
+        {"no times", with("t=0 0", "t=")},
+        {"stop time x", with("t=0 0", "t=0 x")},
+        {"framecount 513", with("framecount:48", "framecount:513")},
         {"ptime 1e7", with("ptime:1", "ptime:1e7")},
     };
     int wronglyAccepted = 0;
@@ -763,6 +817,28 @@ void testOriginRequired() {
     std::cout << "PASSED\n";
 }
 
+// #517: RFC 4566 5.3 has a sender write "s= " when the session has no name
+void testBlankSessionName() {
+    std::cout << "Test: a blank session name is read as -, a missing s= line is refused... ";
+
+    const std::string head = "v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\n";
+    const std::string tail = "c=IN IP4 239.69.1.1/32\r\n"
+                             "t=0 0\r\n"
+                             "m=audio 5004 RTP/AVP 96\r\n"
+                             "a=rtpmap:96 L24/48000/2\r\n";
+
+    for (const char* line : {"s= \r\n", "s=\r\n", "s= \t \n"}) {
+        const auto session = SDPParser::parseString(head + line + tail);
+        assert(session.has_value());
+        assert(session->sessionName == "-");
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        assert(again.has_value() && again->sessionName == "-");
+    }
+    assert(!SDPParser::parseString(head + tail).has_value());
+
+    std::cout << "PASSED\n";
+}
+
 void testControlCharactersRejected() {
     std::cout << "Test: NUL and bare CR inside a line are rejected... ";
 
@@ -788,6 +864,156 @@ void testControlCharactersRejected() {
     assert(SDPParser::parseString("v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\ns=Fine\r\nc=IN IP4 239.69.1.1/32\r\n"
                                   "t=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\n")
                .has_value());
+
+    std::cout << "PASSED\n";
+}
+
+// RAVENNA equipment gives the range of frame counts it supports, and may leave
+// out the stop time (#579)
+void testFrameCountRange() {
+    std::cout << "Test: a framecount range and t=0 are read... ";
+
+    // Merging, "Configure Merging and AES67 Devices", page 4, without the
+    // guide's remarks after ';'
+    const auto merging = SDPParser::parseString(R"(v=0
+o=- 1 0 IN IP4 169.254.89.126
+s=Test1
+t=0
+a=clock-domain:PTPv2 0
+m=audio 5678 RTP/AVP 98
+c=IN IP4 239.1.40.64
+a=rtpmap:98 L24/48000/8
+a=sync-time:0
+a=framecount:1-48
+a=ptime 1.0
+a=mediaclk:direct=0
+a=ts-refclk:ptp=IEEE1588-2008:00-0B-2F-FF-FE-01-38-83:0
+a=recvonly
+a=maxptime 1.0
+)");
+    assert(merging.has_value());
+    assert(merging->connectionAddress == "239.1.40.64" && merging->port == 5678 && merging->payloadType == 98);
+    assert(merging->encoding == "L24" && merging->sampleRate == 48000 && merging->numChannels == 8);
+    assert(merging->ptime == 1.0 && merging->framecount == 48);
+    assert(merging->timeStart == 0 && merging->timeStop == 0);
+    assert(merging->ptpMasterMAC == "00-0B-2F-FF-FE-01-38-83");
+
+    // gstreamer-devel, December 2015, message 055659
+    const std::string gstreamer = R"(v=0
+o=- 1 0 IN IP4 169.254.19.237
+s=Session Test Name
+t=0 0
+a=clock-domain:PTPv2 0
+m=audio 5004 RTP/AVP 98
+c=IN IP4 232.249.178.198/1
+a=rtpmap:98 L24/44100/8
+a=sync-time:0
+a=framecount:32-64
+a=ptime:1.4512471
+a=mediaclk:direct=0
+a=maxptime:1.4512471
+a=udp-src:8554
+a=rtcp:5005
+)";
+    const auto described = SDPParser::parseString(gstreamer);
+    assert(described.has_value());
+    assert(described->sampleRate == 44100 && described->numChannels == 8 && described->ttl == 1);
+    assert(described->ptime == 1.4512471 && framesPerPacket(*described) == 64);
+    assert(described->framecount == 64);  // from the packet time, not from the range
+    const auto again = SDPParser::parseString(SDPParser::generate(*described));
+    assert(again && again->framecount == 64);
+
+    // One number is still held to the limit, and the refusal is explained
+    std::string tooMany = gstreamer;
+    tooMany.replace(tooMany.find("32-64"), 5, "513");
+    std::string problem;
+    assert(!SDPParser::parseString(tooMany, &problem).has_value());
+    assert(problem == "Frame count must be at most 512");
+
+    std::cout << "PASSED\n";
+}
+
+void testPacketTimeWithRange() {
+    std::cout << "Test: a=ptime with a space, and a framecount range without a packet time... ";
+
+    const auto describe = [](const std::string& rate, const std::string& attributes) {
+        return "v=0\no=- 1 1 IN IP4 10.0.0.5\ns=Range\nc=IN IP4 239.69.1.1/32\nt=0 0\nm=audio 5004 RTP/AVP 96\n"
+               "a=rtpmap:96 L24/" + rate + "/2\n" + attributes;
+    };
+    struct Case {
+        std::string rate;
+        std::string attributes;
+        double ptime;  // 0: refused
+        uint32_t framecount;
+    };
+    const std::vector<Case> cases = {
+        {"48000", "a=ptime 1.0\n", 1.0, 48},
+        {"48000", "a=ptime 0.33\na=framecount:1-48\n", 0.33, 16},
+        {"48000", "a=framecount:1-12\na=ptime\t0.125\n", 0.125, 6},
+        {"48000", "a=ptime 0.25:\na=framecount:1-12\n", 0.25, 12},
+        // No packet time: 1 ms if the range has it
+        {"48000", "a=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=framecount: 48 - 192\n", 1.0, 48},
+        {"48000", "a=framecount:48-1\n", 1.0, 48},
+        {"48000", "a=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:64-128\n", 0, 0},
+        {"96000", "a=framecount:1-48\n", 0, 0},
+        {"96000", "a=framecount:1-96\n", 1.0, 96},
+        // 1 ms at 44.1 kHz is 44 or 45 frames, or the 48 that AES67 calls 1 ms
+        {"44100", "a=framecount:1-44\n", 1.0, 44},
+        {"44100", "a=framecount:48-64\n", 1.0, 44},
+        {"44100", "a=framecount:1-16\n", 0, 0},
+        // "fast" is no packet time
+        {"48000", "a=ptime fast\na=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=ptime fast\na=framecount:1-12\n", 0, 0},
+        // The last of several counts
+        {"48000", "a=framecount:1-12\na=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=framecount:1-48\na=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:1-12\na=framecount:48\n", 1.0, 48},
+        {"48000", "a=framecount:48\na=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:48\na=framecount:1-12\na=ptime:0.125\n", 0.125, 6},
+    };
+    int wrong = 0;
+    for (const auto& c : cases) {
+        std::string problem;
+        const auto session = SDPParser::parseString(describe(c.rate, c.attributes), &problem);
+        const bool isRight =
+            c.ptime > 0 ? session && session->ptime == c.ptime && session->framecount == c.framecount
+                        : !session && problem == "it has no readable a=ptime line, and 1 ms is outside its a=framecount range";
+        if (!isRight) {
+            std::cerr << "\n  wrong at " << c.rate << ": " << c.attributes << "  " << problem << "\n";
+            ++wrong;
+        }
+        if (!session) continue;
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        assert(again && again->ptime == session->ptime && again->framecount == session->framecount);
+    }
+    assert(wrong == 0);
+
+    std::cout << "PASSED\n";
+}
+
+void testProblemGiven() {
+    std::cout << "Test: a refused description comes with the reason... ";
+
+    const std::string head = "v=0\no=- 1 1 IN IP4 10.0.0.5\ns=Why\nt=0 0\n";
+    const std::string media = "c=IN IP4 239.69.1.1/32\nm=audio 5004 RTP/AVP 96\n";
+    const std::string rtpmap = "a=rtpmap:96 L24/48000/2\n";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"v=0\ns=Why\n" + media + rtpmap, "it has no o= line"},
+        {head, "it has no m=audio line"},
+        {head + media, "it has no a=rtpmap line for its payload type"},
+        {head + media + rtpmap + "a=ptime:fast\n", "its line a=ptime:fast"},
+        {head + media + rtpmap + "a=source-filter: incl\n", "its a=source-filter line is incomplete"},
+        {head + media + "a=rtpmap:96 AM824/48000/2\n", "Unsupported encoding: AM824 (must be L16 or L24)"},
+        {head + "i=a\rb\n" + media + rtpmap, "a line holds a CR or NUL character"},
+    };
+    for (const auto& [sdp, expected] : cases) {
+        std::string problem;
+        const bool isRead = SDPParser::parseString(sdp, &problem).has_value();
+        if (isRead || problem != expected) std::cerr << "\n  expected " << expected << ", got " << problem << "\n";
+        assert(!isRead && problem == expected);
+    }
 
     std::cout << "PASSED\n";
 }
@@ -992,6 +1218,80 @@ void testLineBreakInFieldInvalid() {
     std::cout << "PASSED\n";
 }
 
+// #472: what the Manager app exports, the same text as exportedSDP in
+// ManagerApp/Tests/main.swift
+void testManagerExport() {
+    std::cout << "Test: an SDP exported by the Manager app... ";
+
+    const auto session = SDPParser::parseString(
+        "v=0\r\n"
+        "o=- 1729346400 1 IN IP4 127.0.0.1\r\n"
+        "s=Studio A\r\n"
+        "i=Main mix\r\n"
+        "c=IN IP4 239.69.83.171/15\r\n"
+        "t=0 0\r\n"
+        "a=clock-domain:PTPv2 3\r\n"
+        "m=audio 5006 RTP/AVP 98\r\n"
+        "a=rtpmap:98 L16/96000/6\r\n"
+        "a=ptime:0.25\r\n"
+        "a=recvonly\r\n");
+    assert(session.has_value());
+    assert(session->sessionName == "Studio A");
+    assert(session->sessionInfo == "Main mix");
+    assert(session->connectionAddress == "239.69.83.171");
+    assert(session->ttl == 15);
+    assert(session->port == 5006);
+    assert(session->payloadType == 98);
+    assert(session->encoding == "L16");
+    assert(session->sampleRate == 96000);
+    assert(session->numChannels == 6);
+    assert(session->ptime == 0.25);
+
+    // A unicast stream, which has no TTL (#615)
+    const auto unicast = SDPParser::parseString(
+        "v=0\r\n"
+        "o=- 1729346400 1 IN IP4 127.0.0.1\r\n"
+        "s=Studio A\r\n"
+        "c=IN IP4 192.168.1.20\r\n"
+        "t=0 0\r\n"
+        "a=clock-domain:PTPv2 0\r\n"
+        "m=audio 5004 RTP/AVP 97\r\n"
+        "a=rtpmap:97 L24/48000/2\r\n"
+        "a=ptime:1\r\n"
+        "a=recvonly\r\n");
+    assert(unicast.has_value());
+    assert(unicast->connectionAddress == "192.168.1.20");
+
+    std::cout << "PASSED\n";
+}
+
+// #540: how many channels fit depends on the packet time, and the message for
+// a send stream that is too wide names one that carries them
+void testShorterPacketsCarryMoreChannels() {
+    std::cout << "Test: Shorter packets carry more channels... ";
+    const auto problem = [](uint32_t rate, uint16_t channels, double ptime) {
+        SDPSession session =
+            SDPParser::createDefaultTxSession("Wide", "10.0.0.5", "239.69.1.1", 5004, channels, rate);
+        session.ptime = ptime;
+        session.framecount = framesPerPacket(session);
+        return packetSizeProblem(session);
+    };
+    const auto contains = [](const std::string& text, const char* part) {
+        return text.find(part) != std::string::npos;
+    };
+    assert(problem(192000, 8, 0.25).empty());
+    assert(problem(384000, 8, 0.125).empty());
+    assert(problem(192000, 8, 1.0) ==
+           "8 channels don't fit in one packet at 192 kHz. The most is 2. Use two or more send streams, "
+           "or packets of 0.25 ms (\"ptime\": 0.25).");
+    assert(contains(problem(384000, 8, 1.0), "or packets of 0.125 ms"));
+    assert(contains(problem(384000, 8, 0.25), "or packets of 0.125 ms"));
+    assert(contains(problem(48000, 8, 4.0), "or packets of 1 ms"));
+    // Shorter packets don't help over the 8 channels a send stream may carry
+    assert(!contains(problem(48000, 16, 1.0), "ptime"));
+    std::cout << "PASSED\n";
+}
+
 void runAllTests() {
     std::cout << "\n=== AES67 SDP Parser Test Suite ===\n\n";
 
@@ -1009,16 +1309,23 @@ void runAllTests() {
     testFractionalPtime();
     testRtpmapWithoutChannelCount();
     testPacketTimingValidation();
+    testPacketsAt44100();
+    testShorterPacketsCarryMoreChannels();
     testNumericRanges();
+    testFrameCountRange();
+    testPacketTimeWithRange();
+    testProblemGiven();
     testEncodingAndPayloadTypeValidation();
     testMediaAndRtpmapRequired();
     testOriginRequired();
+    testBlankSessionName();
     testControlCharactersRejected();
     testOnlyFirstAudioSection();
     testRepeatedSpaces();
     testConnectionAddressToken();
     testTtlRoundTrip();
     testLineBreakInFieldInvalid();
+    testManagerExport();
     testInvalidSDP();
     testFileOperations();
 

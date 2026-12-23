@@ -9,17 +9,20 @@
 //
 
 #include "../NetworkEngine/Clock/ClockServo.h"
+#include "../NetworkEngine/Clock/ClockSourceSetting.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -189,6 +192,9 @@ void testTransientsStayInsideTheWindow() {
 // ---------------------------------------------------------------------------
 // RecoveredClockSource: reference selection and publishing
 // ---------------------------------------------------------------------------
+// A clock that takes every rate
+RateWrite takeRate(uint64_t, double, double ratio) { return {true, ratio}; }
+
 struct WriterLog {
     std::vector<double> ratios;
     std::vector<uint64_t> hosts;
@@ -200,9 +206,10 @@ void testReferenceSelection() {
     const HostTimebase timebase{1, 1};  // 1 tick = 1 ns
     WriterLog log;
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t host, double ratio) {
+    RecoveredClockSource source(config, [&](uint64_t host, double from, double ratio) {
         log.hosts.push_back(host);
         log.ratios.push_back(ratio);
+        return takeRate(host, from, ratio);
     }, timebase);
 
     int streamA = 0;
@@ -233,12 +240,82 @@ void testReferenceSelection() {
     CHECK(source.reference() == nullptr && source.ratio() == 1.0, "reset should clear the reference and the rate");
 }
 
+// #541: who may take over, and when. One host tick is 1 ns
+void testTakeoverRules() {
+    std::cout << "#541: a stream takes over only from a reference silent for more than 1 s" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
+    int a = 0;
+    int b = 0;
+    constexpr uint64_t kMs = 1000000;
+    constexpr auto kSilence = static_cast<uint64_t>(RecoveredClockSource::kTakeoverSilenceSeconds * 1e9);
+
+    uint64_t last = 0;
+    for (int i = 1; i <= 3000; ++i) {
+        last = static_cast<uint64_t>(i) * kMs;
+        source.observe(&a, last, 384.0 - i * 0.0048);
+    }
+    const double rate = source.ratio();
+    CHECK(rate != 1.0, "A steers the rate");
+    source.observe(&b, last - kMs, 0.0);
+    CHECK(source.reference() == &a, "a packet from before A's last is no sign of silence");
+    for (uint64_t t = kMs; t <= kSilence; t += kMs) source.observe(&b, last + t, 0.0);
+    CHECK(source.reference() == &a, "not at exactly 1 s, and B's own reports don't count for A");
+    source.observe(&b, last + kSilence + 1, 0.0);
+    CHECK(source.reference() == &b && source.ratio() == rate, "just after it B takes over, at the same rate");
+    CHECK(!source.stable(), "and has to settle first");
+
+    source.observe(&a, last + kSilence + 2, 384.0);
+    CHECK(source.reference() == &b, "A is back, but B is the reference now");
+
+    source.streamStopped(&b);
+    CHECK(source.reference() == nullptr, "B stopped: no reference");
+    source.observe(&a, last + kSilence + 3, 384.0);
+    CHECK(source.reference() == &a, "after a stop the next to report follows at once");
+    source.streamSilent(&a);
+    source.observe(&b, last + kSilence + 4, 384.0);
+    CHECK(source.reference() == &b, "so it does after streamSilent()");
+    source.reset(kSampleRate);
+    source.observe(&a, last + kSilence + 5, 384.0);
+    CHECK(source.reference() == &a, "and after a restart of the timeline");
+}
+
+// #541: the writer runs with the lock held, so a report that returns while it
+// runs took no lock
+void testOtherStreamsTakeNoLock() {
+    std::cout << "#541: a stream that isn't the reference doesn't wait for the one that is" << std::endl;
+    std::function<void(uint64_t)> whileLocked;
+    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t host, double from, double ratio) {
+        whileLocked(host);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
+    int a = 0;
+    int b = 0;
+    std::atomic<bool> returned{false};
+    bool returnedInTime = false;
+    std::thread other;
+    whileLocked = [&](uint64_t host) {
+        if (other.joinable()) return;  // once is enough
+        other = std::thread([&, host] {
+            source.observe(&b, host + 1, 100000.0);
+            returned = true;
+        });
+        returnedInTime = TestWait::waitUntil([&] { return returned.load(); });
+    };
+    for (int i = 0; i < 3000; ++i) source.observe(&a, static_cast<uint64_t>(i) * 1000000, 384.0);
+    CHECK(other.joinable(), "the servo should publish a rate");
+    if (other.joinable()) other.join();
+    CHECK(returnedInTime, "the other stream's report should return while the lock is held");
+    CHECK(source.reference() == &a, "and change nothing");
+}
+
 // The rates the servo publishes for one margin history given in seconds, on a
 // device restarted at `sampleRate`
 std::vector<double> ratiosAtSampleRate(double sampleRate) {
     std::vector<double> ratios;
-    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t, double ratio) { ratios.push_back(ratio); },
-                                HostTimebase{1, 1});
+    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t host, double from, double ratio) {
+        ratios.push_back(ratio);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
     source.reset(sampleRate);
     int stream = 0;
     // 8 ms of margin shrinking by 100 us per second: the local clock is 100 ppm fast
@@ -271,9 +348,8 @@ void testReanchorReacquires() {
     std::cout << "A re-anchored reference keeps its rate and re-learns its margin" << std::endl;
 
     const HostTimebase timebase{1, 1};
-    double lastRatio = 1.0;
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t, double ratio) { lastRatio = ratio; }, timebase);
+    RecoveredClockSource source(config, takeRate, timebase);
     int stream = 0;
     // Settle at a slowly shrinking margin (Mac clock 100 ppm fast)
     for (int i = 0; i < 20000; ++i) source.observe(&stream, static_cast<uint64_t>(i) * 1000000, 384.0 - i * 0.0048);
@@ -294,7 +370,7 @@ void testStableOnlyOnceSettled() {
     std::cout << "#153: the recovered clock is stable only once its servo has settled" << std::endl;
 
     int notifications = 0;
-    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1},
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1},
                                 [&] { ++notifications; });
     CHECK(source.stable() && notifications == 0, "with no reference stream nothing pulls the rate: stable");
 
@@ -330,6 +406,91 @@ void testStableOnlyOnceSettled() {
     CHECK(!servo.settled(), "a new servo has not settled");
 }
 
+// #170: a clock recovered from a chosen stream is in its sender's domain
+void testSenderClockDomain() {
+    std::cout << "#170: the recovered clock's domain is its sender's, once settled on it" << std::endl;
+
+    const auto domainFor = RecoveredClockSource::clockDomainFor;
+    const uint32_t first = domainFor("239.69.1.1:5004", 0x0100000A, 7);
+    CHECK(first != 0 && first == domainFor("239.69.1.1:5004", 0x0100000A, 7), "two Macs on one sender: the same");
+    const uint32_t second = domainFor("239.69.1.1:5004", 0x0200000A, 7);
+    CHECK(first != second, "another sender address, with the same fixed SSRC: another domain");
+    CHECK(first != domainFor("239.69.1.1:5004", 0x0100000A, 8), "another SSRC: another domain");
+    CHECK(first != domainFor("239.69.1.2:5004", 0x0100000A, 7), "another stream: another domain");
+
+    int notifications = 0;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1}, {},
+                                [&] { ++notifications; });
+    int stream = 0;
+    uint64_t ms = 0;
+    // A steady margin: settled after about 10 s
+    const auto run = [&](int packets, uint32_t domain) {
+        for (int i = 0; i < packets; ++i) source.observe(&stream, ++ms * 1000000, 384.0, domain);
+    };
+    run(5000, first);
+    CHECK(source.clockDomain() == 0 && notifications == 0, "none while settling");
+    run(10000, first);
+    CHECK(source.clockDomain() == first && notifications == 1, "the sender's once settled, and the device is told");
+    source.streamReanchored(&stream);
+    run(1000, first);
+    CHECK(source.clockDomain() == first && notifications == 1, "kept while the same sender is re-learned");
+    run(1000, second);
+    CHECK(source.clockDomain() == 0 && notifications == 2, "none with a new sender not settled on yet");
+    run(15000, second);
+    CHECK(source.clockDomain() == second && notifications == 3, "then the new sender's");
+
+    const double ratio = source.ratio();
+    source.streamSilent(&stream);
+    CHECK(source.clockDomain() == 0 && notifications == 4 && source.stable() && source.ratio() == ratio,
+          "silent: in no domain, stable, at the rate it had");
+    run(1000, second);
+    CHECK(source.clockDomain() == 0 && !source.stable(), "back: in no domain and not stable until settled again");
+    run(15000, second);
+    CHECK(source.clockDomain() == second && notifications == 5, "then in its sender's domain again");
+    source.streamStopped(&stream);
+    CHECK(source.clockDomain() == 0 && notifications == 6, "stopped: in no domain");
+
+    run(15000, second);
+    source.reset(48000.0);
+    CHECK(notifications == 7, "a timeline restart itself doesn't notify Core Audio");
+    run(1, second);
+    CHECK(source.clockDomain() == 0 && notifications == 8, "after it, none until settled again");
+
+    run(15000, 0);
+    CHECK(source.stable() && source.clockDomain() == 0, "no domain without a chosen stream, as before");
+}
+
+// #170: a chosen stream back from a silence at another place in the timeline
+// reports the jump while nothing is the reference
+void testReturnAtAnotherMarginKeepsTheRate() {
+    std::cout << "#170: a stream back from a silence at another margin doesn't step the rate" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
+    int stream = 0;
+    uint64_t ms = 0;
+    double worst = 0.0;
+    double held = 1.0;
+    const auto run = [&](int packets, double margin) {
+        for (int i = 0; i < packets; ++i) {
+            source.observe(&stream, ++ms * 1000000, margin, 7);
+            worst = std::max(worst, std::fabs(source.ratio() - held));
+        }
+    };
+    run(15000, 384.0);
+    CHECK(source.stable() && source.clockDomain() == 7, "settled, in the sender's domain");
+
+    source.streamSilent(&stream);
+    held = source.ratio();
+    worst = 0.0;
+    ms += 6000;
+    source.streamReanchored(&stream);
+    run(5000, 0.0);
+    CHECK(worst < 1e-9, "the rate must not step (moved " << worst * 1e6 << " ppm)");
+    CHECK(source.reference() == &stream && !source.stable() && source.clockDomain() == 0,
+          "followed, but not stable and in no domain until settled");
+    run(10000, 0.0);
+    CHECK(worst < 1e-9 && source.stable() && source.clockDomain() == 7, "then settled at the new margin");
+}
+
 void testOutageDoesNotKickTheRate() {
     std::cout << "An outage in the reference stream does not kick the rate" << std::endl;
 
@@ -359,7 +520,10 @@ void testConcurrentObservers() {
 
     std::atomic<uint64_t> writes{0};
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t, double) { writes.fetch_add(1); }, HostTimebase{1, 1});
+    RecoveredClockSource source(config, [&](uint64_t host, double from, double ratio) {
+        writes.fetch_add(1);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
     std::vector<int> streams(4);
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
@@ -370,6 +534,31 @@ void testConcurrentObservers() {
     for (auto& th : threads) th.join();
     CHECK(source.reference() != nullptr, "one stream should hold the reference");
     CHECK(writes.load() > 0, "rates should have been published");
+}
+
+// #541: the reference is read without the lock while it is taken over,
+// stopped and reset
+void testConcurrentTakeovers() {
+    std::cout << "#541: concurrent takeovers, stops and restarts (run under ThreadSanitizer)" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
+    std::vector<int> streams(4);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t] {
+            // 0.4 s apart: some reports find the reference silent, others don't
+            for (int i = 0; i < 20000; ++i) source.observe(&streams[t], static_cast<uint64_t>(i) * 400000000, 384.0);
+        });
+    }
+    threads.emplace_back([&] {
+        for (int i = 0; i < 2000; ++i) {
+            source.streamStopped(&streams[i % 4]);
+            source.streamReanchored(&streams[(i + 1) % 4]);
+            if (i % 10 == 0) source.reset(kSampleRate);
+        }
+    });
+    for (auto& th : threads) th.join();
+    source.observe(&streams[2], 20002ULL * 400000000 + 2000000000, 384.0);
+    CHECK(source.reference() == &streams[2], "a stream still takes over afterwards");
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +576,65 @@ struct LoopbackRun {
     uint32_t sent{0};
     uint32_t lateSends{0};
     double maxBehindMs{0.0};
+    // Counted by the test, not the receiver: packets that reached this host,
+    // packets the receive thread took up, and how many of each were late
+    size_t arrived{0};
+    size_t arrivedLate{0};
+    size_t taken{0};
+    size_t takenLate{0};
 };
+
+struct PacketTime {
+    uint32_t timestamp{0};
+    uint64_t hostTime{0};
+};
+
+// Packets too far behind the sender's own schedule, which starts at the first
+// arrival. The receiver plays the first packet a link offset (8 ms) after it
+// arrived. A later one is missed in part from 7 ms behind and dropped from 8.
+// The servo moves those points a little, so 6 ms already counts here.
+size_t packetsBehind(const std::vector<PacketTime>& times, const PacketTime& first, double senderPpm) {
+    constexpr double kLateFrames = kTestLinkOffset - 2.0 * kFramesPerPacket;
+    const double framesPerTick = kSampleRate * (1.0 + senderPpm * 1e-6) / HostTimebase::current().ticksPerSecond();
+    return static_cast<size_t>(std::count_if(times.begin(), times.end(), [&](const PacketTime& time) {
+        const auto ticks = static_cast<int64_t>(time.hostTime - first.hostTime);
+        const auto sentFrames = static_cast<int32_t>(time.timestamp - first.timestamp);
+        return static_cast<double>(ticks) * framesPerTick - sentFrames > kLateFrames;
+    }));
+}
+
+// The checks on a run's packets (#364). A machine that holds a thread up makes
+// packets late, and silence with them. The receiver's own counts say how much
+// silence that explains. The arrival times say whether its drops were late, so
+// it can't excuse a good packet it threw away.
+uint64_t droppedPackets(const LoopbackRun& run) { return run.stats.lateDrops + run.stats.earlyDrops; }
+
+bool everyPacketReceived(const LoopbackRun& run) {
+    return run.packets.packetsReceived == run.sent && run.packets.packetsLost == 0;
+}
+
+bool dropsArrivedLate(const LoopbackRun& run) { return droppedPackets(run) <= run.arrivedLate; }
+
+// One more is allowed: the thread can be held up between the test's look at
+// the clock and the write, which only the receiver sees
+bool missedWereTakenLate(const LoopbackRun& run) {
+    return droppedPackets(run) + run.stats.missedPlayout <= run.takenLate + 1;
+}
+
+// A receive thread that is slow through its own fault takes packets up late as
+// well, so the check above excuses it. In 431 CI runs about 8 packets at most
+// arrived in time but missed playout. The longest hold-up in them was 64 ms, of
+// a sender. On the receive thread that would miss the 57 packets that waited
+// over 7 ms. 60 of the 8000 allows for one of those, not for a slow receiver.
+constexpr uint64_t kMostMissed = 60;
+
+bool fewMissed(const LoopbackRun& run) { return run.stats.missedPlayout <= kMostMissed; }
+
+// One packet to spare: a hold-up between the receiver's look at the read point
+// and its write leaves silence that nothing counts
+size_t silenceLimit(const LoopbackRun& run) {
+    return (droppedPackets(run) + run.stats.missedPlayout + 1) * kFramesPerPacket;
+}
 
 // Where the silence came from (#364). A late drop reached this host too late,
 // by the kernel's arrival time. A missed playout arrived in time but the
@@ -399,7 +646,9 @@ std::string lossSummary(const LoopbackRun& run) {
         << run.packets.packetsReceived << " of " << run.sent << " packets received, " << run.packets.packetsLost
         << " lost, " << run.packets.malformedPackets << " refused, " << run.stats.lateDrops << " late, "
         << run.stats.earlyDrops << " early, " << run.stats.foreignDrops << " foreign, " << run.stats.missedPlayout
-        << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind";
+        << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind; "
+        << run.arrivedLate << " of " << run.arrived << " arrived late, " << run.takenLate << " of " << run.taken
+        << " taken up late";
     return out.str();
 }
 
@@ -407,8 +656,8 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     RxHarness harness;
     ClockServo::Config fast;
     fast.naturalFrequency = 1.0;
-    RecoveredClockSource recovery(fast, [&](uint64_t, double ratio) {
-        harness.clock.setRate(hostTimeNow(), MediaClock::samplesPerTick(kSampleRate, ratio, HostTimebase::current()));
+    RecoveredClockSource recovery(fast, [&](uint64_t, double from, double to) {
+        return changeRate(harness.clock, hostTimeNow(), kSampleRate, from, to, true);
     });
     RxContext context = harness.context();
     if (recover) context.clockRecovery = &recovery;
@@ -430,17 +679,34 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     mapping.deviceChannelStart = 0;
     mapping.deviceChannelCount = 2;
 
+    std::vector<PacketTime> taken;  // before the receiver, whose thread fills it
+
     // On lo0 by name, both ends: joining on the default interface needs a
     // route for the group, and a machine without one at that moment (a VPN
     // or a network change) refuses the join with EADDRNOTAVAIL (#256)
     RTPReceiver receiver(sdp, mapping, context, "lo0");
-    CHECK(receiver.start(), "receiver should start");
+#ifdef AES67_LOAD_TEST_HOOK
+    receiver.placementContextForTesting = &taken;
+    receiver.placementObserverForTesting = [](void* log, uint32_t timestamp, uint64_t, RtpPlacement::Verdict, bool) {
+        static_cast<std::vector<PacketTime>*>(log)->push_back({timestamp, hostTimeNow()});
+    };
+#endif
+    ArrivalLog arrivalLog(group, port, INADDR_LOOPBACK);
+    std::vector<PacketTime> arrived;
+    const auto readArrivals = [&] {
+        for (const ArrivalLog::Arrival& arrival : arrivalLog.read()) {
+            if (arrival.hostTime != 0) arrived.push_back({arrival.timestamp, arrival.hostTime});
+        }
+    };
 
     PlayoutReader reader(harness, 0);
     LoopbackSender sender(group, port, "lo0");
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / (1.0 + senderPpm * 1e-6)));
     const auto packets = static_cast<uint32_t>(seconds * 1000.0);
+    taken.reserve(packets);
+    arrived.reserve(packets);
+    CHECK(receiver.start(), "receiver should start");
     const uint32_t measureFrom = packets > 3000 ? packets - 3000 : 0;
     uint64_t measureHost = 0;
     double measurePosition = 0.0;
@@ -455,11 +721,13 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
             measurePosition = positionNow(measureHost);
         }
         sender.sendL24(static_cast<uint16_t>(i), i * kFramesPerPacket, 2, 0.5f);
+        if (i % 100 == 99) readArrivals();  // the socket can't hold the whole run
         pacer.wait();
     }
     const uint64_t endHost = hostTimeNow();
     const double elapsedSeconds = static_cast<double>(endHost - measureHost) / HostTimebase::current().ticksPerSecond();
     AudioThreadPriority::restoreNormalPriority();
+    waitForDatagrams(receiver, packets);  // checked by everyPacketReceived()
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     const auto region = heardRegion(reader.stop());
@@ -477,12 +745,177 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     run.sent = packets;
     run.lateSends = pacer.lateSends();
     run.maxBehindMs = pacer.maxBehindMs();
+    readArrivals();
+    run.arrived = arrived.size();
+    run.taken = taken.size();
+    if (!arrived.empty()) {
+        run.arrivedLate = packetsBehind(arrived, arrived.front(), senderPpm);
+        run.takenLate = packetsBehind(taken, arrived.front(), senderPpm);
+    }
     CHECK(recovery.reference() == nullptr, "a stopped receiver should release the reference");
     return run;
 }
 
+// #170: with one stream chosen, no other steers the clock. When it goes silent
+// the clock runs on at its rate, and it is followed again when it is back
+void testChosenStream() {
+    std::cout << "#170: loopback: only the chosen stream steers the clock, also after a silence" << std::endl;
+#ifndef __APPLE__
+    TestSkip::skip("needs macOS's sockets and real-time threads");
+    return;
+#endif
+    RxHarness harness;
+    ClockServo::Config config;
+    // Settle at once, whatever the machine's load does to the margins
+    config.settleErrorSeconds = 1.0;
+    config.settleSeconds = 0.3;
+    RecoveredClockSource recovery(config, [&](uint64_t, double from, double to) {
+        return changeRate(harness.clock, hostTimeNow(), kSampleRate, from, to, true);
+    });
+    const char* const chosenGroup = "239.69.96.32";
+    const char* const otherGroup = "239.69.96.33";
+    const uint16_t chosenPort = testPort(22064);
+    const uint16_t otherPort = testPort(22066);
+    RxContext context = harness.context();
+    context.clockRecovery = &recovery;
+    context.clockStream = ClockSourceSetting::streamKey(chosenGroup, chosenPort);
+
+    const auto makeReceiver = [&](const char* group, uint16_t port, uint16_t deviceStart) {
+        SDPSession sdp;
+        sdp.sessionName = group;
+        sdp.connectionAddress = group;
+        sdp.port = port;
+        sdp.payloadType = kPayloadTypeL24;
+        ChannelMapping mapping;
+        mapping.streamID = StreamID::generate();
+        mapping.streamName = group;
+        mapping.streamChannelCount = 2;
+        mapping.deviceChannelStart = deviceStart;
+        mapping.deviceChannelCount = 2;
+        return std::make_unique<RTPReceiver>(sdp, mapping, context, "lo0");
+    };
+    const auto chosen = makeReceiver(chosenGroup, chosenPort, 0);
+    const auto other = makeReceiver(otherGroup, otherPort, 2);
+    CHECK(chosen->start() && other->start(), "both receivers should start");
+
+    LoopbackSender chosenSender(chosenGroup, chosenPort, "lo0");
+    LoopbackSender otherSender(otherGroup, otherPort, "lo0");
+    const auto start = std::chrono::steady_clock::now();
+    // Timestamps follow the time, so the silence is one to placement as well
+    const auto send = [&](LoopbackSender& sender, int packets) {
+        AudioThreadPriority::configureForRealTime();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        auto index = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+        SendPacer pacer;
+        for (int i = 0; i < packets; ++i, ++index) {
+            sender.sendL24(static_cast<uint16_t>(index), index * kFramesPerPacket, 2, 0.5f);
+            pacer.wait();
+        }
+        AudioThreadPriority::restoreNormalPriority();
+    };
+
+    send(otherSender, 500);
+    CHECK(other->getStatistics().packetsReceived > 0 && recovery.reference() == nullptr,
+          "the other stream is received, but doesn't steer the clock");
+    send(chosenSender, 1500);
+    CHECK(recovery.reference() == chosen.get(), "the chosen stream steers it");
+    const uint32_t domain = RecoveredClockSource::clockDomainFor(context.clockStream, 0, 0x12345678);
+    CHECK(recovery.clockDomain() != 0 && recovery.clockDomain() != domain,
+          "the domain is the sender's, its address included");
+
+    const auto limit = std::chrono::milliseconds(static_cast<int>(RTPReceiver::kClockSilenceSeconds * 1000)) +
+                       std::chrono::seconds(10);
+    CHECK(TestWait::waitUntil([&] { return recovery.reference() == nullptr; }, limit), "silent: it lets go");
+    const auto held = harness.clock.snapshot();
+    CHECK(recovery.clockDomain() == 0 && recovery.stable(), "in no domain, and stable");
+    send(otherSender, 1200);
+    const auto after = harness.clock.snapshot();
+    CHECK(recovery.reference() == nullptr && after.samplesPerTick == held.samplesPerTick &&
+              after.generation == held.generation,
+          "the other stream doesn't take over: the same rate and timeline");
+    send(chosenSender, 500);
+    CHECK(recovery.reference() == chosen.get(), "followed again once it is back");
+    chosen->stop();
+    other->stop();
+}
+
+// #364: late packets on a held-up machine pass, and each fault of a receiver
+// fails the one check that is there for it
+void testLoopbackChecks() {
+    std::cout << "#364: the loopback checks tell late packets from a receiver's fault" << std::endl;
+    LoopbackRun good;
+    good.sent = 8000;
+    good.packets.packetsReceived = 8000;
+    const auto verdicts = [](const LoopbackRun& run) {
+        std::string failed;
+        if (!everyPacketReceived(run)) failed += "lost ";
+        if (!dropsArrivedLate(run)) failed += "dropped ";
+        if (!missedWereTakenLate(run)) failed += "missed ";
+        if (!fewMissed(run)) failed += "slow ";
+        if (run.gaps > silenceLimit(run)) failed += "silent ";
+        return failed;
+    };
+    CHECK(verdicts(good).empty(), "a clean run passes");
+
+    LoopbackRun heldUp = good;  // the failure of #364, with the 7 packets it must have missed
+    heldUp.stats.lateDrops = 21;
+    heldUp.stats.missedPlayout = 7;
+    heldUp.gaps = 1340;
+    heldUp.arrivedLate = 21;
+    heldUp.takenLate = 28;
+    CHECK(verdicts(heldUp).empty(), "late packets pass (" << verdicts(heldUp) << ")");
+
+    LoopbackRun lost = good;
+    lost.packets.packetsReceived = 7999;
+    lost.packets.packetsLost = 1;
+    CHECK(verdicts(lost) == "lost ", "a lost packet fails (" << verdicts(lost) << ")");
+
+    LoopbackRun silent = heldUp;
+    silent.gaps = 29 * kFramesPerPacket + 1;
+    CHECK(verdicts(silent) == "silent ", "silence that no count explains fails (" << verdicts(silent) << ")");
+
+    LoopbackRun dropped = heldUp;  // one of the 7 taken up late had arrived in time
+    dropped.stats.lateDrops = 22;
+    dropped.stats.missedPlayout = 6;
+    CHECK(verdicts(dropped) == "dropped ", "dropping a packet that came in time fails (" << verdicts(dropped) << ")");
+
+    LoopbackRun misplaced = heldUp;
+    misplaced.stats.missedPlayout = 9;
+    CHECK(verdicts(misplaced) == "missed ", "writing prompt packets too late fails (" << verdicts(misplaced) << ")");
+
+    LoopbackRun heldOnce = good;  // the receive thread, for 64 ms
+    heldOnce.stats.missedPlayout = 57;
+    heldOnce.takenLate = 58;
+    heldOnce.gaps = 57 * kFramesPerPacket;
+    CHECK(verdicts(heldOnce).empty(), "one long hold-up passes (" << verdicts(heldOnce) << ")");
+
+    LoopbackRun slow = good;  // held for 20 ms in every 100
+    slow.stats.missedPlayout = 1000;
+    slow.takenLate = 1000;
+    slow.gaps = 1000 * kFramesPerPacket;
+    CHECK(verdicts(slow) == "slow ", "a slow receive thread fails (" << verdicts(slow) << ")");
+
+    // The times: a sender 1500 ppm fast gains 12 ms in 8 s, so by the nominal
+    // rate its last packets would never look late
+    const auto behind = [](double heldMs) {
+        std::vector<PacketTime> times;
+        for (uint32_t i = 0; i < 8000; ++i) {
+            const double ms = 1000.0 + i / 1.0015 + (i == 7990 ? heldMs : 0.0);
+            times.push_back({i * kFramesPerPacket,
+                             static_cast<uint64_t>(ms / 1000.0 * HostTimebase::current().ticksPerSecond())});
+        }
+        return packetsBehind(times, times.front(), 1500.0);
+    };
+    CHECK(behind(0.0) == 0 && behind(5.5) == 0, "packets with time to spare are not late");
+    CHECK(behind(6.5) == 1, "a packet about to miss playout is late");
+}
+
 void testLoopbackDriftingSender() {
     std::cout << "Loopback: a 1500 ppm fast sender through a real receiver" << std::endl;
+#ifndef __APPLE__
+    TestSkip::skip("needs macOS's sockets and real-time threads");
+    return;
+#endif
     constexpr double kPpm = 1500.0;
 
     const LoopbackRun control = receiveDriftingSender("239.69.96.30", testPort(22060), kPpm, 8.0, false);
@@ -495,13 +928,15 @@ void testLoopbackDriftingSender() {
     std::cout << recovered.stats.reanchors << " re-anchors, mean rate " << (recovered.meanRatio - 1.0) * 1e6 << " ppm, "
               << why << std::endl;
     CHECK(recovered.stats.reanchors == 0, "recovered: no re-anchors (got " << recovered.stats.reanchors << ")");
-    // A loaded machine can stall the sender: what it sent late may miss the window
-    const uint64_t outsideLimit = 2 + recovered.lateSends;
-    const size_t gapLimit = outsideLimit * kFramesPerPacket;
-    CHECK(recovered.stats.lateDrops + recovered.stats.earlyDrops <= outsideLimit,
-          "recovered: no packets outside the window (" << why << ")");
-    CHECK(recovered.gaps <= gapLimit && recovered.heard > 6 * 48000,
-          "recovered: continuous audio (" << why << "; limit " << gapLimit << " silent samples)");
+    CHECK(recovered.arrived == recovered.sent && recovered.taken == recovered.sent,
+          "recovered: the test timed every packet (" << why << ")");
+    CHECK(everyPacketReceived(recovered), "recovered: no packet lost (" << why << ")");
+    CHECK(dropsArrivedLate(recovered), "recovered: only packets that arrived late are dropped (" << why << ")");
+    CHECK(missedWereTakenLate(recovered), "recovered: only packets taken up late miss playout (" << why << ")");
+    CHECK(fewMissed(recovered),
+          "recovered: at most " << kMostMissed << " packets that came in time miss playout (" << why << ")");
+    CHECK(recovered.gaps <= silenceLimit(recovered) && recovered.heard > 6 * 48000,
+          "recovered: continuous audio (" << why << "; limit " << silenceLimit(recovered) << " silent samples)");
     CHECK(std::fabs((recovered.meanRatio - 1.0) * 1e6 - kPpm) < 100.0,
           "recovered: device clock runs at the sender's rate (" << (recovered.meanRatio - 1.0) * 1e6 << " ppm)");
 }
@@ -513,13 +948,20 @@ int main() {
     testEightHoursAtPlusMinus100ppm();
     testTransientsStayInsideTheWindow();
     testReferenceSelection();
+    testTakeoverRules();
+    testOtherStreamsTakeNoLock();
     testGainsFollowTheSampleRate();
     testReanchorReacquires();
     testStableOnlyOnceSettled();
+    testSenderClockDomain();
+    testReturnAtAnotherMarginKeepsTheRate();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
+    testConcurrentTakeovers();
+    testChosenStream();
+    testLoopbackChecks();
     testLoopbackDriftingSender();
 
     std::cout << "\nClock recovery: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

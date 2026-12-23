@@ -35,6 +35,28 @@ target_include_directories(TestChannelMapper PRIVATE
 
 target_compile_features(TestChannelMapper PRIVATE cxx_std_17)
 
+# Test: RTPReceiver's packet path, one packet at a time without a socket (#248)
+add_executable(TestRTPReceiverPackets
+    TestRTPReceiverPackets.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestRTPReceiverPackets PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestRTPReceiverPackets PRIVATE cxx_std_17)
+
 # Test: RTP Receiver
 add_executable(TestRTPReceiver
     TestRTPReceiver.cpp
@@ -67,6 +89,17 @@ target_include_directories(TestTimestampContinuity PRIVATE
 )
 
 target_compile_features(TestTimestampContinuity PRIVATE cxx_std_17)
+
+# Test: volume and mute changes ramp (#596)
+add_executable(TestLevelRamp
+    TestLevelRamp.cpp
+)
+
+target_include_directories(TestLevelRamp PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestLevelRamp PRIVATE cxx_std_17)
 
 # Test: RTP Transmitter
 add_executable(TestRTPTransmitter
@@ -130,6 +163,92 @@ target_include_directories(TestStreamConfig PRIVATE
 
 target_compile_features(TestStreamConfig PRIVATE cxx_std_17)
 
+# Test: what StreamManager knows about streams.json between loads and saves (#141)
+add_executable(TestStreamsFile
+    TestStreamsFile.cpp
+    ../NetworkEngine/StreamsFile.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamsFile PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamsFile PRIVATE cxx_std_17)
+
+# Test: which channels running and saved streams hold (#141)
+add_executable(TestChannelAllocator
+    TestChannelAllocator.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestChannelAllocator PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestChannelAllocator PRIVATE cxx_std_17)
+
+# Test: how one stream starts, stops and is tried again (#141)
+add_executable(TestStreamLifecycle
+    TestStreamLifecycle.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamLifecycle PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamLifecycle PRIVATE cxx_std_17)
+
+# Test: what a send stream announces, and with which version (#141). It sends nothing
+add_executable(TestStreamAnnouncer
+    TestStreamAnnouncer.cpp
+    ../NetworkEngine/StreamAnnouncer.cpp
+    ../NetworkEngine/SendDescription.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/Discovery/SAPAnnouncer.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamAnnouncer PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamAnnouncer PRIVATE cxx_std_17)
+target_compile_definitions(TestStreamAnnouncer PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+
+# Test: the driver's messages to the apps as JSON (#27)
+add_executable(TestControlMessages
+    TestControlMessages.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestControlMessages PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlMessages PRIVATE cxx_std_17)
+
+target_compile_definitions(TestControlMessages PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
+
 # Test: streams.json entries built by aes67ctl setup
 add_executable(TestStreamSetup
     TestStreamSetup.cpp
@@ -152,6 +271,7 @@ target_compile_features(TestStreamSetup PRIVATE cxx_std_17)
 # Test: aes67ctl's checks and packet parsing
 add_executable(TestAes67ctl
     TestAes67ctl.cpp
+    ../Tools/aes67ctl/Args.cpp
     ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
@@ -160,13 +280,19 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp
     ../Tools/aes67ctl/Ravenna.cpp
+    ../Tools/aes67ctl/RunCommand.cpp
+    ../Tools/aes67ctl/SendSdp.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/SendDescription.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
     ../NetworkEngine/StreamSetup.cpp
     ../NetworkEngine/Json.cpp
     ../NetworkEngine/StreamConfig.cpp
     ../NetworkEngine/NetworkUtils.cpp
     ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
     ../NetworkEngine/PTP/PtpSettings.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
@@ -195,6 +321,7 @@ target_compile_features(TestToolChecks PRIVATE cxx_std_17)
 add_executable(BenchmarkIOHandler
     BenchmarkIOHandler.cpp
     ../Driver/AES67IOHandler.cpp
+    ../Driver/VolumeScale.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../Shared/Types.cpp
 )
@@ -241,6 +368,7 @@ target_compile_features(TestIntegrationAudioPath PRIVATE cxx_std_17)
 add_executable(LoadTest
     LoadTest.cpp
     ../Driver/AES67IOHandler.cpp
+    ../Driver/VolumeScale.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
@@ -261,7 +389,7 @@ target_include_directories(LoadTest PRIVATE
 )
 
 target_compile_features(LoadTest PRIVATE cxx_std_17)
-# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into this binary only
+# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into tests only
 target_compile_definitions(LoadTest PRIVATE AES67_LOAD_TEST_HOOK)
 
 if(ASPL_LIBRARY)
@@ -314,6 +442,39 @@ target_link_libraries(TestHalExceptions PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: each app's output on its own channels (#142), through the calls the HAL
+# makes on the device
+add_executable(TestClientRoutes
+    TestClientRoutes.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestClientRoutes PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestClientRoutes PRIVATE cxx_std_17)
+
+target_link_libraries(TestClientRoutes PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
+# Test: Core Audio is told of changes from a thread of its own (#529)
+add_executable(TestHalNotifier
+    TestHalNotifier.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestHalNotifier PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestHalNotifier PRIVATE cxx_std_17)
+
 # Test: Step 2 clock foundations (HostTime, MediaClock, TimestampedAudioBuffer)
 add_executable(TestClockFoundations
     TestClockFoundations.cpp
@@ -361,6 +522,20 @@ target_include_directories(TestClockRecovery PRIVATE
 )
 
 target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
+# When the receive thread took up each packet (#364)
+target_compile_definitions(TestClockRecovery PRIVATE AES67_LOAD_TEST_HOOK)
+
+# Test: the device clock passes between PTP and a received stream (#514)
+add_executable(TestClockHandover
+    TestClockHandover.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestClockHandover PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestClockHandover PRIVATE cxx_std_17)
 
 # Test: SAP announcement parsing (RFC 2974)
 add_executable(TestSAPListener
@@ -380,6 +555,7 @@ target_compile_features(TestSAPListener PRIVATE cxx_std_17)
 add_executable(TestRtspClient
     TestRtspClient.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkUtils.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
@@ -413,6 +589,31 @@ target_include_directories(TestTxMediaClock PRIVATE
 
 target_compile_features(TestTxMediaClock PRIVATE cxx_std_17)
 
+# Test: the send and receive threads allocate nothing per packet (#536). Its own
+# binary: it replaces the global operator new
+add_executable(TestAudioThreadAllocations
+    TestAudioThreadAllocations.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAudioThreadAllocations PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAudioThreadAllocations PRIVATE cxx_std_17)
+target_compile_definitions(TestAudioThreadAllocations PRIVATE AES67_LOAD_TEST_HOOK)
+
 # Test: RTCP packets, timing and sessions, without sockets
 add_executable(TestRtcp
     TestRtcp.cpp
@@ -425,6 +626,29 @@ target_include_directories(TestRtcp PRIVATE
 )
 
 target_compile_features(TestRtcp PRIVATE cxx_std_17)
+
+# Test: streams whose socket was cut off without a visible change (#562)
+add_executable(TestStreamRecovery
+    TestStreamRecovery.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RtcpPacket.cpp
+    ../NetworkEngine/RTP/RtcpReporter.cpp
+    ../NetworkEngine/RTP/RtcpSession.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamRecovery PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamRecovery PRIVATE cxx_std_17)
 
 # Test: SAP announcements (RFC 2974)
 add_executable(TestSAPAnnouncer
@@ -441,6 +665,19 @@ target_include_directories(TestSAPAnnouncer PRIVATE
 )
 
 target_compile_features(TestSAPAnnouncer PRIVATE cxx_std_17)
+
+# Test: when the announcer opens its socket again. It sends nothing
+add_executable(TestSAPAnnouncerSockets
+    TestSAPAnnouncerSockets.cpp
+    ../NetworkEngine/Discovery/SAPAnnouncer.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestSAPAnnouncerSockets PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestSAPAnnouncerSockets PRIVATE cxx_std_17)
 
 # Test: network interface state and change monitoring
 add_executable(TestNetworkMonitor
@@ -513,6 +750,18 @@ target_include_directories(TestPtpPathDelayMonitor PRIVATE
 
 target_compile_features(TestPtpPathDelayMonitor PRIVATE cxx_std_17)
 
+# Test: peer-to-peer delay (#349)
+add_executable(TestPtpPeerDelay
+    TestPtpPeerDelay.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
+)
+
+target_include_directories(TestPtpPeerDelay PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpPeerDelay PRIVATE cxx_std_17)
+
 # Test: when the PTP group is joined again after a silence (#197)
 add_executable(TestPtpSilence
     TestPtpSilence.cpp
@@ -535,6 +784,30 @@ target_include_directories(TestPtpOtherDomains PRIVATE
 )
 
 target_compile_features(TestPtpOtherDomains PRIVATE cxx_std_17)
+
+# Test: what this Mac sends as the PTP grandmaster
+add_executable(TestPtpOwnSends
+    TestPtpOwnSends.cpp
+)
+
+target_include_directories(TestPtpOwnSends PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpOwnSends PRIVATE cxx_std_17)
+
+# Test: which time this Mac goes on with as the PTP grandmaster (#601)
+add_executable(TestPtpTimeToKeep
+    TestPtpTimeToKeep.cpp
+    ../NetworkEngine/PTP/PtpOwnTimeFile.cpp
+    ../NetworkEngine/PTP/PtpServo.cpp
+)
+
+target_include_directories(TestPtpTimeToKeep PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpTimeToKeep PRIVATE cxx_std_17)
 
 # Test: the PTP servo, in simulation
 add_executable(TestPtpServo
@@ -592,6 +865,17 @@ target_include_directories(TestPtpServoScenarios PRIVATE
 
 target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 
+# At -O0 the sanitizers make the servo simulations the slowest tests of the
+# suite. They use one thread, so ThreadSanitizer has no race to find in them.
+# AddressSanitizer can miss a bad read that -O1 removes because nothing uses
+# its value; TestPtpClockControl, TestPtpTimeReceiver and TestPtpClockSource
+# still run PtpServo.cpp at -O0. The other build types keep their own level.
+if(AES67_SANITIZE OR AES67_SANITIZE_THREAD)
+    foreach(test TestPtpServo TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
+        target_compile_options(${test} PRIVATE -O1)
+    endforeach()
+endif()
+
 add_executable(TestPtpTimeReceiver
     TestPtpTimeReceiver.cpp
     ../NetworkEngine/PTP/PtpTimeReceiver.cpp
@@ -635,6 +919,7 @@ target_compile_features(TestPtpSettings PRIVATE cxx_std_17)
 add_executable(TestPtpClockSource
     TestPtpClockSource.cpp
     ../NetworkEngine/Clock/PtpClockSource.cpp
+    ../NetworkEngine/PTP/PtpOwnTimeFile.cpp
     ../NetworkEngine/NetworkMonitor.cpp
     ../NetworkEngine/Clock/PtpClockControl.cpp
     ../NetworkEngine/PTP/PtpTimeReceiver.cpp
@@ -643,6 +928,9 @@ add_executable(TestPtpClockSource
     ../NetworkEngine/PTP/PtpBestMaster.cpp
     ../NetworkEngine/PTP/PtpMessages.cpp
     ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/SendDescription.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
 )
 
 target_include_directories(TestPtpClockSource PRIVATE
@@ -656,29 +944,44 @@ target_compile_features(TestPtpClockSource PRIVATE cxx_std_17)
 # AES67_PTP_EVENT_PORT, which the test sets (Ptp::Settings::eventPortOverride).
 target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_PTP_TEST_EVENT_PORT=31319)
 target_compile_definitions(TestPtpClockSource PRIVATE AES67_PTP_TEST_EVENT_PORT=31329)
+# Lanes of its own, so two copies can run beside two of TestPtpClockSource
+target_compile_definitions(TestPtpTimeReceiver PRIVATE AES67_TEST_LANE_LOCK_PORT=32763)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_PTP_TEST_EVENT_PORT=31339)
 
 # SAP test ports, one per binary that announces (Tests/SapTestSupport.h)
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_SAP_TEST_PORT=19875)
 # StreamManager's test hooks (#148): announce address and transmitter access
 target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+# AES67Device's: holds PTP's thread while the device is destroyed (#58)
+target_compile_definitions(TestCriticalPathRegressions PRIVATE AES67_DEVICE_TEST_HOOK)
 target_compile_definitions(TestSAPAnnouncer PRIVATE AES67_SAP_TEST_PORT=19885)
 
 # Add tests to CTest
 enable_testing()
 add_test(NAME ClockRecovery COMMAND TestClockRecovery)
+add_test(NAME ClockHandover COMMAND TestClockHandover)
 add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
+add_test(NAME HalNotifier COMMAND TestHalNotifier)
+add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
+add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
+add_test(NAME LevelRamp COMMAND TestLevelRamp)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
+add_test(NAME StreamRecovery COMMAND TestStreamRecovery)
 add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
+add_test(NAME StreamsFile COMMAND TestStreamsFile)
+add_test(NAME ChannelAllocator COMMAND TestChannelAllocator)
+add_test(NAME StreamLifecycle COMMAND TestStreamLifecycle)
+add_test(NAME StreamAnnouncer COMMAND TestStreamAnnouncer)
+add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
 add_test(NAME ToolChecks COMMAND TestToolChecks)
@@ -690,6 +993,7 @@ add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Insta
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
+add_test(NAME SAPAnnouncerSockets COMMAND TestSAPAnnouncerSockets)
 add_test(NAME RtspClient COMMAND TestRtspClient)
 add_test(NAME NetworkMonitor COMMAND TestNetworkMonitor)
 add_test(NAME PtpMessages COMMAND TestPtpMessages)
@@ -697,8 +1001,11 @@ add_test(NAME PtpBestMaster COMMAND TestPtpBestMaster)
 add_test(NAME PtpSyncPairer COMMAND TestPtpSyncPairer)
 add_test(NAME PtpDelayReqTimes COMMAND TestPtpDelayReqTimes)
 add_test(NAME PtpPathDelayMonitor COMMAND TestPtpPathDelayMonitor)
+add_test(NAME PtpPeerDelay COMMAND TestPtpPeerDelay)
 add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
+add_test(NAME PtpOwnSends COMMAND TestPtpOwnSends)
+add_test(NAME PtpTimeToKeep COMMAND TestPtpTimeToKeep)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoGaps COMMAND TestPtpServoGaps)
 add_test(NAME PtpServoEarlySyncs COMMAND TestPtpServoEarlySyncs)
@@ -709,6 +1016,7 @@ add_test(NAME PtpClockControl COMMAND TestPtpClockControl)
 add_test(NAME PtpSettings COMMAND TestPtpSettings)
 add_test(NAME PtpClockSource COMMAND TestPtpClockSource)
 add_test(NAME TxMediaClock COMMAND TestTxMediaClock)
+add_test(NAME AudioThreadAllocations COMMAND TestAudioThreadAllocations)
 add_test(NAME Rtcp COMMAND TestRtcp)
 
 # The driver bundle must carry a valid signature over its resources: Core
@@ -732,27 +1040,31 @@ endif()
 # would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
-# TestRtspClient and TestRTPTransmitter are not in the table: they talk TCP
-# and UDP on 127.0.0.1 to a port the system picks.
+# TestRtspClient, TestRTPTransmitter and TestAudioThreadAllocations are not in
+# the table: they talk TCP and UDP on 127.0.0.1 to a port the system picks.
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
 #   TestTxMediaClock             239.69.98.x                 24000-24299
-#   TestHalExceptions            239.69.97.x                 23000-23299
+#   TestHalExceptions            239.69.97.x                 23000-23299           9875 (lo0)
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
+#   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
+# TestHalExceptions runs the whole device, which announces its send stream over
+# SAP on the real port, 9875. It does so on lo0 only, so no other host hears it.
+#
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
-# UDP 127.0.0.1:32760-32762, and lane k moves the binary's ports up by k
-# strides: RTP 2000 for TestCriticalPathRegressions (lanes 1 and 2 are
-# 27000-30999), RTP 300 for the other rows (lanes 1 and 2 of 24000-24299,
-# say, are 24300-24899, below the next row), PTP 30, SAP 20. Lane 0 is the
-# table above.
+# UDP 127.0.0.1:32760-32762 (32763-32765 for TestPtpTimeReceiver), and lane k
+# moves the binary's ports up by k strides: RTP 2000 for
+# TestCriticalPathRegressions (lanes 1 and 2 are 27000-30999), RTP 300 for the
+# other rows (lanes 1 and 2 of 24000-24299, say, are 24300-24899, below the
+# next row), PTP 30, SAP 20. Lane 0 is the table above.
 # The rows and strides are in Tests/TestPorts.h (kPortRows). A new test port
 # goes through its binary's testPort() helper (or the PTP and SAP helpers),
 # which stops the test if the port is outside its row, and
@@ -763,23 +1075,34 @@ endif()
 # resource lock serialises them when ctest runs with -j, and PROCESSORS 4
 # keeps the rest of the suite off the machine while one runs: their pacing and
 # PTP limits are measured in wall-clock time. Everything else runs in parallel.
+#
+# PtpTimeReceiver and PtpClockSource, the two longest, are the exception: they
+# run beside each other, and beside nothing else. Both wait for most of their
+# time, and they have their own ports and lanes. Each holds one of the two
+# locks, and every other network test holds both. The tests that pace audio
+# packets stay alone: a packet held up for a few ms misses its playout.
 set(AES67_NETWORK_TESTS
     CriticalPathRegressions
     ClockRecovery
     RTPReceiver
     RTPTransmitter
+    StreamRecovery
     TxMediaClock
+    AudioThreadAllocations
     IntegrationAudioPath
     HalExceptions
     SAPAnnouncer
+    Aes67ctl
     PtpTimeReceiver
     PtpClockSource
 )
 set_tests_properties(${AES67_NETWORK_TESTS} PROPERTIES
-    RESOURCE_LOCK multicast
+    RESOURCE_LOCK "multicast;multicast-second"
     LABELS network
     PROCESSORS 4
 )
+set_tests_properties(PtpTimeReceiver PROPERTIES RESOURCE_LOCK multicast PROCESSORS 2)
+set_tests_properties(PtpClockSource PROPERTIES RESOURCE_LOCK multicast-second PROCESSORS 2)
 
 # These leave out checks this machine can't make (Tests/TestSkip.h). ctest then
 # lists the whole binary as skipped, though its other checks ran and passed.
@@ -812,17 +1135,23 @@ if(APPLE)
         COMMAND ${SWIFTC_EXECUTABLE} -warnings-as-errors
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
+            ${MANAGER_APP_DIR}/Models/Localization.swift
+            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
-        DEPENDS ${MANAGER_APP_DIR}/Models/ChannelRange.swift
+        DEPENDS ${MANAGER_APP_DIR}/Models/Localization.swift
+            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+            ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
+            ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift
@@ -832,5 +1161,13 @@ if(APPLE)
     add_custom_target(TestManagerAppHelpersBuild ALL
         DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
     add_test(NAME ManagerAppHelpers
-        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
+        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers ${MANAGER_APP_DIR}/Resources)
 endif()
+
+# The two PTP tests leave processors free for ctest to fill. Starting them after
+# every test without a network keeps the busy ones, such as the servo
+# simulations, away from them. DEPENDS only sets the order: they also run when
+# one of those tests fails or isn't selected. Keep this after the last add_test.
+get_property(AES67_OTHER_TESTS DIRECTORY PROPERTY TESTS)
+list(REMOVE_ITEM AES67_OTHER_TESTS ${AES67_NETWORK_TESTS})
+set_tests_properties(PtpTimeReceiver PtpClockSource PROPERTIES DEPENDS "${AES67_OTHER_TESTS}")

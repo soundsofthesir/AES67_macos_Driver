@@ -7,6 +7,7 @@
 #include "PTP/PtpSettings.h"
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cstdio>
 #include <random>
 #include <string_view>
 
@@ -16,8 +17,6 @@ namespace Setup {
 namespace {
 
 constexpr uint32_t kSampleRate = 48000;
-constexpr double kPacketTimeMs = 1.0;
-constexpr uint8_t kPayloadType = 97;
 /// Room for what the driver adds to a send stream's SDP when it announces it:
 /// the clock reference, the media clock and a longer version number
 constexpr size_t kAnnouncedExtraBytes = 200;
@@ -46,6 +45,12 @@ bool validate(const StreamRequest& request, const std::string& interfaceAddress,
         return fail(error, request.networkInterface + " has no IPv4 address");
     }
     return true;
+}
+
+/// Why the driver refuses `sdp` when it loads the stream (StreamManager), or empty
+std::string driverProblem(const SDPSession& sdp) {
+    const auto errors = sdp.getValidationErrors();
+    return errors.empty() ? packetSizeProblem(sdp) : errors.front();
 }
 
 uint32_t randomSessionID() {
@@ -211,10 +216,155 @@ std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRe
         const std::string where = part.group + ":" + std::to_string(part.port);
         if (!entry.config) return where + " has an entry that can't be read";
         const char* kind = directionOf(entry) == Direction::Send ? "send" : "receive";
-        return where + " has the " + kind + " stream " + entry.config->sdp.sessionName +
+        return where + " has the " + kind + " stream " + forLog(entry.config->sdp.sessionName, 128) +
                ". Use another group for the send stream, or remove that one first";
     }
     return {};
+}
+
+/// One flag for each device channel of a direction
+using DeviceChannels = std::vector<bool>;
+
+void markChannels(DeviceChannels& channels, const PersistedStreamConfig& config) {
+    const size_t first = config.mapping.deviceChannelStart;
+    const size_t end = std::min(channels.size(), first + config.sdp.numChannels);
+    for (size_t channel = first; channel < end; ++channel) channels[channel] = true;
+}
+
+bool isReplacedBy(const SavedStreamEntry& entry, const PersistedStreamConfig& stream, Direction direction) {
+    return entry.config && directionOf(entry) == direction &&
+           entry.config->sdp.connectionAddress == stream.sdp.connectionAddress &&
+           entry.config->sdp.port == stream.sdp.port;
+}
+
+/// Whether the receive stream `stream` can keep the source address of the entry
+/// `saved` that it replaces: it names no sender of its own, and is on the same
+/// network as far as the settings and `interfaceOf` tell. Another network has
+/// other addresses, and with the old one the stream would stay silent
+bool canKeepSource(const PersistedStreamConfig& saved, const PersistedStreamConfig& stream,
+                   const InterfaceOf& interfaceOf) {
+    const std::string& source = saved.sdp.sourceAddress;
+    if (!stream.sdp.sourceAddress.empty() || !isIPv4(source) || source == "0.0.0.0") return false;
+    // A sender's own description that names no source address, from another sender
+    if (!stream.sdp.originAddress.empty() && stream.sdp.originAddress != source) return false;
+    const std::string& setting = saved.networkInterface;
+    if (setting == stream.networkInterface) return true;
+    if (!setting.empty() && setting != "auto" && !isIPv4(setting)) return false;
+    const std::string now = interfaceOf ? interfaceOf(setting, saved.sdp.connectionAddress) : "";
+    return now.empty() || now == stream.networkInterface;
+}
+
+/// `stream` with what it keeps of the entry it replaces, if there is one. The
+/// trim belongs to the device at the other end, which stays the same (#172).
+/// Receivers know a send stream by its session ID, and with a new one could
+/// list it twice; its version goes up, as the description can differ (#629)
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
+                                      const InterfaceOf& interfaceOf = {}) {
+    const Direction direction = directionOf({stream, {}});
+    std::string source = stream.sdp.sourceAddress;
+    for (const auto& entry : existing) {
+        if (!isReplacedBy(entry, stream, direction)) continue;
+        const SDPSession& saved = entry.config->sdp;
+        stream.trimDb = entry.config->trimDb;
+        if (direction == Direction::Receive) {
+            if (canKeepSource(*entry.config, stream, interfaceOf)) source = saved.sourceAddress;
+        } else if (saved.sessionID != 0) {
+            stream.sdp.sessionID = saved.sessionID;
+            stream.sdp.sessionVersion = saved.sessionVersion + 1;
+        }
+    }
+    stream.sdp.sourceAddress = source;
+    return stream;
+}
+
+/// Whether no send stream in `others`, besides the one that `first` replaces,
+/// has the session ID of `first` or of one of the `count` parts it starts
+bool areSessionIDsFree(const std::vector<SavedStreamEntry>& others, const PersistedStreamConfig& first, size_t count) {
+    const uint64_t id = first.sdp.sessionID;
+    if (count > 1 && id > UINT32_MAX) return false;  // the parts count on in 32 bits
+    for (const auto& entry : others) {
+        if (directionOf(entry) != Direction::Send || isReplacedBy(entry, first, Direction::Send)) continue;
+        const auto other = rawSessionID(entry);
+        for (uint32_t i = 0; other && i < count; ++i) {
+            if (*other == (i == 0 ? id : partSessionID(static_cast<uint32_t>(id), i))) return false;
+        }
+    }
+    return true;
+}
+
+/// addStream(), for a stream that also replaces enabled entries already taken
+/// out of `existing`, which had the channels `had`
+std::optional<std::vector<SavedStreamEntry>> addReplacing(const std::vector<SavedStreamEntry>& existing,
+                                                          const PersistedStreamConfig& stream,
+                                                          DeviceChannels had,
+                                                          std::string* error) {
+    const SavedStreamEntry added{stream, StreamConfigManager::configToJSON(stream)};
+    const Direction direction = directionOf(added);
+    const uint16_t first = stream.mapping.deviceChannelStart;
+    const uint16_t end = first + stream.sdp.numChannels;
+    for (const auto& entry : existing) {
+        if (isReplacedBy(entry, stream, direction) && entry.config->enabled) markChannels(had, *entry.config);
+    }
+
+    std::vector<SavedStreamEntry> result;
+    result.reserve(existing.size() + 1);
+    for (const auto& entry : existing) {
+        if (isReplacedBy(entry, stream, direction)) continue;
+        if (entry.config && directionOf(entry) == direction) {
+            const uint16_t otherFirst = entry.config->mapping.deviceChannelStart;
+            const uint16_t otherEnd = otherFirst + entry.config->sdp.numChannels;
+            // A disabled stream holds its channels too: the driver reserves
+            // them. Older versions didn't check that, so a stream that is
+            // already on them can stay there
+            bool clash = false;
+            for (size_t channel = std::max(first, otherFirst); channel < std::min(end, otherEnd); ++channel) {
+                const bool stays = !entry.config->enabled && channel < had.size() && had[channel];
+                clash = clash || !stays;
+            }
+            if (clash) {
+                fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
+                                (entry.config->enabled ? " are used by " : " are held by the disabled stream ") +
+                                forLog(entry.config->sdp.sessionName, 128));
+                return std::nullopt;
+            }
+        }
+        result.push_back(entry);
+    }
+    result.push_back(added);
+    return result;
+}
+
+/// "8 ch, L24, 48 kHz, 1 ms packets, payload type 98"
+std::string formatText(const SDPSession& sdp) {
+    char packetTime[32];
+    std::snprintf(packetTime, sizeof(packetTime), "%g ms", sdp.ptime);
+    return std::to_string(sdp.numChannels) + " ch, " + forLog(sdp.encoding, 16) + ", " + rateText(sdp.sampleRate) +
+           ", " + packetTime + " packets, payload type " + std::to_string(sdp.payloadType);
+}
+
+bool hasSameFormat(const SDPSession& a, const SDPSession& b) {
+    return a.numChannels == b.numChannels && a.encoding == b.encoding && a.sampleRate == b.sampleRate &&
+           a.payloadType == b.payloadType && framesPerPacket(a) == framesPerPacket(b);
+}
+
+/// ptp.json's text as a JSON object, or nullopt with `error` set
+std::optional<JsonValue> ptpObject(const std::string& text, std::string* error) {
+    std::string reason;
+    auto object = JsonValue::parse(withoutByteOrderMark(text), &reason);
+    if (object && object->asObject()) return object;
+    fail(error, object ? "not a JSON object" : "not valid JSON " + reason);
+    return std::nullopt;
+}
+
+/// The text of a ptp.json with `settings`, or nullopt with `error` set if the
+/// driver would refuse it
+std::optional<std::string> acceptedPtpText(const JsonValue& settings, std::string* error) {
+    const std::string text = settings.dump() + "\n";
+    std::string refused;
+    Ptp::Settings::parse(text, &refused);
+    if (refused.empty()) return text;
+    fail(error, refused);
+    return std::nullopt;
 }
 
 }  // namespace
@@ -248,13 +398,21 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
     sdp.connectionAddress = request.group;
     sdp.port = request.port;
     sdp.ttl = request.ttl;
-    sdp.encoding = "L24";
-    sdp.payloadType = kPayloadType;
-    sdp.sampleRate = kSampleRate;
+    sdp.encoding = request.encoding;
+    sdp.payloadType = request.payloadType;
+    sdp.sampleRate = request.sampleRate;
     sdp.numChannels = request.channels;
-    sdp.ptime = kPacketTimeMs;
-    sdp.framecount = static_cast<uint32_t>(kSampleRate * kPacketTimeMs / 1000.0);
+    sdp.ptime = request.packetTimeMs;
     sdp.direction = send ? "sendonly" : "recvonly";
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver refuses it: " + forLog(problem, 256));
+        return std::nullopt;
+    }
+    if (!isDeviceRate(sdp.sampleRate)) {
+        fail(error, "the device can't run at " + rateText(sdp.sampleRate));
+        return std::nullopt;
+    }
+    sdp.framecount = framesPerPacket(sdp);
     if (send) {
         sdp.sessionID = randomSessionID();
         sdp.sessionVersion = 1;
@@ -307,11 +465,8 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
     SDPSession sdp = announced;
     sdp.direction = "recvonly";
     if (sdp.sessionName.empty()) sdp.sessionName = sdp.connectionAddress;
-    auto problems = sdp.getValidationErrors();
-    // The driver refuses these when it loads the stream (StreamManager)
-    if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) problems.push_back(tooBig);
-    if (!problems.empty()) {
-        fail(error, "the driver can't receive it: " + forLog(problems.front(), 256));
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver can't receive it: " + forLog(problem, 256));
         return std::nullopt;
     }
 
@@ -333,33 +488,21 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
-                                                       std::string* error) {
-    const SavedStreamEntry added{stream, StreamConfigManager::configToJSON(stream)};
-    const Direction direction = directionOf(added);
-    const uint16_t first = stream.mapping.deviceChannelStart;
-    const uint16_t end = first + stream.sdp.numChannels;
+                                                       std::string* error,
+                                                       const InterfaceOf& interfaceOf) {
+    return addReplacing(existing, withSavedFields(stream, existing, interfaceOf),
+                        DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
+}
 
-    std::vector<SavedStreamEntry> result;
-    result.reserve(existing.size() + 1);
+std::string replacedReceiveFormat(const std::vector<SavedStreamEntry>& existing, const PersistedStreamConfig& stream) {
     for (const auto& entry : existing) {
-        if (entry.config && directionOf(entry) == direction &&
-            entry.config->sdp.connectionAddress == stream.sdp.connectionAddress &&
-            entry.config->sdp.port == stream.sdp.port) {
-            continue;  // replaced
-        }
-        if (entry.config && entry.config->enabled && directionOf(entry) == direction) {
-            const uint16_t otherFirst = entry.config->mapping.deviceChannelStart;
-            const uint16_t otherEnd = otherFirst + entry.config->sdp.numChannels;
-            if (first < otherEnd && otherFirst < end) {
-                fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
-                                " are used by " + entry.config->sdp.sessionName);
-                return std::nullopt;
-            }
-        }
-        result.push_back(entry);
+        if (!isReplacedBy(entry, stream, Direction::Receive) || hasSameFormat(entry.config->sdp, stream.sdp)) continue;
+        const SDPSession& sdp = entry.config->sdp;
+        return sdp.connectionAddress + ":" + std::to_string(sdp.port) + " has the receive stream " +
+               forLog(sdp.sessionName, 128) + " (" + formatText(sdp) + "), and the new one is " +
+               formatText(stream.sdp);
     }
-    result.push_back(added);
-    return result;
+    return {};
 }
 
 std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error) {
@@ -402,10 +545,15 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     const auto base = hostAddress(request.group);
     const auto splits = splitsOf(existing);
     std::optional<std::vector<SavedStreamEntry>> result{std::vector<SavedStreamEntry>{}};
+    DeviceChannels had(StreamChannelMapper::kMaxDeviceChannels, false);
     for (size_t i = 0; i < existing.size(); ++i) {
         const auto key = splits[i] ? splitKeyOf(existing[i]) : std::optional<SplitKey>{};
         const bool earlierPart = key && key->name == name && base && key->base == *base && key->port == request.port;
-        if (!earlierPart) result->push_back(existing[i]);
+        if (!earlierPart) {
+            result->push_back(existing[i]);
+        } else if (existing[i].config && existing[i].config->enabled) {
+            markChannels(had, *existing[i].config);
+        }
     }
     // Parts after the first go on addresses nobody typed: they never replace
     // another stream there, or send onto a group this Mac receives
@@ -419,30 +567,88 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     for (size_t i = 0; i < parts->size(); ++i) {
         auto stream = buildStream((*parts)[i], interfaceAddress, error);
         if (!stream) return std::nullopt;
+        *stream = withSavedFields(*stream, existing);
         if (i == 0) {
-            firstSessionID = stream->sdp.sessionID;
+            while (!areSessionIDsFree(*result, *stream, parts->size())) stream->sdp.sessionID = randomSessionID();
+            firstSessionID = static_cast<uint32_t>(stream->sdp.sessionID);
         } else {
             stream->sdp.sessionID = partSessionID(firstSessionID, static_cast<uint32_t>(i));
         }
-        result = addStream(*result, *stream, error);
+        result = addReplacing(*result, *stream, had, error);
         if (!result) return std::nullopt;
     }
     return result;
 }
 
+ClockSourceSetting clockSourceOf(const std::string& fileText) {
+    if (StreamConfigManager::unknownVersion(fileText)) return {};
+    // find() takes the last one if the key is repeated, as it does for the driver
+    const JsonValue settings = JsonValue::object(StreamConfigManager::fileSettings(fileText));
+    const JsonValue* const value = settings.find("clockSource");
+    const std::string* const text = value ? value->asString() : nullptr;
+    return text ? ClockSourceSetting::parse(*text).value_or(ClockSourceSetting{}) : ClockSourceSetting{};
+}
+
+std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries) {
+    std::optional<uint32_t> first;
+    for (const auto& entry : entries) {
+        if (!entry.config || !entry.config->enabled) continue;
+        const uint32_t rate = entry.config->sdp.sampleRate;
+        if (rate == kSampleRate) return rate;
+        if (!first) first = rate;
+    }
+    return first;
+}
+
+bool isDeviceRate(uint32_t rate) {
+    for (const uint32_t base : {44100u, 48000u}) {
+        for (const uint32_t times : {1u, 2u, 4u, 8u}) {
+            if (rate == base * times) return true;
+        }
+    }
+    return false;
+}
+
+std::string rateText(uint32_t sampleRate) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%g kHz", sampleRate / 1000.0);
+    return text;
+}
+
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate) {
+    const auto rate = startRate(entries);
+    if (!rate || *rate == sampleRate) return {};
+    return "it is " + rateText(sampleRate) + ", and the streams already set up here run the device at " +
+           rateText(*rate);
+}
+
+std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {
+    const auto now = startRate(before);
+    const auto then = startRate(after);
+    if (!now || !then || *now == *then || !isDeviceRate(*now)) return {};
+    std::string names;
+    for (const auto& entry : after) {
+        if (!entry.config || !entry.config->enabled || entry.config->sdp.sampleRate != *now) continue;
+        const SDPSession& sdp = entry.config->sdp;
+        names += (names.empty() ? "" : ", ") + forLog(sdp.sessionName, 128) + " on " +
+                 forLog(sdp.connectionAddress, 64) + ":" + std::to_string(sdp.port);
+    }
+    if (names.empty()) return {};
+    return "the device runs at one rate. With this change it would start at " + rateText(*then) +
+           ", and these " + rateText(*now) + " streams would no longer play: " + names;
+}
+
 std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& existing,
                                          const StreamRequest& request) {
     const bool send = request.direction == Direction::Send;
-    std::vector<bool> used(StreamChannelMapper::kMaxDeviceChannels, false);
+    DeviceChannels used(StreamChannelMapper::kMaxDeviceChannels, false);
     for (const auto& entry : existing) {
-        if (!entry.config || !entry.config->enabled) continue;
+        if (!entry.config) continue;
         if ((directionOf(entry) == Direction::Send) != send) continue;
         if (entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
             continue;  // the entry this request replaces
         }
-        const size_t first = entry.config->mapping.deviceChannelStart;
-        const size_t end = std::min(used.size(), first + entry.config->sdp.numChannels);
-        for (size_t channel = first; channel < end; ++channel) used[channel] = true;
+        markChannels(used, *entry.config);
     }
     size_t run = 0;
     for (size_t channel = 0; channel < used.size(); ++channel) {
@@ -488,29 +694,48 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
                                        uint8_t domain, bool hybrid, std::string* error) {
     std::optional<JsonValue> old;
     if (existing) {
-        std::string reason;
-        old = JsonValue::parse(*existing, &reason);
-        if (!old || !old->asObject()) {
-            fail(error, old ? "not a JSON object" : "not valid JSON " + reason);
-            return std::nullopt;
-        }
+        old = ptpObject(*existing, error);
+        if (!old) return std::nullopt;
     }
     JsonValue settings = JsonValue::object();
     settings.add("enabled", JsonValue::boolean(true))
         .add("interface", JsonValue::string(networkInterface))
         .add("domain", JsonValue::number(static_cast<uint64_t>(domain)))
         .add("hybrid", JsonValue::boolean(hybrid));
-    for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "expectedGrandmasters", "servo"}) {
+    for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters", "servo"}) {
         if (const JsonValue* const kept = old ? old->find(key) : nullptr) settings.add(key, *kept);
     }
-    const std::string text = settings.dump() + "\n";
-    std::string refused;
-    Ptp::Settings::parse(text, &refused);
-    if (!refused.empty()) {
-        fail(error, refused);
-        return std::nullopt;
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error) {
+    const auto old = existing ? ptpObject(*existing, error) : std::optional<JsonValue>(JsonValue::object());
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    settings.add("enabled", JsonValue::boolean(true)).add("interface", JsonValue::string(networkInterface));
+    if (domain || !old->find("domain")) {
+        settings.add("domain", JsonValue::number(static_cast<uint64_t>(domain.value_or(0))));
     }
-    return text;
+    if (hybrid || !old->find("hybrid")) settings.add("hybrid", JsonValue::boolean(hybrid));
+    settings.add("grandmaster", JsonValue::boolean(isOn));
+    const JsonValue changed = settings;
+    for (const auto& member : *old->asObject()) {
+        if (!changed.find(member.key)) settings.add(member.key, member.value);
+    }
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error) {
+    const auto old = ptpObject(existing, error);
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    settings.add("enabled", JsonValue::boolean(false));
+    for (const auto& member : *old->asObject()) {
+        if (member.key != "enabled") settings.add(member.key, member.value);
+    }
+    return settings.dump() + "\n";
 }
 
 }  // namespace Setup

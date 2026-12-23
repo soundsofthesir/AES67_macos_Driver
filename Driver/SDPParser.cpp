@@ -99,6 +99,29 @@ std::string takeClockIdentity(std::string& text) {
     return identity;
 }
 
+/// "1-48" as its two numbers, the smaller first, or nullopt if `text` is no
+/// range.
+std::optional<std::pair<size_t, size_t>> frameRange(const std::string& text) {
+    std::string compact = text;
+    compact.erase(std::remove_if(compact.begin(), compact.end(), [](char c) { return c == ' ' || c == '\t'; }),
+                  compact.end());
+    const size_t dash = compact.find('-');
+    if (dash == std::string::npos) return std::nullopt;
+    const auto first = decimal(compact.substr(0, dash), UINT32_MAX);
+    const auto second = decimal(compact.substr(dash + 1), UINT32_MAX);
+    if (!first || !second) return std::nullopt;
+    return std::pair<size_t, size_t>(std::min(*first, *second), std::max(*first, *second));
+}
+
+/// Whether a packet of `session` that the receiver takes can hold a number
+/// of frames in `range`.
+bool fitsRange(const SDPSession& session, const std::pair<size_t, size_t>& range) {
+    const auto [fewest, most] = packetFrameRange(session);
+    const auto named = namedPacketFrames(session);
+    return (fewest <= range.second && most >= range.first) ||
+           (named && *named >= range.first && *named <= range.second);
+}
+
 /// The first number of SDP's "<port>/<count>" and "<ttl>/<count>" forms.
 std::string beforeSlash(const std::string& text) {
     return text.substr(0, text.find('/'));
@@ -161,6 +184,26 @@ std::string kilohertz(uint32_t sampleRate) {
     return text + "." + decimals;
 }
 
+// The longest of 1 ms (1.09 at 44.1 kHz), 0.25 and 0.125 that is below the send
+// stream's own packet time and at which its channels fit in one packet. AES67's
+// 0.333 is left out: what fits in it fits in 0.25 too. Empty if there is none,
+// or if the stream has more channels than a send stream may carry at any
+// packet time
+std::string shorterPacketTime(const SDPSession& session) {
+    if (session.numChannels > kMaxSendStreamChannels) return {};
+    SDPSession shorter = session;
+    for (const double ptime : {standardPacketTimeMs(session.sampleRate), 0.25, 0.125}) {
+        shorter.ptime = ptime;
+        if (ptime < session.ptime &&
+            framesPerPacket(shorter) * bytesPerSample(session) * session.numChannels <= kMaxSendPayloadBytes) {
+            std::ostringstream text;
+            text << ptime;
+            return text.str();
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 std::string packetSizeProblem(const SDPSession& session) {
@@ -187,7 +230,11 @@ std::string packetSizeProblem(const SDPSession& session) {
     }
     text += "The most is " + std::to_string(most) + ".";
     if (send) {
-        text += " Use two or more send streams.";
+        text += " Use two or more send streams";
+        if (const std::string ptime = shorterPacketTime(session); !ptime.empty()) {
+            text += ", or packets of " + ptime + " ms (\"ptime\": " + ptime + ")";
+        }
+        text += ".";
         if (most >= 8) {
             text += " Streams of 8 channels work with every AES67 receiver.";
         }
@@ -267,7 +314,12 @@ std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
     return parseString(text);
 }
 
-std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
+std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* problem) {
+    const auto refuse = [problem](const std::string& why) {
+        if (problem) *problem = why;
+        return std::nullopt;
+    };
+    const auto refuseLine = [&refuse](const std::string& line) { return refuse("its line " + line); };
     SDPSession session;
     auto lines = splitLines(sdp);
 
@@ -286,12 +338,15 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     // RFC 4566 requires o=. Without it the origin address stays empty, and
     // the SDP generated from the session (for SAP) would not parse back.
     bool seenOrigin = false;
+    // From the last a=framecount, if that gave a range
+    std::optional<std::pair<size_t, size_t>> frames;
+    session.ptime = 0.0;  // until an a=ptime gives one
 
     for (const auto& line : lines) {
         // RFC 4566 text never holds NUL or a bare CR. Rejecting them here
         // also keeps them out of every field generate() writes back (#118).
         if (line.find_first_of(std::string("\0\r", 2)) != std::string::npos) {
-            return std::nullopt;
+            return refuse("a line holds a CR or NUL character");
         }
         if (line.empty() || line[0] == '#') {
             continue;  // Skip empty lines and comments
@@ -310,13 +365,15 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 'o':  // Origin
                 if (!parseOriginLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 seenOrigin = true;
                 break;
 
             case 's':  // Session name
                 session.sessionName = trim(value);
+                // RFC 4566 5.3: a session without a name has "s= "
+                if (session.sessionName.empty()) session.sessionName = "-";
                 break;
 
             case 'i':  // Session information
@@ -326,13 +383,13 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
             case 'c':  // Connection (session-level, or the audio section's own)
                 if (section == Section::Ignored) break;
                 if (!parseConnectionLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 break;
 
             case 't':  // Timing
                 if (!parseTimingLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 break;
 
@@ -343,7 +400,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     break;
                 }
                 if (!parseMediaLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 section = Section::Audio;
                 seenAudio = true;
@@ -358,7 +415,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     if (section != Section::Audio) break;
                     bool forPayloadType = false;
                     if (!parseRTPMapAttribute(value.substr(7), session, forPayloadType)) {
-                        return std::nullopt;
+                        return refuseLine(line);
                     }
                     seenRtpmap = seenRtpmap || forPayloadType;
                     break;
@@ -383,7 +440,10 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     break;
                 }
                 if (!parseAttributeLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
+                }
+                if (startsWith(value, "framecount:")) {
+                    frames = frameRange(value.substr(value.find(':') + 1));
                 }
                 break;
 
@@ -395,18 +455,30 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
     // Checked here rather than in isValid(): sessions read from streams.json
     // have no o=, m= or rtpmap line to have seen
-    if (!seenOrigin || !seenAudio || !seenRtpmap) {
-        return std::nullopt;
-    }
+    if (!seenOrigin) return refuse("it has no o= line");
+    if (!seenAudio) return refuse("it has no m=audio line");
+    if (!seenRtpmap) return refuse("it has no a=rtpmap line for its payload type");
 
     if (!applySourceFilters(sourceFilters, session)) {
-        return std::nullopt;
+        return refuse("its a=source-filter line is incomplete");
     }
 
+    const bool ptimeGiven = session.ptime > 0.0;
+    if (!ptimeGiven) session.ptime = SDPSession{}.ptime;
+
     // Validate parsed session
-    if (!session.isValid()) {
-        return std::nullopt;
+    if (const auto errors = session.getValidationErrors(); !errors.empty()) {
+        return refuse(errors.front());
     }
+
+    // The receiver drops packets of another length, so a wrong guess would
+    // leave the stream silent
+    if (!ptimeGiven && frames && !fitsRange(session, *frames)) {
+        return refuse("it has no readable a=ptime line, and 1 ms is outside its a=framecount range");
+    }
+
+    // The packet time decides when a=framecount gave no number of its own
+    if (session.framecount == 0) session.framecount = framesPerPacket(session);
 
     return session;
 }
@@ -466,13 +538,15 @@ bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session
 
 bool SDPParser::parseTimingLine(const std::string& line, SDPSession& session) {
     // Format: t=<start-time> <stop-time>
+    // Merging's guide has "t=0". Nothing here uses the times, so a missing
+    // stop time is read as 0, which means no end (#579)
     auto parts = splitString(line, ' ');
-    if (parts.size() < 2) {
+    if (parts.empty()) {
         return false;
     }
 
     const auto start = decimal(parts[0], UINT64_MAX);
-    const auto stop = decimal(parts[1], UINT64_MAX);
+    const auto stop = parts.size() >= 2 ? decimal(parts[1], UINT64_MAX) : std::optional<uint64_t>(0);
     if (!start || !stop) {
         return false;
     }
@@ -527,6 +601,11 @@ bool SDPParser::parseAttributeLine(const std::string& line, SDPSession& session)
     // rtpmap is handled in parseString(), which knows the media section
     if (attribute == "ptime") {
         return parsePTimeAttribute(value, session);
+    } else if (value.empty() && (startsWith(attribute, "ptime ") || startsWith(attribute, "ptime\t")) &&
+               parsePTimeAttribute(attribute.substr(6), session)) {
+        // Merging's guide has "a=ptime 1.0" (#579). Without a number it is
+        // an unknown attribute, as below
+        return true;
     } else if (attribute == "framecount") {
         return parseFrameCountAttribute(value, session);
     } else if (attribute == "ts-refclk") {
@@ -599,7 +678,16 @@ bool SDPParser::parsePTimeAttribute(const std::string& value, SDPSession& sessio
 }
 
 bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& session) {
-    const auto framecount = decimal(trim(value), UINT32_MAX);
+    // RAVENNA equipment may write the range it supports, as in "1-48". That
+    // doesn't say what a packet holds, so it is left out (#579). One number,
+    // with or without a sign, still has to be in range
+    const std::string text = trim(value);
+    const size_t digits = text.find_first_of("+-") == 0 ? 1 : 0;
+    if (text.empty() || text.find_first_not_of("0123456789", digits) != std::string::npos) {
+        session.framecount = 0;  // parseString() works it out
+        return true;
+    }
+    const auto framecount = decimal(text, UINT32_MAX);
     if (!framecount) {
         return false;
     }
@@ -929,8 +1017,8 @@ SDPSession SDPParser::createDefaultTxSession(
     session.numChannels = numChannels;
 
     // Calculate ptime and framecount
-    session.ptime = 1;  // 1ms packets
-    session.framecount = sampleRate / 1000;  // Samples per 1ms
+    session.ptime = standardPacketTimeMs(sampleRate);
+    session.framecount = framesPerPacket(session);
 
     session.sourceAddress = sourceIP;
     session.direction = "sendonly";

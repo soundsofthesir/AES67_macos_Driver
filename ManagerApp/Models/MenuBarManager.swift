@@ -12,7 +12,12 @@ import ServiceManagement
 class MenuBarManager: NSObject, ObservableObject {
     private var statusItem: NSStatusItem?
     private weak var driverManager: DriverManager?
-    @Published var showMainWindow = false
+
+    // Set by the main window, which has the SwiftUI actions for these
+    var showMainWindow: () -> Void = {}
+    var showSettings: () -> Void = {
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
 
     init(driverManager: DriverManager) {
         self.driverManager = driverManager
@@ -26,9 +31,9 @@ class MenuBarManager: NSObject, ObservableObject {
 
         if let button = statusItem?.button {
             // Use system audio icon
-            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "AES67 Audio")
+            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: localized("AES67 Audio"))
             button.image?.isTemplate = true
-            button.toolTip = "AES67 Audio Driver"
+            button.toolTip = localized("AES67 Audio Driver")
         }
 
         // Create menu
@@ -43,17 +48,20 @@ class MenuBarManager: NSObject, ObservableObject {
     func updateMenu() {
         guard let driverManager = driverManager else { return }
 
-        let menu = NSMenu(title: "AES67")
+        // The Quick Start toggle; on until the user turns it off
+        statusItem?.isVisible = UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool ?? true
+
+        let menu = NSMenu()
 
         // Status section
         let streamCount = driverManager.streams.count
-        let statusTitle = streamCount == 0 ? "No Streams" : "\(streamCount) Stream\(streamCount == 1 ? "" : "s")"
+        let statusTitle = streamCount == 0 ? localized("No Streams") : localized("%lld Streams", streamCount)
         let statusMenuItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
 
         // Driver status
-        let driverStatus = driverManager.isDriverLoaded ? "✓ Driver Loaded" : "✗ Driver Not Loaded"
+        let driverStatus = driverManager.isDriverLoaded ? localized("✓ Driver Loaded") : localized("✗ Driver Not Loaded")
         let driverItem = NSMenuItem(title: driverStatus, action: nil, keyEquivalent: "")
         driverItem.isEnabled = false
         menu.addItem(driverItem)
@@ -61,8 +69,8 @@ class MenuBarManager: NSObject, ObservableObject {
         menu.addItem(NSMenuItem.separator())
 
         // Quick actions
-        menu.addItem(NSMenuItem(title: "Open Manager", action: #selector(openMainWindow), keyEquivalent: "o"))
-        menu.addItem(NSMenuItem(title: "Add Stream...", action: #selector(addStream), keyEquivalent: "n"))
+        menu.addItem(NSMenuItem(title: localized("Open Manager"), action: #selector(openMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: localized("Add Send Stream..."), action: #selector(addStream), keyEquivalent: "n"))
 
         menu.addItem(NSMenuItem.separator())
 
@@ -81,7 +89,7 @@ class MenuBarManager: NSObject, ObservableObject {
             }
 
             if streamCount > 5 {
-                let moreItem = NSMenuItem(title: "  ... and \(streamCount - 5) more", action: nil, keyEquivalent: "")
+                let moreItem = NSMenuItem(title: localized("  ... and %lld more", streamCount - 5), action: nil, keyEquivalent: "")
                 moreItem.isEnabled = false
                 menu.addItem(moreItem)
             }
@@ -90,23 +98,23 @@ class MenuBarManager: NSObject, ObservableObject {
         }
 
         // Settings
-        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openPreferences), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: localized("Preferences..."), action: #selector(openPreferences), keyEquivalent: ","))
 
         menu.addItem(NSMenuItem.separator())
 
         // Launch at login
         let launchAtLoginItem = NSMenuItem(
-            title: "Launch at Login",
+            title: localized("Launch at Login"),
             action: #selector(toggleLaunchAtLogin),
             keyEquivalent: ""
         )
-        launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        launchAtLoginItem.state = LaunchAtLogin.isEnabled ? .on : .off
         menu.addItem(launchAtLoginItem)
 
         menu.addItem(NSMenuItem.separator())
 
         // Quit
-        menu.addItem(NSMenuItem(title: "Quit AES67 Manager", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: localized("Quit AES67 Manager"), action: #selector(quit), keyEquivalent: "q"))
 
         // Set target for menu items
         for item in menu.items {
@@ -120,29 +128,29 @@ class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc func openMainWindow() {
-        showMainWindow = true
         NSApp.activate(ignoringOtherApps: true)
+        showMainWindow()
     }
 
     @objc func addStream() {
-        showMainWindow = true
-        NSApp.activate(ignoringOtherApps: true)
-        // Post notification to show add stream sheet
-        NotificationCenter.default.post(name: NSNotification.Name("ShowAddStream"), object: nil)
+        openMainWindow()
+        driverManager?.showAddStreamSheet = true
     }
 
     @objc func openPreferences() {
-        showMainWindow = true
         NSApp.activate(ignoringOtherApps: true)
-        // Post notification to show preferences
-        NotificationCenter.default.post(name: NSNotification.Name("ShowPreferences"), object: nil)
+        showSettings()
     }
 
     @objc func toggleLaunchAtLogin() {
-        if isLaunchAtLoginEnabled() {
-            disableLaunchAtLogin()
-        } else {
-            enableLaunchAtLogin()
+        do {
+            try LaunchAtLogin.set(!LaunchAtLogin.isEnabled)
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = localized("Launch at Login Not Changed")
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
         }
         updateMenu()
     }
@@ -150,26 +158,20 @@ class MenuBarManager: NSObject, ObservableObject {
     @objc func quit() {
         NSApp.terminate(nil)
     }
+}
 
-    // MARK: - Launch at Login (SMAppService, macOS 13+)
+// MARK: - Launch at Login (SMAppService, macOS 13+)
 
-    func isLaunchAtLoginEnabled() -> Bool {
-        return SMAppService.mainApp.status == .enabled
-    }
+enum LaunchAtLogin {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    func enableLaunchAtLogin() {
-        do {
+    static func set(_ enabled: Bool) throws {
+        // Unregistering an app that isn't registered is an error
+        guard enabled != isEnabled else { return }
+        if enabled {
             try SMAppService.mainApp.register()
-        } catch {
-            print("Failed to enable launch at login: \(error)")
-        }
-    }
-
-    func disableLaunchAtLogin() {
-        do {
+        } else {
             try SMAppService.mainApp.unregister()
-        } catch {
-            print("Failed to disable launch at login: \(error)")
         }
     }
 }

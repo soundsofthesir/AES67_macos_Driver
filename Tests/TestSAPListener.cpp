@@ -208,6 +208,24 @@ void testStreamsSharingAnOriginLine() {
     CHECK(left.size() == 1 && left[0].sdp.sessionName == "Out 1-8", "removes only the stream it names");
 }
 
+void testAnotherSender() {
+    std::cout << "Table: another host can't change or delete a stream (#580)" << std::endl;
+    SAPSessionTable table;
+    const auto t0 = Clock::now();
+    table.apply(announcement(kSdp, 1), t0);
+    SAPAnnouncement copy = announcement(sdpFor("WING", 2), 1);
+    copy.sourceAddress = "10.46.70.99";  // with the first one's originating source and o= line
+    CHECK(table.apply(copy, t0).change == Change::Added, "a newer version from another host is another stream");
+    CHECK(table.sessions().size() == 2 && table.sessions()[0].sdpText == kSdp, "and the first one stays");
+    table.apply(announcement(sdpFor("WING", 3), 1), t0);
+    CHECK(table.sessions().size() == 2, "the first host's newer version replaces only its own");
+    copy.deletion = true;
+    table.apply(copy, t0);
+    table.apply(copy, t0);
+    CHECK(table.sessions().size() == 1 && table.sessions()[0].sourceAddress == "10.46.70.20",
+          "a deletion removes only the sender's own");
+}
+
 void testSameSdpUnderANewHash() {
     std::cout << "Table: the same SDP under another hash is no change" << std::endl;
     SAPSessionTable table;
@@ -244,6 +262,7 @@ void testCapacity() {
     SAPSessionTable table(SAPSessionTable::kDefaultTimeout, 3);
     const auto t0 = Clock::now();
     for (int i = 0; i < 4; ++i) {
+        CHECK(!table.overflowed(), "a full table has dropped none yet");
         table.apply(announcement(sdpFor("S" + std::to_string(i), 1, "239.69.1." + std::to_string(i),
                                          "o=- " + std::to_string(100 + i) + " "),
                                   static_cast<uint16_t>(i + 1)),
@@ -251,6 +270,7 @@ void testCapacity() {
     }
     const auto sessions = table.sessions();
     CHECK(sessions.size() == 3 && sessions.front().sdp.sessionName == "S1", "S0 is dropped for S3");
+    CHECK(table.overflowed(), "and the table says so (#580)");
 }
 
 void testUnreadableAndZeroOrigin() {
@@ -259,6 +279,15 @@ void testUnreadableAndZeroOrigin() {
     const auto t0 = Clock::now();
     CHECK(table.apply(announcement("v=0\r\nthis is not SDP\r\n", 1), t0).change == Change::None,
           "an SDP the parser refuses is not listed");
+    std::string sdp = kSdp;
+    sdp.replace(sdp.find("L24"), 3, "AM824");
+    const auto refused = table.apply(announcement(sdp, 1), t0);
+    CHECK(refused.change == Change::None && !refused.session && table.sessions().empty() &&
+              refused.problem.find("AM824") != std::string::npos,
+          "but why is said (#579): " << refused.problem);
+    CHECK(table.apply(announcement(sdp, 1, true), t0).problem.empty(), "though not for a deletion");
+    sdp.replace(sdp.find("m=audio"), 7, "m=video");
+    CHECK(table.apply(announcement(sdp, 1), t0).problem.empty(), "nor for a session without audio");
     CHECK(table.apply(announcement(kSdp, 1, false, "0.0.0.0"), t0).change == Change::Added, "added");
     CHECK(table.apply(announcement("o=- 1 1 IN IP4 10.46.70.20\r\n", 1, true, "0.0.0.0"), t0).change == Change::Removed,
           "and deleted by the same sender");
@@ -277,6 +306,7 @@ int main() {
     testDeletionRemoves();
     testDeletionWithoutOrigin();
     testStreamsSharingAnOriginLine();
+    testAnotherSender();
     testSameSdpUnderANewHash();
     testExpiry();
     testCapacity();

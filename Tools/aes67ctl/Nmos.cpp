@@ -92,7 +92,7 @@ NmosStreams::Found NmosStreams::take(Clock::time_point now) {
     return result;
 }
 
-NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking) {
+NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking, bool stoppedEarly) {
     const Services found = services();
     const auto end = Clock::now() + asking;
     Found result;
@@ -114,14 +114,14 @@ NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking) {
             continue;
         }
         result.failures += apiLine(service, service.mdns.addresses.front(),
-                                   "not read before browse ended: browse for longer");
+                                   "not read " + outOfTime(stoppedEarly));
     }
     const auto unread = std::count_if(streams_.begin(), streams_.end(), [](const auto& item) {
         return item.second.state == Stream::State::Waiting;
     });
     if (unread > 0) {
         result.failures += "NMOS streams\n    " + std::to_string(unread) +
-                           " not read before browse ended: browse for longer\n";
+                           " not read " + outOfTime(stoppedEarly) + "\n";
     }
     return result;
 }
@@ -184,11 +184,15 @@ NmosStreams::List NmosStreams::readSenders(const Service& service, const std::st
 NmosStreams::Description NmosStreams::describe(const std::string& href, const std::string& interfaceAddress,
                                                Clock::time_point deadline) {
     const HttpReply reply = httpGet(href, interfaceAddress, kMaxSdpBytes, deadline);
-    if (!reply.problem.empty()) return {std::nullopt, reply.problem};
+    if (!reply.problem.empty()) return {std::nullopt, "no stream description: " + reply.problem};
     // Video and data senders look the same until here
-    if (reply.body.rfind("v=0", 0) == 0 && reply.body.find("\nm=audio") == std::string::npos) return {};
-    const auto sdp = SDPParser::parseString(reply.body);
-    if (!sdp) return {std::nullopt, "the answer is no SDP that can be read here"};
+    if (isSdpWithoutAudio(reply.body)) return {};
+    std::string problem;
+    const auto sdp = SDPParser::parseString(reply.body, &problem);
+    if (!sdp && reply.body.rfind("v=0", 0) == 0) {
+        return {std::nullopt, unreadableText(problem), UnreadableStream{reply.body, reply.peer, problem, ""}};
+    }
+    if (!sdp) return {std::nullopt, "no stream description: the answer is no SDP"};
     return {DiscoveredSession{*sdp, reply.body, reply.peer, Clock::now()}, ""};
 }
 
@@ -247,8 +251,14 @@ void NmosStreams::collectStreams(Found& found) {
         if (description.session) found.sessions.push_back(*description.session);
         // A sender that is off may have no SDP until it is turned on
         if (description.problem.empty() || !stream.sender.active || stream.printed) continue;
-        found.failures += "NMOS stream  " + stream.host + "  " + stream.sender.label +
-                          "\n    no stream description: " + description.problem + "\n";
+        const std::string text =
+            "NMOS stream  " + stream.host + "  " + stream.sender.label + "\n    " + description.problem + "\n";
+        if (description.unreadable) {
+            found.unreadable.push_back(*description.unreadable);
+            found.unreadable.back().text = text;
+        } else {
+            found.failures += text;
+        }
         stream.printed = true;
     }
 }

@@ -6,9 +6,12 @@
 //
 
 #include "AES67IOHandler.h"
+#include "ClientRoutes.h"
+#include "../NetworkEngine/Clock/HostTime.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace AES67 {
 
@@ -21,10 +24,16 @@ AES67IOHandler::AES67IOHandler(
     , cachedChannelCount_(channelCount)
     , cachedBytesPerSample_(bytesPerSample)
     , cachedBytesPerFrame_(channelCount * bytesPerSample)
+    , ticksPerRamp_(LevelRamp::kSeconds * HostTimebase::current().ticksPerSecond())
 {
 }
 
 AES67IOHandler::~AES67IOHandler() {
+}
+
+void AES67IOHandler::SetLevelControls(LevelControls input, LevelControls output) {
+    inputLevel_ = std::move(input);
+    outputLevel_ = std::move(output);
 }
 
 void AES67IOHandler::OnReadClientInput(
@@ -60,6 +69,57 @@ void AES67IOHandler::OnReadClientInput(
     processInput(static_cast<float*>(bytes), frameCount, channelCount, timestamp);
 
     (void)client;
+    (void)stream;
+    (void)zeroTimestamp;
+}
+
+void AES67IOHandler::OnProcessClientInput(
+    const std::shared_ptr<aspl::Client>& client,
+    const std::shared_ptr<aspl::Stream>& stream,
+    Float64 zeroTimestamp,
+    Float64 timestamp,
+    Float32* frames,
+    UInt32 frameCount,
+    UInt32 channelCount
+) {
+    LevelRamp noRamp;  // a new one never ramps
+    LevelRamp& ramp = client ? static_cast<RoutedClient&>(*client).inputRamp() : noRamp;
+    applyLevel(inputLevel_, ramp, frames, frameCount, channelCount, timestamp);
+
+    (void)stream;
+    (void)zeroTimestamp;
+}
+
+void AES67IOHandler::OnProcessClientOutput(
+    const std::shared_ptr<aspl::Client>& client,
+    const std::shared_ptr<aspl::Stream>& stream,
+    Float64 zeroTimestamp,
+    Float64 timestamp,
+    Float32* frames,
+    UInt32 frameCount,
+    UInt32 channelCount
+) {
+    // RT-SAFE: one atomic load, then the samples are moved in place
+    if (!client || !frames || channelCount != kNumChannels) {
+        return;
+    }
+    static_cast<const RoutedClient&>(*client).route().apply(frames, frameCount);
+
+    (void)stream;
+    (void)zeroTimestamp;
+    (void)timestamp;
+}
+
+void AES67IOHandler::OnProcessMixedOutput(
+    const std::shared_ptr<aspl::Stream>& stream,
+    Float64 zeroTimestamp,
+    Float64 timestamp,
+    Float32* frames,
+    UInt32 frameCount,
+    UInt32 channelCount
+) {
+    applyLevel(outputLevel_, outputRamp_, frames, frameCount, channelCount, timestamp);
+
     (void)stream;
     (void)zeroTimestamp;
 }
@@ -129,6 +189,18 @@ void AES67IOHandler::processInput(float* outputData, UInt32 frameCount, UInt32 c
     if (missing && isNewUnderrun(clock.generation, readPosition, readPosition + frameCount)) {
         rtInterface_.recordInputUnderrun();
     }
+}
+
+void AES67IOHandler::applyLevel(const LevelControls& controls, LevelRamp& ramp, Float32* frames, UInt32 frameCount,
+                                UInt32 channelCount, Float64 sampleTime) const {
+    // By media position, not device time: device time starts at 0 again at
+    // every start of IO, but a new timeline starts far beyond the last one. So
+    // the first block after a start or a rate change never follows on from the
+    // last one before it, although the ramp lets a block be one frame off.
+    const MediaClock::Snapshot clock = rtInterface_.mediaClock().snapshot();
+    const int64_t position = clock.origin + static_cast<int64_t>(std::floor(sampleTime));
+    const auto rampFrames = static_cast<uint32_t>(std::lround(clock.samplesPerTick * ticksPerRamp_));
+    ramp.apply(frames, frameCount, channelCount, position, controls.gain(), rampFrames);
 }
 
 bool AES67IOHandler::isNewUnderrun(uint32_t clockGeneration, int64_t start, int64_t end) noexcept {

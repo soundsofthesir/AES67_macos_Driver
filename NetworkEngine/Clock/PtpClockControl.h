@@ -29,12 +29,14 @@ struct PtpReference {
 /// own, say) picks a new offset instead. A new device timeline that carried
 /// the offset over keeps it.
 ///
-/// While PTP is not following the clock keeps its last rate. If the servo
-/// has also started a new timeline (a new master being acquired, or after
-/// holdover expired), or it has not been followed for unfollowedLimitSeconds,
-/// the control lets go of the clock: no offset, not active, so the device
-/// may steer it another way (#153). A shorter loss of lock on the same servo
-/// timeline keeps the offset. Deterministic; not thread-safe.
+/// While PTP is not following the clock keeps PTP's last rate. The phase
+/// correction is taken out of it on the first such update: nothing would end
+/// it, and 100 ppm is 6 ms a minute (#508). If the servo has also started a
+/// new timeline (a new master being acquired, or after holdover expired), or
+/// it has not been followed for unfollowedLimitSeconds, the control lets go
+/// of the clock: no offset, not active, so the device may steer it another
+/// way (#153). A shorter loss of lock on the same servo timeline keeps the
+/// offset. Deterministic; not thread-safe.
 class PtpClockControl {
 public:
     struct Config {
@@ -81,6 +83,7 @@ private:
     uint32_t clockGeneration_{0};
     uint32_t servoGeneration_{0};
     std::optional<uint64_t> unfollowedSince_;  // host time PTP stopped being followed
+    std::optional<double> followedRate_;       // PTP's rate at the last update, if it was followed
     double phaseError_{0.0};
 };
 

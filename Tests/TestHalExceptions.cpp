@@ -7,19 +7,21 @@
 // This binary replaces the global operator new so a test can make the n-th
 // allocation on its own thread throw std::bad_alloc. Sweeping n over every
 // allocation a callback makes (std::thread's state among them) reaches each
-// throw point without a seam in production code. The replacement lives in its
-// own binary so no other suite runs with it.
+// throw point without a seam in production code. It also counts them: the IO
+// callbacks may make none (#536). The replacement lives in its own binary so
+// no other suite runs with it.
 //
 // The callbacks are called as AES67Device's Impl overrides, the code this
 // driver owns. libASPL's own wrappers around them (tracer, property-change
 // notifications) allocate outside the driver's control.
 //
-// Host-only: the receive stream joins a group but nothing is sent to it, and
-// the transmitter sends with TTL 0 on the loopback interface.
+// Host-only: whatever is sent goes out with TTL 0 on the loopback interface.
 
 #include "../Driver/AES67Device.h"
+#include "../Driver/ClientRoutes.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
+#include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/RTP/TxContext.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/StreamManager.h"
@@ -33,6 +35,11 @@
 #include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <syslog.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -41,6 +48,8 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace AES67;
 using namespace AES67::TestSupport;
@@ -54,6 +63,11 @@ static uint16_t testPort(int lane0Port) {
     return AES67::TestSupport::rowPort(AES67::TestSupport::kHalExceptionsRtpRow, lane0Port);
 }
 
+// Takes the place of the system's syslog() for the code linked into this
+// binary, libASPL's tracer among it: counts the lines and writes none.
+static std::atomic<int> syslogLines{0};
+extern "C" void syslog(int, const char*, ...) { ++syslogLines; }
+
 // ---------------------------------------------------------------------------
 // Allocation failure injection
 // ---------------------------------------------------------------------------
@@ -62,8 +76,10 @@ namespace {
 // 0: off. n > 0: the n-th allocation on this thread from now throws.
 thread_local long failCountdown = 0;
 thread_local bool failureInjected = false;
+thread_local long allocations = 0;  // this thread's, since it started
 
 void* allocate(std::size_t size) {
+    ++allocations;
     if (failCountdown > 0 && --failCountdown == 0) {
         failureInjected = true;
         throw std::bad_alloc();
@@ -390,6 +406,45 @@ void testFactoryChecksTheRequestedType() {
     }
 }
 
+// Starts and stops IO for two clients, as when a second app uses the device.
+// Returns how many lines went to syslog meanwhile.
+int syslogLinesOfTwoClients(aspl::Device& device) {
+    const int before = syslogLines;
+    const AudioObjectID id = device.GetID();
+    CHECK(device.StartIO(id, kClient) == kAudioHardwareNoError, "IO should start");
+    CHECK(device.StartIO(id, kClient + 1) == kAudioHardwareNoError, "IO should start for a second client");
+    CHECK(device.StopIO(id, kClient + 1) == kAudioHardwareNoError, "IO should stop for the second client");
+    CHECK(device.StopIO(id, kClient) == kAudioHardwareNoError, "IO should stop");
+    return syslogLines - before;
+}
+
+// libASPL logs in StartIO and StopIO while it holds the lock that every audio
+// call takes, so the plug-in's context must have a tracer that writes nothing.
+void testPlugInWritesNothingToSyslog() {
+    std::cout << "#595: the plug-in writes nothing to syslog when apps start and stop IO" << std::endl;
+    useOneStreamConfig("syslog");
+    {
+        // With the default tracer, to show that lines are counted here
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        CHECK(syslogLinesOfTwoClients(*device) > 0, "libASPL's default tracer should write to syslog");
+    }
+
+    const int before = syslogLines;
+    void* plugIn = Create(kCFAllocatorDefault, kAudioServerPlugInTypeUUID);
+    CHECK(plugIn != nullptr, "the plug-in should be made");
+    if (!plugIn) return;
+    aspl::Driver* driver = aspl::Driver::GetDriver(static_cast<AudioServerPlugInDriverRef>(plugIn));
+    const auto device = driver->GetPlugin()->GetDeviceByIndex(0);
+    CHECK(device != nullptr, "the plug-in should have a device");
+    if (device) {
+        const int lines = syslogLinesOfTwoClients(*device);
+        CHECK(lines == 0, "starting and stopping IO should write nothing (got " << lines << " lines)");
+    }
+    CHECK(syslogLines == before, "nor should making the plug-in (got " << syslogLines - before << " lines)");
+    delete driver;
+}
+
 // ---------------------------------------------------------------------------
 // Rate change with every one of its allocations failing in turn. No exception
 // may escape, and a failed change must leave the HAL's nominal rate, the
@@ -574,6 +629,194 @@ void testTransmitterStartAllocationFailures() {
     CHECK(noRetry == 0, "the next start should work (" << noRetry << " of " << n - 1 << " did not)");
 }
 
+// ---------------------------------------------------------------------------
+// #536: audio through the assembled device. The IO handler and the streams
+// must share one routing, clock and latency. If they didn't, each stream would
+// look connected and every app would hear silence.
+// ---------------------------------------------------------------------------
+constexpr UInt32 kChannels = AES67Device::kNumChannels;
+constexpr const char* kInputGroup = "239.69.97.60";
+constexpr const char* kOutputGroup = "239.69.97.61";
+constexpr UInt32 kInputChannel = 8;    // the receive stream's first device channel
+constexpr UInt32 kOutputChannel = 16;  // the send stream's
+
+// A config with a receive and a send stream of 2 channels each, on lo0
+void useAudioConfig() {
+    ChannelMapping input = makeMapping();
+    input.deviceChannelStart = kInputChannel;
+    ChannelMapping output = makeMapping();
+    output.deviceChannelStart = kOutputChannel;
+    auto receive = StreamConfigManager::createConfig(makeSdp(kInputGroup, testPort(23094), "recvonly"), input);
+    auto send = StreamConfigManager::createConfig(makeSdp(kOutputGroup, testPort(23096), "sendonly"), output);
+    receive.networkInterface = send.networkInterface = "lo0";
+    const std::string path = laneTempPath("aes67_halexceptions_", "audio.json");
+    std::ofstream(path) << "{\"version\": \"1.0\", \"streams\": [" << StreamConfigManager::configToJSON(receive).dump()
+                        << ", " << StreamConfigManager::configToJSON(send).dump() << "]}";
+    setenv("AES67_CONFIG_PATH", path.c_str(), 1);
+}
+
+bool near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
+
+struct DeviceAudio {
+    size_t input{0};         // frames an app hears of the receive stream
+    size_t output{0};        // frames of an app's audio in the send stream's packets
+    int64_t playedAfter{0};  // frames from the first packet's send to its first sample
+    int64_t latency{0};      // what the device tells apps that takes
+    bool good{true};         // nothing wrong in either
+};
+
+constexpr int kTonePackets = 100;
+constexpr UInt32 kToneFrames = kTonePackets * 48;
+
+// A new device receives 100 ms of a tone and sends 100 ms of another
+DeviceAudio playThroughADevice() {
+    DeviceAudio result;
+    const auto check = [&result](bool condition, const char* message) {
+        CHECK(condition, message);
+        result.good = result.good && condition;
+    };
+    useAudioConfig();
+    auto device = makeDevice();
+    RTP::RTPSocket capture;
+    check(capture.openReceiver(kOutputGroup, testPort(23096), if_nametoindex("lo0")), "the capture socket should open");
+    LoopbackSender sender(kInputGroup, testPort(23094), "lo0");
+    check(device->StartIOImpl(kClient, 0) == kAudioHardwareNoError, "IO should start");
+    check(publishedRoutes(*device) == 1, "the receive stream should run");
+    aspl::IORequestHandler& io = *device->GetIOHandler();
+    const auto deviceTimeNow = [&device] {
+        const auto clock = device->GetMediaClock().snapshot();
+        return clock.sampleAt(hostTimeNow()) - clock.origin;
+    };
+
+    // The app's output, 10 ms ahead: the stream's two channels and one it doesn't send
+    std::vector<float> mix(static_cast<size_t>(kToneFrames) * kChannels, 0.0f);
+    for (UInt32 f = 0; f < kToneFrames; ++f) {
+        float* frame = &mix[static_cast<size_t>(f) * kChannels];
+        frame[kOutputChannel] = 0.25f;
+        frame[kOutputChannel + 1] = -0.75f;
+        frame[kInputChannel] = 0.9f;
+    }
+    io.OnWriteMixedOutput(device->GetOutputStream(), 0.0, static_cast<Float64>(deviceTimeNow() + 480), mix.data(),
+                          static_cast<UInt32>(mix.size() * sizeof(float)));
+
+    const int64_t firstSend = deviceTimeNow();
+    SendPacer pacer;
+    for (int i = 0; i < kTonePackets; ++i) {
+        sender.sendL24(static_cast<uint16_t>(i), static_cast<uint32_t>(i) * 48, 2, 0.5f);
+        pacer.wait();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // The app's input, from the first send on
+    constexpr UInt32 kBlock = 512;
+    std::vector<float> block(kBlock * kChannels);
+    bool rightInput = true;
+    for (int64_t at = firstSend; at < firstSend + kToneFrames + 1536; at += kBlock) {
+        io.OnReadClientInput(nullptr, device->GetInputStream(), 0.0, static_cast<Float64>(at), block.data(),
+                             static_cast<UInt32>(block.size() * sizeof(float)));
+        for (UInt32 f = 0; f < kBlock; ++f) {
+            const float* frame = &block[static_cast<size_t>(f) * kChannels];
+            const bool tone = near(frame[kInputChannel], 0.5f) && near(frame[kInputChannel + 1], 0.5f);
+            for (UInt32 ch = 0; ch < kChannels; ++ch) {
+                const bool streamChannel = ch == kInputChannel || ch == kInputChannel + 1;
+                rightInput = rightInput && (frame[ch] == 0.0f || (tone && streamChannel));
+            }
+            if (tone && result.input++ == 0) result.playedAfter = at + f - firstSend;
+        }
+    }
+    result.latency = device->GetInputStream()->GetLatency();
+    device->StopIOImpl(kClient, 0);
+    check(rightInput, "the app should hear the stream on its two channels, and nothing else");
+
+    bool rightOutput = true;
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    while (capture.receive(packet, buffer, sizeof(buffer)) > 0) {
+        std::vector<float> samples(packet.payloadSize / 3);
+        RTP::L24Codec::decode(packet.payload, packet.payloadSize, samples.data());
+        for (size_t i = 0; i + 1 < samples.size(); i += 2) {
+            const bool tone = near(samples[i], 0.25f) && near(samples[i + 1], -0.75f);
+            rightOutput = rightOutput && (tone || (samples[i] == 0.0f && samples[i + 1] == 0.0f));
+            if (tone) ++result.output;
+        }
+    }
+    check(rightOutput, "the stream should carry its two channels of the app's output, or silence");
+    return result;
+}
+
+void testAudioThroughTheDevice() {
+    std::cout << "#536: apps hear what the device receives, and the device sends what apps play" << std::endl;
+    // A busy machine can silence most of one run or delay its first packet, so
+    // a run that isn't good enough is tried again. A device that is wired
+    // wrongly fails every time.
+    constexpr int kMostTries = 5;
+    DeviceAudio audio;
+    const auto enough = [&audio] {
+        return audio.input * 2 >= kToneFrames && audio.output * 2 >= kToneFrames &&
+               audio.playedAfter < audio.latency + 48;
+    };
+    for (int i = 0; i < kMostTries && audio.good && !enough(); ++i) {
+        audio = playThroughADevice();
+        // The first packet ends at its arrival, and then waits for the latency
+        CHECK(audio.input == 0 || audio.playedAfter >= audio.latency - 48 - 1,
+              "no sample should play before the device's latency has passed (" << audio.playedAfter << " of "
+                                                                              << audio.latency << " frames)");
+    }
+    std::cout << "  " << audio.input << " frames heard, " << audio.output << " sent of " << kToneFrames
+              << "; the first played after " << audio.playedAfter << " frames, latency " << audio.latency << std::endl;
+    CHECK(audio.input * 2 >= kToneFrames, "an app should hear the receive stream (" << audio.input << " frames)");
+    CHECK(audio.output * 2 >= kToneFrames,
+          "the send stream should carry an app's output (" << audio.output << " frames)");
+    CHECK(audio.playedAfter < audio.latency + 48,
+          "the stream should play at the device's latency (" << audio.playedAfter << " frames)");
+}
+
+// The callbacks on Core Audio's IO thread, with a stream each way. Allocating
+// there can wait for another thread, and the app's audio then breaks up.
+void testIOCallbacksAllocateNothing() {
+    std::cout << "#536: the IO callbacks allocate nothing" << std::endl;
+    useAudioConfig();
+    auto device = makeDevice();
+    CHECK(device->StartIOImpl(kClient, 0) == kAudioHardwareNoError && publishedRoutes(*device) == 1,
+          "the streams should run");
+    aspl::IORequestHandler& io = *device->GetIOHandler();
+    const auto in = device->GetInputStream();
+    const auto out = device->GetOutputStream();
+    const std::shared_ptr<aspl::Client> client =
+        std::make_shared<RoutedClient>(aspl::ClientInfo{}, ChannelRoute{kOutputChannel, 2});
+
+    constexpr UInt32 kBlock = 512;
+    std::vector<float> frames(kBlock * kChannels, 0.25f);
+    const auto bytes = static_cast<UInt32>(frames.size() * sizeof(float));
+    long made = 0;
+    bool hasRamped = true;
+    for (int cycle = 0; cycle < 1000; ++cycle) {
+        // Every block has a new gain, so every block ramps. Setting it isn't
+        // done on the IO thread, so it may allocate
+        const Float32 decibels = cycle % 2 == 0 ? -20.0f : -6.0f;
+        CHECK(device->GetInputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError &&
+                  device->GetOutputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError,
+              "the volumes should be set");
+        const long before = allocations;
+        const Float64 at = cycle * static_cast<Float64>(kBlock);
+        io.OnReadClientInput(client, in, at, at, frames.data(), bytes);
+        io.OnProcessClientInput(client, in, at, at, frames.data(), kBlock, kChannels);
+        io.OnProcessClientOutput(client, out, at, at, frames.data(), kBlock, kChannels);
+        std::fill(frames.begin(), frames.end(), 0.25f);
+        io.OnProcessMixedOutput(out, at, at, frames.data(), kBlock, kChannels);
+        // The first block starts at its gain
+        hasRamped = hasRamped && (cycle == 0 || frames.front() != frames.back());
+        io.OnWriteMixedOutput(out, at, at, frames.data(), bytes);
+        made += allocations - before;
+    }
+    CHECK(hasRamped, "every change of the volume should ramp");
+    CHECK(made == 0, "1000 IO cycles should allocate nothing (" << made << " allocations)");
+    const long before = allocations;
+    ::operator delete(::operator new(1));
+    CHECK(allocations - before == 1, "the count should see an allocation");
+    device->StopIOImpl(kClient, 0);
+}
+
 } // namespace
 
 int main() {
@@ -590,6 +833,9 @@ int main() {
     testIOHandlerGoesBeforeWhatItUses();
     testSampleRateAllocationFailures();
     testFactoryChecksTheRequestedType();
+    testPlugInWritesNothingToSyslog();
+    testAudioThroughTheDevice();
+    testIOCallbacksAllocateNothing();
 
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

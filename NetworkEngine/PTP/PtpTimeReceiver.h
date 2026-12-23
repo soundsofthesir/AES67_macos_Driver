@@ -3,17 +3,21 @@
 
 #pragma once
 
+#include "PtpAnswerLimit.h"
 #include "PtpBestMaster.h"
 #include "PtpDelayReqTimes.h"
 #include "PtpGrandmasterWatch.h"
 #include "PtpMessages.h"
 #include "PtpOtherDomains.h"
 #include "PtpOwnMaster.h"
+#include "PtpOwnSends.h"
 #include "PtpPathDelayMonitor.h"
+#include "PtpPeerDelay.h"
 #include "PtpServo.h"
 #include "PtpSilence.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
+#include "PtpTimeToKeep.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -138,6 +142,20 @@ private:
     bool fallenBack_{false};
 };
 
+/// What the TimeReceiver has measured of another sender of the same grandmaster,
+/// to decide whether the line can be kept for it (TimeReceiver::keptPathDelay()).
+/// Not nested in TimeReceiver: clang with libstdc++ can't make a std::optional's
+/// value there, as the default member values aren't known until the class ends.
+struct PathCheck {
+    std::size_t syncs{0};
+    std::size_t delays{0};
+    Servo::SyncTimes lastSync;   // the last one counted
+    double syncErrors[2]{};      // the two highest, highest first
+    double delayResiduals[2]{};  // the two lowest, lowest first
+    void onSync(double error);
+    void onDelay(double residual);
+};
+
 /// Listens for a PTP master on one interface and models its clock in host
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
@@ -173,8 +191,8 @@ private:
 ///
 /// Messages from other domains are not used, but their Announces are
 /// remembered: when our domain has had no master for a while, the log and the
-/// status name a domain that has one (OtherDomains, #321). The receiver never
-/// changes domain itself.
+/// status name a domain that has one (OtherDomains, #321), also while this Mac
+/// is the grandmaster (#602). The receiver never changes domain itself.
 ///
 /// With Config::grandmaster on, the Mac becomes the grandmaster itself when our
 /// domain has had no Announce for grandmasterAfterSeconds and any holdover is
@@ -183,9 +201,25 @@ private:
 /// once BestMaster selects a master that is better than the Mac, which every
 /// other grandmaster is, it stops sending and follows that one on a new timeline.
 /// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
-/// looks like a delay on the way. It does not start while any grandmaster
+/// looks like a delay on the way. If sendto() took too long, the Sync gets no
+/// Follow_Up (SyncSendTime, #602). It does not start while any grandmaster
 /// announces on our domain, also one that Config::bestMaster does not expect,
-/// but once it has started only an expected one makes it stop (#150).
+/// but once it has started only an expected one makes it stop (#150). After the
+/// Mac has slept it goes on at once, with its time moved on by the sleep (#563).
+/// When it starts, its time goes on from the one it gave out before or from the
+/// master it followed, and it waits for less long if it was the grandmaster a
+/// moment ago (TimeToKeep, #601).
+///
+/// With Config::peerDelay on, the delay is measured peer to peer instead
+/// (PeerDelay, #349): to the neighbouring port and not to the master. No
+/// Delay_Req goes out. The transparent clocks on the way add their own link
+/// delays to the Syncs' correction fields, so only the last link is left. The
+/// servo then runs without a path delay, and publish() adds the link delay to
+/// its time. We also answer the neighbour's Pdelay_Req, always. These messages
+/// have a multicast group of their own, on two more sockets that open, leave,
+/// join and close with the others. The line is never kept for another sender
+/// of the same grandmaster: without a Delay_Req nothing shows how far its time
+/// can be above the line.
 ///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
@@ -199,6 +233,8 @@ public:
         bool unicastDelayRequests{false};  // hybrid mode
         std::size_t unicastFallbackAfter{4};  // unanswered or unsent unicast Delay_Reqs before multicast; 0 never
         double unicastFallbackSeconds{4.0};   // and for at least this long
+        bool peerDelay{false};             // peer-to-peer delay, not end to end; unicastDelayRequests has no effect
+        std::string peerGroup{"224.0.0.107"};  // link-local: no router forwards it
         bool kernelSendTimes{false};       // t3 from our looped-back Delay_Req's kernel stamp (#122)
         double rejoinAfterSeconds{10.0};   // nothing heard for this long: leave the group and join it again
         double rejoinEverySeconds{30.0};   // at least this long from joining again to the next leave
@@ -226,7 +262,7 @@ public:
         // sender counts after two Announces in a row, when the servo resets
         std::optional<ClockIdentity> grandmaster;
         bool isGrandmaster{false};  // this Mac is the grandmaster: master, grandmaster and estimate are its own
-        double pathDelayNs{0.0};
+        double pathDelayNs{0.0};  // with peerDelay, that of the link to the neighbour
         uint64_t syncs{0};
         uint64_t followUps{0};
         uint64_t delayRequests{0};
@@ -237,7 +273,9 @@ public:
         uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
-        // Another domain with Announces, while ours has had no master for otherDomainAfterSeconds
+        // The time this Mac gives out, or gave out last, as the grandmaster: for OwnTimeFile (#601)
+        std::optional<OwnTime> ownTime;
+        // Another domain with Announces, while ours has had no master but this Mac for otherDomainAfterSeconds
         std::optional<OtherDomain> otherDomain;
     };
 
@@ -249,6 +287,9 @@ public:
     /// Open the sockets and start the thread.
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
+    /// If this Mac becomes the grandmaster as `identity`, it goes on with this
+    /// time, from before a restart of Core Audio (#601). Call before start().
+    void resume(const std::string& identity, const OwnTime& time) { timeToKeep_.resume(identity, time); }
     /// Close the sockets and end the thread. If this Mac was the grandmaster, it no longer is.
     void stop();
 
@@ -318,6 +359,7 @@ public:
 private:
     bool openSockets();
     void closeSockets();  // and end the thread
+    void closeOpenSockets();
     bool startThread();
     void run();
     // Handles the packets that wait, at most kMaxPacketsPerDrain. The rest wait
@@ -325,6 +367,8 @@ private:
     // hold up the timers (#346)
     static constexpr size_t kMaxPacketsPerDrain = 256;
     void drain(Socket& socket);
+    /// Logs a master of our domain whose Announces are dropped because of where it sends them (isStray())
+    void logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void onAnnounce(const Message& message, uint32_t sourceAddress);
@@ -347,10 +391,18 @@ private:
     void decidePath(std::optional<double> carriedPathDelay);
     void sendDelayRequestIfDue(uint64_t nowNs);
     void decideGrandmaster(uint64_t nowNs);
+    void followSleep(uint64_t asleepNs);
+    void keepTime(uint64_t nowNs, uint64_t asleepNs);
+    std::optional<Servo::Estimate> followedTime() const;
     void sendAsGrandmaster(uint64_t nowNs);
-    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
+    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                     SendFailures::Kind kind = SendFailures::Kind::Other);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
+    void sendPeerDelayRequestIfDue(uint64_t nowNs);
+    void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
+    void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
+    void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
     void publish();
     bool isFromNetwork(const std::optional<Message>& message, uint32_t sourceAddress) const;
@@ -370,6 +422,8 @@ private:
     uint32_t selfAddress_{0};  // our interface's IPv4 address (network byte order), 0 if it has none
     Socket event_;
     Socket general_;
+    Socket peerEvent_;    // the same ports in Config::peerGroup, open only with peerDelay. They only
+    Socket peerGeneral_;  // receive: event_ and general_ send to that group too
     // The interface the PTP group is joined on. With none named in the
     // configuration it is looked up once, when the sockets open: a rejoin that
     // left it to the routing table could move to another, such as a VPN's
@@ -405,15 +459,6 @@ private:
     std::optional<ClockIdentity> pendingGrandmaster_;  // another one, named in one Announce so far
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
     std::optional<ClockIdentity> servoGrandmaster_;  // and whose grandmaster's time
-    struct PathCheck {
-        std::size_t syncs{0};
-        std::size_t delays{0};
-        Servo::SyncTimes lastSync;   // the last one counted
-        double syncErrors[2]{};      // the two highest, highest first
-        double delayResiduals[2]{};  // the two lowest, lowest first
-        void onSync(double error);
-        void onDelay(double residual);
-    };
     std::optional<PathCheck> pathCheck_;
     DelayReqRoute route_{config_.unicastFallbackAfter,
                          static_cast<uint64_t>(config_.unicastFallbackSeconds * 1e9)};
@@ -424,17 +469,29 @@ private:
     uint16_t delaySequence_{0};
     DelayReqTimes delayTimes_;             // t3 of the outstanding Delay_Req
     PathDelayMonitor pathDelayMonitor_;    // whether the path delay is being measured, for the log (#173)
-    uint64_t ignoredDelayResps_{0};        // since the last log line about them
+    uint64_t ignoredDelayResps_{0};        // or Pdelay_Resp, since the last log line about them
     uint64_t ignoredDelayRespLogNs_{0};    // when that line was written
+    static constexpr uint64_t kPeerRequestIntervalNs = 1000000000;
+    PeerDelay peerDelay_;
+    PdelayAnswerLimit neighbourAnswers_;  // its own, so that a flood from others doesn't use it up
+    PdelayAnswerLimit otherPeerAnswers_;
+    uint16_t peerSequence_{0};
+    uint64_t nextPeerRequestNs_{0};
+    PeerDelay::State loggedPeerState_{PeerDelay::State::Waiting};
+    std::optional<PeerDelay::Neighbour> loggedNeighbour_;
+    bool otherPeerLogged_{false};  // for this neighbour
     int8_t logDelayInterval_{0};
     uint64_t nextDelayNs_{0};
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
     OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
     OwnMaster ownMaster_{config_.logAnnounceInterval};
+    TimeToKeep timeToKeep_{nanos(config_.servo.windowSeconds)};
     uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
     uint16_t announceSequence_{0};
     uint16_t syncSequence_{0};
-    bool groupSendFailureLogged_{false};  // since we became the grandmaster
+    DelayAnswerLimit delayAnswers_;
+    SyncSendTime syncSendTime_;
+    SendFailures groupSendFailures_;
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
     bool rejoinFailureLogged_{false};    // since the last rejoin that worked, or the sockets were opened

@@ -120,9 +120,7 @@ namespace {
 
 /// Parses a whole file's text.
 std::optional<JsonValue> parseDocument(std::string_view text, std::string* error = nullptr) {
-    // Some editors start a UTF-8 file with a byte order mark
-    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-    return JsonValue::parse(text, error);
+    return JsonValue::parse(withoutByteOrderMark(text), error);
 }
 
 /// Reads the streams file into `contents`. False, with the reason in errno, if
@@ -156,7 +154,7 @@ std::optional<std::string> StreamConfigManager::unknownVersion(const std::string
     return document ? unknownVersionOf(*document) : std::nullopt;
 }
 
-std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+std::optional<std::string> StreamConfigManager::whyNotLoad(const std::string& contents) {
     if (contents.empty()) return std::nullopt;
     std::string error;
     const auto document = parseDocument(contents, &error);
@@ -169,16 +167,55 @@ std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string&
     return std::nullopt;
 }
 
-double StreamConfigManager::loadLatencyMs() {
-    const std::string path = findExistingConfig();
-    if (path.empty()) return kDefaultLatencyMs;
+std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+    if (auto reason = whyNotLoad(contents)) return reason;
+    const auto document = parseDocument(contents);
+    if (!document || !document->asObject()) return std::nullopt;  // an empty file
+    const auto& members = *document->asObject();
+    const auto lists = std::count_if(members.begin(), members.end(),
+                                     [](const JsonValue::Member& member) { return member.key == "streams"; });
+    if (lists > 1) return "has more than one \"streams\" list, and only the last is read";
+    return std::nullopt;
+}
+
+namespace {
+
+/// A setting next to "streams" in the first config file found, whose path
+/// goes in `path`. nullopt if there is none.
+std::optional<JsonValue> loadSetting(const char* key, std::string& path) {
+    path = StreamConfigManager::findExistingConfig();
+    if (path.empty()) return std::nullopt;
     // A file that can't be read, isn't JSON or has an unknown version is
     // reported when the streams are loaded
     std::string contents;
-    if (!readWholeFile(path, contents)) return kDefaultLatencyMs;
+    if (!readWholeFile(path, contents)) return std::nullopt;
     const auto document = parseDocument(contents);
-    if (!document || unknownVersionOf(*document)) return kDefaultLatencyMs;
-    const JsonValue* value = document->find("latencyMs");
+    if (!document || unknownVersionOf(*document)) return std::nullopt;
+    const JsonValue* value = document->find(key);
+    if (!value) return std::nullopt;
+    return *value;
+}
+
+} // namespace
+
+std::string StreamConfigManager::loadDeviceName() {
+    std::string path;
+    const auto value = loadSetting("deviceName", path);
+    if (!value) return "";
+    const std::string* name = value->asString();
+    if (name && name->empty()) return "";
+    // forLog() changes a name that is too long or has control characters
+    if (!name || name->find_first_not_of(' ') == std::string::npos || forLog(*name, kMaxDeviceNameBytes) != *name) {
+        AES67_NOTICEF("WARNING: \"deviceName\" in %s must be text of at most %zu bytes without control characters; "
+                      "the device keeps its usual name", path.c_str(), kMaxDeviceNameBytes);
+        return "";
+    }
+    return *name;
+}
+
+double StreamConfigManager::loadLatencyMs() {
+    std::string path;
+    const auto value = loadSetting("latencyMs", path);
     if (!value) return kDefaultLatencyMs;
     const auto ms = value->asDouble();
     if (!ms || *ms < kMinLatencyMs || *ms > kMaxLatencyMs) {
@@ -187,6 +224,25 @@ double StreamConfigManager::loadLatencyMs() {
         return kDefaultLatencyMs;
     }
     return *ms;
+}
+
+ClockSourceSetting StreamConfigManager::loadClockSource() {
+    const std::string path = findExistingConfig();
+    std::string contents;
+    // As for the latency, the stream load reports a file it can't use
+    if (path.empty() || !readWholeFile(path, contents)) return {};
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return {};
+    const JsonValue* value = document->find("clockSource");
+    if (!value) return {};
+    const std::string* text = value->asString();
+    const auto setting = text ? ClockSourceSetting::parse(*text) : std::nullopt;
+    if (!setting) {
+        AES67_NOTICEF("WARNING: \"clockSource\" in %s must be \"auto\", \"ptp\", \"mac\" or a receive stream's "
+                      "address and port, such as \"239.69.1.1:5004\"; using \"auto\"", path.c_str());
+        return {};
+    }
+    return *setting;
 }
 
 bool StreamConfigManager::loadRtcpEnabled() {
@@ -306,7 +362,6 @@ std::pair<int, std::string> createTempFile(int dirFd, const std::string& name) {
 
 struct ReplaceOptions {
     mode_t addedMode{0};             ///< permissions to add to the old file's
-    std::optional<mode_t> mode;      ///< the new file's permissions, whatever the old one's
     bool checkDirectory{false};      ///< refuse if whyUnsafeDirectory()
 };
 
@@ -337,7 +392,6 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
         if (S_ISLNK(old.st_mode)) return path + " is a symlink; replace it with a regular file or remove it";
         mode = static_cast<mode_t>((old.st_mode & 07777) | options.addedMode);
     }
-    if (options.mode) mode = *options.mode;
 
     const std::pair<int, std::string> temp = createTempFile(dirFd.get(), name);
     if (temp.first < 0) return failed("create a temporary file in " + dir);
@@ -372,53 +426,84 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
 } // namespace
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                                     const std::vector<JsonValue>& kept) {
+                                     const std::vector<JsonValue>& kept, std::string* error,
+                                     std::string* written) {
+    const auto failed = [error](std::string why) {
+        if (error) *error = std::move(why);
+        return false;
+    };
     if (!ensureConfigDirectoryExists()) {
         AES67_LOG("StreamConfigManager: Failed to create config directory");
-        return false;
+        return failed("can't create the directory of " + configPath_);
     }
 
     // Without reading the old file there is no telling what a save would lose
     std::string existing;
-    if (!readWholeFile(configPath_, existing) && errno != ENOENT) {
-        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(),
-                      whyNotRead(errno).c_str());
-        return false;
+    const int readError = readWholeFile(configPath_, existing) ? 0 : errno;
+    if (readError != 0 && readError != ENOENT) {
+        const std::string why = "can't read " + configPath_ + " (" + whyNotRead(readError) + ")";
+        AES67_NOTICEF("WARNING: %s: streams are not saved", why.c_str());
+        return failed(why);
     }
     if (const auto reason = whyNotReplace(existing)) {
         AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
-        return false;
+        return failed(configPath_ + " " + *reason);
     }
-    const std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
+    std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
     // The next start would refuse to read it, and load no streams at all
     if (text.size() > kMaxFileBytes) {
-        AES67_NOTICEF("WARNING: streams are not saved: %s would be %zu bytes, and the limit is %zu",
-                      configPath_.c_str(), text.size(), kMaxFileBytes);
-        return false;
+        const std::string why = configPath_ + " would be " + std::to_string(text.size()) +
+                                " bytes, and the limit is " + std::to_string(kMaxFileBytes);
+        AES67_NOTICEF("WARNING: streams are not saved: %s", why.c_str());
+        return failed(why);
     }
     ReplaceOptions options;
     options.checkDirectory = true;
     const std::string problem = replaceFileAtomically(configPath_, text, options);
     if (!problem.empty()) {
         AES67_NOTICEF("WARNING: streams are not saved: %s", problem.c_str());
-        return false;
+        return failed(problem);
     }
 
     AES67_LOGF("StreamConfigManager: Saved %zu stream configurations (+%zu not loaded) to %s",
                configs.size(), kept.size(), configPath_.c_str());
+    if (written) *written = std::move(text);
     return true;
 }
 
-bool StreamConfigManager::isFileMissingOrEmpty() const {
+std::optional<std::string> StreamConfigManager::readText() const {
     std::string contents;
-    if (!readWholeFile(configPath_, contents)) return errno == ENOENT || errno == ENOTDIR;
-    return contents.empty();
+    if (!readWholeFile(configPath_, contents) && errno != ENOENT && errno != ENOTDIR) return std::nullopt;
+    return contents;
 }
+
+bool StreamConfigManager::isFileMissingOrEmpty() const {
+    const auto text = readText();
+    return text && text->empty();
+}
+
+namespace {
+
+/// Names each direction the driver doesn't know, such as "sendOnly": its stream receives (#623).
+void warnOfUnknownDirections(const std::vector<SavedStreamEntry>& entries) {
+    static constexpr size_t kMaxLoggedText = 64;
+    for (const auto& entry : entries) {
+        if (!entry.config) continue;  // logged as unreadable
+        const SDPSession& sdp = entry.config->sdp;
+        const auto known = {"recvonly", "sendonly", "sendrecv", "inactive"};
+        if (std::find(known.begin(), known.end(), sdp.direction) != known.end()) continue;
+        AES67_NOTICEF("WARNING: stream '%s' has the unknown direction \"%s\", so it is a receive stream. "
+                      "To send, it needs \"sendonly\"",
+                      forLog(sdp.sessionName, kMaxLoggedText).c_str(), forLog(sdp.direction, kMaxLoggedText).c_str());
+    }
+}
+
+} // namespace
 
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
-    std::string json;
+    std::string& json = result.text.emplace();
     if (!readWholeFile(configPath_, json)) {
         if (errno == ENOENT || errno == ENOTDIR) {
             AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
@@ -428,6 +513,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         // config, which must not be saved over
         AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
                       configPath_.c_str(), whyNotRead(errno).c_str());
+        result.text.reset();
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
@@ -449,26 +535,15 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         result.status = LoadedStreamConfig::Status::Loaded;
         result.entries = std::move(*entries);
         AES67_LOGF("StreamConfigManager: Read %zu stream entries from %s", result.entries.size(), configPath_.c_str());
+        warnOfUnknownDirections(result.entries);
         return result;
     }
 
-    // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
-    // replace it (#157).
+    // Corrupt. The file stays as it is, and saveConfig() refuses to replace it
+    // (#157), so it needs no copy (#629)
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_NOTICEF("WARNING: %s %s: no streams are loaded. Restart Core Audio after fixing it", configPath_.c_str(),
-                  whyNotReplace(json).value_or("can't be used").c_str());
-
-    ReplaceOptions options;
-    options.checkDirectory = true;
-    // The copy must not be open to more users than the file is
-    struct stat st;
-    options.mode = static_cast<mode_t>(stat(configPath_.c_str(), &st) == 0 ? (st.st_mode & 0777) : 0600);
-    const std::string problem = replaceFileAtomically(configPath_ + ".bak", json, options);
-    if (problem.empty()) {
-        AES67_NOTICEF("%s is copied to .bak", configPath_.c_str());
-    } else {
-        AES67_NOTICEF("WARNING: %s is not copied to .bak: %s", configPath_.c_str(), problem.c_str());
-    }
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Restart Core Audio after "
+                  "fixing it", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
     return result;
 }
 
@@ -534,6 +609,7 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
     if (config.dscp != kDscpRtp) {
         json.add("dscp", JsonValue::number(static_cast<uint64_t>(config.dscp)));
     }
+    if (config.trimDb != 0.0) json.add("trimDb", JsonValue::number(config.trimDb));
     JsonValue sdp = sdpToJSON(config.sdp);
     addAll(sdp, config.otherSdpFields);
     JsonValue mapping = mappingToJSON(config.mapping);
@@ -649,6 +725,19 @@ public:
         if (!value) return;
         const auto n = value->asDouble();
         if (!n) return fail(key);
+        out = *n;
+    }
+
+    /// A number from `min` to `max`; anything else is logged with the range.
+    void number(const char* key, double& out, double min, double max) {
+        const JsonValue* value = member(key);
+        if (!value) return;
+        const auto n = value->asDouble();
+        if (!n || !(*n >= min && *n <= max)) {
+            if (ok_) AES67_LOGF("StreamConfigManager: %s field \"%s\" must be %g to %g", what_, key, min, max);
+            ok_ = false;
+            return;
+        }
         out = *n;
     }
 
@@ -835,6 +924,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     // routes the stream's group when it starts
     r.text("networkInterface", config.networkInterface);
     r.unsignedInt("dscp", config.dscp, kDscpMax);
+    r.number("trimDb", config.trimDb, kMinTrimDb, kMaxTrimDb);
 
     const JsonValue* sdp = r.object("sdp");
     const JsonValue* mapping = r.object("mapping");

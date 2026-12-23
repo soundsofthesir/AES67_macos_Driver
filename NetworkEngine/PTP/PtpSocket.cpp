@@ -104,6 +104,7 @@ bool Socket::open(const Options& options, std::string* failure) {
     trySet(SOL_SOCKET, SO_REUSEPORT, "SO_REUSEPORT", on);
     trySet(IPPROTO_IP, IP_MULTICAST_TTL, "IP_MULTICAST_TTL", options.ttl);
     trySet(IPPROTO_IP, IP_MULTICAST_LOOP, "IP_MULTICAST_LOOP", loop);
+    if (options.receiveDestination) trySet(IPPROTO_IP, IP_RECVDSTADDR, "IP_RECVDSTADDR", on);
     if (::setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, sizeof(on)) < 0) {
         timestampFailure_ = std::strerror(errno);
     }
@@ -143,6 +144,7 @@ bool Socket::open(const Options& options, std::string* failure) {
 long Socket::receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t& sourceAddress) {
     hostTicks = 0;
     sourceAddress = 0;
+    destination_ = 0;
     if (fd_ < 0) {
         return -1;
     }
@@ -165,6 +167,8 @@ long Socket::receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t
             uint64_t kernelTicks = 0;
             std::memcpy(&kernelTicks, CMSG_DATA(c), sizeof(kernelTicks));
             hostTicks = hostTimeFromKernelTimestamp(kernelTicks);
+        } else if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVDSTADDR) {
+            std::memcpy(&destination_, CMSG_DATA(c), sizeof(destination_));
         }
     }
     sourceAddress = source.sin_addr.s_addr;

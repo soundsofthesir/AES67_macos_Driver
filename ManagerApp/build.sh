@@ -10,10 +10,13 @@ if [ "$1" = "--force" ]; then
     FORCE=1
 fi
 
-# Incremental build: skip if binary is newer than all Swift sources and the version
+# Incremental build: skip if binary is newer than all Swift sources, the texts
+# and the version. The app bundle has copies of the texts, so leave it out.
 BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
 if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find . ../VERSION.txt \( -name '*.swift' -o -name VERSION.txt \) -newer "$BINARY" 2>/dev/null)
+    CHANGED=$(find . ../VERSION.txt -name AES67Manager.app -prune -o \
+        \( -name '*.swift' -o -name '*.strings' -o -name '*.stringsdict' -o -name VERSION.txt \) \
+        -newer "$BINARY" -print 2>/dev/null)
     if [ -z "$CHANGED" ]; then
         echo "AES67 Manager: Up to date"
         exit 0
@@ -24,10 +27,13 @@ echo "Building AES67 Manager..."
 
 # Compile Swift files - include all Views and Models
 SOURCES=(
+  Models/Localization.swift
   Models/AppSettings.swift
   Models/StreamInfo.swift
+  Models/SystemChecks.swift
   Models/ChannelRange.swift
   Models/StreamValidation.swift
+  Models/SDPImport.swift
   Models/ConfigurationStore.swift
   Models/DriverManager.swift
   Models/SpokenText.swift
@@ -45,6 +51,22 @@ SOURCES=(
   AES67ManagerApp.swift
 )
 
+# In the macOS 27 SDK @State is a macro, and its plugin comes only with Xcode.
+# Asked only after swiftc failed, so a wrong guess here can't stop a build.
+compile_failed() {
+  local sdk_version platform
+  sdk_version="$(xcrun --show-sdk-version --sdk macosx)"
+  # The Command Line Tools have no platform folder
+  platform="$(xcrun --show-sdk-platform-path --sdk macosx 2>/dev/null)" || platform=""
+  if [ "${sdk_version%%.*}" -ge 27 ] &&
+     [ ! -e "$platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]; then
+    echo "The Manager app needs Xcode with this SDK. If you have it, select it:" >&2
+    echo "  sudo xcode-select -s /Applications/Xcode.app" >&2
+    echo "Without Xcode, leave the app out: run cmake again with -DBUILD_MANAGER_APP=OFF" >&2
+  fi
+  exit 1
+}
+
 # Universal binary, like the driver
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 for ARCH in arm64 x86_64; do
@@ -56,7 +78,7 @@ for ARCH in arm64 x86_64; do
     -framework AppKit \
     -framework CoreAudio \
     -framework UniformTypeIdentifiers \
-    "${SOURCES[@]}"
+    "${SOURCES[@]}" || compile_failed
 done
 lipo -create -output AES67Manager AES67Manager-arm64 AES67Manager-x86_64
 rm AES67Manager-arm64 AES67Manager-x86_64
@@ -71,6 +93,12 @@ mv AES67Manager AES67Manager.app/Contents/MacOS/
 
 # Copy Info.plist
 cp Resources/Info.plist AES67Manager.app/Contents/
+
+# Copy the texts, one .lproj folder for each language. Remove the old copies
+# first, so that a language taken out of Resources also leaves the app.
+rm -rf AES67Manager.app/Contents/Resources/*.lproj
+plutil -lint -s Resources/*.lproj/*.strings Resources/*.lproj/*.stringsdict
+cp -R Resources/*.lproj AES67Manager.app/Contents/Resources/
 
 # The version is VERSION.txt's, as in the driver: "0.1.0-build.23" is version
 # 0.1.0, build 23

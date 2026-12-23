@@ -102,6 +102,11 @@ struct Network {
     // first one depends on the seed. 0: off
     unsigned syncCleanEvery{0};
     SyncBursts bursts;
+    // Each Sync arrives this often, 20 us apart (#469), all with the same
+    // queueing and equally early. The repeats have send times 20 us apart too,
+    // or all the send time of the first
+    unsigned copies{1};
+    bool sameSendTime{false};
 };
 
 // Forged Delay_Resps that answer first (#149): from startSeconds, every nth
@@ -165,10 +170,16 @@ public:
                     waiting_.push_back(nextSync);
                 } else if (!out(nextSync) && !lost()) {
                     const uint64_t t1 = master_.at(nextSync);
-                    const uint64_t t2 = nextSync + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs +
-                                                                         queueing(nextSync, true) + noise()) -
-                                        static_cast<uint64_t>(early(nextSync));
-                    deliverSync(t2, t1);
+                    const double held = network_.delayNs + network_.asymmetryNs + queueing(nextSync, true);
+                    const auto t2 = nextSync + static_cast<uint64_t>(held + noise());
+                    const auto earlyNs = static_cast<uint64_t>(early(nextSync));
+                    deliverSync(t2 - earlyNs, t1);
+                    std::uniform_real_distribution<double> either(-network_.timestampNoiseNs, network_.timestampNoiseNs);
+                    for (uint64_t copy = 1; copy < network_.copies; ++copy) {
+                        const uint64_t after = copy * 20000;
+                        deliverSync(nextSync + after + static_cast<uint64_t>(held + either(copyRng_)) - earlyNs,
+                                    network_.sameSendTime ? t1 : t1 + after);
+                    }
                 }
                 nextSyncNs_ += syncInterval;
             } else {
@@ -324,6 +335,7 @@ private:
     Network network_;
     double syncHz_;
     std::mt19937 rng_;
+    std::mt19937 copyRng_{469};  // its own, so the first of each is the Sync a run without repeats sees
     std::mt19937 noisyRng_;  // its own, so noisy Delay_Resps change no other packet
     uint64_t nowNs_{0};
     uint64_t delayResps_{0};

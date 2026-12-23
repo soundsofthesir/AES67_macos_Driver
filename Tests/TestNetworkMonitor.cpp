@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/NetworkMonitor.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
+#include "FakeInterfaces.h"
 #include "TestSkip.h"
 #include "TestWait.h"
 #include <atomic>
@@ -28,6 +29,12 @@ using State = NetworkInterfaceDetection::InterfaceState;
 
 namespace {
 
+#ifdef __APPLE__
+constexpr const char* kLoopback = "lo0";
+#else
+constexpr const char* kLoopback = "lo";
+#endif
+
 int checksPassed = 0;
 int checksFailed = 0;
 
@@ -44,17 +51,40 @@ int checksFailed = 0;
 
 void testCurrentStateOfRealInterfaces() {
     std::cout << "Interface state resolves names, addresses and auto" << std::endl;
-    const auto loopback = NetworkInterfaceDetection::currentState("lo0");
-    CHECK(loopback && loopback->name == "lo0" && loopback->index > 0 && loopback->ipv4 == "127.0.0.1" && loopback->running,
-          "lo0 should resolve to itself, its index and 127.0.0.1");
+    const auto loopback = NetworkInterfaceDetection::currentState(kLoopback);
+    CHECK(loopback && loopback->name == kLoopback && loopback->index > 0 && loopback->ipv4 == "127.0.0.1" && loopback->running,
+          "the loopback interface should resolve to itself, its index and 127.0.0.1");
     const auto byAddress = NetworkInterfaceDetection::currentState("127.0.0.1");
-    CHECK(byAddress && byAddress->name == "lo0", "an IPv4 address should resolve to the interface holding it");
+    CHECK(byAddress && byAddress->name == kLoopback, "an IPv4 address should resolve to the interface holding it");
     CHECK(!NetworkInterfaceDetection::currentState("en99"), "a missing interface has no state");
     CHECK(!NetworkInterfaceDetection::currentState("192.0.2.1"), "an address no interface holds has no state");
     const auto automatic = NetworkInterfaceDetection::currentState("");
     const auto autoWord = NetworkInterfaceDetection::currentState("auto");
     CHECK(automatic.has_value() == autoWord.has_value() && (!automatic || automatic->name == autoWord->name),
           "\"\" and \"auto\" both mean the same interface");
+}
+
+// #603: a stream set to an interface's second address was announced with the first
+void testASecondAddressIsKept() {
+    std::cout << "#603: an interface named by its second address keeps that address" << std::endl;
+    using Detection = NetworkInterfaceDetection;
+    const TestSupport::FakeAddresses fake({"192.168.1.5", "10.0.0.5"});
+    const std::string& name = fake.interfaceName();
+    CHECK(Detection::resolveIPv4Address("10.0.0.5") == "10.0.0.5", "the second address is the one announced");
+    CHECK(Detection::resolveIPv4Address("192.168.1.5") == "192.168.1.5", "the first one still is too");
+    CHECK(Detection::resolveIPv4Address(name) == "192.168.1.5", "a name gives the first address, as before");
+    CHECK(Detection::resolveIPv4Address("10.0.0.6").empty(), "an address the Mac doesn't have gives none");
+
+    unsigned index = 0;
+    std::string description;
+    CHECK(Detection::socketInterfaceIndex("10.0.0.5", "239.69.99.1", index, description) &&
+              index == if_nametoindex(name.c_str()) && description == name + " 10.0.0.5",
+          "the log names the address given (" << description << ")");
+
+    CHECK(Detection::sendAddress("10.0.0.5").s_addr == inet_addr("10.0.0.5"), "packets are sent from that address");
+    for (const std::string& setting : {name, std::string("auto"), std::string()}) {
+        CHECK(Detection::sendAddress(setting).s_addr == 0, "with '" << setting << "' the kernel picks the address");
+    }
 }
 
 // #119: joins and sends went by the routing table while announcements and the
@@ -65,11 +95,11 @@ void testAutoFollowsTheRoute() {
     using Detection = NetworkInterfaceDetection;
     for (const char* setting : {"", "auto"}) {
         const auto state = Detection::currentState(setting, "127.0.0.1");
-        CHECK(state && state->name == "lo0", "the state is that of the interface with the route");
+        CHECK(state && state->name == kLoopback, "the state is that of the interface with the route");
         CHECK(Detection::resolveIPv4Address(setting, "127.0.0.1") == "127.0.0.1", "and so is the announced address");
     }
-    const auto named = Detection::currentState("lo0", "239.69.99.1");
-    CHECK(named && named->name == "lo0", "a named interface is used whatever the route");
+    const auto named = Detection::currentState(kLoopback, "239.69.99.1");
+    CHECK(named && named->name == kLoopback, "a named interface is used whatever the route");
 
     unsigned index = 99;
     std::string description;
@@ -108,7 +138,7 @@ void testCurrentStateIsThreadSafe() {
     }
     int wrong = 0;
     for (int i = 0; i < 20000; ++i) {
-        const auto loopback = NetworkInterfaceDetection::currentState("lo0");
+        const auto loopback = NetworkInterfaceDetection::currentState(kLoopback);
         if (!loopback || loopback->ipv4 != "127.0.0.1") {
             ++wrong;
         }
@@ -321,7 +351,7 @@ void testMonitorStopsPromptly() {
     const auto start = std::chrono::steady_clock::now();
     {
         NetworkMonitor monitor(config, [](const std::string&, const std::string&) {});
-        monitor.watch("lo0");
+        monitor.watch(kLoopback);
     }
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500),
           "destruction should not wait out the polling interval");
@@ -331,6 +361,7 @@ void testMonitorStopsPromptly() {
 
 int main() {
     testCurrentStateOfRealInterfaces();
+    testASecondAddressIsKept();
     testAutoFollowsTheRoute();
     testCurrentStateIsThreadSafe();
     testMonitorReportsChanges();

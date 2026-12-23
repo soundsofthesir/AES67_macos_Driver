@@ -798,7 +798,7 @@ void testAStepDownAfterASmallStepUpIsFollowed() {
     CHECK(std::fabs(phase) < 20000, "phase within 20 us at the end (" << phase << " ns)");
 }
 
-// #339: Syncs over a 300 us path. After 80 s the master's time is stepNs later
+// #339: Syncs over a 300 us path. After changeAtSeconds the master's time is stepNs later
 // and its rate ratePpm higher. heldNs gives each Sync's queueing by its number
 // from the change on, negative for an early timestamp
 struct SmallStepRun {
@@ -810,13 +810,13 @@ struct SmallStepRun {
 };
 
 template <typename Held>
-SmallStepRun runSmallStep(double syncHz, int64_t stepNs, double ratePpm, Held heldNs) {
+SmallStepRun runSmallStep(double syncHz, int64_t stepNs, double ratePpm, Held heldNs, int changeAtSeconds = 80) {
     Servo servo;
     Master m;
     const auto interval = static_cast<uint64_t>(1e9 / syncHz);
     constexpr uint64_t kDelay = 300000;
-    const int changeAt = static_cast<int>(80 * syncHz);  // the window is full
-    const int last = static_cast<int>(200 * syncHz);
+    const int changeAt = static_cast<int>(changeAtSeconds * syncHz);  // the window is full
+    const int last = changeAt + static_cast<int>(120 * syncHz);
     SmallStepRun r;
     for (int i = 1; i <= last; ++i) {
         const uint64_t at = static_cast<uint64_t>(i) * interval;
@@ -855,6 +855,160 @@ void testASmallStepUpIsFollowedSoon() {
             CHECK(r.state == Servo::State::Locked, name << ": locked at the end (state " << int(r.state) << ")");
             CHECK(r.generation == 1, name << ": no new timeline (generation " << r.generation << ")");
         }
+    }
+}
+
+// #339: a sound line can have too few unqueued Syncs to be trusted just when
+// the step comes. The step is then measured from the last trusted line
+void testASmallStepUpOnALineTrustedBeforeIsFollowed() {
+    std::cout << "A step up of 0.3 ms is followed at 1 Sync/s while the line is not trusted" << std::endl;
+    // Only 5 of the 64 Syncs before the step are unqueued. 25 s earlier there were enough
+    const auto fewUnqueued = [](int i) {
+        if (i >= 0 || i <= -55) return everyThirdUnqueued(i);
+        return i == -30 || i == -10 ? int64_t{0} : 100000 + static_cast<int64_t>((i + 3000) * 37 % 300) * 1000;
+    };
+    // An early Sync is in the window from 82 s before the step on, and is left
+    // out. The Syncs held 30 us keep the line of the unqueued ones from being found
+    const auto withEarly = [](int i) {
+        if (i >= 0) return everyThirdUnqueued(i);
+        if (i == -82 || i == -18) return int64_t{-300000};
+        if (i % 8 == 0) return int64_t{0};
+        if (i % 16 == -4) return int64_t{30000};
+        return 100000 + static_cast<int64_t>((i + 3000) * 37 % 300) * 1000;
+    };
+    const auto check = [](const SmallStepRun& r, const std::string& name) {
+        CHECK(r.wrongSyncs <= 16, name << ": Locked on the old time for " << r.wrongSyncs << " Syncs, limit 16");
+        CHECK(r.worstLaterNs < 50000, name << ": then within 50 us while Locked (" << r.worstLaterNs << " ns)");
+        CHECK(r.state == Servo::State::Locked, name << ": locked at the end (state " << int(r.state) << ")");
+        CHECK(r.generation == 1, name << ": no new timeline (generation " << r.generation << ")");
+    };
+    check(runSmallStep(1.0, 300000, 0.0, fewUnqueued), "few unqueued Syncs");
+    check(runSmallStep(1.0, 300000, 0.0, withEarly, 160), "early Syncs left out");
+}
+
+// #367: Syncs and one Delay_Req a second over a 300 us path. After 80 s the
+// master's time is stepNs later, just after a Sync and before a Delay_Req.
+// syncHeldNs and delayHeldNs give the queueing of each by its number from then
+// on. A negative one reads too low
+struct StepWithDelaysRun {
+    double wrongSeconds{0};     // Locked over 100 us off
+    double worstLineNs{0};      // furthest off the line was, not counting the path delay, from the change on
+    double worstLaterNs{0};     // furthest off while Locked, from 45 s after the change
+    double lowestLaterDelayNs{1e18};  // the lowest path delay from then on
+    Servo::State state{Servo::State::Acquiring};
+    uint32_t generation{0};
+};
+
+template <typename SyncHeld, typename DelayHeld>
+StepWithDelaysRun runStepWithDelays(int syncHz, int64_t stepNs, SyncHeld syncHeldNs, DelayHeld delayHeldNs,
+                                    const Servo::Config& config = {}) {
+    Servo servo(config);
+    Master m;
+    constexpr uint64_t kDelay = 300000;
+    const uint64_t interval = 1000000000ULL / static_cast<uint64_t>(syncHz);
+    const int changeAt = 80 * syncHz;  // the window is full
+    StepWithDelaysRun r;
+    for (int i = 1; i <= 200 * syncHz; ++i) {
+        const uint64_t at = static_cast<uint64_t>(i) * interval;
+        servo.onSync(at + kDelay + static_cast<uint64_t>(syncHeldNs(i - changeAt)), m.at(at), 0.0);
+        if (i == changeAt) m.stepNs = stepNs;
+        if (i % syncHz == 0) {
+            const uint64_t sent = at + kDelay + 1000000;
+            servo.onDelay(sent, m.at(sent + kDelay) + static_cast<uint64_t>(delayHeldNs((i - changeAt) / syncHz)), 0.0);
+        }
+        const auto e = servo.estimate();
+        if (!e || i < changeAt) continue;
+        const double phase = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at + kDelay)));
+        const double line = static_cast<double>(static_cast<int64_t>(e->masterAt(at + kDelay) - m.at(at))) - servo.pathDelayNs();
+        r.worstLineNs = std::max(r.worstLineNs, std::fabs(line));
+        const bool later = i >= changeAt + 45 * syncHz;
+        if (later) r.lowestLaterDelayNs = std::min(r.lowestLaterDelayNs, servo.pathDelayNs());
+        if (servo.state() != Servo::State::Locked) continue;
+        if (std::fabs(phase) > 100000) r.wrongSeconds += 1.0 / syncHz;
+        if (later) r.worstLaterNs = std::max(r.worstLaterNs, std::fabs(phase));
+    }
+    r.state = servo.state();
+    r.generation = servo.generation();
+    return r;
+}
+
+void testASmallStepDownIsFollowed() {
+    std::cout << "A step down of 0.2 to 0.45 ms is followed on the same timeline" << std::endl;
+    for (const int hz : {1, 8}) {
+        for (const int64_t stepNs : {-200000, -300000, -450000}) {
+            const StepWithDelaysRun r = runStepWithDelays(hz, stepNs, everyThirdUnqueued, everyThirdUnqueued);
+            const std::string name = std::to_string(stepNs / 1000) + " us at " + std::to_string(hz) + " Sync/s";
+            const double limit = hz == 1 ? 12.0 : 5.0;
+            CHECK(r.wrongSeconds <= limit, name << ": Locked on the old time for " << r.wrongSeconds << " s, limit " << limit);
+            CHECK(r.worstLaterNs < 50000, name << ": within 50 us while Locked from 45 s on (" << r.worstLaterNs << " ns)");
+            CHECK(r.lowestLaterDelayNs > 290000, name << ": the path delay is back at 300 us (" << r.lowestLaterDelayNs << " ns)");
+            CHECK(r.state == Servo::State::Locked, name << ": locked at the end (state " << int(r.state) << ")");
+            CHECK(r.generation == 1, name << ": no new timeline (generation " << r.generation << ")");
+        }
+    }
+}
+
+// #367: when the step comes, the line is not trusted, or the Sync just before
+// the first one below it is not on it, or an early Sync comes after the step
+void testASmallStepDownIsFoundLater() {
+    std::cout << "A step down of 0.3 ms at 1 Sync/s is found when the first Sync after it can't show it" << std::endl;
+    // Only 5 of the 64 Syncs before the step are unqueued. 25 s earlier there were enough
+    const auto fewUnqueued = [](int i) {
+        if (i >= 0 || i <= -55) return everyThirdUnqueued(i);
+        return i == -30 || i == -10 ? int64_t{0} : 100000 + static_cast<int64_t>((i + 3000) * 37 % 300) * 1000;
+    };
+    // The first Sync after the step is 0.2 ms above the old line
+    const auto earlyFirst = [](int i) { return i == 1 ? int64_t{-500000} : everyThirdUnqueued(i); };
+    // Nothing was early before these two, which are 0.2 ms above the old line
+    const auto earlyAbove = [](int i) { return i == 5 || i == 8 ? int64_t{-500000} : everyThirdUnqueued(i); };
+    // An early Sync before the step is left out. One after it is halfway up to the old line
+    const auto earlyLater = [](int i) {
+        if (i == -20) return int64_t{-300000};
+        return i == 8 ? int64_t{-150000} : everyThirdUnqueued(i);
+    };
+    const auto check = [](const auto& syncHeld, const std::string& name, double limit) {
+        const StepWithDelaysRun r = runStepWithDelays(1, -300000, syncHeld, everyThirdUnqueued);
+        CHECK(r.wrongSeconds <= limit, name << ": Locked on the old time for " << r.wrongSeconds << " s, limit " << limit);
+        CHECK(r.worstLaterNs < 50000, name << ": within 50 us while Locked from 45 s on (" << r.worstLaterNs << " ns)");
+        CHECK(r.lowestLaterDelayNs > 290000, name << ": the path delay is back at 300 us (" << r.lowestLaterDelayNs << " ns)");
+        CHECK(r.state == Servo::State::Locked, name << ": locked at the end (state " << int(r.state) << ")");
+        CHECK(r.generation == 1, name << ": no new timeline (generation " << r.generation << ")");
+    };
+    // About 1 Sync in 11 was on the line, so it takes about 33 until 3 of them
+    // should have been (smallDownExpected)
+    check(fewUnqueued, "few unqueued Syncs before it", 36.0);
+    check(earlyFirst, "an early Sync just after it", 16.0);
+    check(earlyAbove, "two Syncs above the old line 5 and 8 s after it", 16.0);
+    check(earlyLater, "an early Sync 8 s after it", 16.0);
+}
+
+// #367: every Sync held 300 us for 30 s looks like a step down. It is not one
+// unless the Delay_Reqs moved with them
+void testQueuedSyncsAreNotASmallStepDown() {
+    std::cout << "Syncs all held 300 us for 30 s are not taken for a step down" << std::endl;
+    for (const int hz : {1, 8}) {
+        const auto held = [hz](int i) {
+            return i >= 0 && i < 30 * hz ? 300000 + static_cast<int64_t>(i * 37 % 10) * 1000 : everyThirdUnqueued(i);
+        };
+        const auto oneLow = [](int i) { return i == 5 ? int64_t{-300000} : everyThirdUnqueued(i); };
+        // 9 in 10 held for as long as the Syncs. The others look like a step
+        const auto mostHeld = [](int i) {
+            return (i + 3000) % 10 == 4 && i > 0 ? int64_t{0} : 300000 + int64_t{(i + 3000) % 7} * 1000;
+        };
+        // At 1 Sync/s the queued Syncs tilt the line, so compare with a servo
+        // that doesn't look for small steps down
+        Servo::Config off;
+        off.smallDownDelays = 0;
+        const auto check = [&](const char* name, const auto& delayHeld) {
+            const StepWithDelaysRun r = runStepWithDelays(hz, 0, held, delayHeld);
+            const StepWithDelaysRun without = runStepWithDelays(hz, 0, held, delayHeld, off);
+            CHECK(r.worstLineNs <= without.worstLineNs, hz << " Sync/s, " << name << ": the line moves no further ("
+                                                           << r.worstLineNs << " ns, " << without.worstLineNs << ")");
+            CHECK(r.generation == 1, hz << " Sync/s, " << name << ": no new timeline (generation " << r.generation << ")");
+        };
+        check("Delay_Reqs as before", everyThirdUnqueued);
+        check("one Delay_Resp 300 us low", oneLow);
+        check("most Delay_Reqs held too", mostHeld);
     }
 }
 
@@ -2237,6 +2391,10 @@ int main() {
     testLeavingASyncOutCorrectsThePathDelay();
     testAStepDownAfterASmallStepUpIsFollowed();
     testASmallStepUpIsFollowedSoon();
+    testASmallStepUpOnALineTrustedBeforeIsFollowed();
+    testASmallStepDownIsFollowed();
+    testASmallStepDownIsFoundLater();
+    testQueuedSyncsAreNotASmallStepDown();
     testAChangeOfRateIsNotASmallStep();
     testTwoEarlySyncsAreNotASmallStep();
     testAStepWithEveryThirdSyncHeldIsFollowed();

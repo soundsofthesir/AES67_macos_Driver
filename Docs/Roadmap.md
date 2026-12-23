@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Experimental.** Updated 22 December 2026.
+> **Experimental.** Updated 23 December 2026.
 
 A free, open-source AES67 driver for the Mac. The goal is to get a console's network audio onto a Mac without a licence, and to send the Mac's apps back out to the network as separate streams.
 
@@ -13,12 +13,12 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 | Receive | Working | Fixed latency, 8 ms by default. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
 | Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. RTCP reports for send and receive streams are off by default and not tried with real devices. |
 | PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. The accuracy work since then has been tested only in simulation and CI. With `"grandmaster": true`, the Mac becomes the grandmaster when the network has none. That is off by default and not tested on a real network. Peer-to-peer delay is an option, off by default and not tried with a real switch. |
-| Manager app | Planned | Builds and runs on Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
+| Manager app | Planned | Builds for Apple Silicon and Intel, but doesn't control the driver yet. Streams are set with `aes67ctl` or in `streams.json`. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service. |
 
-CI builds and tests code changes on macOS (universal Release, AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer) and on Linux. A pull request starts only the macOS jobs that can test what it changes, and a draft starts none. After a merge that changes code, all of them run. A nightly run repeats the timing-sensitive tests on the newest macOS runner and executes the Intel slice through Rosetta.
+CI builds and tests code changes on macOS (universal Release, AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer) and on Linux. A pull request starts only the macOS jobs that can test what it changes, and a draft starts none. After a merge that changes code, all of them run. A nightly run does the whole suite on macOS 26 and 27, repeats the timing-sensitive tests there, and does the whole suite on an Intel machine with macOS 15.
 
-The driver reads stream announcements, RTP and PTP packets, and RTCP reports if they are turned on, from any device on the network inside the Mac's audio system. The SDP, RTP, RTCP and PTP parsers refuse malformed fields, the number of PTP masters tracked and the number of Syncs kept from the one being followed have fixed limits so a flood of packets can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. CI replays a fuzz corpus on every code change. Every night it fuzzes each parser, and what a receive stream does with a series of packets. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
+The driver reads stream announcements, RTP and PTP packets, and RTCP reports if they are turned on, from any device on the network inside the Mac's audio system. The SDP, RTP, RTCP and PTP parsers refuse malformed fields, the number of PTP masters tracked and the number of Syncs kept from the one being followed have fixed limits so a flood of packets can't grow memory, and one malformed RTP packet can't cause the next good one to be dropped. CI replays a fuzz corpus on every code change. Every night it fuzzes each parser, and what a receive stream and the PTP receiver do with a series of packets. A C++ exception in a Core Audio callback returns an error instead of terminating coreaudiod, and a start that fails partway is rolled back.
 
 ## Done
 
@@ -32,7 +32,7 @@ The driver reads stream announcements, RTP and PTP packets, and RTCP reports if 
 
 In order. Each phase builds on the ones before it, so dates aren't promised. Each issue below has the matching phase label, and each phase lists its issues in the order they will be worked. Fixes for problems testers hit come before features.
 
-Phase 4 is under way. Finding streams on the network, the Mac as grandmaster, the [hardware test guide](HardwareTesting.md) and many of the pre-release fixes are done. Testing with Dante, the stream manager split and the rest of the fixes are left. Phases 2 and 3 each have one issue left. #309 needs a run on a real Mac and then, if that shows the same fault, a driver change. #28 needs real AES67 devices.
+Phase 4 is under way. Finding streams on the network, the Mac as grandmaster, the [hardware test guide](HardwareTesting.md), the stream manager split and many of the pre-release fixes are done. Testing with Dante and the rest of the fixes are left. Phases 2 and 3 each have one issue left. #309 needs a run on a real Mac and then, if that shows the same fault, a driver change. #28 needs real AES67 devices.
 
 ### Phase 2: Multichannel transmit (done except #309)
 
@@ -48,14 +48,14 @@ Needed for several senders to stay sample-aligned. The software work is finished
 
 ### Phase 4: Discovery, Dante, pre-release fixes (in progress)
 
-`aes67ctl browse` now finds streams on the network, but its RAVENNA, NMOS and Dante parts haven't been tried with real devices. Next is working with Dante, which most users have. Then the problems testers of the pre-release are likely to hit, and the stream manager split that runtime control needs. #309 from phase 2 runs alongside, because it sets how many channels the driver can carry.
+`aes67ctl browse` now finds streams on the network, but its RAVENNA, NMOS and Dante parts haven't been tried with real devices. Next is working with Dante, which most users have. Then the problems testers of the pre-release are likely to hit. #309 from phase 2 runs alongside, because it sets how many channels the driver can carry.
 
 1. [#377](https://github.com/soundsofthesir/AES67_macos_Driver/issues/377): Test with a Dante device. Needs hardware.
 2. [#378](https://github.com/soundsofthesir/AES67_macos_Driver/issues/378): A `--dante` option that only writes streams Dante will play, based on what #377 finds.
 3. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
 4. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
 5. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): Measure the `kernelSendTime` setting in `ptp.json` on hardware and decide its default. The steps are in the [hardware test guide](HardwareTesting.md#measuring-kernelsendtime). It takes the time a Delay_Req was sent from the kernel's stamp on the looped-back packet.
-6. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added.
+6. [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141): Split the stream manager before runtime control is added. All four parts are built: the saved file, the channels, starting and stopping streams, and announcing them.
 7. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
 
 ### Phase 5: Shared networks
@@ -63,13 +63,14 @@ Needed for several senders to stay sample-aligned. The software work is finished
 Before the driver is used on networks other people control. #339, #337 and #342 are the PTP faults moved from phase 3.
 
 1. [#312](https://github.com/soundsofthesir/AES67_macos_Driver/issues/312): Delay_Resp forgeries that need authentication to stop. Until then, on a path where every queued Delay_Req is held at least Q, a lone unqueued exchange that arrives while the path delay is still high leaves it up to Q / 2 - 50 µs high until a second one comes within 63 exchanges of it, because it looks the same as a forged reply ([#331](https://github.com/soundsofthesir/AES67_macos_Driver/issues/331)).
-2. [#364](https://github.com/soundsofthesir/AES67_macos_Driver/issues/364): Test: the continuous audio check of the clock recovery test failed once in the macOS release job, with 1,340 of 384,000 samples silent. It isn't known yet whether packets came late on a busy runner or the receiver lost audio.
-3. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): Check on real equipment that PTP and receive streams get their packets back when they join their multicast group again after a silence: on a Mac whose AES67 interface is in a bridge, and on a switch with IGMP snooping. Needs hardware.
-4. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is followed after a few Syncs in most simulated runs. Left, all in simulation: at 1 Sync a second, about 1 run in 320 is still Locked on the old time for 20 s or more, and 1 in 10 where 1 Sync in 40 is timestamped early. Where only 1 Sync in 20 is unqueued, or no Syncs come for 10 s of every 20 s, it is more than 1 in 3. A sudden rise of the master's rate, by 2 to 30 ppm, is now taken for a step more often, in about 1 run in 7 at 1 Sync a second, where it was 1 in 9. The servo then has to lock again.
-5. [#362](https://github.com/soundsofthesir/AES67_macos_Driver/issues/362): PTP: with 1 Sync in 40 timestamped early, one low Delay_Resp around a small step up can still move the path delay by over 55 µs. In simulation that happened in 16 of 13,248 runs at 8 Syncs a second, by up to 198 µs, and in 200 of 13,248 at 1 a second, by up to 292 µs. In 9 runs the servo also does a little worse than before after the network path gets 200 µs shorter.
+2. [#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353): PTP and receive streams join their multicast group again after a silence. Left: check on real equipment that their packets come back, on a Mac whose AES67 interface is in a bridge and on a switch with IGMP snooping. Needs hardware.
+3. [#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339): PTP: a step up of the master's time of over 0.12 ms, up to 0.5 ms, is followed after a few Syncs in most simulated runs. Left, all in simulation at 1 Sync a second: after a step of 0.15 to 0.5 ms, about 1 run in 320 is still Locked on the old time for 20 s or more, and 1 in 10 where 1 Sync in 40 is timestamped early. After a step of 0.2 to 0.4 ms, it is more than 1 in 3 where only 1 Sync in 20 is unqueued, or where no Syncs come for 10 s of every 20 s. A sudden rise of the master's rate, by 2 to 30 ppm, is now taken for a step more often, in about 1 run in 7, where it was 1 in 9. The servo then has to lock again.
+4. [#367](https://github.com/soundsofthesir/AES67_macos_Driver/issues/367): PTP: a step down of the master's time of over 0.12 ms, up to 0.5 ms, is now followed in most simulated runs. Left, all in simulation, after a step of 0.2 to 0.45 ms: at 1 Sync a second, about 1 run in 6 is still Locked over 100 µs off for 20 s or more, and 1 in 4 where 1 Sync in 40 is timestamped early. At 8 a second it is 1 in 50, and 1 in 14 with early Syncs. Where only 1 packet in 20 is unqueued, at 1 Sync a second, it is 4 in 5 after a step of 0.2 to 0.4 ms. A sudden fall of the master's rate can be taken for a step. With peer-to-peer delay such a step isn't recognised.
+5. [#362](https://github.com/soundsofthesir/AES67_macos_Driver/issues/362): PTP: with 1 Sync in 40 timestamped early, one low Delay_Resp around a step up of 0.15 to 0.45 ms can still move the path delay by over 55 µs. In simulation that happened in 16 of 30,720 runs at 8 Syncs a second, by up to 98 µs, and in 292 of 30,720 at 1 a second, by up to 294 µs. It also happens after a gap in the Syncs when the master's rate changes, mostly at 1 Sync every 2 seconds. After the network path gets 200 µs shorter, the servo does a little worse than before in 15 of 3,840 simulated runs.
 6. [#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337): PTP: Sync timestamps 0.2 to 1 ms early no longer keep the servo from locking, and seldom lift its line, where enough Syncs are unqueued to show the line they lie on. Left: with 1 Sync in 40 early, about 1 simulated run in 9 at 8 Syncs a second and 1 in 5 at 1 a second still misses a limit of the test suite, and about 1 in 17 and 1 in 15 is Locked over 100 µs off for a time. Where only about 1 Sync in 20 is unqueued, or timestamp noise is ±20 µs, it is little better than before. Where the network holds most Syncs for about the same time, 1 Sync comes a second and 1 in 8 or fewer is unqueued, the servo is Locked over 100 µs off for longer than before.
-7. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo now keeps those from before it until enough new ones have come. A few queued Syncs on one side of the gap now seldom tilt its line. Left, all in simulation: at 1 Sync a second it can still be Locked over 100 µs off after a gap, in about 1 run of 6 minutes in 15 with 55 s of every 120 s without Syncs, and 1 in 7 with 50 s of every 60 s. It takes longer when the master's time or rate changes while Syncs stop and start every few seconds, or when 12 or more Syncs in a row are queued after a gap.
+7. [#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342): PTP: after a gap in the Syncs, the servo keeps those from before it until enough new ones have come. At 2 Syncs a second or fewer it now also keeps the rate of its line for a time after that. A few queued Syncs on one side of the gap now seldom tilt the line. Left, all in simulation at 1 Sync a second, in runs of 8 minutes: the servo is still Locked over 100 µs off for a time in about 1 run in 17 with 55 s of every 120 s without Syncs, 1 in 6 with 30 s of every 60 s, and 1 in 5 with 50 s of every 60 s. It also happens when the master's time or rate changes while Syncs stop and start every few seconds, or when 13 or more Syncs in a row are queued after a gap of 55 s.
 8. [#403](https://github.com/soundsofthesir/AES67_macos_Driver/issues/403): Installer: try a signed build on a real Mac: install, uninstall, and the Core Audio restart with SIP on.
+9. [#621](https://github.com/soundsofthesir/AES67_macos_Driver/issues/621): Tests on the macOS versions and Macs that the README names. The nightly run covers macOS 26 and 27, and an Intel machine with macOS 15. Left: macOS 13 and 14, and the driver inside Core Audio. Both need a real Mac.
 
 ### Phase 6: Manager app and control channel
 
@@ -78,11 +79,10 @@ The Manager app controls the driver directly. Streams announced on the network a
 - PTP lock and offset, packet loss, audio that arrived but was written too late to play, and the network interface in use, shown live. The driver already counts late audio per stream.
 - Plain warnings for common network problems: no IGMP querier on the switch, the AES67 interface in a bridge (Internet Sharing), Energy Efficient Ethernet, Wi-Fi, and streams outside Dante's 239.69.x.x range.
 
-1. [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27): The app controls the driver, as set out in the [plan](ControlChannel-Plan.md). The probe that tests the channel is written, but hasn't run on a Mac yet. The messages for driver info, status and the stream list exist, and a stream that doesn't start has a reason in them, but the driver doesn't publish them yet. Commands to change streams, and the app's side, are also left.
+1. [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27): The app controls the driver, as set out in the [plan](ControlChannel-Plan.md). The probe that tests the channel passed on a GitHub runner with macOS 15. The key file that lets only administrators change streams, and macOS 26, still need a run on a real Mac. The messages for driver info, status and the stream list exist, and a stream that doesn't start has a reason in them, but the driver doesn't publish them yet. Commands to change streams, and the app's side, are also left.
 2. [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38): App overhaul.
 3. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Live status of the clock source, changing it without a restart, and a choice in the app. The first two need #27. `clockSource` in `streams.json` already sets it when Core Audio starts.
-4. [#172](https://github.com/soundsofthesir/AES67_macos_Driver/issues/172): Trim, and reporting the resource bundle to Core Audio. Channel names, a device name with its own UID, main volume and mute are done. How apps show the names hasn't been checked on a real Mac.
-5. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Manager: translation. The views have VoiceOver labels, but nobody has tried them with VoiceOver yet.
+4. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Manager: translation. The app can be translated, but has only English so far ([how to translate it](Translation.md)). The views have VoiceOver labels, but nobody has tried them with VoiceOver yet.
 
 ### Phase 7: Per-app routing, later features
 
@@ -105,7 +105,7 @@ Example for a service or live show, with up to 8 channels per stream:
 2. [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47): More than one Core Audio device.
 3. [#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43): Resampling for senders on unrelated clocks that can't follow PTP.
 4. [#177](https://github.com/soundsofthesir/AES67_macos_Driver/issues/177): SAP over IPv6.
-5. [#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349): PTP: peer-to-peer delay is an option in `ptp.json`, `peerDelay`, off by default. It has been tested only in simulation and on the Mac's loopback interface. Left: a test with a real peer-to-peer switch, which needs hardware, keeping the servo's line when the same grandmaster arrives through another sender, and showing it in `aes67ctl status`.
+5. [#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349): PTP: peer-to-peer delay is an option in `ptp.json`, `peerDelay`, off by default. It has been tested only in simulation and on the Mac's loopback interface. Left: a test with a real peer-to-peer switch, which needs hardware, keeping the servo's line when the same grandmaster arrives through another sender, and showing the `PTP: peer delay:` lines in `aes67ctl status`. It is also open whether the Mac should go on answering Delay_Req when it is the grandmaster with this option on, as it does now.
 
 ## Testing with real devices
 
@@ -115,12 +115,14 @@ Testers do this alongside the phases. The [hardware test guide](HardwareTesting.
 - Dante devices play streams sent from the Mac, and send streams to it ([#377](https://github.com/soundsofthesir/AES67_macos_Driver/issues/377)). Then the same with RAVENNA devices.
 - Stereo and 8-channel streams, and runs of several hours ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)).
 - Several senders stay in sync with each other.
+- RTCP reports go to and come from a real device ([steps](HardwareTesting.md#rtcp-reports)).
 
 ## Not planned for now
 
 - Formal SMPTE ST 2110-30 conformance.
 - NMOS connection control (IS-05), and the Mac as an NMOS node. `aes67ctl browse` only lists the streams NMOS devices offer.
 - Redundant networks (ST 2022-7).
+- SIP, which other devices may use to set up unicast streams.
 
 These matter for broadcast facilities, which usually buy certified products. They may come later if people need them.
 

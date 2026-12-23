@@ -11,6 +11,8 @@
 #include "StreamChannelMapper.h"
 #include "Json.h"
 #include "Dscp.h"
+#include "StreamTrim.h"
+#include "Clock/ClockSourceSetting.h"
 #include <string>
 #include <vector>
 #include <optional>
@@ -42,6 +44,10 @@ struct PersistedStreamConfig {
     // the default.
     uint8_t dscp{kDscpRtp};
 
+    // Level correction in dB, kMinTrimDb to kMaxTrimDb (#172). Saved only when
+    // not 0.
+    double trimDb{0.0};
+
     // Fields of the entry and its "sdp" and "mapping" objects that this
     // version doesn't know, written back as they were (#157)
     JsonValue::Object otherFields;
@@ -64,12 +70,13 @@ struct SavedStreamEntry {
 struct LoadedStreamConfig {
     enum class Status {
         Missing,  ///< no config file, or an empty one
-        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the last two copied to .bak)
+        Corrupt,  ///< can't be read, not JSON, or not shaped like streams.json (the file stays as it is)
         UnknownVersion,  ///< of a version this driver doesn't know (see unknownVersion())
         Loaded,
     };
     Status status{Status::Missing};
     std::vector<SavedStreamEntry> entries;
+    std::optional<std::string> text;  ///< the whole file; "" without one, nullopt if it can't be read
 };
 
 //
@@ -89,6 +96,9 @@ public:
     static constexpr double kDefaultLatencyMs = 8.0;
     static constexpr double kMinLatencyMs = 2.0;
     static constexpr double kMaxLatencyMs = 20.0;
+
+    /// Longest "deviceName", in bytes of UTF-8.
+    static constexpr size_t kMaxDeviceNameBytes = 64;
 
     /// Largest streams.json that is read or written (#160). An entry with a
     /// full SDP is about 3 KB, and the device's 128 channels each way are at
@@ -126,7 +136,16 @@ public:
     /// no file, no value or an unknown version, and, with a log line, if it isn't a number in range.
     static double loadLatencyMs();
 
-    /// "rtcp" from the first config file found: whether send streams send
+    /// "clockSource" from the same file: what may steer the device clock.
+    /// Automatic without one and, with a log line, if it isn't one of the values allowed.
+    static ClockSourceSetting loadClockSource();
+
+    /// "deviceName" from the first config file found: the device's name in
+    /// Core Audio (#172). Empty if there is no file, no value or an unknown
+    /// version, and, with a log line, if it isn't a name the device can have.
+    static std::string loadDeviceName();
+
+    /// "rtcp" from the first config file found: whether streams send
     /// RTCP reports. False without it, and, with a log line, if it isn't true
     /// or false.
     static bool loadRtcpEnabled();
@@ -142,13 +161,21 @@ public:
     /// is an error too if the old file can't be read or whyNotReplace() names
     /// a reason to keep it, if the new one would be over kMaxFileBytes, or if
     /// another user could redirect the write: the file is a symlink, or its
-    /// directory belongs to or can be written by others (#160). Each is logged.
+    /// directory belongs to or can be written by others (#160). Each is logged,
+    /// and on failure `error` says why, worded to follow "streams are not saved: ".
+    /// On success `written` is the file's new text. This takes no lock. The
+    /// caller tries to take a ConfigLock first, as StreamsFile::save() does,
+    /// which also saves when it can't have the lock.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                    const std::vector<JsonValue>& kept = {});
+                    const std::vector<JsonValue>& kept = {}, std::string* error = nullptr,
+                    std::string* written = nullptr);
 
-    /// Read the config file, through a symlink too. A corrupt file is copied
-    /// to <path>.bak, unless saveConfig() couldn't write there either.
+    /// Read the config file, through a symlink too. It never writes: a
+    /// corrupt file stays as it is, and so does the user's <path>.bak (#629).
     LoadedStreamConfig loadConfig();
+
+    /// The file's text now: "" without a file, nullopt if it can't be read.
+    std::optional<std::string> readText() const;
 
     /// Whether there is nothing in the file that a save could lose.
     bool isFileMissingOrEmpty() const;
@@ -183,10 +210,15 @@ public:
     /// where to convert an older file.
     static std::optional<std::string> unknownVersion(const std::string& json);
 
-    /// Why a file holding `contents` must not be saved over, worded to follow
-    /// its path: it isn't JSON, its version is unknown, or it has no "streams"
-    /// array. A save can't tell what it would lose then (#157). nullopt if it
-    /// can be saved over; an empty file can.
+    /// Why no streams can be read from a file holding `contents`, worded to
+    /// follow its path: it isn't JSON, its version is unknown, or it has no
+    /// "streams" array. nullopt if they can, or if the file is empty.
+    static std::optional<std::string> whyNotLoad(const std::string& contents);
+
+    /// Why a file holding `contents` must not be saved over, worded like
+    /// whyNotLoad(). A save can't tell what it would lose if that has a reason
+    /// (#157), and it would drop all but the last of several "streams" lists
+    /// (#629). nullopt if it can be saved over; an empty file can.
     static std::optional<std::string> whyNotReplace(const std::string& contents);
 
     /// Parse a whole file. nullopt if it isn't a JSON object with a "streams"

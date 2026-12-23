@@ -25,6 +25,8 @@ expected=(
     "usr/local/bin/aes67ctl"
     "usr/local/bin/aes67driver-uninstall"
     "Applications/AES67Manager.app/Contents/MacOS/AES67Manager"
+    "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings"
+    "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.stringsdict"
     "usr/local/share/doc/AES67Driver/README.md"
     "usr/local/share/doc/AES67Driver/VERSION.txt"
 )
@@ -34,6 +36,10 @@ done
 
 [ -x "$stage/usr/local/bin/aes67ctl" ] || fail "aes67ctl did not install executable"
 [ -x "$stage/usr/local/bin/aes67driver-uninstall" ] || fail "the uninstaller did not install executable"
+
+# CI builds the spikes in Tools/ too, and they must never be installed
+probes="$(find "$stage" -name '*Probe*')"
+[ -z "$probes" ] || fail "a spike was installed: $probes"
 
 shopt -s nullglob
 examples=("$stage/usr/local/share/doc/AES67Driver/examples/"*.sdp)

@@ -8,6 +8,7 @@
 ///   aes67ctl remove  G
 ///   aes67ctl browse  --interface IF [--seconds N]
 ///   aes67ctl list
+///   aes67ctl sdp     NAME|G[:P]
 ///   aes67ctl restart
 ///   aes67ctl status
 ///   aes67ctl keepalive   (run by a LaunchDaemon, see KeepAlive.h)
@@ -17,13 +18,17 @@
 /// so commands that change them restart coreaudiod once at the end
 /// (--no-restart batches several changes).
 
+#include "Args.h"
 #include "Browse.h"
 #include "Checks.h"
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
+#include "SendSdp.h"
+#include "SetupPlan.h"
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/ConfigLock.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
@@ -34,9 +39,11 @@
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
-#include <map>
-#include <set>
+#include <iterator>
+#include <memory>
+#include <sstream>
 #include <thread>
 
 using namespace AES67;
@@ -49,21 +56,27 @@ constexpr int kFailed = 1;
 constexpr int kUsage = 2;
 constexpr auto kDeviceTimeout = std::chrono::seconds(15);
 constexpr auto kLockTimeout = std::chrono::seconds(30);
+constexpr auto kFileLockWait = std::chrono::seconds(10);  // several commands may be waiting in line
 constexpr auto kProbeTime = std::chrono::milliseconds(2000);
+constexpr size_t kMaxErrorText = 256;  // of an error that quotes a file
 
 const char* kUsageText = R"(usage:
   aes67ctl doctor  [--interface IF] [--group G]...
   aes67ctl setup   --interface IF [--send G] [--receive G]
                    [--send-channels N] [--receive-channels N] [--port P] [--ttl T]
                    [--ptp-domain D] [--ptp-hybrid] [--no-ptp]
+                   [--ptp-grandmaster | --no-ptp-grandmaster]
                    [--no-default-output] [--no-restart]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
+                   receive only: [--payload-type N] [--encoding L16|L24]
+                   [--rate HZ] [--packet-time MS]
   aes67ctl add     receive [G] --session NAME --interface IF [--first-channel N]
                    [--seconds N] [--no-restart]
   aes67ctl remove  G [--no-restart]
   aes67ctl browse  --interface IF [--seconds N]
   aes67ctl list
+  aes67ctl sdp     NAME|G[:P]
   aes67ctl restart
   aes67ctl status
   aes67ctl keepalive
@@ -72,6 +85,17 @@ const char* kUsageText = R"(usage:
 Channels are 1-based in output: a 2-channel send stream from channel 1
 carries the Mac's stereo output. Without --first-channel, add places the
 stream on the first free channels in its direction.
+
+add receive G expects payload type 97, L24, 48 kHz and 1 ms packets. If the
+sender uses others, give them, for example --payload-type 98 --rate 96000
+--packet-time 0.125. The driver drops packets that differ.
+
+add receive G and setup keep the source address of the stream they replace.
+To accept another sender, run remove G first, which removes every stream on G.
+
+The device runs at one sample rate, and new streams are 48 kHz unless
+announced otherwise or set with --rate. setup and add refuse, and write nothing, if saved
+streams at another rate would stop playing.
 
 An AES67 send stream carries at most 8 channels. setup writes a wider one
 as streams of 8: for 12 channels, "HOST out 1-8" on G and outputs 1-8,
@@ -82,6 +106,19 @@ part's group, changes only the entry on that group. setup refuses, and
 writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
 
+setup without --send and --receive turns PTP on, or off with --no-ptp, and
+leaves the streams alone. Turning PTP on sets domain 0 and no hybrid mode,
+unless --ptp-domain and --ptp-hybrid are given again or an option for the
+grandmaster is used. Only --send makes the device the default output.
+
+--ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
+none. Use it only if no other device can be the grandmaster: none has been
+tried with it yet. The network's clock is interrupted by each restart of
+Core Audio, but its time doesn't jump. It stops while this Mac sleeps. The
+option stays on in later runs of setup until --no-ptp-grandmaster. Both turn
+PTP on, and keep the domain and the other PTP settings that ptp.json has,
+unless you give new ones.
+
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
 list (IS-04, read only), until Ctrl-C or for --seconds.
@@ -89,48 +126,17 @@ Under each it says what would stop it from playing here: its format, PTP,
 no free inputs or no packets. It also lists the Dante devices that announce
 no stream for 40 s, and what to turn on.
 
-add receive --session adds the stream with that name as announced: its
-group, port, channels and format. It hears only streams announced over
-SAP. It listens 45 s (--seconds), to be sure no other stream has the name.
-With G it takes the first stream of that name on G, so it is done sooner.
+add receive --session adds the stream with that name as its sender describes
+it: its group, port, channels and format. It finds the streams browse lists.
+It listens 45 s (--seconds), to be sure no other stream has the name. With G
+it listens at least 3 s and stops at the first description it finds on G. One
+that differs and comes later isn't seen; leave out G to compare all it hears.
+If it finds descriptions that differ, it lists them and adds nothing.
 It then makes the same check as browse.
+
+sdp prints the description (SDP) of a send stream, to paste into equipment
+that asks for one. The stream is given by its name or its address.
 )";
-
-struct Args {
-    std::vector<std::string> positional;
-    std::map<std::string, std::vector<std::string>> values;
-    std::set<std::string> flags;
-
-    bool has(const std::string& flag) const { return flags.count(flag) > 0; }
-    std::string value(const std::string& key, const std::string& fallback = "") const {
-        const auto it = values.find(key);
-        return it == values.end() ? fallback : it->second.back();
-    }
-    std::vector<std::string> all(const std::string& key) const {
-        const auto it = values.find(key);
-        return it == values.end() ? std::vector<std::string>{} : it->second;
-    }
-};
-
-const std::set<std::string> kFlags = {"--ptp-hybrid", "--no-ptp", "--no-default-output", "--no-restart"};
-
-std::optional<Args> parseArgs(int argc, char** argv, std::string* error) {
-    Args args;
-    for (int i = 2; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg.rfind("--", 0) != 0) {
-            args.positional.push_back(arg);
-        } else if (kFlags.count(arg)) {
-            args.flags.insert(arg);
-        } else if (i + 1 < argc) {
-            args.values[arg].push_back(argv[++i]);
-        } else {
-            *error = arg + " needs a value";
-            return std::nullopt;
-        }
-    }
-    return args;
-}
 
 std::optional<unsigned long> number(const std::string& text, unsigned long max) {
     if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 6) return std::nullopt;
@@ -183,63 +189,111 @@ bool checkGroups(const std::vector<std::string>& groups) {
     return true;
 }
 
+/// open() flags to read a config file as the driver does, through a symlink. A
+/// link can also lead to a pipe: opening one must not wait for a writer, and
+/// readFileUpTo() then refuses it.
+constexpr int kAsDriver = O_NONBLOCK;
+
 /// Reads a config file into `text`, which has no value if there is no file.
-/// Symlinks and files over `maxBytes` are refused.
-/// @return false, with the reason printed, if the file can't be read.
-bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text) {
+/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is kAsDriver.
+/// @return false, with the reason written to `out`, if the file can't be read.
+bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text,
+                    std::ostream& out = std::cerr, int openFlags = O_NOFOLLOW) {
     std::string contents;
-    const int error = readFileUpTo(path, maxBytes, contents, O_NOFOLLOW);
+    const int error = readFileUpTo(path, maxBytes, contents, openFlags);
     if (error == ENOENT) return true;
     if (error == ELOOP) {
-        std::cerr << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
+        out << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
         return false;
     }
     if (error != 0) {
-        std::cerr << "can't read " << path << ": " << readErrorText(error, maxBytes) << "; fix or remove it" << std::endl;
+        out << "can't read " << path << ": " << readErrorText(error, maxBytes) << "; fix or remove it" << std::endl;
         return false;
     }
     text = std::move(contents);
     return true;
 }
 
-/// False, with a message, for a streams file that must stay as it is (#157).
-bool canReplace(const std::string& path, const std::string& contents) {
-    const auto reason = StreamConfigManager::whyNotReplace(contents);
+/// False, with a message, for a streams file that can't be read, or, if
+/// `toChange`, that must stay as it is (#157).
+bool canUse(const std::string& path, const std::string& contents, bool toChange, std::ostream& out = std::cerr) {
+    const auto reason =
+        toChange ? StreamConfigManager::whyNotReplace(contents) : StreamConfigManager::whyNotLoad(contents);
     if (!reason) return true;
-    std::cerr << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
-              << "if a newer version wrote it" << std::endl;
+    out << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
+        << "if a newer version wrote it" << std::endl;
     return false;
 }
 
 /// The streams file's entries ({} if there is none, or it is empty). Read here rather than
-/// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
-/// and as root in a directory _coreaudiod can write, a planted .bak symlink
-/// would aim that copy anywhere. Symlinks are refused.
-std::optional<std::vector<SavedStreamEntry>> loadStreams() {
+/// with StreamConfigManager::loadConfig: that follows symlinks, and logs the
+/// reason. `openFlags` is as for readConfigFile, and `toChange` as for canUse.
+/// nullopt, with the reason written to `out`, if the file can't be used.
+/// `clockSource` is set to the file's.
+std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr,
+                                                         ClockSourceSetting* clockSource = nullptr,
+                                                         int openFlags = O_NOFOLLOW, bool toChange = false) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
-    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text)) return std::nullopt;
+    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out, openFlags)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
-    if (!canReplace(path, *text)) return std::nullopt;
+    if (!canUse(path, *text, toChange, out)) return std::nullopt;
+    if (clockSource) *clockSource = Setup::clockSourceOf(*text);
     return StreamConfigManager::fromJSON(*text);
 }
 
-bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
+/// loadStreams() for a command that saves them again: a file that saveStreams()
+/// would refuse fails before anything else is changed.
+std::optional<std::vector<SavedStreamEntry>> loadStreamsToChange() {
+    return loadStreams(std::cerr, nullptr, O_NOFOLLOW, true);
+}
+
+/// Keeps other commands and the driver from changing streams.json (#515). Take
+/// it before loadStreams(), hold it until saveStreams() is done, and let go
+/// before Core Audio restarts. nullptr, with a message, if someone else keeps it.
+std::unique_ptr<ConfigLock> lockStreams() {
+    std::string error;
+    if (!prepareConfigDirectory(&error)) {
+        std::cerr << error << std::endl;
+        return nullptr;
+    }
+    auto lock = std::make_unique<ConfigLock>(streamsPath(), kFileLockWait);
+    if (lock->state() == ConfigLock::State::Busy) {
+        std::cerr << lock->problem() << ". Nothing was changed; try again" << std::endl;
+        return nullptr;
+    }
+    if (lock->state() == ConfigLock::State::Unavailable) {
+        std::cerr << "warning: " << lock->problem() << "; a change made at the same time can be lost" << std::endl;
+    }
+    return lock;
+}
+
+/// The lock is the one from lockStreams(), held since before `entries` were read.
+bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock& /*held*/) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
-    if (existing && !canReplace(streamsPath(), *existing)) return false;
+    if (existing && !canUse(streamsPath(), *existing, true)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
     if (text.size() > StreamConfigManager::kMaxFileBytes) {
         std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
                   << StreamConfigManager::kMaxFileBytes << "; it was left as it is" << std::endl;
         return false;
     }
-    if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
+    if (!writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;
         return false;
     }
     return true;
+}
+
+/// False, with a message, if writing `after` over `before` would stop saved
+/// streams from playing (#515).
+bool keepsStreamsPlaying(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {
+    const std::string silenced = Setup::silencedByRate(before, after);
+    if (silenced.empty()) return true;
+    std::cerr << silenced << ". Nothing was changed; remove them first if you don't need them" << std::endl;
+    return false;
 }
 
 std::string channelRange(uint16_t first, uint16_t count) {
@@ -256,7 +310,7 @@ bool restartAndWait() {
     }
     if (!waitForDevice(kDeviceTimeout)) {
         std::cerr << "AES67 Device did not appear within " << kDeviceTimeout.count()
-                  << " s; see: log show --last 2m --info --predicate 'subsystem == \"com.aes67driver\"'" << std::endl;
+                  << " s; see: /usr/bin/log show --last 2m --info --predicate 'subsystem == \"com.aes67driver\"'" << std::endl;
         return false;
     }
     return true;
@@ -266,64 +320,131 @@ bool restartAndWait() {
 // status
 // ---------------------------------------------------------------------------
 
+/// ptp.json's settings. nullopt if there is no file, or, with the reason
+/// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
+std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
+    std::optional<std::string> text;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, kAsDriver) || !text) return std::nullopt;
+    std::string error;
+    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
+    if (error.empty()) return settings;
+    out << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; the driver leaves PTP off. Fix or remove it"
+        << std::endl;
+    return std::nullopt;
+}
+
+/// The interface the driver would use now for a setting in its files.
+std::string interfaceFor(const std::string& setting, const std::string& destination) {
+    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
+    return state ? state->name : "";
+}
+
+/// Whether a file can't be read only because this account may not.
+bool needsSudoToRead(const std::string& path, size_t maxBytes) {
+    std::string contents;
+    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents, kAsDriver) == EACCES;
+}
+
+/// ptp.json for status, which leaves the details of a problem to doctor.
+PtpFile readPtpFile() {
+    std::ostringstream problem;
+    if (const auto settings = loadPtpSettings(problem)) return {PtpFile::State::Read, *settings};
+    if (problem.str().empty()) return {PtpFile::State::None, {}};
+    const bool isUnknown = needsSudoToRead(ptpPath(), Ptp::Settings::kMaxFileBytes);
+    return {isUnknown ? PtpFile::State::Unknown : PtpFile::State::Unusable, {}};
+}
+
+/// The line for a Mac that can hear itself, if it can (#637)
+void printOwnSound(const std::vector<SavedStreamEntry>& entries, const std::vector<Setup::StreamRequest>& added = {}) {
+    const std::string own = ownSoundText(entries, added);
+    if (!own.empty()) std::cout << "own      " << own << std::endl;
+}
+
 int status() {
+    ClockSourceSetting clockSource;
+    const auto entries = loadStreams(std::cerr, &clockSource);
     const PtpLog ptp = lastPtpLog(coreAudioStartTime());
-    std::cout << "ptp      " << (ptp.lock.empty() ? "no lock since coreaudiod started" : ptp.lock) << std::endl;
+    const DriverState driver = driverState();
+    const std::string problem = driverProblem(driver);
+    if (!problem.empty()) std::cout << "driver   " << problem << std::endl;
+    std::cout << "ptp      " << lockText(ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor)) << std::endl;
+    if (!ptp.cannotStart.empty()) std::cout << "start    " << ptp.cannotStart << std::endl;
+    if (!ptp.sendFailure.empty()) std::cout << "sending  " << ptp.sendFailure << std::endl;
     if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
 
-    const auto entries = loadStreams();
     if (!entries) return kFailed;
     std::vector<const PersistedStreamConfig*> streams;
     for (const auto& entry : *entries) {
-        if (entry.config && entry.config->enabled) streams.push_back(&*entry.config);
+        if (entry.config) streams.push_back(&*entry.config);
     }
+    const size_t unreadable = entries->size() - streams.size();
+    const std::vector<std::string> macAddresses = localIPv4Addresses();
     std::vector<ProbeResult> results(streams.size());
     std::vector<std::thread> probes;
     for (size_t i = 0; i < streams.size(); ++i) {
         probes.emplace_back([&, i] {
             const PersistedStreamConfig& s = *streams[i];
-            const std::string address = interfaceInfo(s.networkInterface).ipv4;
-            if (!address.empty() && Setup::isMulticastIPv4(s.sdp.connectionAddress)) {
-                const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime,
-                                   send ? std::string{} : onlySender(s.sdp));
+            if (!canProbe(s)) return;
+            // A name, an address or "auto", as the driver resolves it
+            const std::string address =
+                NetworkInterfaceDetection::resolveIPv4Address(s.networkInterface, s.sdp.connectionAddress);
+            if (!address.empty()) {
+                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime, filterFor(s, macAddresses));
             }
         });
     }
     for (auto& t : probes) t.join();
 
-    bool allSending = true;
+    bool failing = false;
     for (size_t i = 0; i < streams.size(); ++i) {
         const PersistedStreamConfig& s = *streams[i];
         const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-        const bool probed = !s.networkInterface.empty();
-        allSending = allSending && (!send || !probed || results[i].packets > 0);
+        failing = failing || isFailing(s, results[i]);
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << (probed ? forLog(s.networkInterface, 64) + fromText(s) + "  " + describeProbe(s, results[i], kProbeTime)
-                             : "default interface" + fromText(s) + ", not probed")
+                  << statusText(s, results[i], kProbeTime, driver.loaded.value_or(true)) << std::endl;
+    }
+    printOwnSound(*entries);
+    if (unreadable > 0) {
+        std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
+                  << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
+    }
+    if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
+    if (driver.isDefaultOutput) {
+        std::cout << "output   AES67 Device is " << (*driver.isDefaultOutput ? "" : "not ") << "the default output"
                   << std::endl;
     }
-    if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
-    std::cout << "output   " << (isDefaultOutput() ? "AES67 Device is the default output" : "AES67 Device is not the default output")
-              << std::endl;
-    return allSending ? kOk : kFailed;
+    if (const std::string level = levelText(driver.output); !level.empty()) std::cout << "output   " << level << std::endl;
+    if (const std::string level = levelText(driver.input); !level.empty()) std::cout << "input    " << level << std::endl;
+    return failing || !driver.loaded.value_or(true) ? kFailed : kOk;
 }
 
-/// After a restart: wait for PTP to lock (if it is on), then report.
-int statusAfterRestart(bool ptpOn) {
-    if (ptpOn) {
+/// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
+/// setup wrote, or empty if the driver doesn't run PTP with it.
+int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
+    if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
-        while (std::chrono::steady_clock::now() < deadline && lastPtpLog(started).lock.rfind("locked", 0) != 0) {
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
-    return status();
+    const int code = status();
+    if (ptp) {
+        // Without coreaudiod there is no log to judge by
+        const std::string started = coreAudioStartTime();
+        if (started.empty()) return code;
+        const std::string fileProblem = ptpFileProblem(readPtpFile(), interfaceFor);
+        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath(), fileProblem)) {
+            std::cout << "next     " << line << std::endl;
+        }
+    }
+    return code;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,27 +463,32 @@ int version() {
     } else {
         std::cout << "running    " << (running->empty() ? "not reported (before 0.1.0)" : *running) << std::endl;
     }
-    const bool stale = !installed.empty() && running && !running->empty() && running->rfind(installed + " (", 0) != 0;
-    if (stale) std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
+    if (running && runsOtherVersion(installed, *running)) {
+        std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
+    }
     return kOk;
 }
 
-/// ptp.json's settings. nullopt if there is no file, or, with the reason
-/// printed, if it can't be used.
-std::optional<Ptp::Settings> loadPtpSettings() {
-    std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text) || !text) return std::nullopt;
-    std::string error;
-    const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
-    if (error.empty()) return settings;
-    std::cerr << ptpPath() << ": " << error << "; the driver leaves PTP off. Fix or remove it" << std::endl;
-    return std::nullopt;
-}
-
-/// The interface the driver would use now for a setting in its files.
-std::string interfaceFor(const std::string& setting, const std::string& destination) {
-    const auto state = NetworkInterfaceDetection::currentState(setting, destination);
-    return state ? state->name : "";
+/// Adds the findings for a config file. `reason` is what its loader wrote, or ""
+/// if nothing was wrong. A symlink is only a warning, because the driver reads
+/// through it. So is a file this account may not read: it can be a good file (#567).
+/// `reader` is the other command that reads the file through a symlink.
+void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes,
+                     const std::string& reader, std::string reason) {
+    std::error_code ignored;
+    if (std::filesystem::is_symlink(path, ignored)) {
+        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver and aes67ctl " + reader +
+                                                      " read the file it points to, but aes67ctl's other commands "
+                                                      "refuse it"});
+    }
+    if (reason.empty()) return;
+    if (needsSudoToRead(path, maxBytes)) {
+        findings.push_back({Finding::Level::Warn, "can't read " + path + " without sudo; run doctor with sudo to check "
+                                                      "what is in it"});
+        return;
+    }
+    if (reason.back() == '\n') reason.pop_back();
+    findings.push_back({Finding::Level::Fail, std::move(reason)});
 }
 
 int doctor(const Args& args) {
@@ -370,17 +496,23 @@ int doctor(const Args& args) {
     if (!name.empty() && !checkInterface(name)) return kUsage;
     std::vector<std::string> groups = args.all("--group");
     if (!checkGroups(groups)) return kUsage;
-    // A file that can't be read is reported, and the rest still checked
-    const auto entries = loadStreams().value_or(std::vector<SavedStreamEntry>{});
-    if (groups.empty()) {
-        for (const auto& entry : entries) {
-            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                groups.push_back(entry.config->sdp.connectionAddress);
-            }
-        }
-    }
-    const auto configured = configuredInterfaces(loadPtpSettings(), entries, interfaceFor);
-    const auto findings = diagnose(gatherFacts(name, groups, configured));
+    // A file that can't be used is a finding, and the rest is still checked
+    std::ostringstream streamsProblem;
+    std::ostringstream ptpProblem;
+    ClockSourceSetting clockSource;
+    const auto entries = loadStreams(streamsProblem, &clockSource, kAsDriver).value_or(std::vector<SavedStreamEntry>{});
+    if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
+    auto ptp = loadPtpSettings(ptpProblem);
+    if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
+    const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
+    Facts facts = gatherFacts(name, groups, configured);
+    facts.driver = driverState();
+    facts.autoRoutes = autoRoutes(entries, interfaceFor);
+    facts.hasEnabledSend = Setup::hasEnabledSend(entries);
+    if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
+    auto findings = diagnose(facts);
+    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, "status", ptpProblem.str());
+    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, "keepalive", streamsProblem.str());
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }
@@ -394,16 +526,74 @@ Setup::StreamRequest baseRequest(Setup::Direction direction, const std::string& 
     return request;
 }
 
+/// The format of a stream added by its group (#580). With --session it comes
+/// from the sender's description.
+constexpr const char* kFormatOptions[] = {"--payload-type", "--encoding", "--rate", "--packet-time"};
+
+/// Whether an option is there, also with an empty value
+bool isGiven(const Args& args, const std::string& option) { return args.values.count(option) > 0; }
+
+/// Setup::buildStream() has the driver's own check of the values together.
+bool readFormatOptions(const Args& args, Setup::StreamRequest& request) {
+    for (const char* option : kFormatOptions) {
+        if (isGiven(args, option) && args.value(option).empty()) {
+            std::cerr << option << " needs a value" << std::endl;
+            return false;
+        }
+    }
+    if (!readNumber(args, "--payload-type", 96, 127, request.payloadType)) return false;
+    if (isGiven(args, "--rate")) {
+        const auto rate = number(args.value("--rate"), 999999);
+        if (!rate || !Setup::isDeviceRate(static_cast<uint32_t>(*rate))) {
+            std::cerr << "--rate must be 44100 or 48000, or 2, 4 or 8 times one of them" << std::endl;
+            return false;
+        }
+        request.sampleRate = static_cast<uint32_t>(*rate);
+    }
+    request.encoding = args.value("--encoding", request.encoding);
+    if (isGiven(args, "--packet-time")) {
+        const auto ms = decimalNumber(args.value("--packet-time"));
+        if (!ms) {
+            std::cerr << "--packet-time must be in milliseconds, such as 1 or 0.125" << std::endl;
+            return false;
+        }
+        request.packetTimeMs = *ms;
+    }
+    return true;
+}
+
 bool readCommonOptions(const Args& args, Setup::StreamRequest& request) {
     return readNumber(args, "--port", 1, 65535, request.port) && readNumber(args, "--ttl", 0, 255, request.ttl);
 }
 
-void printAdded(const Setup::StreamRequest& request) {
+/// "trim -6.5 dB" after two spaces, or nothing for a stream without one (#172)
+std::string trimText(const PersistedStreamConfig& stream) {
+    if (stream.trimDb == 0.0) return "";
+    char text[48];
+    std::snprintf(text, sizeof(text), "  trim %g dB", stream.trimDb);
+    return text;
+}
+
+/// `before` is the file without `request`, and `entries` with it. A new stream has
+/// no trim of its own, so one that is there came from the stream it replaced
+void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& before,
+                const std::vector<SavedStreamEntry>& entries) {
+    std::string kept;
+    for (const auto& entry : entries) {
+        if (entry.config && Setup::directionOf(entry) == request.direction &&
+            entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
+            kept = trimText(*entry.config);
+        }
+    }
+    if (!kept.empty()) kept += " kept from the stream it replaces";
+    std::string replaced = replacedElsewhereText(before, request, interfaceFor);
+    if (!replaced.empty()) replaced = "  " + replaced;
+    if (const std::string saved = savedFieldText(before, entries, request); !saved.empty()) replaced += "  " + saved;
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
               << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
-              << std::endl;
+              << replaced << kept << std::endl;
 }
 
 /// Add `request` to `entries` and to `added` (printed once everything is
@@ -412,7 +602,7 @@ bool addTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& r
            std::vector<Setup::StreamRequest>& added) {
     std::string error;
     const auto stream = Setup::buildStream(request, interfaceInfo(request.networkInterface).ipv4, &error);
-    const auto result = stream ? Setup::addStream(entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << request.group << ": " << error << std::endl;
         return false;
@@ -439,15 +629,81 @@ bool addSendTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamReques
     return true;
 }
 
+/// Whether `after`, made by adding a stream to `before`, is there and stops no saved stream
+bool canAdd(const std::vector<SavedStreamEntry>& before, const std::optional<std::vector<SavedStreamEntry>>& after) {
+    return after && Setup::silencedByRate(before, *after).empty();
+}
+
+/// False, with a message, if setup would replace a saved receive stream that
+/// has another format or channel count (#590). The message names only
+/// commands that would work, each at the end of a line, to be copied.
+bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive,
+                        const Setup::StreamRequest& send, const Args& args) {
+    const auto stream = Setup::buildStream(receive, "", nullptr);
+    const std::string replaced = stream ? Setup::replacedReceiveFormat(saved, *stream) : "";
+    if (replaced.empty()) return true;
+    std::cerr << replaced << ". Nothing was changed";
+    const std::string keep = commandWithoutReceive(args);
+    if (keep.empty()) {
+        std::cerr << "\nTo keep the saved stream, nothing has to be run";
+    } else if (send.group.empty() ||
+               canAdd(saved, Setup::addSendStream(saved, send, interfaceInfo(send.networkInterface).ipv4, nullptr))) {
+        std::cerr << "\nTo keep the saved stream, run instead: " << keep;
+    }
+    size_t removed = 0;
+    const auto left = Setup::removeStreams(saved, receive.group, &removed);
+    if (canAdd(left, Setup::addStream(left, *stream, nullptr))) {
+        std::cerr << "\nTo replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart";
+        if (removed > 1) {
+            std::cerr << "\nThat also removes " << removed - 1 << (removed == 2 ? " other stream" : " other streams")
+                      << ": it takes all on the group, sent or received and on any port, and every part of a split "
+                      << "send stream";
+        }
+    }
+    std::cerr << std::endl;
+    return false;
+}
+
+/// setup --no-ptp without a stream. It needs neither the interface, which may
+/// be gone, nor streams.json. Without a change it doesn't restart Core Audio.
+int turnPtpOff(bool restarts) {
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    std::optional<std::string> existing;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
+    std::string error;
+    // With a file the driver refuses PTP is off too, but it would start once
+    // the file is put right, so that one is changed
+    if (!existing || (!Ptp::Settings::parse(*existing, &error).enabled && error.empty())) {
+        std::cout << "ptp      already off in the settings, so nothing was changed or restarted. If Core Audio wasn't "
+                  << "restarted since they changed, run: sudo aes67ctl restart" << std::endl;
+        return kOk;
+    }
+    const auto text = Setup::ptpFileTextOff(*existing, &error);
+    if (!text) {
+        std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
+        return kFailed;
+    }
+    if (!writeFile(ptpPath(), *text, &error)) {
+        std::cerr << error << std::endl;
+        return kFailed;
+    }
+    lock.reset();
+    std::cout << "ptp      off" << std::endl;
+    return !restarts || restartAndWait() ? kOk : kFailed;
+}
+
 int setup(const Args& args) {
     const std::string name = args.value("--interface");
     const std::string sendGroup = args.value("--send");
     const std::string receiveGroup = args.value("--receive");
     if (!checkInterface(name)) return kUsage;
-    if (sendGroup.empty() && receiveGroup.empty()) {
-        std::cerr << "give --send, --receive or both" << std::endl;
+    if (const std::string problem = setupProblem(args); !problem.empty()) {
+        std::cerr << problem << std::endl;
         return kUsage;
     }
+    const bool ptpOnly = sendGroup.empty() && receiveGroup.empty();
+    const bool ptpOn = !args.has("--no-ptp");
     std::vector<std::string> groups;
     for (const auto& group : {sendGroup, receiveGroup}) {
         if (!group.empty()) groups.push_back(group);
@@ -457,6 +713,7 @@ int setup(const Args& args) {
     Setup::StreamRequest send = baseRequest(Setup::Direction::Send, sendGroup, name);
     Setup::StreamRequest receive = baseRequest(Setup::Direction::Receive, receiveGroup, name);
     uint8_t ptpDomain = 0;
+    const bool isGrandmasterGiven = args.has("--ptp-grandmaster") || args.has("--no-ptp-grandmaster");
     if (!readNumber(args, "--send-channels", 1, StreamChannelMapper::kMaxDeviceChannels, send.channels) ||
         !readNumber(args, "--receive-channels", 1, Setup::kMaxStreamChannels, receive.channels) ||
         !readCommonOptions(args, send) || !readCommonOptions(args, receive) ||
@@ -474,6 +731,7 @@ int setup(const Args& args) {
         for (size_t i = 1; i < parts->size(); ++i) groups.push_back((*parts)[i].group);
     }
     if (needsRoot()) return kFailed;
+    if (ptpOnly && !ptpOn) return turnPtpOff(!args.has("--no-restart"));
 
     // Fix the directory's owner first, so doctor doesn't warn about what setup fixes
     std::string error;
@@ -485,8 +743,12 @@ int setup(const Args& args) {
     printFindings(findings);
     if (hasFailure(findings)) return kFailed;
 
-    auto entries = loadStreams();
-    if (!entries) return kFailed;
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    ClockSourceSetting clockSource;
+    const auto saved = loadStreams(std::cerr, &clockSource, O_NOFOLLOW, !ptpOnly);
+    if (!saved) return kFailed;
+    auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
     // group. Nothing is printed until both are added: a refused run shows no
     // stream lines, as it writes no streams
@@ -495,67 +757,108 @@ int setup(const Args& args) {
         (!sendGroup.empty() && !addSendTo(*entries, send, added))) {
         return kFailed;
     }
+    if (!keepsStreamsPlaying(*saved, *entries)) return kFailed;
+    // After the channels: replacing the stream is no way on if they are in use
+    if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive, send, args)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
-    const bool ptpOn = !args.has("--no-ptp");
+    std::optional<Ptp::Settings> ptp;  // as written, if it turns PTP on
     if (ptpOn) {
         std::optional<std::string> existing;
         if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
-        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
+        const bool hybrid = args.has("--ptp-hybrid");
+        const auto domain = args.value("--ptp-domain").empty() ? std::nullopt : std::optional<uint8_t>(ptpDomain);
+        const auto text = isGrandmasterGiven
+                              ? Setup::ptpFileTextGrandmaster(existing, name, domain, hybrid,
+                                                              args.has("--ptp-grandmaster"), &error)
+                              : Setup::ptpFileText(existing, name, ptpDomain, hybrid, &error);
         if (!text) {
-            std::cerr << ptpPath() << ": " << error << "; fix or remove it" << std::endl;
+            std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
         }
         if (!writeFile(ptpPath(), *text, &error)) {
             std::cerr << error << std::endl;
             return kFailed;
         }
+        ptp = Ptp::Settings::parse(*text);
     }
-    if (!saveStreams(*entries)) {
+    if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
         return kFailed;
     }
-    for (const auto& request : added) printAdded(request);
-    if (ptpOn) std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+    lock.reset();
+    for (const auto& request : added) printAdded(request, *saved, *entries);
+    // With a restart, the status at the end says it
+    if (!ptpOnly && args.has("--no-restart")) printOwnSound(*entries, added);
+    if (ptp) {
+        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain)
+                  << (ptp->unicastDelayRequests ? ", hybrid" : "") << std::endl;
+        const std::string grandmaster = grandmasterText(*ptp, args, clockSource);
+        if (!grandmaster.empty()) std::cout << "ptp      " << grandmaster << std::endl;
+    } else {
+        if (const std::string useless = ignoredPtpOptions(args); !useless.empty()) {
+            std::cout << "ptp      " << useless << std::endl;
+        }
+        std::ostringstream ignored;  // the driver leaves PTP off with a file it can't use
+        if (const auto ptp = loadPtpSettings(ignored); ptp && ptp->enabled) {
+            std::cout << "ptp      still on in " << ptpPath() << ". To turn it off: sudo aes67ctl setup --interface "
+                      << name << " --no-ptp" << std::endl;
+        }
+    }
 
+    const OutputStep output = outputStep(args);
+    if (output == OutputStep::ChooseAfterRestart) {
+        std::cout << "output   not changed. After the restart, choose AES67 Device in System Settings > Sound"
+                  << std::endl;
+    }
     if (args.has("--no-restart")) return kOk;
     if (!restartAndWait()) return kFailed;
-    if (!args.has("--no-default-output")) {
+    if (output == OutputStep::Set) {
         if (!setDefaultOutput(&error)) {
             std::cerr << error << std::endl;
             return kFailed;
         }
     }
-    return statusAfterRestart(ptpOn);
+    return statusAfterRestart(clockSource.usesPtp() ? ptp : std::nullopt);
 }
 
 /// This Mac's side of the check browse and add receive --session make (#383)
 ThisMac lookAtThisMac(const std::string& interfaceName) {
     ThisMac mac;
     mac.networkInterface = interfaceName;
-    mac.streams = loadStreams();
+    mac.addresses = localIPv4Addresses();
+    ClockSourceSetting clockSource;
+    mac.streams = loadStreams(std::cerr, &clockSource);
     std::optional<std::string> text;
     if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text)) return mac;
     // No file, or one the driver refuses: PTP is off
     const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
-    mac.ptp = PtpHere{settings.enabled, settings.domain, ""};
-    if (settings.enabled) mac.ptp->grandmaster = lockedGrandmaster(lastPtpLog(coreAudioStartTime()).lock);
+    mac.ptp = PtpHere{settings.enabled, settings.domain, "", clockSource, true};
+    if (settings.enabled && clockSource.usesPtp()) {
+        readLock(lastPtpLog(coreAudioStartTime()), *mac.ptp);
+    }
     return mac;
 }
 
-/// add receive [G] --session NAME: the stream as its sender announces it (#376)
+/// add receive [G] --session NAME: the stream as its sender describes it (#376)
 int addAnnounced(const Args& args) {
     if (args.positional.empty() || args.positional[0] != "receive" || args.positional.size() > 2) {
         std::cerr << "usage: aes67ctl add receive [GROUP] --session NAME --interface IF" << std::endl;
         return kUsage;
     }
-    for (const char* option : {"--channels", "--port", "--ttl", "--name"}) {
-        if (!args.value(option).empty()) {
+    std::vector<std::string> notHere{"--channels", "--port", "--ttl", "--name"};
+    notHere.insert(notHere.end(), std::begin(kFormatOptions), std::end(kFormatOptions));
+    for (const auto& option : notHere) {
+        if (isGiven(args, option)) {
             std::cerr << option << " can't be used with --session: the stream is added as announced" << std::endl;
             return kUsage;
         }
     }
     const std::string sessionName = args.value("--session");
+    if (sessionName.empty()) {
+        std::cerr << "--session needs a value" << std::endl;
+        return kUsage;
+    }
     const std::string name = args.value("--interface");
     const std::string group = args.positional.size() == 2 ? args.positional[1] : "";
     if (!checkInterface(name) || (!group.empty() && !checkGroups({group}))) return kUsage;
@@ -572,22 +875,30 @@ int addAnnounced(const Args& args) {
         return kFailed;
     }
     // Read before listening too, so a file that can't be changed fails at once
-    if (!loadStreams()) return kFailed;
+    if (!loadStreamsToChange()) return kFailed;
 
     std::cout << (group.empty() ? "listening " + std::to_string(seconds) + " s for \""
                                 : "waiting up to " + std::to_string(seconds) + " s for \"")
-              << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << std::endl;
+              << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << ", and up to "
+              << kReadingTime.count() << " s more to read what is found" << std::endl;
     std::string error;
-    const auto found = findSession(sessionName, group, address, std::chrono::seconds(seconds), &error);
-    if (!found) {
+    std::string notRead;
+    const auto offer = findSession(sessionName, group, address, std::chrono::seconds(seconds), ravennaOn(name),
+                                   nmosOn(name), &error, &notRead);
+    std::cerr << notRead << std::flush;
+    if (!offer) {
         std::cerr << error << std::endl;
         return kFailed;
     }
+    const DiscoveredSession* const found = &offer->session;
+    std::cout << "found over " << overText(offer->over) << ": " << sessionLine(*found) << std::endl;
     // Said once it is added, not a reason to refuse: the sender or PTP may
     // only be off for now. Before the file is read, as the check takes a while
     const auto problems = playProblems(found->sdp, lookAtThisMac(name), countOn(address));
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
     // Again after the wait: another change may have been saved meanwhile
-    auto entries = loadStreams();
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
     request.port = found->sdp.port;
@@ -603,13 +914,15 @@ int addAnnounced(const Args& args) {
         request.firstDeviceChannel = *free;
     }
     const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
-    const auto result = stream ? Setup::addStream(*entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(*entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;
     }
-    if (!saveStreams(*result)) return kFailed;
-    printAdded(request);
+    if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
+    lock.reset();
+    printAdded(request, *entries, *result);
+    printOwnSound(*result, {request});
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -630,27 +943,40 @@ int browseCommand(const Args& args) {
 }
 
 int add(const Args& args) {
-    if (!args.value("--session").empty()) return addAnnounced(args);
+    if (isGiven(args, "--session")) return addAnnounced(args);
     if (args.positional.size() != 2 || (args.positional[0] != "send" && args.positional[0] != "receive")) {
         std::cerr << "usage: aes67ctl add send|receive GROUP --interface IF" << std::endl;
         return kUsage;
     }
+    if (!args.value("--seconds").empty()) {
+        std::cerr << "--seconds is only for --session" << std::endl;
+        return kUsage;
+    }
+    const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
+    for (const char* option : kFormatOptions) {
+        if (direction == Setup::Direction::Send && isGiven(args, option)) {
+            std::cerr << option << " is only for receive streams" << std::endl;
+            return kUsage;
+        }
+    }
     const std::string name = args.value("--interface");
     if (!checkInterface(name) || !checkGroups({args.positional[1]})) return kUsage;
-    const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
     Setup::StreamRequest request = baseRequest(direction, args.positional[1], name);
     unsigned long firstChannel = 1;
     if (!readNumber(args, "--channels", 1, Setup::kMaxStreamChannels, request.channels) ||
         !readNumber(args, "--first-channel", 1, StreamChannelMapper::kMaxDeviceChannels, firstChannel) ||
-        !readCommonOptions(args, request)) {
+        !readCommonOptions(args, request) || !readFormatOptions(args, request)) {
         return kUsage;
     }
     request.firstDeviceChannel = static_cast<uint16_t>(firstChannel - 1);
     request.name = args.value("--name", request.name);
     if (needsRoot()) return kFailed;
 
-    auto entries = loadStreams();
-    if (!entries) return kFailed;
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    const auto saved = loadStreamsToChange();
+    if (!saved) return kFailed;
+    auto entries = saved;
     if (args.value("--first-channel").empty()) {
         const auto free = Setup::firstFreeChannel(*entries, request);
         if (!free) {
@@ -664,8 +990,15 @@ int add(const Args& args) {
     std::vector<Setup::StreamRequest> added;
     const bool ok = direction == Setup::Direction::Send ? addSendTo(*entries, request, added)
                                                         : addTo(*entries, request, added);
-    if (!ok || !saveStreams(*entries)) return kFailed;
-    for (const auto& part : added) printAdded(part);
+    if (!ok || !keepsStreamsPlaying(*saved, *entries)) return kFailed;
+    if (const std::string clash = Setup::rateClash(*entries, request.sampleRate); !clash.empty()) {
+        std::cerr << request.group << ": " << clash << ". Nothing was changed" << std::endl;
+        return kFailed;
+    }
+    if (!saveStreams(*entries, *lock)) return kFailed;
+    lock.reset();
+    for (const auto& part : added) printAdded(part, *saved, *entries);
+    printOwnSound(*entries, added);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 
@@ -676,7 +1009,9 @@ int remove(const Args& args) {
     }
     if (!checkGroups(args.positional)) return kUsage;
     if (needsRoot()) return kFailed;
-    auto entries = loadStreams();
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     size_t removed = 0;
     const auto left = Setup::removeStreams(*entries, args.positional[0], &removed);
@@ -684,9 +1019,14 @@ int remove(const Args& args) {
         std::cerr << "no stream on " << args.positional[0] << std::endl;
         return kFailed;
     }
-    if (!saveStreams(left)) return kFailed;
+    if (!saveStreams(left, *lock)) return kFailed;
+    lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+    const bool restarts = !args.has("--no-restart");
+    if (restarts && !restartAndWait()) return kFailed;
+    const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), restarts);
+    if (!silent.empty()) std::cout << "output   " << silent << std::endl;
+    return kOk;
 }
 
 int list() {
@@ -704,10 +1044,20 @@ int list() {
                   << "  " << s.sdp.numChannels << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << (s.networkInterface.empty() ? "default interface" : forLog(s.networkInterface, 64)) << "  "
-                  << forLog(s.sdp.sessionName, 128) << fromText(s) << (s.enabled ? "" : "  (disabled)") << std::endl;
+                  << forLog(s.sdp.sessionName, 128) << fromText(s) << trimText(s) << (s.enabled ? "" : "  (disabled)")
+                  << std::endl;
     }
     if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     return kOk;
+}
+
+/// The exit code of a command that asked for driverState().
+int leave(int code) {
+    if (coreAudioHangs()) {
+        std::cout << std::flush;
+        _exit(code);
+    }
+    return code;
 }
 
 }  // namespace
@@ -719,33 +1069,42 @@ int main(int argc, char** argv) {
     }
     const std::string command = argv[1];
     std::string error;
-    const auto args = parseArgs(argc, argv, &error);
-    if (!args) {
-        std::cerr << error << std::endl;
+    const auto options = optionsOf(command);
+    if (!options) {
+        std::cerr << "unknown command: " << command << "\n" << kUsageText;
         return kUsage;
     }
-    if (command == "doctor") return doctor(*args);
-    if (command == "setup") return setup(*args);
-    if (command == "add") return add(*args);
-    if (command == "remove") return remove(*args);
+    const auto args = parseArgs(*options, std::vector<std::string>(argv + 2, argv + argc), &error);
+    if (!args) {
+        std::cerr << error << "; see: aes67ctl help" << std::endl;
+        return kUsage;
+    }
+    if (command == "doctor") return leave(doctor(*args));
+    if (command == "setup") return leave(setup(*args));
+    if (command == "add") return leave(add(*args));
+    if (command == "remove") return leave(remove(*args));
     if (command == "list") return list();
-    if (command == "browse") return browseCommand(*args);
-    if (command == "status") return status();
+    if (command == "sdp") {
+        const auto entries = loadStreams();
+        return leave(entries ? printSdp(*args, *entries, sdpSources(), std::cout, std::cerr) : kFailed);
+    }
+    if (command == "browse") return leave(browseCommand(*args));
+    if (command == "status") return leave(status());
     if (command == "version" || command == "--version") return version();
     if (command == "keepalive") {
-        return keepAlive([]() -> std::optional<bool> {
-            const auto entries = loadStreams();
+        return keepAlive([log = NewProblems{}]() mutable -> std::optional<bool> {
+            std::ostringstream problem;
+            // Through a symlink, or the driver would send without this service (#629)
+            const auto entries = loadStreams(problem, nullptr, kAsDriver);
+            if (log.isNews(problem.str())) std::cerr << problem.str() << std::flush;
             if (!entries) return std::nullopt;
             return Setup::hasEnabledSend(*entries);
         });
     }
-    if (command == "restart") {
-        if (geteuid() != 0) {
-            std::cerr << "run with sudo" << std::endl;
-            return kFailed;
-        }
-        return restartAndWait() ? kOk : kFailed;
+    // Only "restart" is left
+    if (geteuid() != 0) {
+        std::cerr << "run with sudo" << std::endl;
+        return kFailed;
     }
-    std::cerr << "unknown command: " << command << "\n" << kUsageText;
-    return kUsage;
+    return restartAndWait() ? kOk : kFailed;
 }

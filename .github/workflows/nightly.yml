@@ -1,11 +1,15 @@
 name: Nightly
 
 # Things that are too slow or too new to block every PR:
-#   - the suite on the newest macOS runner (a new SDK or compiler warning
-#     should show up before a contributor's PR turns red for it)
+#   - the suite on macOS 26 and 27 (a new SDK or compiler warning should show
+#     up before a contributor's PR turns red for it)
 #   - the timing-sensitive tests repeated until they fail, to find flakes
 #   - the Intel slice, which the universal build links but never executes on
 #     an arm64 runner
+#
+# At most two of the jobs run at once: PRs share the few macOS runners that
+# GitHub gives us. The libASPL cache is only read here. Its copy comes from the
+# macos-15 jobs, so PRs never get one that another Xcode built.
 #
 # Failures here are a bug report, not a merge blocker. The same paths run on
 # every PR in ci.yml.
@@ -26,26 +30,37 @@ env:
   ASPL_VERSION: v3.1.2
 
 jobs:
-  newest-macos:
-    name: macOS 26 SDK
-    runs-on: macos-26
+  newer-macos:
+    name: macOS ${{ matrix.macos }} SDK
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    strategy:
+      # One after the other, and the second also when the first fails
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - macos: 26
+            runner: macos-26
+          # GitHub names this image after its Xcode. It is macOS 27 on arm64.
+          - macos: 27
+            runner: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Cache libASPL
+      - name: Restore libASPL
         id: aspl-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
@@ -79,13 +94,13 @@ jobs:
 
       - name: Summary
         if: always()
-        run: python3 .github/scripts/test-summary.py --title "macOS 26 (nightly)" build/nightly-junit.xml
+        run: python3 .github/scripts/test-summary.py --title "macOS ${{ matrix.macos }} (nightly)" build/nightly-junit.xml
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-macos-26
+          name: nightly-macos-${{ matrix.macos }}
           path: |
             build/nightly-junit.xml
             build/Testing/Temporary/LastTest.log
@@ -93,36 +108,31 @@ jobs:
           retention-days: 14
 
   intel:
-    name: Intel slice (Rosetta)
-    runs-on: macos-15
+    name: Intel slice
+    # The same macOS and Xcode as the release build, on an Intel processor
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Cache libASPL
+      - name: Restore libASPL
         id: aspl-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
           cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
           cmake --install aspl-build
-
-      - name: Make sure Rosetta is available
-        run: |
-          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
 
       - name: Configure, build (x86_64 only)
         run: |
@@ -131,49 +141,24 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           cmake --build build-intel -j "$(sysctl -n hw.ncpu)"
 
-      - name: Check the slice
+      - name: Check the slice and the processor
         run: |
           archs="$(lipo -archs build-intel/AES67Driver.driver/Contents/MacOS/AES67Driver)"
           [ "$archs" = "x86_64" ] || { echo "expected x86_64, got: $archs"; exit 1; }
-          echo "driver is $archs; the tests below execute it through Rosetta"
+          machine="$(uname -m)"
+          [ "$machine" = "x86_64" ] || { echo "expected an Intel runner, got: $machine"; exit 1; }
 
-      # The test binaries are x86_64 too: the OS runs them through Rosetta,
-      # and ctest itself stays native. ClockFoundations runs in its own step
-      # below; everything else runs once, so a flake here still fails the job.
-      - name: Full suite (Rosetta)
+      - name: Full suite
         env:
           AES67_TEST_RELAXED_TIMING: "1"
         run: >
           sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME
           "$(command -v ctest)" --test-dir build-intel --output-on-failure --timeout 900
-          --parallel 2 -E "^ClockFoundations$" --output-junit "$PWD/build-intel/intel-junit.xml"
-
-      # Rosetta on this runner (a 3-CPU VM) now and then gives a thread a
-      # wrong value: a loop that writes and reads back its own buffer and
-      # clock, with nothing shared between threads, saw about 20 wrong values
-      # a minute as x86_64 and none as arm64. The same x86_64 binary ran 600
-      # times on a real Mac without one. ClockFoundations is the test that
-      # has failed from it (18 of 200 runs on the runner), so it alone is run
-      # again when it fails, up to 3 times. A deterministic fault still fails
-      # every time; an intermittent one could pass on a retry. No other test
-      # or job retries. Runner runs with the numbers:
-      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47280678289
-      #   https://github.com/soundsofthesir/AES67_macos_Driver/actions/runs/47283388610
-      - name: ClockFoundations (Rosetta, up to 3 tries)
-        if: ${{ !cancelled() }}
-        env:
-          AES67_TEST_RELAXED_TIMING: "1"
-        run: >
-          sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME
-          "$(command -v ctest)" --test-dir build-intel --output-on-failure --timeout 900
-          -R "^ClockFoundations$" --repeat until-pass:3 --no-tests=error
-          --output-junit "$PWD/build-intel/intel-clock-junit.xml"
+          --parallel 2 --output-junit "$PWD/build-intel/intel-junit.xml"
 
       - name: Summary
         if: always()
-        run: >
-          python3 .github/scripts/test-summary.py --title "Intel slice (nightly)"
-          build-intel/intel-junit.xml build-intel/intel-clock-junit.xml
+        run: python3 .github/scripts/test-summary.py --title "Intel slice (nightly)" build-intel/intel-junit.xml
 
       - name: Upload results
         if: always()
@@ -182,7 +167,6 @@ jobs:
           name: nightly-intel
           path: |
             build-intel/intel-junit.xml
-            build-intel/intel-clock-junit.xml
             build-intel/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14

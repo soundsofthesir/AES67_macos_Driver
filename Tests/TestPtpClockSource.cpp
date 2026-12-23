@@ -8,6 +8,7 @@
 //
 
 #include "../NetworkEngine/Clock/PtpClockSource.h"
+#include "NoticeCount.h"
 #include "PtpTestMaster.h"
 #include "TestWait.h"
 #include <atomic>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 
 using namespace AES67;
 using namespace AES67::PtpTest;
@@ -68,11 +70,13 @@ struct Device {
     }
 
     std::unique_ptr<PtpClockSource> makeSource(std::optional<double> holdoverLimitSeconds = std::nullopt,
-                                               bool grandmaster = false) {
+                                               bool grandmaster = false,
+                                               const std::string& ownTimePath = "") {
         PtpClockSource::Config config;
         config.receiver = receiverConfig();
         config.receiver.grandmaster = grandmaster;
         config.receiver.grandmasterAfterSeconds = 0.5;
+        config.ownTimePath = ownTimePath;
         if (holdoverLimitSeconds) {
             config.receiver.servo.holdoverLimitSeconds = *holdoverLimitSeconds;
         }
@@ -133,10 +137,44 @@ void testKeepsTryingWithoutItsInterface() {
     config.receiver.networkInterface = "aes67test9";  // no such interface
     config.retryPeriod = std::chrono::milliseconds(100);
     PtpClockSource source(config, device.clock, device.sampleRate, [&](uint32_t, double) { ++device.rateWrites; });
+    const int before = TestSupport::noticesLogged;
     source.start();
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(!source.receiving() && !source.active() && device.rateWrites == 0, "not receiving, no rate written");
     source.stop();
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice says so, not one for each try (" << logged << ")");
+}
+
+// #577: also when it goes later. While PTP is locked the loss of lock is
+// logged instead (testRejoinsWhenItsInterfaceChanges)
+void testInterfaceLossWithoutLockIsLoggedOnce() {
+    std::cout << "#577: an interface that goes while PTP isn't locked is logged once" << std::endl;
+    Device device;
+    std::atomic<bool> isGone{false};
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.retryPeriod = std::chrono::milliseconds(100);
+    config.monitor.interval = std::chrono::milliseconds(100);
+    config.monitor.provider = [&](const std::string& setting, const std::string& destination) {
+        return isGone ? std::nullopt : NetworkInterfaceDetection::currentState(setting, destination);
+    };
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {});
+    source.start();
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "starts receiving");
+    const int before = TestSupport::noticesLogged;
+    isGone = true;
+    CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice, not one for each try (" << logged << ")");
+
+    // aes67ctl status shows the last notice, so the failure can't stay the last one
+    isGone = false;
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "back: receiving again");
+    source.stop();
+    const int afterReturn = TestSupport::noticesLogged - before;
+    CHECK(afterReturn == 2, "one more notice says that it started (" << afterReturn << ")");
 }
 
 void testFollowsAMaster() {
@@ -176,6 +214,29 @@ void testFollowsAMaster() {
     CHECK(!source->active() && !stopped.active && !stopped.offset && !stopped.receiver.estimate &&
               !stopped.receiver.master && stopped.phaseErrorSamples == 0.0,
           "stopped: not active, and status() reports nothing from before");
+}
+
+// #613: with a short time between them, as a day is too long for a test
+void testLockLinesAreRepeated() {
+    std::cout << "#613: the lines about a lock that lasts are logged again" << std::endl;
+    Device device;
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.receiver.grandmaster = true;  // locks without a master to follow
+    config.receiver.grandmasterAfterSeconds = 0.5;
+    config.lockLineInterval = std::chrono::milliseconds(300);
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {}, [&] { ++device.changes; });
+    source.start();
+    CHECK(waitFor([&] { return source.status().announcedGrandmaster.has_value(); }, 10), "locked, and announced");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // the lines of the lock itself
+    const int changes = device.changes;
+    const int before = TestSupport::noticesLogged;
+    CHECK(waitFor([&] { return TestSupport::noticesLogged >= before + 6; }, 10), "two lines, again and again");
+    CHECK(source.locked() && device.changes == changes, "and the device isn't told of a new lock");
+    source.stop();
+    const int stopped = TestSupport::noticesLogged;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(TestSupport::noticesLogged == stopped, "none once it is stopped");
 }
 
 // #244: active() reported the old timeline's state until the next update
@@ -283,6 +344,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(source.active(), "PTP keeps the clock");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
+    const int noticesBefore = TestSupport::noticesLogged;
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         saved = state;
@@ -294,11 +356,21 @@ void testRejoinsWhenItsInterfaceChanges() {
           "and not reported locked while it cannot hear the master");
     CHECK(waitFor([&] { return !source.active() && !source.status().active && !source.status().offset; }, 1),
           "and PTP lets go of the clock, so a received stream can steer it (#153)");
+    const auto last = source.status().receiver.estimate;
+    const double correction = last ? rateErrorPpm(device, (last->rate - 1.0) * 1e6) : 0.0;
+    CHECK(last && std::fabs(correction) < 0.001,
+          "at PTP's last rate, with no phase correction left in it (" << correction << " ppm, #508)");
+    CHECK(waitFor([&] { return !source.status().announcedGrandmaster; }, 1), "and its grandmaster is not announced");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // a few tries
+    const int notices = TestSupport::noticesLogged - noticesBefore;
+    CHECK(notices == 1, "a loss while locked is logged once (" << notices << ", #563, #577)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
     }
     CHECK(waitFor([&] { return source.receiving(); }, 2), "back: receiving again");
+    CHECK(TestSupport::noticesLogged > noticesBefore + notices,
+          "and that is logged, so aes67ctl status doesn't go on saying that the interface isn't usable");
     CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "and PTP takes the clock again");
     source.stop();
 }
@@ -428,6 +500,7 @@ void testKeepsTheDomainWhenAnnouncesStop() {
     CHECK(source->status().receiver.state == Ptp::Servo::State::Holdover, "in holdover");
     CHECK(source->locked() && source->clockDomain() == expected, "still locked, and the domain is unchanged");
     CHECK(source->active(), "and PTP keeps the clock through holdover (#153)");
+    CHECK(source->status().announcedGrandmaster == master->identity().clock, "and its grandmaster stays announced");
     source->stop();
 }
 
@@ -441,6 +514,8 @@ void testLetsGoWhenHoldoverExpires() {
     const uint32_t generation = device.clock.snapshot().generation;
     source->start();
     CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
+    CHECK(waitFor([&] { return source->status().announcedGrandmaster == master->identity().clock; }, 1),
+          "and its grandmaster is announced");
     const int changes = device.changes;
     master->stop();
     CHECK(waitFor([&] { return !source->active(); }, 10), "holdover expires: PTP lets go of the clock");
@@ -450,6 +525,7 @@ void testLetsGoWhenHoldoverExpires() {
     // Published just after active(): the source's thread may not be there yet
     CHECK(waitFor([&] { return !source->locked() && device.changes > changes; }, 1),
           "not locked, and the device was told");
+    CHECK(!source->status().announcedGrandmaster, "#518: with no grandmaster to announce");
     const int writes = device.rateWrites;
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(device.rateWrites == writes, "PTP writes no more rates, so the recovered clock steers alone");
@@ -476,12 +552,38 @@ void testTheMacAsGrandmaster() {
     source->stop();
 }
 
+// #601: a new source is what a restart of Core Audio leaves of the old one
+void testARestartKeepsTheOwnTime() {
+    std::cout << "#601: after a restart the Mac goes on with the time it gave out" << std::endl;
+    const std::string path = TestSupport::laneTempPath("aes67_", "ptp-time");
+    ::unlink(path.c_str());
+    const auto timeOfOneRun = [&] {
+        Device device;
+        auto source = device.makeSource(std::nullopt, true, path);
+        source->start();
+        CHECK(waitFor([&] { return source->locked() && ::access(path.c_str(), F_OK) == 0; }, 10),
+              "the grandmaster, and its time is saved");
+        const auto time = source->status().receiver.ownTime;
+        source->stop();
+        return time;
+    };
+    const auto before = timeOfOneRun();
+    const auto after = timeOfOneRun();
+    CHECK(before && after && after->sameTimeAs(*before), "the same time");
+    ::unlink(path.c_str());
+    const auto fresh = timeOfOneRun();
+    CHECK(before && fresh && !fresh->sameTimeAs(*before), "without the file it starts afresh");
+    ::unlink(path.c_str());
+}
+
 } // namespace
 
 int main() {
     testLeavesTheClockAloneWithoutAMaster();
     testKeepsTryingWithoutItsInterface();
+    testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();
+    testLockLinesAreRepeated();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();
@@ -491,6 +593,7 @@ int main() {
     testKeepsTheDomainWhenAnnouncesStop();
     testLetsGoWhenHoldoverExpires();
     testTheMacAsGrandmaster();
+    testARestartKeepsTheOwnTime();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

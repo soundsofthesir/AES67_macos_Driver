@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "ClientRoutes.h"
+#include "HalNotifier.h"
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -23,6 +25,7 @@
 #include <memory>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -39,6 +42,9 @@ class AES67IOHandler;
 class AES67Device : public aspl::Device {
 public:
     static constexpr size_t kNumChannels = DeviceConfig::kMaxChannels;
+
+    // kAudioDevicePropertyWantsControlsRestored, which the macOS 15 SDK doesn't have
+    static constexpr AudioObjectPropertySelector kWantsControlsRestoredSelector = 'resc';
 
     // Nominal rate at startup (AES67 baseline). Must be passed to libASPL via
     // DeviceParameters::SampleRate, whose own default is 44.1 kHz.
@@ -76,12 +82,26 @@ public:
     // Device Information
     //
 
-    std::string GetDeviceUID() const override;
-
     // Get channel count
     UInt32 GetInputChannelCount() const { return kNumChannels; }
     UInt32 GetOutputChannelCount() const { return kNumChannels; }
     std::vector<AudioChannelDescription> GetPreferredChannels() const override;
+
+    // Channel names (#172): kAudioObjectPropertyElementName of channels 1 to
+    // 128 in the input and output scopes, which libASPL doesn't have. And
+    // kAudioDevicePropertyWantsControlsRestored, which is 0 (#595): without it
+    // Core Audio saves volume and mute and sets them again at the next load.
+    // Every other property goes to libASPL.
+    Boolean HasProperty(AudioObjectID objectID, pid_t clientPID,
+                        const AudioObjectPropertyAddress* address) const override;
+    OSStatus IsPropertySettable(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                Boolean* outIsSettable) const override;
+    OSStatus GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                 UInt32 qualifierDataSize, const void* qualifierData,
+                                 UInt32* outDataSize) const override;
+    OSStatus GetPropertyData(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                             UInt32 qualifierDataSize, const void* qualifierData, UInt32 inDataSize,
+                             UInt32* outDataSize, void* outData) const override;
 
     //
     // Stream Access
@@ -95,11 +115,11 @@ public:
     // Controls (#172)
     //
 
-    // Main volume and mute of each direction (VolumeScale's range). The
-    // direction's stream applies them on the IO thread to what clients read
+    // Main volume and mute of each direction (VolumeScale's range).
+    // AES67IOHandler applies them on the IO thread to what clients read
     // (input) and to the mix before it is sent (output). Start at 0 dB and
-    // unmuted, where they leave the audio untouched. Not saved: every load
-    // starts there.
+    // unmuted, where they leave the audio untouched. Not saved, by the driver
+    // or by Core Audio (see HasProperty): every load starts there.
     std::shared_ptr<aspl::VolumeControl> GetInputVolumeControl() const { return inputVolume_; }
     std::shared_ptr<aspl::VolumeControl> GetOutputVolumeControl() const { return outputVolume_; }
     std::shared_ptr<aspl::MuteControl> GetInputMuteControl() const { return inputMute_; }
@@ -123,12 +143,24 @@ public:
     const StreamManager* GetStreamManager() const { return streamManager_.get(); }
 
     //
+    // Per-app routing (#142)
+    //
+
+    // Send each app's output to its own channels, by bundle ID, in place of
+    // the routes before. Not for the IO thread, and one call at a time.
+    // The first route and the removal of the last restart IO, as the HAL asks
+    // only at the start of IO whether to hand over each app's audio.
+    // @return false, with nothing changed, if a route is not valid
+    bool SetAppRoutes(ClientRoutes::Routes routes);
+
+    //
     // Clock
     //
 
     // The device's media clock: Core Audio's zero timestamps are computed from
     // it. Snapshots are real-time safe. Driven by PTP when ptp.json enables it
-    // and a master is followed, otherwise by a received stream or the host.
+    // and a master is followed, otherwise by a received stream or the host,
+    // unless "clockSource" in streams.json allows only one of these (#170).
     const MediaClock& GetMediaClock() const { return mediaClock_; }
 
     // PTP, if enabled (null otherwise)
@@ -143,6 +175,8 @@ public:
     // changed when another grandmaster is selected. It is kept through loss
     // of lock and holdover, and cleared (0) on stop, on an interface
     // restart, or when no master is selected outside holdover (#110).
+    // Without PTP it is 0, unless "clockSource" names a receive stream: then
+    // RecoveredClockSource::clockDomain() (#170).
     bool GetClockIsStable() const override;
     UInt32 GetClockDomain() const override;
 
@@ -164,7 +198,17 @@ protected:
     OSStatus GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,
                                   UInt64* outSeed) override;
 
+    // Adds the HAL's step for one client's output before the mix, only while
+    // an app has a route (#142)
+    OSStatus WillDoIOOperationImpl(UInt32 clientID, UInt32 operationID, Boolean* outWillDo,
+                                   Boolean* outWillDoInPlace) override;
+    OSStatus DoIOOperationImpl(AudioObjectID streamID, UInt32 clientID, UInt32 operationID, UInt32 ioFrameCount,
+                               const AudioServerPlugInIOCycleInfo* ioCycleInfo, void* ioMainBuffer,
+                               void* ioSecondaryBuffer) override;
+
 private:
+    friend struct AES67DeviceTestAccess;  // Tests/TestCriticalPathRegressions.cpp
+
     static bool IsSupportedSampleRate(Float64 sampleRate);
 
     // Host clock source: start a new timeline at device time 0, running at the
@@ -186,6 +230,16 @@ private:
     void InitializeStreams();
     void InitializeIOHandler();
 
+    // Whether `address` is the name of one of this device's channels
+    bool IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
+
+    // Whether `address` asks if Core Audio should save and restore this device's controls
+    bool IsWantsControlsRestored(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
+
+    // Take the channel names from the streams and have the HAL told which changed.
+    // Runs on the thread that edited the streams, never the IO thread.
+    void UpdateChannelNames();
+
     // Add a direction's volume and mute controls to the device
     void InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
                             std::shared_ptr<aspl::MuteControl>& mute);
@@ -204,8 +258,21 @@ private:
     // IO Handler
     std::shared_ptr<AES67IOHandler> ioHandler_;
 
+    // Makes the device's clients and holds the apps' routes
+    const std::shared_ptr<ClientRoutes> clientRoutes_{std::make_shared<ClientRoutes>()};
+
     // Stream Manager (manages all AES67 network streams)
     std::unique_ptr<StreamManager> streamManager_;
+
+    // Channel names as the HAL reads them, so that a read never waits for the
+    // stream manager
+    struct ChannelNames {
+        std::vector<std::string> input;
+        std::vector<std::string> output;
+    };
+    ChannelNames channelNames_;              // guarded by channelNamesMutex_
+    mutable std::mutex channelNamesMutex_;   // held only to copy or swap names
+    std::mutex channelNamesUpdateMutex_;     // one update at a time, so the last has the newest names
 
     // RT-safe interface (compile-time boundary for IO handler)
     // Created during Initialize(), references the receive routing, media clock,
@@ -215,8 +282,9 @@ private:
     // Current configuration
     std::atomic<Float64> currentSampleRate_{static_cast<Float64>(kDefaultSampleRate)};
 
-    // Media clock. Writers (timeline restarts, recovered rate) are serialised by clockWriteMutex_;
-    // readers, including GetZeroTimeStampImpl on the IO thread, never lock.
+    // Media clock. Writers (timeline restarts, PTP's rate, recovered rate) are
+    // serialised by clockWriteMutex_; readers, including
+    // GetZeroTimeStampImpl on the IO thread, never lock.
     MediaClock mediaClock_;
     mutable std::mutex clockWriteMutex_;  // also guards ptpClock_
 
@@ -233,11 +301,25 @@ private:
     // 48 kHz): beyond any buffer and any output written ahead
     static constexpr int64_t kTimelineGapFrames = int64_t{1} << 20;
 
+    // What the HAL is told of on the notifier's thread (#529). Everything the
+    // driver itself reports goes this way: receive threads report the clock,
+    // PTP's thread too, and a rate change loads streams with libASPL's lock held.
+    enum Notice : size_t {
+        kNoticeClockIsStable,
+        kNoticeClockDomain,
+        kNoticeAvailableRates,
+        kNoticeInputNames,  // one for each channel
+        kNoticeOutputNames = kNoticeInputNames + kNumChannels,
+        kNoticeCount = kNoticeOutputNames + kNumChannels
+    };
+    void SendNotice(size_t notice);
+    HalNotifier halNotifier_{kNoticeCount, [this](size_t notice) { SendNotice(notice); }};
+
     // Stream-recovered clock (step 2 phase 3): steers mediaClock_'s rate to
     // the reference receive stream. Takes clockWriteMutex_ inside its own lock,
     // so it must be reset without clockWriteMutex_ held.
     RecoveredClockSource clockRecovery_;
-    void ApplyRecoveredRate(double ratio);
+    RateWrite ApplyRecoveredRate(double from, double to);
 
     // PTP clock source (step 2 phase 5a), when ptp.json enables it. Takes
     // precedence over the recovered clock while active. Declared last so it
@@ -246,10 +328,20 @@ private:
     void ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick);
     void ApplyPtpOffset(uint32_t clockGeneration, int64_t offset);
     void OnPtpChanged();
+#ifdef AES67_DEVICE_TEST_HOOK
+    // Tests only: called on PTP's thread before OnPtpChanged() reads ptpClock_.
+    // Set before Initialize(), which starts that thread
+    std::function<void()> ptpChangedForTesting_;
+#endif
 
     // Receive latency: playout reads this far behind now. "latencyMs" in
     // streams.json, read once when the device is made.
     const double latencyMs_{StreamConfigManager::loadLatencyMs()};
+
+    // What may steer the clock: "clockSource" in streams.json, read once too
+    const ClockSourceSetting clockSource_{StreamConfigManager::loadClockSource()};
+    void LogClockSource() const;
+
     int64_t LinkOffsetFramesFor(Float64 sampleRate) const;
 
     // Tell the HAL how long output waits before it is sent: a sample goes out

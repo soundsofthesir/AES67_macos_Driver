@@ -3,7 +3,9 @@
 
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamConfig.h"
+#include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -11,19 +13,18 @@
 #include <netinet/in.h>
 #include <pwd.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <thread>
-
-extern char** environ;
 
 namespace AES67 {
 namespace Ctl {
@@ -32,7 +33,10 @@ namespace {
 
 constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
-constexpr const char* kDeviceUID = "com.aes67.driver.device";
+constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
+constexpr auto kCoreAudioWait = std::chrono::seconds(5);
+constexpr auto kProcessLookupLimit = std::chrono::seconds(5);  // for pgrep and ps
+constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
     const char* value = std::getenv(name);
@@ -49,19 +53,132 @@ AudioObjectPropertyAddress defaultOutputAddress() {
     return {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 }
 
+/// The version a device of the driver reports, or "".
+std::string versionOf(AudioObjectID device) {
+    const AudioObjectPropertyAddress address{kVersionPropertySelector, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    CFStringRef text = nullptr;
+    UInt32 size = sizeof(text);
+    if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &text) != noErr || !text) return "";
+    const std::string version = toString(text);
+    CFRelease(text);
+    return version;
+}
+
+/// AES67_DRIVER_PATH stands in for the installed driver only with the config
+/// paths moved too, so tests can run setup without installing it. nullptr if it doesn't.
+const char* driverStandIn() {
+    return usingSystemPaths() ? nullptr : env("AES67_DRIVER_PATH");
+}
+
+bool isDriverInstalled() {
+    const char* standIn = driverStandIn();
+    struct stat st {};
+    return stat(standIn ? standIn : kDriverBundle, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/// When coreaudiod last started, or 0 if it isn't running.
+time_t coreAudioStart() {
+    std::string pidText;
+    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit) != 0) return 0;
+    const pid_t pid = static_cast<pid_t>(std::atoi(pidText.c_str()));
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    kinfo_proc info{};
+    size_t size = sizeof(info);
+    if (pid <= 0 || sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0) return 0;
+    return info.kp_proc.p_starttime.tv_sec;
+}
+
+/// Mute and volume 0, each false unless Core Audio says that it is so.
+DeviceLevel levelOf(AudioObjectID device, AudioObjectPropertyScope scope) {
+    DeviceLevel level;
+    UInt32 muted = 0;
+    UInt32 size = sizeof(muted);
+    const AudioObjectPropertyAddress mute{kAudioDevicePropertyMute, scope, kAudioObjectPropertyElementMain};
+    level.muted = AudioObjectGetPropertyData(device, &mute, 0, nullptr, &size, &muted) == noErr && muted != 0;
+    Float32 scalar = 1.0f;
+    size = sizeof(scalar);
+    const AudioObjectPropertyAddress volume{kAudioDevicePropertyVolumeScalar, scope, kAudioObjectPropertyElementMain};
+    level.volumeZero =
+        AudioObjectGetPropertyData(device, &volume, 0, nullptr, &size, &scalar) == noErr && scalar <= 0.0f;
+    return level;
+}
+
+/// driverState() without its time limit.
+DriverState readDriverState() {
+    DriverState state;
+    state.isInstalled = isDriverInstalled();
+    state.installedVersion = installedDriverVersion();
+    bool isCertain = false;
+    const auto device = findDevice(&isCertain);
+    if (!device) {
+        // Just after it starts, coreaudiod may still be loading the driver
+        const time_t started = coreAudioStart();
+        if (isCertain && started > 0 && std::time(nullptr) - started >= kDriverLoadSeconds) state.loaded = false;
+        return state;
+    }
+    state.loaded = true;
+    state.runningVersion = versionOf(*device);
+    AudioObjectID current = kAudioObjectUnknown;
+    UInt32 size = sizeof(current);
+    const AudioObjectPropertyAddress address = defaultOutputAddress();
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &current) == noErr) {
+        state.isDefaultOutput = current == *device;
+    }
+    state.input = levelOf(*device, kAudioObjectPropertyScopeInput);
+    state.output = levelOf(*device, kAudioObjectPropertyScopeOutput);
+    return state;
+}
+
+bool hangs = false;  // set and read by the main thread only
+
 }  // namespace
 
-std::optional<AudioObjectID> findDevice() {
-    CFStringRef uid = CFStringCreateWithCString(nullptr, kDeviceUID, kCFStringEncodingUTF8);
-    AudioObjectID device = kAudioObjectUnknown;
-    AudioValueTranslation translation{&uid, sizeof(uid), &device, sizeof(device)};
-    UInt32 size = sizeof(translation);
-    const AudioObjectPropertyAddress address{kAudioHardwarePropertyDeviceForUID, kAudioObjectPropertyScopeGlobal,
+DriverState driverState() {
+    if (driverStandIn()) return {};  // what runs isn't the stand-in
+    if (hangs) return {};            // one wait is enough: status asks twice when the log is cut off
+    // A Core Audio call can wait for ever while coreaudiod hangs
+    const auto answer = std::make_shared<std::promise<DriverState>>();
+    auto result = answer->get_future();
+    std::thread([answer] { answer->set_value(readDriverState()); }).detach();
+    if (result.wait_for(kCoreAudioWait) == std::future_status::ready) return result.get();
+    hangs = true;
+    return {};
+}
+
+bool coreAudioHangs() { return hangs; }
+
+std::optional<AudioObjectID> findDevice(bool* isCertain) {
+    if (isCertain) *isCertain = false;
+    // Looked for among all devices, as the UID depends on the name the running
+    // driver was given, which streams.json may no longer have
+    const AudioObjectPropertyAddress list{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                          kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, nullptr, &size) != noErr) return std::nullopt;
+    std::vector<AudioObjectID> devices(size / sizeof(AudioObjectID));
+    if (devices.empty() ||
+        AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, nullptr, &size, devices.data()) != noErr) {
+        return std::nullopt;
+    }
+    devices.resize(size / sizeof(AudioObjectID));
+
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
                                              kAudioObjectPropertyElementMain};
-    const OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &translation);
-    CFRelease(uid);
-    if (status != noErr || device == kAudioObjectUnknown) return std::nullopt;
-    return device;
+    bool allRead = !devices.empty();
+    for (const AudioObjectID device : devices) {
+        CFStringRef text = nullptr;
+        size = sizeof(text);
+        if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &text) != noErr || !text) {
+            allRead = false;
+            continue;
+        }
+        const std::string uid = toString(text);
+        CFRelease(text);
+        if (isDriverDeviceUID(uid)) return device;
+    }
+    if (isCertain) *isCertain = allRead;
+    return std::nullopt;
 }
 
 std::string installedDriverVersion() {
@@ -85,50 +202,7 @@ std::string installedDriverVersion() {
 
 std::optional<std::string> runningDriverVersion() {
     const auto device = findDevice();
-    if (!device) return std::nullopt;
-    const AudioObjectPropertyAddress address{kVersionPropertySelector, kAudioObjectPropertyScopeGlobal,
-                                             kAudioObjectPropertyElementMain};
-    CFStringRef text = nullptr;
-    UInt32 size = sizeof(text);
-    if (AudioObjectGetPropertyData(*device, &address, 0, nullptr, &size, &text) != noErr || !text) return "";
-    const std::string version = toString(text);
-    CFRelease(text);
-    return version;
-}
-
-int run(const std::vector<std::string>& argv, std::string* output) {
-    int pipeFds[2];
-    if (pipe(pipeFds) != 0) return -1;
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[0]);
-    posix_spawn_file_actions_addclose(&actions, pipeFds[1]);
-
-    std::vector<char*> args;
-    for (const auto& arg : argv) args.push_back(const_cast<char*>(arg.c_str()));
-    args.push_back(nullptr);
-
-    pid_t pid = 0;
-    const int spawned = posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(pipeFds[1]);
-    if (spawned != 0) {
-        close(pipeFds[0]);
-        return -1;
-    }
-    std::string text;
-    char buffer[4096];
-    ssize_t n = 0;
-    while ((n = read(pipeFds[0], buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
-        if (n > 0) text.append(buffer, static_cast<size_t>(n));
-    }
-    close(pipeFds[0]);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (output) *output = std::move(text);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return device ? std::optional<std::string>(versionOf(*device)) : std::nullopt;
 }
 
 InterfaceInfo interfaceInfo(const std::string& name) {
@@ -149,33 +223,56 @@ InterfaceInfo interfaceInfo(const std::string& name) {
     return info;
 }
 
+std::vector<std::string> localIPv4Addresses() {
+    std::vector<std::string> addresses;
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return addresses;
+    for (const ifaddrs* entry = list; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET) continue;
+        char text[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(entry->ifa_addr)->sin_addr, text, sizeof(text));
+        addresses.emplace_back(text);
+    }
+    freeifaddrs(list);
+    return addresses;
+}
+
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
                   const std::vector<ConfiguredInterface>& configured) {
     Facts facts;
     struct stat st {};
-    // AES67_DRIVER_PATH stands in for the installed driver only with the
-    // config paths moved too, so tests can run setup without installing it
-    const char* driverPath = usingSystemPaths() ? nullptr : env("AES67_DRIVER_PATH");
-    facts.driverInstalled = stat(driverPath ? driverPath : kDriverBundle, &st) == 0 && S_ISDIR(st.st_mode);
+    facts.driverInstalled = isDriverInstalled();
     const std::string dir = std::filesystem::path(streamsPath()).parent_path();
     if (stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
         facts.configDirExists = true;
         const passwd* driverUser = getpwnam("_coreaudiod");
         facts.configDirOwnedByDriver = !usingSystemPaths() || (driverUser && st.st_uid == driverUser->pw_uid);
     }
-    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
+    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}, nullptr, kProcessLookupLimit) == 0;
 
     std::string ifconfig;
-    if (run({"/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    // As AES67_DRIVER_PATH: tests can't make a real bridge without root
+    const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
+    if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    const auto isUp = [&ifconfig](const InterfaceInfo& info, const std::string& name) {
+        return info.up && !isLinkInactive(ifconfig, name);
+    };
     for (const auto& used : configured) {
-        facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name)});
+        ConfiguredInterface checked = used;
+        checked.bridge = bridgeOf(ifconfig, used.name);
+        if (!used.missing) {
+            const InterfaceInfo info = interfaceInfo(used.name);
+            checked.withoutIPv4 = info.ipv4.empty();
+            checked.withoutLink = !isUp(info, used.name);
+        }
+        facts.configured.push_back(std::move(checked));
     }
 
     facts.interfaceName = interfaceName;
     if (interfaceName.empty()) return facts;
     const InterfaceInfo info = interfaceInfo(interfaceName);
     facts.interfaceExists = info.exists;
-    facts.interfaceUp = info.up;
+    facts.interfaceUp = isUp(info, interfaceName);
     facts.ipv4 = info.ipv4;
     facts.bridge = bridgeOf(ifconfig, interfaceName);
     for (const auto& group : groups) {
@@ -184,6 +281,34 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
         facts.groupRoutes.emplace_back(group, routeInterface(route));
     }
     return facts;
+}
+
+KeepAliveState keepAliveState() {
+    KeepAliveState state;
+    // The service reads the system's files, so with others it says nothing about their streams.
+    // Tests name a file to stand in for the installed one
+    const char* plist = usingSystemPaths() ? kKeepAlivePlist : env("AES67_KEEPALIVE_PLIST");
+    struct stat st {};
+    if (!plist || stat(plist, &st) != 0) return state;
+    state.isInstalled = true;
+
+    int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+    timeval boot{};
+    size_t size = sizeof(boot);
+    if (sysctl(mib, 2, &boot, &size, nullptr, 0) != 0) boot.tv_sec = 0;
+    // The installer writes the file each time, just before it starts the service. With FileVault
+    // the services may start only once the disk is unlocked, long after the kernel. When coreaudiod
+    // started is nearer to that. As AES67_DRIVER_PATH: tests can't choose when that was
+    const char* standIn = usingSystemPaths() ? nullptr : env("AES67_CORE_AUDIO_START");
+    const long long coreAudioStarted = standIn ? std::atoll(standIn) : static_cast<long long>(coreAudioStart());
+    const long long started =
+        std::max({static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime), coreAudioStarted});
+    state.secondsToStart = static_cast<long long>(std::time(nullptr)) - started;
+
+    std::string processes;
+    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes, kProcessLookupLimit);
+    state.isRunning = keepAliveRuns(exitStatus, processes);
+    return state;
 }
 
 std::string streamsPath() {
@@ -230,7 +355,7 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 
 bool restartCoreAudio(std::string* error) {
     std::string pidText;
-    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText);
+    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit);
     const pid_t old = static_cast<pid_t>(std::atoi(pidText.c_str()));
     // launchd starts it again. With SIP on, launchctl kickstart can't restart it
     if (run({"/usr/bin/killall", "coreaudiod"}) != 0) {
@@ -272,43 +397,77 @@ bool setDefaultOutput(std::string* error) {
     return true;
 }
 
-bool isDefaultOutput() {
-    const auto device = findDevice();
-    if (!device) return false;
-    AudioObjectID current = kAudioObjectUnknown;
-    UInt32 size = sizeof(current);
-    const AudioObjectPropertyAddress address = defaultOutputAddress();
-    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &current) == noErr &&
-           current == *device;
-}
-
-std::string coreAudioStartTime() {
-    std::string pidText;
-    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText) != 0) return "";
-    const pid_t pid = static_cast<pid_t>(std::atoi(pidText.c_str()));
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
-    kinfo_proc info{};
-    size_t size = sizeof(info);
-    if (pid <= 0 || sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0) return "";
-    const time_t started = info.kp_proc.p_starttime.tv_sec;
+/// As `log show --start` takes it, "2026-11-18 15:08:16".
+static std::string localTimeText(time_t time) {
     tm local{};
-    localtime_r(&started, &local);
+    localtime_r(&time, &local);
     char text[32];
     std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local);
     return text;
 }
 
+std::string coreAudioStartTime() {
+    const time_t started = coreAudioStart();
+    return started == 0 ? "" : localTimeText(started);
+}
+
+/// As AES67_DRIVER_PATH: tests can't choose what is in the log, or who may read it
+static std::string logTool() {
+    const char* path = usingSystemPaths() ? nullptr : env("AES67_LOG_TOOL_PATH");
+    return path ? path : "/usr/bin/log";
+}
+
 PtpLog lastPtpLog(const std::string& start) {
     if (start.empty()) return {};
     std::string output;
-    run({"/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate",
-         "subsystem == \"com.aes67driver\" AND "
-         "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
-         "composedMessage BEGINSWITH \"PTP: path delay\" OR "
-         "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
-         "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
+    const std::string tool = logTool();
+    const int status = run(
+        {tool, "show", "--start", start, "--style", "compact", "--predicate", ptpLogPredicate()},
         &output);
-    return parsePtpLog(output);
+    PtpLog log = ptpLogFrom(status, output, timeSince(start, std::time(nullptr)));
+    // A driver that isn't loaded has no lock, and no start to log
+    if (log.isCutOff && !coreAudioHangs() && driverState().loaded == false) log.isCutOff = false;
+    return log;
+}
+
+static DriverNow driverNow() {
+    DriverNow driver;
+    // It has a time limit, and findDevice() could wait for ever while Core Audio hangs
+    driverState();
+    driver.isHanging = coreAudioHangs();
+    if (driver.isHanging) return driver;
+    const auto device = findDevice();
+    if (!device) return driver;
+    driver.isLoaded = true;
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    Float64 rate = 0;
+    UInt32 size = sizeof(rate);
+    if (AudioObjectGetPropertyData(*device, &address, 0, nullptr, &size, &rate) == noErr) driver.sampleRate = rate;
+
+    const std::string start = coreAudioStartTime();
+    if (start.empty()) return driver;
+    driver.isStartKnown = true;
+    // Both are whole seconds: a change in the second of the start may have come after it
+    struct stat file {};
+    driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) >= start;
+    std::string output;
+    const int status = run({logTool(), "show", "--start", start, "--style", "compact", "--predicate",
+                            "subsystem == \"com.aes67driver\" AND "
+                            "(composedMessage BEGINSWITH \"StreamManager: PTP \" OR "
+                            "composedMessage BEGINSWITH \"PTP: off\" OR "
+                            "composedMessage BEGINSWITH \"PTP: servo window\" OR "
+                            "composedMessage BEGINSWITH \"PTP: locked\" OR "
+                            "composedMessage BEGINSWITH \"PTP: not locked\")"},
+                           &output);
+    driver.isLogReadable = status == 0;  // 77 for an account that isn't an administrator
+    if (driver.isLogReadable) readClockLog(output, driver);
+    return driver;
+}
+
+SdpSources sdpSources() {
+    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address,
+            NetworkInterfaceDetection::getMACAddressForIPAddress};
 }
 
 std::string shortHostName() {
