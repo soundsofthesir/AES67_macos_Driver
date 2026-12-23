@@ -4,6 +4,7 @@
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -25,6 +26,14 @@ std::string trim(const std::string& text) {
 
 void add(std::vector<Finding>& findings, Finding::Level level, std::string text) {
     findings.push_back({level, std::move(text)});
+}
+
+/// By the names macOS gives the interfaces of VPNs
+bool isVpn(const std::string& interfaceName) {
+    for (const char* prefix : {"utun", "ipsec", "ppp"}) {
+        if (interfaceName.rfind(prefix, 0) == 0) return true;
+    }
+    return false;
 }
 
 /// `label` is the interface as the finding first shows it.
@@ -75,6 +84,20 @@ std::string bridgeOf(const std::string& ifconfigOutput, const std::string& inter
     return "";
 }
 
+bool isLinkInactive(const std::string& ifconfigOutput, const std::string& interfaceName) {
+    std::istringstream lines(ifconfigOutput);
+    std::string line;
+    std::string current;  // the interface whose block we are in
+    while (std::getline(lines, line)) {
+        if (!line.empty() && !std::isspace(static_cast<unsigned char>(line[0]))) {
+            current = line.substr(0, line.find(':'));
+        } else if (current == interfaceName && trim(line) == "status: inactive") {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string routeInterface(const std::string& routeGetOutput) {
     std::istringstream lines(routeGetOutput);
     std::string line;
@@ -100,10 +123,11 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
         }
         const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return f.name == name; });
         if (same == found.end()) {
-            found.push_back({name, file, "", missing});
-        } else if (same->files.find(file) == std::string::npos) {
-            same->files += ", " + file;
+            found.push_back({name, file, "", missing, enabled});
+            return;
         }
+        same->enabled = same->enabled || enabled;
+        if (same->files.find(file) == std::string::npos) same->files += ", " + file;
     };
     if (ptp) use(ptp->networkInterface, kPtpGroup, ptp->enabled, "ptp.json");
     for (const auto& entry : streams) {
@@ -111,6 +135,33 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
         use(entry.config->networkInterface, entry.config->sdp.connectionAddress, entry.config->enabled, "streams.json");
     }
     return found;
+}
+
+std::vector<std::string> groupsOn(const std::string& interfaceName, const std::vector<SavedStreamEntry>& streams,
+                                  const ResolveInterface& resolve) {
+    std::vector<std::string> groups;
+    for (const auto& entry : streams) {
+        if (!entry.config) continue;
+        const std::string& group = entry.config->sdp.connectionAddress;
+        if (Setup::isMulticastIPv4(group) && resolve(entry.config->networkInterface, group) == interfaceName) {
+            groups.push_back(group);
+        }
+    }
+    return groups;
+}
+
+std::vector<std::pair<std::string, std::string>> autoRoutes(const std::vector<SavedStreamEntry>& streams,
+                                                            const ResolveInterface& resolve) {
+    std::vector<std::pair<std::string, std::string>> routes;
+    for (const auto& entry : streams) {
+        if (!entry.config || !entry.config->enabled) continue;
+        const std::string& setting = entry.config->networkInterface;
+        const std::string& group = entry.config->sdp.connectionAddress;
+        if (!NetworkInterfaceDetection::isAuto(setting) || !Setup::isMulticastIPv4(group)) continue;
+        const std::pair<std::string, std::string> route{group, resolve(setting, group)};
+        if (std::find(routes.begin(), routes.end(), route) == routes.end()) routes.push_back(route);
+    }
+    return routes;
 }
 
 bool runsOtherVersion(const std::string& installed, const std::string& running) {
@@ -159,7 +210,16 @@ std::vector<Finding> diagnose(const Facts& facts) {
             add(findings, L::Fail, forLog(used.name, kMaxSettingText) + " (" + used.files + ") not found");
             continue;
         }
-        addBridge(findings, used.name, used.name + " (" + used.files + ")", used.bridge, facts.internetSharing);
+        const std::string label = used.name + " (" + used.files + ")";
+        if (used.enabled && used.withoutLink) add(findings, L::Fail, label + " is down (no link)");
+        if (used.enabled && used.withoutIPv4) add(findings, L::Fail, label + " has no IPv4 address");
+        addBridge(findings, used.name, label, used.bridge, facts.internetSharing);
+    }
+    for (const auto& [group, routed] : facts.autoRoutes) {
+        if (!isVpn(routed)) continue;
+        add(findings, L::Warn,
+            group + " routes via " + routed + ", which looks like a VPN, and the driver uses " + routed +
+                " too, because the stream has no interface of its own. Add the stream again with --interface");
     }
 
     if (facts.interfaceName.empty()) return findings;
@@ -186,6 +246,16 @@ std::vector<Finding> diagnose(const Facts& facts) {
 }
 
 static const std::string kCannotStart = "cannot start on ";
+static const std::string kViaThisMac = " via this Mac";
+
+/// "no master on domain 0; Announces ..." as "no master on domain 0 but this Mac; Announces ...",
+/// for a line logged before this Mac became the grandmaster.
+static std::string butThisMac(const std::string& otherDomain) {
+    static const std::string kButThisMac = " but this Mac";
+    const size_t at = otherDomain.find(';');
+    if (at == std::string::npos || otherDomain.find(kButThisMac) < at) return otherDomain;
+    return otherDomain.substr(0, at) + kButThisMac + otherDomain.substr(at);
+}
 
 /// "cannot start on 'en9', retrying: reason" as "last failed on 'en9': reason",
 /// because the driver may have started since.
@@ -196,11 +266,16 @@ static std::string failedStartText(const std::string& message) {
     return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
 }
 
+bool isOwnGrandmaster(const std::string& lock) {
+    return lock.rfind("locked", 0) == 0 && lock.find(kViaThisMac) != std::string::npos;
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
     static const std::string kIgnoring = "ignoring ";
+    static const std::string kSending = "sending ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
     PtpLog log;
     size_t from = 0;
@@ -220,12 +295,18 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master
         } else if (message.rfind(kNoMaster, 0) == 0) {
-            log.otherDomain = message + logged;
+            const bool isOver = message.find("; Announces on domain ") == std::string::npos;
+            log.otherDomain = isOver ? "" : message + logged;
             log.pathDelay.clear();
         } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
             log.ignored = message.substr(kIgnoring.size()) + logged;
+        } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {
+            const bool fails = message.rfind(kSending + "as the grandmaster fails", 0) == 0;
+            log.sendFailure = fails ? message.substr(kSending.size()) + logged : "";
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
+            const bool isGrandmaster = isOwnGrandmaster(message);
+            if (!isGrandmaster) log.sendFailure.clear();
             const bool noMaster = message.rfind("not locked (no master)", 0) == 0;
             // Without its interface the driver hears no master on any domain (#563),
             // and after "not locked since" it has only just started to listen
@@ -233,7 +314,9 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
                 message.rfind("not locked since ", 0) == 0) {
                 log.pathDelay.clear();
             }
-            if (!noMaster) {
+            if (isGrandmaster) {
+                log.otherDomain = butThisMac(log.otherDomain);  // still true: the Mac is on its own domain (#602)
+            } else if (!noMaster) {
                 log.otherDomain.clear();
             }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date

@@ -619,6 +619,7 @@ void RTPSocket::close() {}
 bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string&, const std::string&, unsigned&, std::string&) {
     return false;
 }
+std::optional<bool> NetworkInterfaceDetection::hasAddress(const std::string&) { return std::nullopt; }
 
 bool AudioThreadPriority::configureForRealTime(std::chrono::nanoseconds) { return false; }
 

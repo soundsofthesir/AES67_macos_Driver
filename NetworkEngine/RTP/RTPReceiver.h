@@ -136,6 +136,13 @@ public:
     bool isConnected() const;
     int64_t getTimeSinceLastPacket() const;
 
+    /// Unicast streams: take only packets sent to the stream's address while
+    /// this Mac has it, or else those sent to any of its addresses, so that a
+    /// stream still plays after DHCP gave the Mac a new one (#603). Logs a
+    /// change. start() calls it, and StreamManager once a second, as addresses
+    /// come and go. Not for the receive thread.
+    void checkAddress();
+
     /// The stream's socket, for GroupRejoin. The caller keeps start() and
     /// stop() from running while it uses it.
     RTP::RTPSocket& socket() { return rtpSocket_; }
@@ -277,6 +284,8 @@ private:
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)
     std::string interfaceDescription_;  // what the last start() resolved it to (logs)
+
+    bool addressMissing_{false};  // as checkAddress() last found and logged
 
     std::string startFailure_;
 };

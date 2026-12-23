@@ -1786,6 +1786,30 @@ TimeReceiver::Config grandmasterConfig(uint8_t identityByte) {
     return c;
 }
 
+void testNamesAnotherDomainAsGrandmaster() {
+    std::cout << "#602: a master on domain 1 is named while this Mac is the grandmaster of domain 0" << std::endl;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.otherDomainAfterSeconds = 0.5;
+    ScriptedMaster::Settings other;
+    other.identityByte = 0x05;
+    other.domain = 1;
+    ScriptedMaster elsewhere(other);
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    TimeReceiver::Status status;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  status = ours.status();
+                  return status.isGrandmaster && status.otherDomain.has_value();
+              },
+              kStateTimeout),
+          "the grandmaster, and the status names another domain");
+    CHECK(status.otherDomain && status.otherDomain->domain == 1 &&
+              status.otherDomain->grandmaster == elsewhere.identity().clock,
+          "domain 1 and its grandmaster");
+    ours.stop();
+}
+
 /// Another device in the PTP group on lo0, to see what a clock sends
 struct Listener {
     Socket event, general;
@@ -1959,7 +1983,7 @@ void testWireFieldsAsGrandmaster() {
     checkHeaders("Delay_Resp to the group", groupAnswers, 54, 0, 3, 0);
     checkHeaders("unicast Delay_Resp", unicastAnswers, 54, 0x0400, 3, kNoInterval);
 
-    for (const auto* messages : {&announces, &syncs, &followUps}) {
+    for (const auto* messages : {&announces, &syncs}) {
         for (size_t i = 1; i < messages->size(); ++i) {
             const uint16_t next = static_cast<uint16_t>((*messages)[i - 1].header.sequenceId + 1);
             CHECK((*messages)[i].header.sequenceId == next, "each kind is numbered in order");
@@ -1980,8 +2004,13 @@ void testWireFieldsAsGrandmaster() {
         const uint64_t time = m.timestamp.totalNanoseconds();
         CHECK(status.estimate && time >= status.estimate->masterAnchorNs && time <= latest, "Follow_Up: when its Sync went");
     }
-    CHECK(!syncs.empty() && !followUps.empty() && syncs[0].header.sequenceId == followUps[0].header.sequenceId,
-          "Follow_Up: the number of its Sync");
+    // A Sync that took too long to send has none (#602), but never two in a row
+    int expected = syncs.empty() ? 0 : syncs[0].header.sequenceId;
+    for (const Message& m : followUps) {
+        const int skipped = m.header.sequenceId - expected;
+        CHECK(skipped >= 0 && skipped <= SyncSendTime::kMostSkipped, "Follow_Up: the number of its Sync");
+        expected = m.header.sequenceId + 1;
+    }
     for (const auto* answers : {&groupAnswers, &unicastAnswers}) {
         const uint16_t sequence = answers == &unicastAnswers ? 2 : 1;
         for (const Message& m : *answers) {
@@ -2029,6 +2058,11 @@ void testReopenAsGrandmaster() {
     CHECK(ours.start(), "starts again");
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "and is the grandmaster again");
     CHECK(ours.status().generation != before.generation, "on a new timeline");
+    // Fails if this machine sleeps during the test
+    const auto again = ours.status();
+    CHECK(again.estimate && before.estimate && again.estimate->hostAnchorNs == before.estimate->hostAnchorNs &&
+              again.estimate->masterAnchorNs == before.estimate->masterAnchorNs,
+          "which goes on with the time from before (#601)");
     ours.stop();
 }
 
@@ -2089,6 +2123,39 @@ void testARealGrandmasterWins() {
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
           "then ours is the grandmaster again");
     CHECK(ours.status().generation != generation, "on a new timeline");
+    ours.stop();
+}
+
+void testGoesOnWithAFollowedTime() {
+    std::cout << "#601: a master that was followed for long goes: ours gives out its time, not the system clock's"
+              << std::endl;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.grandmasterAfterSeconds = 2.0;  // so that the master is heard first
+    config.servo.windowSeconds = 10.0;     // so long must it have been locked
+    ScriptedMaster real(ScriptedMaster::Settings{});
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    const uint64_t longEnoughNs = static_cast<uint64_t>((config.servo.windowSeconds + 2.0) * 1e9);
+    uint64_t lockedSinceNs = 0;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  const uint64_t now = hostNanos();
+                  const auto status = ours.status();
+                  if (status.isGrandmaster || status.state != Servo::State::Locked) lockedSinceNs = 0;
+                  else if (lockedSinceNs == 0) lockedSinceNs = now;
+                  return lockedSinceNs != 0 && now - lockedSinceNs >= longEnoughNs;
+              },
+              std::chrono::seconds(60)),
+          "locked to it for longer than the window");
+    real.stop();
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
+          "it goes: ours is the grandmaster");
+    const auto status = ours.status();
+    const uint64_t now = hostNanos();
+    const double errorNs = status.estimate
+        ? static_cast<double>(static_cast<int64_t>(status.estimate->masterAt(now) - real.clockAt(now))) : 1e18;
+    // Its rate is known within some ppm, and it has been gone for a few seconds
+    CHECK(std::fabs(errorNs) < 1e6, "with its time, within 1 ms (" << errorNs << " ns)");
     ours.stop();
 }
 
@@ -2196,6 +2263,71 @@ void testAPassHandlesALimitedNumberOfPackets() {
         return counters.syncs >= kSent;
     };
     CHECK(TestWait::waitUntil(rest, std::chrono::seconds(10)), "the rest are not lost (" << counters.syncs << ")");
+}
+
+// #604: a unicast Announce or Sync can come from another network the Mac is on
+void testMasterMessagesToOurAddress() {
+    std::cout << "#604: Announce, Sync and Follow_Up sent to our own address are not taken" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    TimeReceiver receiver(receiverConfig());
+    Socket sender;
+    if (!Access::open(receiver, hostNanos()) ||
+        !sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0})) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    const PortIdentity self = receiver.identity();
+    Access::begin(receiver, self, loopback);
+    Access::follow(receiver, self, loopback, master, loopback);
+    const auto send = [&](const char* destination, uint16_t port, const std::vector<uint8_t>& bytes) {
+        CHECK(sender.sendTo(destination, port, bytes.data(), bytes.size()), "sends to " << destination);
+    };
+    AnnounceBody body;
+    body.grandmasterIdentity = master.clock;
+    const auto sendAsMaster = [&](const char* destination, uint16_t sequence) {
+        const Timestamp now = SyncFeed::timestampOf(hostNanos());
+        send(destination, testEventPort(), buildSync(master, 0, sequence, 0, true, Timestamp{}));
+        send(destination, testGeneralPort(), buildAnnounce(master, 0, sequence, 0, body));
+        send(destination, testGeneralPort(), buildFollowUp(master, 0, sequence, 0, now));
+    };
+    const auto& counters = Access::counters(receiver);
+
+    // The Delay_Resp goes last, so when it is in, so are the others
+    constexpr uint16_t kRequest = 7;
+    const uint64_t sentNs = hostNanos();
+    Access::sent(receiver, kRequest, sentNs, sentNs);
+    sendAsMaster("127.0.0.1", 1);
+    send("127.0.0.1", testGeneralPort(),
+         buildDelayResp(master, 0, kRequest, 0, SyncFeed::timestampOf(hostNanos()), self, 0, true));
+    const auto answered = [&] {
+        Access::drainAll(receiver);
+        return counters.delayResponses == 1;
+    };
+    CHECK(TestWait::waitUntil(answered, kStateTimeout), "a Delay_Resp to our address is taken, as hybrid mode needs");
+    Access::drainAll(receiver);
+    CHECK(counters.announces == 0 && counters.syncs == 0 && counters.followUps == 0,
+          "the others are not (" << counters.announces << " Announce, " << counters.syncs << " Sync, "
+                                 << counters.followUps << " Follow_Up)");
+
+    sendAsMaster(kGroup, 2);
+    const auto allTaken = [&] {
+        Access::drainAll(receiver);
+        return counters.announces == 1 && counters.syncs == 1 && counters.followUps == 1;
+    };
+    CHECK(TestWait::waitUntil(allTaken, kStateTimeout), "but to the group they are");
+
+    // As when the kernel doesn't say where a packet was sent
+    Socket::Options options = SocketTestAccess::options(Access::general(receiver));
+    options.receiveDestination = false;
+    CHECK(Access::general(receiver).open(options), "opens the general socket again");
+    send("127.0.0.1", testGeneralPort(), buildAnnounce(master, 0, 3, 0, body));
+    const auto takenAnyway = [&] {
+        Access::drainAll(receiver);
+        return counters.announces == 2;
+    };
+    CHECK(TestWait::waitUntil(takenAnyway, kStateTimeout), "with an unknown destination an Announce is taken");
 }
 
 // #150: a takeover is counted, and expectedGrandmasters prevents it
@@ -2713,6 +2845,7 @@ int main(int argc, char** argv) {
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
         {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
         {"otherDomainNamed", testNamesAnotherDomain},
+        {"otherDomainAsGrandmaster", testNamesAnotherDomainAsGrandmaster},
         {"grandmasterOff", testNoGrandmasterUnlessAsked},
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
         {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},
@@ -2721,10 +2854,12 @@ int main(int argc, char** argv) {
         {"grandmasterReopen", testReopenAsGrandmaster},
         {"grandmasterBound", testGrandmasterSocketsAreBoundToTheInterface},
         {"grandmasterYields", testARealGrandmasterWins},
+        {"grandmasterKeepsTime", testGoesOnWithAFollowedTime},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterSleep", testSleepAsGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
+        {"masterToOurAddress", testMasterMessagesToOurAddress},
         {"expectedGrandmasters", testExpectedGrandmasters},
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},

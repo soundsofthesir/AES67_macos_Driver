@@ -397,6 +397,13 @@ check "add says that the replacement keeps the trim" '[ $? -eq 0 ] && grep -q "2
 setupRun --receive 239.69.252.5 --send 239.69.252.6
 check "and so does setup, only for that stream" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  trim -6.5 dB kept" "$DIR/out" && grep -q "^send     239.69.252.6 .*  lo0$" "$DIR/out"'
 
+# The same group on another interface: the stream there is replaced, which add says (#605)
+sed -i.orig 's/"networkInterface": "lo0"/"networkInterface": "gone0"/' "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
+check "add names the interface of the stream it replaces" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  lo0  replaces the stream on gone0  trim -6.5 dB kept" "$DIR/out"'
+setupRun --send 239.69.252.6
+check "and so does setup" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  lo0  replaces the stream on gone0$" "$DIR/out"'
+
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null

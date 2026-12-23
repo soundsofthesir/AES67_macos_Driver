@@ -142,6 +142,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
             onInterfaceChanged(networkInterface, group);
         },
         [this] {
+            checkReceiveAddresses();
             retryFailedStarts();
             reopenFailingSenders();
             rejoinSilentGroups();
@@ -1144,8 +1145,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
     if (ptpGrandmaster_) {
         grandmaster = clockOf(*ptpGrandmaster_);
     } else {
-        localMac = NetworkInterfaceDetection::getInterfaceMACAddress(
-            NetworkInterfaceDetection::getInterfaceForIPAddress(address));
+        localMac = NetworkInterfaceDetection::getMACAddressForIPAddress(address);
     }
     SDPSession sdp = describeSend(managed.sdp, managed.networkInterface, address, grandmaster, localMac);
 
@@ -1165,7 +1165,8 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
     const std::string description = SDPParser::generate(sdp);
-    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged)) {
+    const bool fromAddress = NetworkInterfaceDetection::sendAddress(managed.networkInterface).s_addr != 0;
+    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
                       forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
@@ -1548,6 +1549,13 @@ void StreamManager::rejoinSilentGroups() {
     groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()), rtcp_.get());
 }
 
+void StreamManager::checkReceiveAddresses() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (auto& [id, managed] : streams_) {
+        if (managed.receiver() && managed.receiver()->isRunning()) managed.receiver()->checkAddress();
+    }
+}
+
 void StreamManager::retryFailedStarts() {
     UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
@@ -1618,6 +1626,12 @@ void StreamManager::logTroubledStreams() {
                               managed.networkInterface.empty() ? "auto"
                                                                : forLog(managed.networkInterface, kMaxLoggedName).c_str(),
                               count(FirstPacketWatch::kWait.count()));
+            }
+            const uint64_t elsewhere = managed.receiver()->socket().sentElsewhere();
+            if (managed.sentElsewhereLog.isDue({elsewhere}, now)) {
+                AES67_NOTICEF("RTP: %llu packets came to the port of %s, but were sent to another address, so they "
+                              "aren't played. If they are this stream's, check the address its sender sends to",
+                              count(elsewhere), streamText(managed.sdp).c_str());
             }
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,

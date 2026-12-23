@@ -39,7 +39,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 - It joins the PTP group again when nothing has come from the network for 10 seconds or more.
 - The log and `aes67ctl status` say when the only master is on another PTP domain, and when the master doesn't answer Delay_Req.
 - `ptp.json` takes optional servo settings.
-- With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. No other device has been tried with it yet.
+- With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. Use it only if none of your devices can be the master. No other device has been tried with it yet.
 - `ptp.json` can [name the only grandmasters to follow](Docs/StreamConfig.md#limiting-who-can-be-the-grandmaster), and the log says when the grandmaster changes.
 
 [Docs/StreamConfig.md](Docs/StreamConfig.md#ptpjson) has the details.
@@ -131,7 +131,7 @@ aes67ctl doctor --interface en0
 sudo aes67ctl setup --interface en0 --send 239.69.1.2
 ```
 
-`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. `doctor` fails if the driver isn't loaded, or if an enabled stream or enabled PTP names an interface that the Mac doesn't have, such as an unplugged adapter. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
+`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route of the streams on it. A stream without an interface of its own gets a warning if a VPN has taken its route, because it then moves to the VPN. `doctor` also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. `doctor` fails if the driver isn't loaded, or if an enabled stream or enabled PTP names an interface that the Mac doesn't have, such as an unplugged adapter, or one without a link or an IPv4 address, such as a port without a cable. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
 
 `setup` does these steps in order:
 
@@ -150,13 +150,13 @@ Options:
 - `--ptp-grandmaster` lets this Mac be the PTP master, see below. It stays on in later runs, and `setup` says so, until you give `--no-ptp-grandmaster`. Both turn PTP on, and keep the domain and the other settings in `ptp.json`.
 - `--no-ptp` with a stream leaves `ptp.json` alone. If PTP is on in that file, `setup` says so and names the command that turns it off.
 
-Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device if you can. If none can do it, let the Mac be the master:
+Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device. Only if none can do it, try the Mac as the master:
 
 ```bash
 sudo aes67ctl setup --interface en0 --ptp-grandmaster
 ```
 
-The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. This isn't tested on a real network, and which devices lock to the Mac isn't known. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
+The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which most `aes67ctl` changes cause, interrupts the clock of the whole network. The Mac takes over again after 6 seconds without a master, and the time doesn't jump. While the Mac sleeps, the network has no clock, so keep it awake. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
 
 Without `--send` and `--receive`, `setup` changes only PTP. The streams and the default output stay as they are:
 
@@ -169,7 +169,7 @@ If PTP is already off, the second one changes and restarts nothing. Turning PTP 
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
-Running `setup` again with the same group replaces that stream; other streams stay. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
+Running `setup` again with the same group replaces that stream; other streams stay. If the stream was on another interface, `setup` and `add` name that interface: one group can't be used on two networks at once. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
@@ -299,7 +299,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), when PTP last failed to start, another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
+| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `aes67ctl sdp <name or address>` | The description of a send stream, to paste into other equipment. |
@@ -315,7 +315,7 @@ An option or argument that a command doesn't have is an error: `aes67ctl` names 
 
 For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
 
-- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. A receive stream whose interface the Mac doesn't have gets `interface not found` on its line and doesn't change it either, but it makes `doctor` fail. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
+- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. Nor does a receive stream whose interface the Mac doesn't have, which gets `interface not found` on its line, or one whose interface has no address, which gets `interface has no IPv4 address`. Both make `doctor` fail. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
 - `doctor`: a line starts with `FAIL`, as for a `streams.json` or `ptp.json` that it can't use. A line that starts with `warn` doesn't change the exit code. A file that it can't read without `sudo` gets a `warn` line.
 - Both: the driver isn't loaded.
 

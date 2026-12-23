@@ -10,12 +10,14 @@
 #include "PtpMessages.h"
 #include "PtpOtherDomains.h"
 #include "PtpOwnMaster.h"
+#include "PtpOwnSends.h"
 #include "PtpPathDelayMonitor.h"
 #include "PtpPeerDelay.h"
 #include "PtpServo.h"
 #include "PtpSilence.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
+#include "PtpTimeToKeep.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -189,8 +191,8 @@ struct PathCheck {
 ///
 /// Messages from other domains are not used, but their Announces are
 /// remembered: when our domain has had no master for a while, the log and the
-/// status name a domain that has one (OtherDomains, #321). The receiver never
-/// changes domain itself.
+/// status name a domain that has one (OtherDomains, #321), also while this Mac
+/// is the grandmaster (#602). The receiver never changes domain itself.
 ///
 /// With Config::grandmaster on, the Mac becomes the grandmaster itself when our
 /// domain has had no Announce for grandmasterAfterSeconds and any holdover is
@@ -199,10 +201,14 @@ struct PathCheck {
 /// once BestMaster selects a master that is better than the Mac, which every
 /// other grandmaster is, it stops sending and follows that one on a new timeline.
 /// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
-/// looks like a delay on the way. It does not start while any grandmaster
+/// looks like a delay on the way. If sendto() took too long, the Sync gets no
+/// Follow_Up (SyncSendTime, #602). It does not start while any grandmaster
 /// announces on our domain, also one that Config::bestMaster does not expect,
 /// but once it has started only an expected one makes it stop (#150). After the
 /// Mac has slept it goes on at once, with its time moved on by the sleep (#563).
+/// When it starts, its time goes on from the one it gave out before or from the
+/// master it followed, and it waits for less long if it was the grandmaster a
+/// moment ago (TimeToKeep, #601).
 ///
 /// With Config::peerDelay on, the delay is measured peer to peer instead
 /// (PeerDelay, #349): to the neighbouring port and not to the master. No
@@ -267,7 +273,9 @@ public:
         uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
-        // Another domain with Announces, while ours has had no master for otherDomainAfterSeconds
+        // The time this Mac gives out, or gave out last, as the grandmaster: for OwnTimeFile (#601)
+        std::optional<OwnTime> ownTime;
+        // Another domain with Announces, while ours has had no master but this Mac for otherDomainAfterSeconds
         std::optional<OtherDomain> otherDomain;
     };
 
@@ -279,6 +287,9 @@ public:
     /// Open the sockets and start the thread.
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
+    /// If this Mac becomes the grandmaster as `identity`, it goes on with this
+    /// time, from before a restart of Core Audio (#601). Call before start().
+    void resume(const std::string& identity, const OwnTime& time) { timeToKeep_.resume(identity, time); }
     /// Close the sockets and end the thread. If this Mac was the grandmaster, it no longer is.
     void stop();
 
@@ -356,6 +367,8 @@ private:
     // hold up the timers (#346)
     static constexpr size_t kMaxPacketsPerDrain = 256;
     void drain(Socket& socket);
+    /// Logs a master of our domain whose Announces are dropped because of where it sends them (isStray())
+    void logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void onAnnounce(const Message& message, uint32_t sourceAddress);
@@ -379,13 +392,15 @@ private:
     void sendDelayRequestIfDue(uint64_t nowNs);
     void decideGrandmaster(uint64_t nowNs);
     void followSleep(uint64_t asleepNs);
+    void keepTime(uint64_t nowNs, uint64_t asleepNs);
+    std::optional<Servo::Estimate> followedTime() const;
     void sendAsGrandmaster(uint64_t nowNs);
-    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
+    bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                     SendFailures::Kind kind = SendFailures::Kind::Other);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void scheduleDelayRequest(uint64_t fromNs);
     void sendPeerDelayRequestIfDue(uint64_t nowNs);
     void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
-    bool isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const;
     void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
@@ -470,11 +485,13 @@ private:
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
     OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
     OwnMaster ownMaster_{config_.logAnnounceInterval};
+    TimeToKeep timeToKeep_{nanos(config_.servo.windowSeconds)};
     uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
     uint16_t announceSequence_{0};
     uint16_t syncSequence_{0};
     DelayAnswerLimit delayAnswers_;
-    bool groupSendFailureLogged_{false};  // since we became the grandmaster
+    SyncSendTime syncSendTime_;
+    SendFailures groupSendFailures_;
     std::optional<uint64_t> joinDueNs_;  // set from leaving the group until both sockets are in it again
     bool leftGroup_{false};              // both sockets left it, so joining makes a rejoin
     bool rejoinFailureLogged_{false};    // since the last rejoin that worked, or the sockets were opened

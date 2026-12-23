@@ -19,7 +19,7 @@ int run(const std::vector<std::string>& argv, std::string* output = nullptr);
 
 struct InterfaceInfo {
     bool exists{false};
-    bool up{false};
+    bool up{false};  ///< by its flags, which a port without a cable can have too
     std::string ipv4;
 };
 InterfaceInfo interfaceInfo(const std::string& name);
@@ -28,7 +28,7 @@ InterfaceInfo interfaceInfo(const std::string& name);
 std::vector<std::string> localIPv4Addresses();
 
 /// Facts for `doctor`. `groups` are checked for a route that bypasses the
-/// interface, `configured` for a bridge.
+/// interface, `configured` for a bridge, a link and an IPv4 address.
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
                   const std::vector<ConfiguredInterface>& configured = {});
 
@@ -81,7 +81,7 @@ bool setDefaultOutput(std::string* error);
 std::string coreAudioStartTime();
 
 /// The driver's last PTP lock change, path delay message, and messages about
-/// another domain, an ignored grandmaster and a failed start since `start` (see coreAudioStartTime).
+/// another domain, an ignored grandmaster, a failed start and failed sends since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
 
 /// This Mac and its running driver, for `sdp`.

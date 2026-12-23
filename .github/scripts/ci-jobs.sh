@@ -117,7 +117,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         Tests/PtpServoSimulation.h | Tests/TestPtpServo*.cpp | \
         Tests/TestPtpMessages.cpp | Tests/TestPtpBestMaster.cpp | Tests/TestPtpSyncPairer.cpp | \
         Tests/TestPtpDelayReqTimes.cpp | Tests/TestPtpPathDelayMonitor.cpp | Tests/TestPtpSilence.cpp | \
-        Tests/TestPtpOtherDomains.cpp | Tests/TestPtpClockControl.cpp | Tests/TestPtpSettings.cpp | \
+        Tests/TestPtpOtherDomains.cpp | Tests/TestPtpOwnSends.cpp | Tests/TestPtpClockControl.cpp | Tests/TestPtpSettings.cpp | \
         Tests/TestSDPParser.cpp | Tests/TestChannelMapper.cpp | Tests/TestUBFixes.cpp | \
         Tests/TestTimestampContinuity.cpp | Tests/TestCodecBitExact.cpp | Tests/TestDoPDecoder.cpp | \
         Tests/TestStreamSetup.cpp | Tests/TestToolChecks.cpp | Tests/TestRtcp.cpp)

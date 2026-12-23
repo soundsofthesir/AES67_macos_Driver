@@ -275,6 +275,36 @@ void testRoundTrip() {
           "Announce");
 }
 
+// #604: which messages count depends on where they were sent
+void testStrayMessages() {
+    std::cout << "#604: messages sent somewhere their type should not be sent" << std::endl;
+    // The rule only compares addresses, so any distinct numbers do
+    constexpr uint32_t kUnknown = 0, kOurAddress = 1, kGroup = 2, kPeerGroup = 3, kPeerDelayOff = 0;
+    for (const uint32_t peerGroup : {kPeerDelayOff, kPeerGroup}) {
+        for (const auto type : {MessageType::Announce, MessageType::Sync, MessageType::FollowUp}) {
+            const int number = static_cast<int>(type);
+            CHECK(!isStray(type, kGroup, kGroup, peerGroup), "type " << number << " to the PTP group is taken");
+            CHECK(isStray(type, kOurAddress, kGroup, peerGroup), "type " << number << " to our address is dropped");
+            CHECK(!isStray(type, kUnknown, kGroup, peerGroup), "type " << number << " to who knows where is taken");
+        }
+        // Hybrid mode, and answering it as the grandmaster
+        for (const auto type : {MessageType::DelayReq, MessageType::DelayResp}) {
+            for (const uint32_t destination : {kGroup, kOurAddress, kUnknown}) {
+                CHECK(!isStray(type, destination, kGroup, peerGroup),
+                      "type " << static_cast<int>(type) << " is taken from anywhere (" << destination << ")");
+            }
+        }
+    }
+    for (const auto type : {MessageType::PdelayReq, MessageType::PdelayResp, MessageType::PdelayRespFollowUp}) {
+        const int number = static_cast<int>(type);
+        CHECK(!isStray(type, kPeerGroup, kGroup, kPeerGroup), "type " << number << " to the peer delay group is taken");
+        CHECK(isStray(type, kOurAddress, kGroup, kPeerGroup), "type " << number << " to our address is dropped");
+        CHECK(isStray(type, kGroup, kGroup, kPeerGroup), "type " << number << " to the PTP group is dropped");
+        CHECK(!isStray(type, kUnknown, kGroup, kPeerGroup), "type " << number << " to who knows where is taken");
+        CHECK(!isStray(type, kOurAddress, kGroup, kPeerDelayOff), "type " << number << " is not judged without peer delay");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -286,6 +316,7 @@ int main() {
     testBuildDelayReq();
     testPeerDelayMessages();
     testRoundTrip();
+    testStrayMessages();
 
     std::cout << "\nPTP messages: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

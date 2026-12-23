@@ -250,7 +250,8 @@ bool RTPSocket::dropMembership() const {
     }
 }
 
-bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl) {
+bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl,
+                                in_addr source) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
@@ -284,6 +285,17 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
             fprintf(stderr, "AES67 RTP openTransmitter: binding to interface %u failed for %s:%u (errno=%d: %s)\n",
                     interfaceIndex, multicastIP, port, errno, strerror(errno));
             return failOpen("the network interface can't be used", error);
+        }
+    }
+
+    // Only for an address that was asked for: bound to it, a socket can't send
+    // once the interface has another
+    if (source.s_addr != 0) {
+        struct sockaddr_in from {};
+        from.sin_family = AF_INET;
+        from.sin_addr = source;
+        if (bind(sockfd_, reinterpret_cast<const struct sockaddr*>(&from), sizeof(from)) < 0) {
+            return failOpen("the address to send from can't be used", errno);
         }
     }
 
@@ -370,7 +382,7 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
 
     // Receive into buffer, with the kernel's arrival timestamp
     struct iovec iov{buffer, bufferSize};
-    char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
+    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(uint64_t)) + CMSG_SPACE(sizeof(in_addr)) + 64];
     struct sockaddr_in from {};
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
@@ -408,9 +420,15 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
         return -1;
     }
 
-    if ((isMulticast() && destination.s_addr != multicastAddr_.sin_addr.s_addr) ||
-        (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr)) {
-        return 0;  // sent to the port, but not to this stream
+    // Sent to the port, but not to this stream
+    if (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr) {
+        return 0;
+    }
+    if ((isMulticast() || onlyItsAddress()) && destination.s_addr != multicastAddr_.sin_addr.s_addr) {
+        if (!isMulticast() && !IN_MULTICAST(ntohl(destination.s_addr))) {
+            sentElsewhere_.fetch_add(1, std::memory_order_relaxed);
+        }
+        return 0;
     }
 
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {

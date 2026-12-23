@@ -1,12 +1,14 @@
 //
 // TestSAPAnnouncerSockets.cpp
 // AES67 macOS Driver
-// When SAPAnnouncer opens its socket again (#518). setsockopt() and sendto()
-// here take the place of the system's and only record the call, so nothing is
-// sent and the test needs no network.
+// When SAPAnnouncer opens its socket again (#518), and which address it sends
+// from (#603). setsockopt(), bind() and sendto() here take the place of the
+// system's and only record the call, so nothing is sent and the test needs no
+// network.
 //
 
 #include "../NetworkEngine/Discovery/SAPAnnouncer.h"
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <cerrno>
@@ -29,6 +31,7 @@ std::vector<Sent> sent;
 int socketsOpened = 0;  // each sets its interface once
 int sendFailuresLeft = 0;
 bool addressGone = false;
+std::vector<in_addr_t> bound;  // the addresses sockets were bound to
 
 } // namespace
 
@@ -40,6 +43,11 @@ extern "C" int setsockopt(int /*fd*/, int level, int option, const void* /*value
         }
         ++socketsOpened;
     }
+    return 0;
+}
+
+extern "C" int bind(int /*fd*/, const struct sockaddr* address, socklen_t /*length*/) {
+    bound.push_back(reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr);
     return 0;
 }
 
@@ -85,6 +93,7 @@ SAPAnnouncer::Config quietConfig() {
 void reset() {
     sent.clear();
     socketsOpened = 0;
+    bound.clear();
 }
 
 void testAFailedSendOpensANewSocket() {
@@ -142,12 +151,26 @@ void testAnAddressThatIsGoneSendsNothing() {
     CHECK(socketsOpened == 1 && sent.size() == 1, "once it is back the stream is announced from it");
 }
 
+// #603: a stream set to an address is announced from it, as its audio is sent
+void testAChosenAddressIsSentFrom() {
+    std::cout << "Announcements come from a chosen address, and otherwise from the one the kernel picks" << std::endl;
+    SAPAnnouncer announcer(quietConfig());
+    reset();
+    announcer.announce(StreamID::generate(), kSdp, kAddress, kTtl);
+    CHECK(sent.size() == 1 && bound.empty(), "without a chosen address the socket isn't bound");
+
+    announcer.announce(StreamID::generate(), kSdp + "a=chosen\r\n", kAddress, kTtl, false, true);
+    CHECK(bound == std::vector<in_addr_t>{inet_addr(kAddress.c_str())}, "with one it is bound to that address");
+    CHECK(sent.size() == 2 && sent[0].fd != sent[1].fd, "and the two streams don't share a socket");
+}
+
 } // namespace
 
 int main() {
     testAFailedSendOpensANewSocket();
     testAnInterfaceChangeOpensANewSocket();
     testAnAddressThatIsGoneSendsNothing();
+    testAChosenAddressIsSentFrom();
 
     std::cout << "\nSAP announcer sockets: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

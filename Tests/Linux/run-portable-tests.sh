@@ -121,7 +121,7 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         NetworkEngine/NetworkInterfaceDetection.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
-                        Driver/SDPParser.cpp Shared/Types.cpp
+                        NetworkEngine/PTP/PtpMessages.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
 run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
@@ -136,7 +136,7 @@ run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPLis
 run TestSAPAnnouncerSockets Tests/TestSAPAnnouncerSockets.cpp NetworkEngine/Discovery/SAPAnnouncer.cpp \
                         Shared/Types.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
-                        Driver/SDPParser.cpp Shared/Types.cpp
+                        NetworkEngine/NetworkUtils.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestRtcp            Tests/TestRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp NetworkEngine/RTP/RtcpSession.cpp
 run TestPtpMessages     Tests/TestPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpBestMaster   Tests/TestPtpBestMaster.cpp NetworkEngine/PTP/PtpBestMaster.cpp NetworkEngine/PTP/PtpMessages.cpp
@@ -146,6 +146,8 @@ run TestPtpPathDelayMonitor Tests/TestPtpPathDelayMonitor.cpp
 run TestPtpPeerDelay    Tests/TestPtpPeerDelay.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpSilence      Tests/TestPtpSilence.cpp
 run TestPtpOtherDomains Tests/TestPtpOtherDomains.cpp NetworkEngine/PTP/PtpMessages.cpp
+run TestPtpOwnSends     Tests/TestPtpOwnSends.cpp
+run TestPtpTimeToKeep   Tests/TestPtpTimeToKeep.cpp NetworkEngine/PTP/PtpOwnTimeFile.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoEarlySyncs Tests/TestPtpServoEarlySyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpServo.cpp

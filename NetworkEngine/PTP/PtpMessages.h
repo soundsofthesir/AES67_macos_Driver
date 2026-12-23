@@ -113,6 +113,23 @@ struct Message {
 /// or a version other than 2.
 std::optional<Message> parse(const uint8_t* data, size_t length);
 
+/// Whether it is one of the three messages of peer-to-peer delay
+bool isPeerDelay(MessageType type);
+
+/// Whether a message was sent somewhere its type should not be sent, and must
+/// be dropped (#604). One sent to an address of this Mac can come from any
+/// network it is on, not only from the one PTP uses.
+///
+/// Announce, Sync and Follow_Up count only from the PTP group, and peer delay
+/// messages only from theirs, which no router forwards. Hybrid mode gets
+/// Delay_Resp by unicast and sends Delay_Req that way, so those two count from
+/// anywhere, as do all other types.
+/// Addresses are IPv4 in network byte order.
+/// @param destination Where it was sent. 0 if the system didn't say: it is
+/// kept then, or a Mac that never says would lose its master.
+/// @param peerGroup 0 if peer delay is off.
+bool isStray(MessageType type, uint32_t destination, uint32_t group, uint32_t peerGroup);
+
 /// A Delay_Req (origin timestamp zero: t3 is taken locally when it is sent).
 /// @param unicast Set the unicast flag (hybrid mode sends it to the master's address).
 std::vector<uint8_t> buildDelayReq(const PortIdentity& source, uint8_t domain, uint16_t sequenceId, bool unicast);

@@ -30,8 +30,10 @@ bool isSdpWithoutAudio(const std::string& text) {
 }
 
 RavennaStreams::Reply RavennaStreams::describe(const std::string& url, const std::string& address,
+                                               const std::string& interfaceAddress,
                                                std::chrono::milliseconds timeout) {
     RTSPClient client(url);
+    client.setInterfaceAddress(interfaceAddress);
     client.setTimeout(static_cast<int>(timeout.count()));
     const auto sdp = client.describe();
     const RTSPResponse& response = client.getLastResponse();
@@ -65,8 +67,8 @@ std::string ravennaUrl(const std::string& address, uint16_t port, const std::str
     return url;
 }
 
-RavennaStreams::RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout)
-    : finder_(std::move(finder)), timeout_(timeout) {}
+RavennaStreams::RavennaStreams(MdnsFinder finder, std::string interfaceAddress, std::chrono::milliseconds timeout)
+    : finder_(std::move(finder)), interfaceAddress_(std::move(interfaceAddress)), timeout_(timeout) {}
 
 RavennaStreams::Found RavennaStreams::take(Clock::time_point now) {
     const auto services = finder_();
@@ -165,7 +167,7 @@ void RavennaStreams::ask(const std::vector<MdnsService>& services, Clock::time_p
         Asked& asked = asked_[service.name];
         asked.address = address;
         asked.reply = std::async(std::launch::async, describe, ravennaUrl(address, service.port, service.name),
-                                 address, timeout_);
+                                 address, interfaceAddress_, timeout_);
     }
 }
 

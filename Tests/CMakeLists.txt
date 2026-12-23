@@ -273,6 +273,7 @@ add_executable(TestAes67ctl
     ../NetworkEngine/StreamConfig.cpp
     ../NetworkEngine/NetworkUtils.cpp
     ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpMessages.cpp
     ../NetworkEngine/PTP/PtpSettings.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
@@ -535,6 +536,7 @@ target_compile_features(TestSAPListener PRIVATE cxx_std_17)
 add_executable(TestRtspClient
     TestRtspClient.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkUtils.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
@@ -764,6 +766,30 @@ target_include_directories(TestPtpOtherDomains PRIVATE
 
 target_compile_features(TestPtpOtherDomains PRIVATE cxx_std_17)
 
+# Test: what this Mac sends as the PTP grandmaster
+add_executable(TestPtpOwnSends
+    TestPtpOwnSends.cpp
+)
+
+target_include_directories(TestPtpOwnSends PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpOwnSends PRIVATE cxx_std_17)
+
+# Test: which time this Mac goes on with as the PTP grandmaster (#601)
+add_executable(TestPtpTimeToKeep
+    TestPtpTimeToKeep.cpp
+    ../NetworkEngine/PTP/PtpOwnTimeFile.cpp
+    ../NetworkEngine/PTP/PtpServo.cpp
+)
+
+target_include_directories(TestPtpTimeToKeep PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpTimeToKeep PRIVATE cxx_std_17)
+
 # Test: the PTP servo, in simulation
 add_executable(TestPtpServo
     TestPtpServo.cpp
@@ -874,6 +900,7 @@ target_compile_features(TestPtpSettings PRIVATE cxx_std_17)
 add_executable(TestPtpClockSource
     TestPtpClockSource.cpp
     ../NetworkEngine/Clock/PtpClockSource.cpp
+    ../NetworkEngine/PTP/PtpOwnTimeFile.cpp
     ../NetworkEngine/NetworkMonitor.cpp
     ../NetworkEngine/Clock/PtpClockControl.cpp
     ../NetworkEngine/PTP/PtpTimeReceiver.cpp
@@ -954,6 +981,8 @@ add_test(NAME PtpPathDelayMonitor COMMAND TestPtpPathDelayMonitor)
 add_test(NAME PtpPeerDelay COMMAND TestPtpPeerDelay)
 add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
+add_test(NAME PtpOwnSends COMMAND TestPtpOwnSends)
+add_test(NAME PtpTimeToKeep COMMAND TestPtpTimeToKeep)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoGaps COMMAND TestPtpServoGaps)
 add_test(NAME PtpServoEarlySyncs COMMAND TestPtpServoEarlySyncs)

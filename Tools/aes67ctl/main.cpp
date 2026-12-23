@@ -109,9 +109,12 @@ unless --ptp-domain and --ptp-hybrid are given again or an option for the
 grandmaster is used. Only --send makes the device the default output.
 
 --ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
-none. This isn't tested on a real network. It stays on in later runs of
-setup until --no-ptp-grandmaster. Both turn PTP on, and keep the domain and
-the other PTP settings that ptp.json has, unless you give new ones.
+none. Use it only if no other device can be the grandmaster: none has been
+tried with it yet. The network's clock is interrupted by each restart of
+Core Audio, but its time doesn't jump. It stops while this Mac sleeps. The
+option stays on in later runs of setup until --no-ptp-grandmaster. Both turn
+PTP on, and keep the domain and the other PTP settings that ptp.json has,
+unless you give new ones.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -345,6 +348,7 @@ int status() {
     if (!problem.empty()) std::cout << "driver   " << problem << std::endl;
     std::cout << "ptp      " << lockText(ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor)) << std::endl;
     if (!ptp.cannotStart.empty()) std::cout << "start    " << ptp.cannotStart << std::endl;
+    if (!ptp.sendFailure.empty()) std::cout << "sending  " << ptp.sendFailure << std::endl;
     if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
@@ -399,19 +403,17 @@ int status() {
 /// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
 /// setup wrote, or empty if the driver doesn't run PTP with it.
 int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
-    bool isLocked = false;
     if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
         while (std::chrono::steady_clock::now() < deadline) {
-            isLocked = lastPtpLog(started).lock.rfind("locked", 0) == 0;
-            if (isLocked) break;
+            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
     const int code = status();
-    if (ptp && !isLocked) {
+    if (ptp) {
         // Without coreaudiod there is no log to judge by
         const std::string started = coreAudioStartTime();
         if (started.empty()) return code;
@@ -474,18 +476,13 @@ int doctor(const Args& args) {
     std::ostringstream ptpProblem;
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
-    if (groups.empty()) {
-        for (const auto& entry : entries) {
-            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                groups.push_back(entry.config->sdp.connectionAddress);
-            }
-        }
-    }
+    if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
     auto ptp = loadPtpSettings(ptpProblem);
     if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
     Facts facts = gatherFacts(name, groups, configured);
     facts.driver = driverState();
+    facts.autoRoutes = autoRoutes(entries, interfaceFor);
     auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
@@ -550,9 +547,10 @@ std::string trimText(const PersistedStreamConfig& stream) {
     return text;
 }
 
-/// `entries` is the file with `request` in it. A new stream has no trim of its
-/// own, so one that is there came from the stream it replaced
-void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& entries) {
+/// `before` is the file without `request`, and `entries` with it. A new stream has
+/// no trim of its own, so one that is there came from the stream it replaced
+void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& before,
+                const std::vector<SavedStreamEntry>& entries) {
     std::string kept;
     for (const auto& entry : entries) {
         if (entry.config && Setup::directionOf(entry) == request.direction &&
@@ -561,11 +559,13 @@ void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStre
         }
     }
     if (!kept.empty()) kept += " kept from the stream it replaces";
+    std::string replaced = replacedElsewhereText(before, request, interfaceFor);
+    if (!replaced.empty()) replaced = "  " + replaced;
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
               << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
-              << kept << std::endl;
+              << replaced << kept << std::endl;
 }
 
 /// Add `request` to `entries` and to `added` (printed once everything is
@@ -759,7 +759,7 @@ int setup(const Args& args) {
         return kFailed;
     }
     lock.reset();
-    for (const auto& request : added) printAdded(request, *entries);
+    for (const auto& request : added) printAdded(request, *saved, *entries);
     if (ptp) {
         std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain)
                   << (ptp->unicastDelayRequests ? ", hybrid" : "") << std::endl;
@@ -892,7 +892,7 @@ int addAnnounced(const Args& args) {
     }
     if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
     lock.reset();
-    printAdded(request, *result);
+    printAdded(request, *entries, *result);
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -967,7 +967,7 @@ int add(const Args& args) {
     }
     if (!saveStreams(*entries, *lock)) return kFailed;
     lock.reset();
-    for (const auto& part : added) printAdded(part, *entries);
+    for (const auto& part : added) printAdded(part, *saved, *entries);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 

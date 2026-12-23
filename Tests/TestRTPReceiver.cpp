@@ -4,6 +4,9 @@
 // Unit tests for RTP packet receiver
 //
 
+#include "FakeInterfaces.h"
+#include "RxTestSupport.h"
+#include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/RTP/RtpSequenceTracker.h"
 #include "../NetworkEngine/RTP/TimingStats.h"
@@ -15,7 +18,26 @@
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <string>
+
+// Takes the place of the system's: each call reads one RTP packet that was
+// sent to this address. Linux has no IP_RECVDSTADDR to tell it.
+static in_addr sentTo{};
+extern "C" ssize_t recvmsg(int /*fd*/, struct msghdr* message, int /*flags*/) {
+    const uint8_t packet[16] = {0x80, 97};
+    std::memcpy(message->msg_iov[0].iov_base, packet, sizeof(packet));
+    auto* control = reinterpret_cast<cmsghdr*>(message->msg_control);
+    control->cmsg_level = IPPROTO_IP;
+    control->cmsg_type = IP_RECVDSTADDR;
+    control->cmsg_len = CMSG_LEN(sizeof(sentTo));
+    std::memcpy(CMSG_DATA(control), &sentTo, sizeof(sentTo));
+    message->msg_controllen = CMSG_SPACE(sizeof(sentTo));
+    message->msg_flags = 0;
+    return sizeof(packet);
+}
 
 using namespace AES67;
 using namespace AES67::RTP;
@@ -58,6 +80,92 @@ bool testRTPHeaderSize() {
     std::cout << "Test: RTP header size... ";
 
     TEST_ASSERT(sizeof(RTPHeader) == 12, "RTP header must be exactly 12 bytes");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+//
+// Destination Address Tests (#603)
+//
+
+/// Whether the socket takes a packet that was sent to `address`
+static bool takes(RTPSocket& socket, const char* address) {
+    inet_pton(AF_INET, address, &sentTo);
+    RTPPacket packet;
+    uint8_t buffer[64];
+    return socket.receive(packet, buffer, sizeof(buffer)) > 0;
+}
+
+bool testUnicastSocketChecksTheDestination() {
+    std::cout << "Test: a unicast socket can take only packets sent to its address... ";
+
+    RTPSocket socket;
+    TEST_ASSERT(socket.openReceiver("192.168.1.5", 0), "The socket should open");
+    TEST_ASSERT(takes(socket, "192.168.1.5") && takes(socket, "10.0.0.5"), "At first it takes both");
+    socket.setOnlyItsAddress(true);
+    TEST_ASSERT(takes(socket, "192.168.1.5"), "Its own address still works");
+    TEST_ASSERT(socket.sentElsewhere() == 0, "Nothing was dropped yet");
+    TEST_ASSERT(!takes(socket, "10.0.0.5"), "A packet to another address of the Mac is not for it");
+    TEST_ASSERT(socket.sentElsewhere() == 1, "It is counted");
+    TEST_ASSERT(!takes(socket, "239.69.1.1"), "One to a group is dropped too");
+    TEST_ASSERT(socket.sentElsewhere() == 1, "But not counted");
+    socket.setOnlyItsAddress(false);
+    TEST_ASSERT(takes(socket, "10.0.0.5"), "And it can take any again");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testUnicastStreamFollowsTheMacsAddresses() {
+    std::cout << "Test: a unicast stream takes any address only while the Mac doesn't have its own... ";
+
+    TestSupport::RxHarness harness;
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamChannelCount = mapping.deviceChannelCount = 2;
+    const auto receiverFor = [&](const char* address) {
+        SDPSession sdp;
+        sdp.sessionName = "Unicast";
+        sdp.connectionAddress = address;
+        sdp.port = 5004;
+        sdp.numChannels = 2;
+        return std::make_unique<RTPReceiver>(sdp, mapping, harness.context());
+    };
+    const auto receiver = receiverFor("192.168.1.5");
+    const auto isStrict = [&](const std::vector<std::string>& macHas) {
+        const TestSupport::FakeAddresses fake(macHas);
+        receiver->checkAddress();
+        return receiver->socket().onlyItsAddress();
+    };
+    TEST_ASSERT(isStrict({"10.0.0.5", "192.168.1.5"}), "Its address is there, though not the first");
+    TEST_ASSERT(!isStrict({"10.0.0.5"}), "The cable is out: its address is gone");
+    TEST_ASSERT(isStrict({"10.0.0.5", "192.168.1.5"}), "And back");
+    TEST_ASSERT(!isStrict({"10.0.0.5", "192.168.1.9"}), "DHCP gave the Mac another");
+    {
+        const TestSupport::FailAddressLookup fails;
+        TEST_ASSERT(!isStrict({"192.168.1.5"}), "A lookup that fails changes nothing while the address is away");
+    }
+    TEST_ASSERT(isStrict({"192.168.1.5"}), "The address is back once more");
+    {
+        const TestSupport::FailAddressLookup fails;
+        TEST_ASSERT(isStrict({}), "Nor does it mean that the address is gone");
+    }
+    TEST_ASSERT(!isStrict({}), "No address at all");
+    {
+        const TestSupport::FakeAddresses fake({"192.168.1.5"}, "192.168.1.255");
+        const auto broadcast = receiverFor("192.168.1.255");
+        broadcast->checkAddress();
+        TEST_ASSERT(broadcast->socket().onlyItsAddress(), "The network's broadcast address is not a missing one");
+    }
+
+    const TestSupport::FakeAddresses fake({"127.0.0.1"});
+    const auto loopback = receiverFor("127.0.0.1");
+    loopback->checkAddress();
+    TEST_ASSERT(loopback->socket().onlyItsAddress(), "Loopback is an address as any other");
+    const auto any = receiverFor("0.0.0.0");
+    any->checkAddress();
+    TEST_ASSERT(!any->socket().onlyItsAddress(), "0.0.0.0 takes any");
 
     std::cout << "PASS" << std::endl;
     return true;
@@ -492,6 +600,12 @@ int main() {
     testParseExtension();
     testParsePadding();
     testParseRejectsTruncated();
+    std::cout << std::endl;
+
+    std::cout << "Destination Address Tests:" << std::endl;
+    std::cout << "-------------------------" << std::endl;
+    testUnicastSocketChecksTheDestination();
+    testUnicastStreamFollowsTheMacsAddresses();
     std::cout << std::endl;
 
     std::cout << "Audio Codec Tests:" << std::endl;

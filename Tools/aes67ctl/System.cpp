@@ -289,15 +289,25 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     // As AES67_DRIVER_PATH: tests can't make a real bridge without root
     const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
     if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    const auto isUp = [&ifconfig](const InterfaceInfo& info, const std::string& name) {
+        return info.up && !isLinkInactive(ifconfig, name);
+    };
     for (const auto& used : configured) {
-        facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name), used.missing});
+        ConfiguredInterface checked = used;
+        checked.bridge = bridgeOf(ifconfig, used.name);
+        if (!used.missing) {
+            const InterfaceInfo info = interfaceInfo(used.name);
+            checked.withoutIPv4 = info.ipv4.empty();
+            checked.withoutLink = !isUp(info, used.name);
+        }
+        facts.configured.push_back(std::move(checked));
     }
 
     facts.interfaceName = interfaceName;
     if (interfaceName.empty()) return facts;
     const InterfaceInfo info = interfaceInfo(interfaceName);
     facts.interfaceExists = info.exists;
-    facts.interfaceUp = info.up;
+    facts.interfaceUp = isUp(info, interfaceName);
     facts.ipv4 = info.ipv4;
     facts.bridge = bridgeOf(ifconfig, interfaceName);
     for (const auto& group : groups) {
@@ -425,6 +435,7 @@ PtpLog lastPtpLog(const std::string& start) {
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
          "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: cannot start on\" OR "
+         "composedMessage BEGINSWITH \"PTP: sending as the grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return ptpLogFrom(status, output);
@@ -466,10 +477,8 @@ static DriverNow driverNow() {
 }
 
 SdpSources sdpSources() {
-    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address, [](const std::string& address) {
-                return NetworkInterfaceDetection::getInterfaceMACAddress(
-                    NetworkInterfaceDetection::getInterfaceForIPAddress(address));
-            }};
+    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address,
+            NetworkInterfaceDetection::getMACAddressForIPAddress};
 }
 
 std::string shortHostName() {

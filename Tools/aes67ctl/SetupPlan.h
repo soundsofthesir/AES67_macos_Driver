@@ -6,7 +6,10 @@
 
 #include "Args.h"
 #include "Checks.h"
+#include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,6 +81,37 @@ inline std::string commandWithoutReceive(const Args& args) {
     return command;
 }
 
+/// "replaces the stream on en7" if adding `request` to `before` replaces a
+/// stream that uses another interface, or "" (#605). A send stream set to an
+/// address that isn't its interface's first one is sent from another address
+/// after it (#603), so that one gives "replaces the stream on en7, address 10.0.0.5".
+/// @param firstAddress The address that an interface sends from
+inline std::string replacedElsewhereText(
+    const std::vector<SavedStreamEntry>& before, const Setup::StreamRequest& request, const ResolveInterface& resolve,
+    const std::function<std::string(const std::string& name)>& firstAddress =
+        NetworkInterfaceDetection::getInterfaceIPAddress) {
+    std::string names;
+    for (const auto& entry : before) {
+        if (!entry.config || Setup::directionOf(entry) != request.direction ||
+            entry.config->sdp.connectionAddress != request.group || entry.config->sdp.port != request.port) {
+            continue;
+        }
+        const std::string& setting = entry.config->networkInterface;
+        std::string name = resolve(setting, request.group);
+        if (name == request.networkInterface) {
+            if (request.direction != Setup::Direction::Send ||
+                NetworkInterfaceDetection::sendAddress(setting).s_addr == 0 || firstAddress(name) == setting) {
+                continue;
+            }
+            name += ", address " + setting;
+        }
+        if (name.empty()) name = NetworkInterfaceDetection::isAuto(setting) ? "the default interface" : setting;
+        if (!names.empty()) names += ", ";
+        names += forLog(name, 64);
+    }
+    return names.empty() ? "" : "replaces the stream on " + names;
+}
+
 /// What setup does with the Mac's default output.
 enum class OutputStep {
     Leave,
@@ -92,6 +126,11 @@ inline OutputStep outputStep(const Args& args) {
     return args.has("--no-restart") ? OutputStep::ChooseAfterRestart : OutputStep::Set;
 }
 
+/// What this Mac as the grandmaster means for the network (#602).
+inline const char* const kGrandmasterLimits =
+    "No other device has been tried with it yet. The network's clock is interrupted by each restart of Core Audio, "
+    "which most aes67ctl changes cause, but its time doesn't jump. It stops while this Mac sleeps";
+
 /// What setup says of "grandmaster" in the ptp.json it wrote, or "" if it is off.
 inline std::string grandmasterText(const Ptp::Settings& written, const Args& args,
                                    const ClockSourceSetting& clockSource) {
@@ -100,18 +139,23 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
         std::string("\"grandmaster\" is ") + (args.has("--ptp-grandmaster") ? "on" : "still on") + " in ptp.json";
     if (const std::string off = ptpOffText(clockSource); !off.empty()) return isOn + ", but PTP is " + off;
     return isOn + ": this Mac becomes the PTP grandmaster if domain " + std::to_string(written.domain) +
-           " has none. This isn't tested on a real network. To turn it off: sudo aes67ctl setup --interface " +
+           " has none. " + kGrandmasterLimits + ". To turn it off: sudo aes67ctl setup --interface " +
            written.networkInterface + " --no-ptp-grandmaster";
 }
 
-/// What to do when setup's wait ended without a PTP lock, a line each. None if
-/// the rows of status say all that is known. `settings` is what setup wrote to
-/// `ptpFile`, and `fileProblem` is from ptpFileProblem(). It doesn't repeat
-/// those rows, and says only what the log shows.
+/// What to do when setup's wait ended without a lock to another PTP master, a
+/// line each. None if the rows of status say all that is known. `settings` is
+/// what setup wrote to `ptpFile`, and `fileProblem` is from ptpFileProblem().
+/// It doesn't repeat those rows, and says only what the log shows. This Mac as
+/// the grandmaster is a lock too, but a master on another domain is still named
+/// then (#602).
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile, const std::string& fileProblem) {
     const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
-    if (!log.readable || startsWith("locked") || startsWith("not locked (interface not usable)")) return {};
+    const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
+    if (!log.readable || (startsWith("locked") && !hasOtherDomain) || startsWith("not locked (interface not usable)")) {
+        return {};
+    }
     // Then the driver may never have listened, so the log says nothing about a
     // master. The ptp and start rows have the reason
     if (!log.cannotStart.empty() || !fileProblem.empty()) return {};
@@ -150,8 +194,9 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
         return {none + "This Mac becomes the grandmaster after at least 20 s without one. Run aes67ctl status again in a "
                        "minute. If there is still no lock, check the network for a master"};
     }
-    return {none + "Streams run without PTP, but most AES67 devices need it to play them. If none of your devices can be "
-                   "the master, this Mac can, which isn't tested on a real network: " + setup + " --ptp-grandmaster"};
+    return {none + "Streams run without PTP, but most AES67 devices need it to play them. Turn on a PTP master in one of "
+                   "your devices, such as a mixing desk",
+            "only if none of them can be the master, try this Mac: " + setup + " --ptp-grandmaster", kGrandmasterLimits};
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the

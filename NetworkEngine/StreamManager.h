@@ -444,6 +444,7 @@ private:
         // reports of packets that never came.
         // TX: send errors, skipped
         TroubleLog<7> troubleLog;
+        TroubleLog<1> sentElsewhereLog;  // RX only
         ReasonLog reasonLog;
         FirstPacketWatch firstPacketWatch;  // RX only
     };
@@ -537,6 +538,10 @@ private:
     // is now (called on the network monitor's thread). With auto only those on
     // `group`, whose route it is; empty for every stream with that setting
     void onInterfaceChanged(const std::string& networkInterface, const std::string& group);
+
+    // Unicast receive streams: whether this Mac still has their address (on
+    // the network monitor's thread)
+    void checkReceiveAddresses();
 
     // Start again the streams whose retry is due (on the network monitor's thread)
     void retryFailedStarts();

@@ -115,8 +115,8 @@ public:
     // Controls (#172)
     //
 
-    // Main volume and mute of each direction (VolumeScale's range). The
-    // direction's stream applies them on the IO thread to what clients read
+    // Main volume and mute of each direction (VolumeScale's range).
+    // AES67IOHandler applies them on the IO thread to what clients read
     // (input) and to the mix before it is sent (output). Start at 0 dB and
     // unmuted, where they leave the audio untouched. Not saved, by the driver
     // or by Core Audio (see HasProperty): every load starts there.

@@ -5,6 +5,7 @@
 
 #include "MediaClock.h"
 #include "PtpClockControl.h"
+#include "../PTP/PtpOwnTimeFile.h"
 #include "../PTP/PtpTimeReceiver.h"
 #include "../NetworkMonitor.h"
 #include <atomic>
@@ -50,6 +51,7 @@ public:
         std::chrono::milliseconds period{125};
         std::chrono::milliseconds retryPeriod{2000};  // receiver start attempts
         NetworkMonitor::Config monitor;               // watches the receiver's interface
+        std::string ownTimePath;                      // for OwnTimeFile; "": a restart doesn't keep the Mac's own time
     };
 
     struct Status {
@@ -120,6 +122,8 @@ private:
     const OffsetWriter offsetWriter_;
     const OffsetReader offsetReader_;
     Ptp::TimeReceiver receiver_;
+    std::optional<Ptp::OwnTimeFile> ownTimeFile_;  // run thread only, as is ownTimeLoaded_
+    bool ownTimeLoaded_{false};
     PtpClockControl control_;  // run thread only
 
     std::atomic<bool> receiving_{false};

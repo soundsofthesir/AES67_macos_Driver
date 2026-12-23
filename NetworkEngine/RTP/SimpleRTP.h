@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -129,16 +130,29 @@ public:
     /// @param interfaceIndex Interface to join on (if_nametoindex); 0 lets the kernel choose.
     /// @param sender The only host to accept packets from; 0.0.0.0 accepts any.
     /// A multicast receiver reads only packets sent to its group, not others
-    /// sent to its port.
+    /// sent to its port. For a unicast one see setOnlyItsAddress().
     /// @param receiveBufferBytes SO_RCVBUF: how much may wait to be read.
     bool openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, in_addr sender = {},
                       int receiveBufferBytes = kMaxReceiveBufferBytes);
     static constexpr int kMaxReceiveBufferBytes = 4 * 1024 * 1024;
 
+    /// Unicast receiver: whether to read only packets sent to the address it
+    /// was opened for (#603), or those sent to any address of this Mac, as it
+    /// does at first. Stays set when the socket is opened again. Another
+    /// thread may be in receive().
+    void setOnlyItsAddress(bool only) { onlyItsAddress_.store(only, std::memory_order_relaxed); }
+    bool onlyItsAddress() const { return onlyItsAddress_.load(std::memory_order_relaxed); }
+
+    /// Packets not read because of that, which were sent to another unicast or
+    /// broadcast address. Never goes back to zero.
+    uint64_t sentElsewhere() const { return sentElsewhere_.load(std::memory_order_relaxed); }
+
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
     /// @param ttl Multicast TTL. 0 keeps packets on this host (loopback only).
-    bool openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, uint8_t ttl = 32);
+    /// @param source This Mac's address to send from; 0.0.0.0 lets the kernel choose.
+    bool openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, uint8_t ttl = 32,
+                         in_addr source = {});
 
     /// Why the last open that failed did, for the user, with the system's
     /// error: "the port can't be opened (Permission denied)".
@@ -219,6 +233,8 @@ private:
     struct sockaddr_in multicastAddr_;
     bool isReceiver_;
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
+    std::atomic<bool> onlyItsAddress_{false};
+    std::atomic<uint64_t> sentElsewhere_{0};
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
     bool inGroup_{false};
     bool lostMembership_{false};

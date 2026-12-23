@@ -20,6 +20,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 
 using namespace AES67;
 using namespace AES67::PtpTest;
@@ -69,11 +70,13 @@ struct Device {
     }
 
     std::unique_ptr<PtpClockSource> makeSource(std::optional<double> holdoverLimitSeconds = std::nullopt,
-                                               bool grandmaster = false) {
+                                               bool grandmaster = false,
+                                               const std::string& ownTimePath = "") {
         PtpClockSource::Config config;
         config.receiver = receiverConfig();
         config.receiver.grandmaster = grandmaster;
         config.receiver.grandmasterAfterSeconds = 0.5;
+        config.ownTimePath = ownTimePath;
         if (holdoverLimitSeconds) {
             config.receiver.servo.holdoverLimitSeconds = *holdoverLimitSeconds;
         }
@@ -526,6 +529,30 @@ void testTheMacAsGrandmaster() {
     source->stop();
 }
 
+// #601: a new source is what a restart of Core Audio leaves of the old one
+void testARestartKeepsTheOwnTime() {
+    std::cout << "#601: after a restart the Mac goes on with the time it gave out" << std::endl;
+    const std::string path = TestSupport::laneTempPath("aes67_", "ptp-time");
+    ::unlink(path.c_str());
+    const auto timeOfOneRun = [&] {
+        Device device;
+        auto source = device.makeSource(std::nullopt, true, path);
+        source->start();
+        CHECK(waitFor([&] { return source->locked() && ::access(path.c_str(), F_OK) == 0; }, 10),
+              "the grandmaster, and its time is saved");
+        const auto time = source->status().receiver.ownTime;
+        source->stop();
+        return time;
+    };
+    const auto before = timeOfOneRun();
+    const auto after = timeOfOneRun();
+    CHECK(before && after && after->sameTimeAs(*before), "the same time");
+    ::unlink(path.c_str());
+    const auto fresh = timeOfOneRun();
+    CHECK(before && fresh && !fresh->sameTimeAs(*before), "without the file it starts afresh");
+    ::unlink(path.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -542,6 +569,7 @@ int main() {
     testKeepsTheDomainWhenAnnouncesStop();
     testLetsGoWhenHoldoverExpires();
     testTheMacAsGrandmaster();
+    testARestartKeepsTheOwnTime();
 
     std::cout << "\nPTP clock source: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

@@ -4,6 +4,7 @@
 #include "SendSdp.h"
 #include "../../NetworkEngine/ChannelAllocator.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamAddress.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
@@ -211,6 +212,9 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
     const std::string address = mac.address(stream.networkInterface, stream.sdp.connectionAddress);
     if (address.empty()) {
         const std::string& setting = stream.networkInterface;
+        if (NetworkInterfaceDetection::sendAddress(setting).s_addr != 0) {
+            return refuse("this Mac doesn't have the address " + setting + " now");
+        }
         return refuse((setting.empty() ? "the default interface" : forLog(setting, 64)) + " has no IPv4 address now");
     }
 

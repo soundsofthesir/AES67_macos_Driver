@@ -43,11 +43,6 @@ Timestamp timestampOf(uint64_t nanos) {
     return Timestamp{nanos / kPerSecond, static_cast<uint32_t>(nanos % kPerSecond)};
 }
 
-bool isPeerDelay(MessageType type) {
-    return type == MessageType::PdelayReq || type == MessageType::PdelayResp ||
-           type == MessageType::PdelayRespFollowUp;
-}
-
 double seconds(uint64_t nanos) { return static_cast<double>(nanos) / 1e9; }
 
 } // namespace
@@ -95,7 +90,7 @@ bool TimeReceiver::openSockets() {
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
     event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
-    event.receiveDestination = config_.peerDelay;
+    event.receiveDestination = true;  // for isStray()
     Socket::Options general = event;
     general.port = config_.generalPort;
     std::string failure;
@@ -111,12 +106,13 @@ bool TimeReceiver::openSockets() {
         return false;
     }
     startFailure_.clear();
+    timeToKeep_.listenAs(self_.clock.toString());
     // Opening them joined the group: nothing is left of an earlier rejoin
     joinDueNs_.reset();
     leftGroup_ = false;
     rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
-    otherDomains_.begin(nowNanos());
+    otherDomains_.begin(nowNanos(), self_.clock);
     lastAnnounceNs_ = nowNanos();
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
@@ -266,18 +262,25 @@ TimeReceiver::Status TimeReceiver::status() const {
     return status_;
 }
 
+std::optional<Servo::Estimate> TimeReceiver::followedTime() const {
+    auto time = servo_->estimate();
+    // With peerDelay the servo has no path delay of its own: its time is late by the last link's
+    if (time && config_.peerDelay) {
+        time->masterAnchorNs += static_cast<uint64_t>(std::llround(peerDelay_.delayNs().value_or(0.0)));
+    }
+    return time;
+}
+
 void TimeReceiver::publish() {
     Status s = counters_;
     if (servo_) {
         s.state = servo_->state();
         s.generation = generationBase_ + servo_->generation();
-        s.estimate = servo_->estimate();
+        s.estimate = followedTime();
         s.pathDelayNs = servo_->pathDelayNs();
     }
     if (config_.peerDelay && !ownMaster_.active()) {
-        // The servo has no path delay of its own then: its time is late by the last link's
         s.pathDelayNs = peerDelay_.delayNs().value_or(0.0);
-        if (s.estimate) s.estimate->masterAnchorNs += static_cast<uint64_t>(std::llround(s.pathDelayNs));
     }
     if (bestMaster_) {
         s.master = bestMaster_->selected();
@@ -286,6 +289,7 @@ void TimeReceiver::publish() {
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
     s.otherDomain = otherDomains_.hint();
+    s.ownTime = timeToKeep_.own();
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
         s.state = Servo::State::Locked;
@@ -321,6 +325,7 @@ void TimeReceiver::run() {
             }
             servo_->tick(now);
             decideGrandmaster(now);
+            keepTime(now, hostTimeAsleepNanos());
             sendAsGrandmaster(now);
             sendDelayRequestIfDue(now);
             sendPeerDelayRequestIfDue(now);
@@ -347,21 +352,30 @@ void TimeReceiver::drain(Socket& socket) {
     uint8_t buffer[1500];  // an Ethernet frame: Announces may carry TLVs
     uint64_t ticks = 0;
     uint32_t source = 0;
+    const uint32_t group = ::inet_addr(config_.group.c_str());
+    const uint32_t peerGroup = config_.peerDelay ? ::inet_addr(config_.peerGroup.c_str()) : 0;
     for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
         const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
         if (received <= 0) return;
-        if (isStrayPeerDelay(socket, buffer[0])) continue;
+        // Any of our sockets may get a packet sent to this Mac's own address.
+        // openSockets() has logged it if the kernel can't tell where they went
+        if (isStray(static_cast<MessageType>(buffer[0] & 0x0F), socket.destination(), group, peerGroup)) {
+            logStray(buffer, static_cast<size_t>(received), source, socket.destination());
+            continue;
+        }
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
 }
 
-bool TimeReceiver::isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const {
-    // Peer delay messages belong to the link, and no router forwards their
-    // group. One sent to our own address could come from any network, and any
-    // of our sockets may get it. Unknown if the kernel doesn't tell us, which
-    // openSockets() has logged: taken then, or there would be no peer delay
-    return config_.peerDelay && isPeerDelay(static_cast<MessageType>(firstByte & 0x0F)) && socket.destination() != 0 &&
-           socket.destination() != ::inet_addr(config_.peerGroup.c_str());
+void TimeReceiver::logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination) {
+    const auto message = parse(data, size);
+    if (!message || message->header.domain != config_.domain || !BestMaster::usable(*message) ||
+        message->header.source.clock == self_.clock) {
+        return;
+    }
+    const auto line = grandmasterWatch_.dropped(*message->announce, ipv4Text(sourceAddress), ipv4Text(destination),
+                                                config_.group, nowNanos());
+    if (line) AES67_NOTICEF("PTP: %s", line->c_str());
 }
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {
@@ -466,8 +480,9 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
 }
 
 void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
-    if (otherDomains_.update(nowNs, master_.has_value() || ownMaster_.active())) {
-        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain).c_str());
+    // Also while this Mac is the grandmaster: devices on the other domain don't follow it (#602)
+    if (otherDomains_.update(nowNs, master_.has_value())) {
+        AES67_NOTICEF("PTP: %s", describe(otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
     }
 }
 
@@ -501,6 +516,7 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     // Even one BestMaster can't use: its sender is a master all the same
     lastAnnounceNs_ = nowNanos();
+    timeToKeep_.announceHeard();
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
     const uint64_t now = nowNanos();
@@ -999,14 +1015,29 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
         return;
     }
     // Not during holdover, which keeps the last master's time in case it returns
-    if (selected || servo_->state() != Servo::State::Acquiring ||
-        nowNs < lastAnnounceNs_ + nanos(config_.grandmasterAfterSeconds)) {
-        return;
-    }
+    const uint64_t asleepNs = hostTimeAsleepNanos();
+    const uint64_t waitNs =
+        timeToKeep_.waitNs(nanos(config_.grandmasterAfterSeconds), config_.logAnnounceInterval, nowNs, asleepNs);
+    if (selected || servo_->state() != Servo::State::Acquiring || nowNs < lastAnnounceNs_ + waitNs) return;
     newTimeline();
     grandmasterWatch_.forget();
-    groupSendFailureLogged_ = false;
-    ownMaster_.begin(nowNs, systemClockNanos(), hostTimeAsleepNanos());
+    groupSendFailures_.begin();
+    if (timeToKeep_.beginWith(ownMaster_, nowNs, asleepNs)) {
+        AES67_NOTICEF("PTP: this Mac goes on with %s",
+                      timeToKeep_.own() ? "the time it gave out before" : "the time of the grandmaster it followed");
+    } else {
+        ownMaster_.begin(nowNs, systemClockNanos(), asleepNs);
+    }
+}
+
+void TimeReceiver::keepTime(uint64_t nowNs, uint64_t asleepNs) {
+    if (!config_.grandmaster) return;
+    if (ownMaster_.active()) {
+        timeToKeep_.asMaster(ownMaster_, nowNs, asleepNs);
+    } else {
+        timeToKeep_.asReceiver(servo_->state(), generationBase_ + servo_->generation(), followedTime(), nowNs,
+                               asleepNs);
+    }
 }
 
 void TimeReceiver::followSleep(uint64_t asleepNs) {
@@ -1025,29 +1056,31 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
     if (ownMaster_.announceDue(nowNs)) {
         const Candidate own = ownMaster_.candidate(self_);
         sendToGroup(general_, config_.generalPort,
-                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce));
+                    buildAnnounce(self_, config_.domain, announceSequence_++, own.logAnnounceInterval, own.announce),
+                    SendFailures::Kind::Announce);
     }
     if (ownMaster_.syncDue(nowNs)) {
         const uint16_t sequence = syncSequence_++;
         const auto sync =
             buildSync(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval, true, Timestamp{});
         const uint64_t t1 = nowNanos();
-        if (!sendToGroup(event_, config_.eventPort, sync)) return;
+        const bool isSent = sendToGroup(event_, config_.eventPort, sync);
+        const uint64_t afterNs = nowNanos();
+        if (!isSent || !syncSendTime_.isGoodEnough(t1, afterNs)) return;
         sendToGroup(general_, config_.generalPort,
                     buildFollowUp(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval,
                                   ownMaster_.timeAt(t1)));
     }
 }
 
-bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes) {
-    if (socket.sendTo(config_.group, port, bytes.data(), bytes.size())) return true;
-    const int error = errno;
-    if (!groupSendFailureLogged_) {
-        groupSendFailureLogged_ = true;
-        AES67_NOTICEF("PTP: cannot send as the grandmaster on '%s' (%s), still trying", interfaceName_.c_str(),
-                      std::strerror(error));
+bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
+                               SendFailures::Kind kind) {
+    const bool isSent = socket.sendTo(config_.group, port, bytes.data(), bytes.size());
+    const int error = isSent ? 0 : errno;
+    if (const auto change = groupSendFailures_.sent(kind, isSent, nowNanos())) {
+        AES67_NOTICEF("PTP: %s", describe(*change, interfaceName_, std::strerror(error)).c_str());
     }
-    return false;
+    return isSent;
 }
 
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {

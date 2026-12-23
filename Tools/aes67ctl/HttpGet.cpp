@@ -3,7 +3,6 @@
 #include "../../NetworkEngine/NetworkUtils.h"
 #include <arpa/inet.h>
 #include <curl/curl.h>
-#include <net/if.h>
 #include <netinet/in.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -32,23 +31,6 @@ struct Request {
 
 bool isLoopback(const std::string& address) { return address.rfind("127.", 0) == 0; }
 
-/// Keep the socket on the interface that has `address`
-bool bindToInterface(int socket, const std::string& address) {
-#ifdef IP_BOUND_IF
-    if (isLoopback(address)) return true;
-    for (const auto& [name, ip] : NetworkUtils::getActiveInterfacesWithIPs()) {
-        if (ip != address) continue;
-        const unsigned int index = if_nametoindex(name.c_str());
-        return index != 0 && ::setsockopt(socket, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index)) == 0;
-    }
-    return false;
-#else
-    (void)socket;
-    (void)address;
-    return true;
-#endif
-}
-
 /// libcurl calls this with each address it is about to connect to, after any
 /// name lookup, so a name can't get past the check
 curl_socket_t openSocket(void* context, curlsocktype, curl_sockaddr* address) {
@@ -61,7 +43,7 @@ curl_socket_t openSocket(void* context, curlsocktype, curl_sockaddr* address) {
     if (first == 0 || first >= 224 || (loopback && !isLoopback(request.interfaceAddress))) return CURL_SOCKET_BAD;
     const int opened = ::socket(address->family, address->socktype, address->protocol);
     if (opened < 0) return CURL_SOCKET_BAD;
-    if (!bindToInterface(opened, request.interfaceAddress)) {
+    if (!NetworkUtils::bindToInterfaceWithAddress(opened, request.interfaceAddress)) {
         ::close(opened);
         return CURL_SOCKET_BAD;
     }
