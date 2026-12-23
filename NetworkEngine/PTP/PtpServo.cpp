@@ -65,6 +65,7 @@ void Servo::startTimeline() {
     lastTrusted_.reset();
     loneAbove_.clear();
     heldSlope_.reset();
+    keptRate_.reset();
     congestionRecoveryCooldown_ = 0;
     rejected_.clear();
     stepCandidates_.clear();
@@ -114,9 +115,9 @@ void Servo::changePath(double pathDelayNs) {
     // The line and its Syncs are kept, so which of them are left out of the
     // hull (#337) is kept too: they were judged against this line, which
     // the path does not change. So are the rate held since a small step up
-    // (heldSlope_), which is the master's, the last trusted line, and the
-    // count of lone Syncs above the line (loneAbove_), which tells how often
-    // timestamps come early
+    // (heldSlope_) or after a gap (keptRate_), which is the master's, the last
+    // trusted line, and the count of lone Syncs above the line (loneAbove_),
+    // which tells how often timestamps come early
     // Step detection compared Syncs and Delay_Reqs of the old path
     recent_.clear();
     downStep_.reset();
@@ -441,6 +442,7 @@ std::optional<uint64_t> Servo::trackGap() {
         gap_->old = SyncGap::Old::Wrong;
     }
     if (gap_->syncs < config_.gapKeepSyncs) return std::nullopt;
+    keepRateAfterGap();
     gap_.reset();
     return fromNs;
 }
@@ -492,6 +494,29 @@ void Servo::raiseDelays(uint64_t sinceHostNs) {
     }
 }
 
+void Servo::keepRateAfterGap() {
+    if (config_.gapKeepRateNs <= 0.0 || heldSlope_ || !gapHolds()) return;
+    if (std::fabs(highestFrom(newestSyncs(config_.gapContradictSyncs))) > config_.gapKeepRateNs) return;
+    const uint64_t firstNs = samples_[newestSyncs(gap_->syncs)].host;
+    if (nanosBetween(samples_.back().host, firstNs) < config_.minSpanSeconds * 1e9) return;
+    // slope_ is still from the refit before this Sync, with those from before the gap
+    keptRate_ = KeptRate{slope_, firstNs};
+}
+
+void Servo::releaseRateAfterGap() {
+    if (!keptRate_) return;
+    const double windowNs = config_.windowSeconds * 1e9;
+    if (nanosBetween(samples_.back().host, keptRate_->sinceNs) >= kFullWindowFraction * windowNs) {
+        keptRate_.reset();
+        return;
+    }
+    const Fit line = fitLine(samples_.size());
+    for (size_t i = newestSyncs(config_.gapContradictSyncs); i < samples_.size(); ++i) {
+        if (residual(i, line) >= -config_.gapLineNs) return;
+    }
+    keptRate_.reset();
+}
+
 size_t Servo::maxSyncs() const {
     const auto most = static_cast<size_t>(config_.maxSyncsPerSecond * config_.windowSeconds);
     return std::max<size_t>({most, config_.minSamples, 3});
@@ -537,6 +562,7 @@ void Servo::refit() {
     listWindow();
     haveLine_ = true;
     releaseSlope();
+    releaseRateAfterGap();
     // Before the first lock, the Syncs to leave out are chosen anew each time
     if (!lockedOnce_ && unqueued_ && !unqueued_->early.empty()) {
         for (Sample& s : samples_) s.outlier = false;
@@ -690,6 +716,7 @@ Servo::Fit Servo::fitLine(size_t skip) {
         return Fit{slope, intercept};
     };
     if (heldSlope_) return restingOnHull(*heldSlope_);
+    if (keptRate_) return restingOnHull(keptRate_->slope);
     // Only one Sync and its repeats so far (#341): as with one Sync alone,
     // there is no rate yet. The slope between them is timestamp noise, and
     // the next Sync, an interval later, would look like a step
@@ -1317,6 +1344,7 @@ void Servo::moveLine(double slope, const std::vector<Sample>& since, uint64_t re
     for (DelayPair& d : delays_) d.measuredAtNs = d.lastMeasuredAtNs;
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = slope;
+    keptRate_.reset();
     samples_.assign(since.begin(), since.end());
     burstStart_ = samples_.back();
     predictionErrors_.clear();
