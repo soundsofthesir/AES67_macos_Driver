@@ -169,16 +169,44 @@ std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string&
     return std::nullopt;
 }
 
-double StreamConfigManager::loadLatencyMs() {
-    const std::string path = findExistingConfig();
-    if (path.empty()) return kDefaultLatencyMs;
+namespace {
+
+/// A setting next to "streams" in the first config file found, whose path
+/// goes in `path`. nullopt if there is none.
+std::optional<JsonValue> loadSetting(const char* key, std::string& path) {
+    path = StreamConfigManager::findExistingConfig();
+    if (path.empty()) return std::nullopt;
     // A file that can't be read, isn't JSON or has an unknown version is
     // reported when the streams are loaded
     std::string contents;
-    if (!readWholeFile(path, contents)) return kDefaultLatencyMs;
+    if (!readWholeFile(path, contents)) return std::nullopt;
     const auto document = parseDocument(contents);
-    if (!document || unknownVersionOf(*document)) return kDefaultLatencyMs;
-    const JsonValue* value = document->find("latencyMs");
+    if (!document || unknownVersionOf(*document)) return std::nullopt;
+    const JsonValue* value = document->find(key);
+    if (!value) return std::nullopt;
+    return *value;
+}
+
+} // namespace
+
+std::string StreamConfigManager::loadDeviceName() {
+    std::string path;
+    const auto value = loadSetting("deviceName", path);
+    if (!value) return "";
+    const std::string* name = value->asString();
+    if (name && name->empty()) return "";
+    // forLog() changes a name that is too long or has control characters
+    if (!name || name->find_first_not_of(' ') == std::string::npos || forLog(*name, kMaxDeviceNameBytes) != *name) {
+        AES67_NOTICEF("WARNING: \"deviceName\" in %s must be text of at most %zu bytes without control characters; "
+                      "the device keeps its usual name", path.c_str(), kMaxDeviceNameBytes);
+        return "";
+    }
+    return *name;
+}
+
+double StreamConfigManager::loadLatencyMs() {
+    std::string path;
+    const auto value = loadSetting("latencyMs", path);
     if (!value) return kDefaultLatencyMs;
     const auto ms = value->asDouble();
     if (!ms || *ms < kMinLatencyMs || *ms > kMaxLatencyMs) {
@@ -187,6 +215,25 @@ double StreamConfigManager::loadLatencyMs() {
         return kDefaultLatencyMs;
     }
     return *ms;
+}
+
+ClockSourceSetting StreamConfigManager::loadClockSource() {
+    const std::string path = findExistingConfig();
+    std::string contents;
+    // As for the latency, the stream load reports a file it can't use
+    if (path.empty() || !readWholeFile(path, contents)) return {};
+    const auto document = parseDocument(contents);
+    if (!document || unknownVersionOf(*document)) return {};
+    const JsonValue* value = document->find("clockSource");
+    if (!value) return {};
+    const std::string* text = value->asString();
+    const auto setting = text ? ClockSourceSetting::parse(*text) : std::nullopt;
+    if (!setting) {
+        AES67_NOTICEF("WARNING: \"clockSource\" in %s must be \"auto\", \"ptp\", \"mac\" or a receive stream's "
+                      "address and port, such as \"239.69.1.1:5004\"; using \"auto\"", path.c_str());
+        return {};
+    }
+    return *setting;
 }
 
 bool StreamConfigManager::loadRtcpEnabled() {

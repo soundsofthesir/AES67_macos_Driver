@@ -1,0 +1,135 @@
+{
+"revision": 7,
+"streams": [
+{
+"entry": {
+"enabled": true,
+"description": "Stage box",
+"createdTimestamp": 1766400000,
+"modifiedTimestamp": 1766400000,
+"networkInterface": "en0",
+"sdp": {
+"sessionName": "Bühne \"Links\" \\ 1\t\u0007",
+"sessionInfo": "",
+"sessionID": 1,
+"sessionVersion": 1,
+"originUsername": "-",
+"originAddress": "192.168.1.20",
+"connectionAddress": "239.69.1.1",
+"ttl": 32,
+"port": 5004,
+"payloadType": 96,
+"encoding": "L24",
+"sampleRate": 48000,
+"numChannels": 2,
+"ptime": 1,
+"framecount": 48,
+"sourceAddress": "",
+"ptpDomain": 0,
+"ptpMasterMAC": "00-1D-C1-FF-FE-D1-7B-F3",
+"mediaClockType": "direct=0",
+"direction": "recvonly"
+},
+"mapping": {
+"streamID": "11111111-2222-3333-4444-555555555555",
+"streamName": "Bühne \"Links\" \\ 1\t\u0007",
+"streamChannelCount": 2,
+"deviceChannelStart": 0,
+"deviceChannelCount": 2
+}
+},
+"readable": true
+},
+{
+"entry": {
+"enabled": true,
+"description": "",
+"createdTimestamp": 1766400000,
+"modifiedTimestamp": 1766400000,
+"networkInterface": "",
+"sdp": {
+"sessionName": "Mac to desk",
+"sessionInfo": "",
+"sessionID": 1,
+"sessionVersion": 1,
+"originUsername": "-",
+"originAddress": "192.168.1.20",
+"connectionAddress": "239.69.1.2",
+"ttl": 32,
+"port": 5004,
+"payloadType": 96,
+"encoding": "L24",
+"sampleRate": 48000,
+"numChannels": 8,
+"ptime": 0.125,
+"framecount": 6,
+"sourceAddress": "",
+"ptpDomain": 0,
+"ptpMasterMAC": "",
+"mediaClockType": "direct=0",
+"direction": "sendonly"
+},
+"mapping": {
+"streamID": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+"streamName": "Mac to desk",
+"streamChannelCount": 8,
+"deviceChannelStart": 0,
+"deviceChannelCount": 8
+}
+},
+"readable": true,
+"notRunningReason": "No network interface \"en7\""
+},
+{
+"entry": {
+"enabled": false,
+"description": "",
+"createdTimestamp": 1766400000,
+"modifiedTimestamp": 1766400000,
+"networkInterface": "",
+"sdp": {
+"sessionName": "Talkback",
+"sessionInfo": "",
+"sessionID": 1,
+"sessionVersion": 1,
+"originUsername": "-",
+"originAddress": "192.168.1.20",
+"connectionAddress": "239.69.1.3",
+"ttl": 32,
+"port": 5004,
+"payloadType": 96,
+"encoding": "L24",
+"sampleRate": 48000,
+"numChannels": 1,
+"ptime": 1,
+"framecount": 48,
+"sourceAddress": "",
+"ptpDomain": 0,
+"ptpMasterMAC": "",
+"mediaClockType": "direct=0",
+"direction": "recvonly"
+},
+"mapping": {
+"streamID": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+"streamName": "Talkback",
+"streamChannelCount": 1,
+"deviceChannelStart": 2,
+"deviceChannelCount": 1
+}
+},
+"readable": true,
+"notRunningReason": "Turned off in streams.json"
+},
+{
+"entry": {
+"enabled": true,
+"sdp": {
+"sessionName": "Edited by hand",
+"port": "5004"
+}
+},
+"readable": false,
+"notRunningReason": "Can't read the entry"
+}
+]
+}

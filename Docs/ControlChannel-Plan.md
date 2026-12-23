@@ -62,7 +62,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, but whether the error reaches the client is **[not confirmed]**. The result of a change has to be read separately in any case.
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit. The largest status could be some hundred kilobytes. **[not confirmed]**
+- Apple gives no size limit, and that the largest texts pass is **[not confirmed]**. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - A slow getter or setter would hold up a Core Audio thread, and perhaps other apps' calls. Both must return at once.
 - A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. **[not confirmed]** that they don't leak.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver uses the default tracer, so an app that reads status once a second would fill the log. Step 2 gives the driver a tracer that skips our properties.
@@ -112,8 +112,12 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesv` | read | Exists: the version text |
 | `aesi` | read | Protocol version, the commands this driver knows, a random ID made at each load |
 | `aess` | read | Live status: PTP, clock, and the counters and state of each stream |
-| `aesl` | read | The stream list with a revision: entries as in `streams.json`, and for each one not running, why (step 1 adds what is missing for that) |
+| `aesl` | read | The stream list with a revision: entries as in `streams.json` but with long texts cut, and for each one not running, why (step 1 adds what is missing for that). A receive stream that only waits for an app to use the device shows that in `aess`, not here, so starting audio doesn't change the list |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
+
+`NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
+
+Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
 Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess`. The app reads that once a second while its window is open.
 
@@ -178,7 +182,7 @@ What this does and doesn't give:
 - The driver remembers what the file held when it last read or wrote it. If someone has edited it since, a change is refused until a `reload`, so no hand edit is lost.
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
-- `latencyMs`, `rtcp` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
+- `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
 - The app's `config.json` is no longer used once the app can change streams. See [question 3](#questions-for-the-owner).
 
 ### Different versions of app and driver
@@ -204,7 +208,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 | Step | Content | Needs first | Test in CI |
 |---|---|---|---|
 | 0 | [Probe](#step-0-probe) | nothing | It builds |
-| 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. A small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
+| 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. In a second PR, a small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
 | 2 | The driver publishes them, with the control thread. A tracer that skips them | 0 (items 1, 5, 7 and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
@@ -220,7 +224,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
-- **Status (steps 1 to 4): none.** The queries exist, except for why a stream isn't running. `SavedStreamInfo::reason` holds only what validation refused, and `RTPReceiver::start()` and `RTPTransmitter::start()` return only true or false. Step 1 makes them give the reason and stores it with the stream. Part 3 later moves that along with the rest.
+- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `StreamManager` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded. Part 3 later moves that along with the rest.
 - **Reload (step 6): part 1 and part 3.** Part 1 gives one place that knows what the file held and whether a save worked. Today a save's result is lost in `StreamsEditLock`. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
 - **Changes (steps 8a and 8b): also part 2.** It lets a request be checked against free channels before anything is touched, and undone as a whole.
 - **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).
@@ -233,7 +237,7 @@ Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/iss
 
 ### Step 0: probe
 
-A small driver and client next to the other spikes in `Tools/`, run once on a real Mac, with the results in `Docs/Spikes`. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 and 8 must be known before step 2, and the rest before step 6.
+A small driver and client next to the other spikes in `Tools/`, run once on a real Mac, with the results in `Docs/Spikes`. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it. It hasn't run yet. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 and 8 must be known before step 2, and the rest before step 6.
 
 1. Text of 1 KB, 64 KB and 1 MB, read and written by a client, arrives whole.
 2. A normal user and an administrator can both read and write.

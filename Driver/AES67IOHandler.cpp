@@ -6,6 +6,7 @@
 //
 
 #include "AES67IOHandler.h"
+#include "ClientRoutes.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -62,6 +63,26 @@ void AES67IOHandler::OnReadClientInput(
     (void)client;
     (void)stream;
     (void)zeroTimestamp;
+}
+
+void AES67IOHandler::OnProcessClientOutput(
+    const std::shared_ptr<aspl::Client>& client,
+    const std::shared_ptr<aspl::Stream>& stream,
+    Float64 zeroTimestamp,
+    Float64 timestamp,
+    Float32* frames,
+    UInt32 frameCount,
+    UInt32 channelCount
+) {
+    // RT-SAFE: one atomic load, then the samples are moved in place
+    if (!client || !frames || channelCount != kNumChannels) {
+        return;
+    }
+    static_cast<const RoutedClient&>(*client).route().apply(frames, frameCount);
+
+    (void)stream;
+    (void)zeroTimestamp;
+    (void)timestamp;
 }
 
 void AES67IOHandler::OnWriteMixedOutput(

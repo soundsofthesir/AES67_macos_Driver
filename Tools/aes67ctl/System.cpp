@@ -4,6 +4,7 @@
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/StreamConfig.h"
+#include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -32,7 +33,6 @@ namespace {
 
 constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
-constexpr const char* kDeviceUID = "com.aes67.driver.device";
 
 const char* env(const char* name) {
     const char* value = std::getenv(name);
@@ -52,16 +52,30 @@ AudioObjectPropertyAddress defaultOutputAddress() {
 }  // namespace
 
 std::optional<AudioObjectID> findDevice() {
-    CFStringRef uid = CFStringCreateWithCString(nullptr, kDeviceUID, kCFStringEncodingUTF8);
-    AudioObjectID device = kAudioObjectUnknown;
-    AudioValueTranslation translation{&uid, sizeof(uid), &device, sizeof(device)};
-    UInt32 size = sizeof(translation);
-    const AudioObjectPropertyAddress address{kAudioHardwarePropertyDeviceForUID, kAudioObjectPropertyScopeGlobal,
+    // Looked for among all devices, as the UID depends on the name the running
+    // driver was given, which streams.json may no longer have
+    const AudioObjectPropertyAddress list{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                          kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, nullptr, &size) != noErr) return std::nullopt;
+    std::vector<AudioObjectID> devices(size / sizeof(AudioObjectID));
+    if (devices.empty() ||
+        AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, nullptr, &size, devices.data()) != noErr) {
+        return std::nullopt;
+    }
+    devices.resize(size / sizeof(AudioObjectID));
+
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
                                              kAudioObjectPropertyElementMain};
-    const OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &translation);
-    CFRelease(uid);
-    if (status != noErr || device == kAudioObjectUnknown) return std::nullopt;
-    return device;
+    for (const AudioObjectID device : devices) {
+        CFStringRef text = nullptr;
+        size = sizeof(text);
+        if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &text) != noErr || !text) continue;
+        const std::string uid = toString(text);
+        CFRelease(text);
+        if (isDriverDeviceUID(uid)) return device;
+    }
+    return std::nullopt;
 }
 
 std::string installedDriverVersion() {
@@ -166,7 +180,9 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
 
     std::string ifconfig;
-    if (run({"/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    // As AES67_DRIVER_PATH: tests can't make a real bridge without root
+    const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
+    if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
     for (const auto& used : configured) {
         facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name)});
     }

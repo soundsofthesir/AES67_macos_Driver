@@ -192,7 +192,6 @@ set(NETWORK_SOURCES
     NetworkEngine/NetworkUtils.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
     NetworkEngine/NetworkMonitor.cpp
-    NetworkEngine/DoPDecoder.cpp
     NetworkEngine/Discovery/SAPListener.cpp
     NetworkEngine/Discovery/SAPAnnouncer.cpp
     NetworkEngine/Discovery/RTSPClient.cpp
@@ -264,13 +263,23 @@ endif()
 # Manager App (SwiftUI - macOS only)
 # ============================================================================
 
+option(BUILD_MANAGER_APP "Build and install the Manager app" ON)
+
 if(APPLE)
-    add_custom_target(ManagerApp ALL
-        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/build.sh
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp
-        COMMENT "Building AES67 Manager App (SwiftUI)"
-        VERBATIM
-    )
+    if(BUILD_MANAGER_APP)
+        add_custom_target(ManagerApp ALL
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/build.sh
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp
+            COMMENT "Building AES67 Manager App (SwiftUI)"
+            VERBATIM
+        )
+
+        # Install the Manager app to /Applications
+        install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/AES67Manager.app
+            DESTINATION "/Applications"
+            USE_SOURCE_PERMISSIONS
+        )
+    endif()
 
     # Installer target (explicit only — not part of ALL)
     add_custom_target(installer
@@ -288,12 +297,6 @@ if(APPLE)
     install(PROGRAMS Installer/uninstall.sh
         DESTINATION "/usr/local/bin"
         RENAME aes67driver-uninstall
-    )
-
-    # Install the Manager app to /Applications
-    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ManagerApp/AES67Manager.app
-        DESTINATION "/Applications"
-        USE_SOURCE_PERMISSIONS
     )
 endif()
 
@@ -398,7 +401,7 @@ if(APPLE)
 endif()
 message(STATUS "  RTP: SimpleRTP (minimal implementation)")
 message(STATUS "  libASPL: ${ASPL_INCLUDE_DIR}")
-message(STATUS "  Manager App: ManagerApp target (SwiftUI)")
+message(STATUS "  Manager App: ${BUILD_MANAGER_APP}")
 message(STATUS "  Installer: make installer")
 message(STATUS "  Tests: ${BUILD_TESTS}")
 message(STATUS "  Examples: ${BUILD_EXAMPLES}")

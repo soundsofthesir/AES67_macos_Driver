@@ -28,6 +28,8 @@ public:
     struct Update {
         int64_t lostDelta{0};     // change to the cumulative loss count
         bool outOfOrder{false};   // at or behind the highest sequence number
+        bool counted{false};      // part of the sequence tracked: not another source's, nor after a jump
+        bool restarted{false};    // tracking started here
     };
 
     Update onPacket(uint32_t ssrc, uint16_t sequence) noexcept {
@@ -43,7 +45,7 @@ public:
         otherSource_ = false;
         if (!started_ || (resyncPending_ && sequence == resyncSequence_)) {
             restartAt(sequence);
-            return {};
+            return {0, false, true, true};
         }
 
         const auto ahead = static_cast<int16_t>(sequence - highest_);
@@ -52,7 +54,7 @@ public:
             const auto step = static_cast<uint32_t>(ahead);
             received_ = step < kWindow ? (received_ << step) | 1 : 1;
             highest_ = sequence;
-            return {static_cast<int64_t>(step) - 1, false};
+            return {static_cast<int64_t>(step) - 1, false, true};
         }
 
         const auto behind = static_cast<uint32_t>(-static_cast<int32_t>(ahead));
@@ -63,14 +65,14 @@ public:
             return {};
         }
         if (behind >= kWindow) {
-            return {0, true};
+            return {0, true, true};
         }
         const uint64_t bit = uint64_t{1} << behind;
         if ((received_ & bit) != 0) {
-            return {0, true};  // a duplicate (behind == 0 is always one)
+            return {0, true, true};  // a duplicate (behind == 0 is always one)
         }
         received_ |= bit;
-        return {-1, true};
+        return {-1, true, true};
     }
 
     void reset() noexcept { started_ = false; }

@@ -8,15 +8,18 @@
 #include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
+#include "RTP/StartFailure.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <thread>
 #include <utility>
 #include <cstdio>
 #include <ctime>
+#include <cstring>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -46,6 +49,11 @@ bool isUnicastStream(const SDPSession& sdp) {
     return address && !IN_MULTICAST(*address);
 }
 
+/// Whether a stream here is a unicast receiver whose RTCP comes to `port`.
+bool usesForRtcp(const SDPSession& sdp, bool isTransmit, uint16_t port) {
+    return !isTransmit && isUnicastStream(sdp) && sdp.port + 1 == port;
+}
+
 /// Dante receivers only subscribe to AES67 multicast inside the prefix in
 /// their AES67 settings (default 239.69.0.0/16). Outside it a stream is
 /// listed in Dante Controller but never subscribes (seen with a Behringer
@@ -73,6 +81,16 @@ std::string marginText(const TimingRange& sinceLogged, const std::optional<Timin
                       static_cast<double>(last->range.smallest), static_cast<double>(last->range.largest));
     }
     return text;
+}
+
+/// What a receive stream's sender says over RTCP, for the log.
+std::string senderText(const std::optional<RtcpSession::Status>& rtcp) {
+    if (!rtcp || (!rtcp->sender && rtcp->unheardReports == 0)) return "";
+    std::string text = ", RTCP: ";
+    if (rtcp->sender) {
+        text += "its sender counts " + std::to_string(rtcp->sender->packets) + " packets, ";
+    }
+    return text + std::to_string(rtcp->unheardReports) + " reports of packets sent while none came";
 }
 
 /// Send lateness for the log.
@@ -158,6 +176,27 @@ bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
            StreamManager::directionOf(saved) == StreamManager::directionOf(sdp);
 }
 
+/// Why `mapper` refused `mapping`.
+std::string mappingProblem(const StreamChannelMapper& mapper, const ChannelMapping& mapping, const char* side) {
+    if (const std::string error = mapping.getValidationError(); !error.empty()) return error;
+    const auto channels = [side](size_t first, size_t end) {
+        return std::string(side) + " " + StartFailure::channelText(first, end - first);
+    };
+    const size_t first = mapping.deviceChannelStart;
+    const size_t end = first + mapping.deviceChannelCount;
+    for (const auto& other : mapper.getAllMappings()) {
+        // The channels both want
+        const size_t sharedFirst = std::max<size_t>(first, other.deviceChannelStart);
+        const size_t sharedEnd =
+            std::min<size_t>(end, static_cast<size_t>(other.deviceChannelStart) + other.deviceChannelCount);
+        if (sharedFirst < sharedEnd) {
+            return "'" + other.streamName + "' was using its " + channels(sharedFirst, sharedEnd) +
+                   " when it was loaded";
+        }
+    }
+    return "Its " + channels(first, end) + " could not be reserved";
+}
+
 /// Calls a function on leaving scope, unless dismissed first.
 class UndoOnExit {
 public:
@@ -205,6 +244,7 @@ StreamManager::~StreamManager() {
     networkMonitor_->stop();
     clearStreamCallbacks();  // that callback may have set one again
     networkMonitor_.reset();  // no interface change may be handled from here on
+    streamsEditedCallback_ = nullptr;
     compatibleRatesChangedCallback_ = nullptr;  // its owner is being torn down
     {
         // Wait for a save that is still being written, and save an edit that
@@ -275,7 +315,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
 
     // Add mapping to mapper
     if (!inputMapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
+        AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
                    sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
         return StreamID::null();
     }
@@ -307,6 +347,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
             AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
                        sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
             inputMapper_.removeMapping(id);
+            followRtcpBefore(sdp.port);
             return StreamID::null();
         }
     }
@@ -351,6 +392,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     // Store stream
     streams_[id] = std::move(managed);
     networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    followRtcp(id, streams_[id]);
     checkRefClock(streams_[id]);
 
     // Notify callback
@@ -392,8 +434,8 @@ bool StreamManager::removeStream(const StreamID& id) {
     if (it->second.transmitter) {
         it->second.transmitter->stop();
         announcer_.withdraw(id);
-        stopRtcp(id);
     }
+    stopRtcp(id);
 
     // Remove from mapper; a saved stream may now take the freed channels
     mapperFor(it->second).removeMapping(id);
@@ -401,6 +443,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     // Remove from map
     networkMonitor_->unwatch(it->second.networkInterface, it->second.sdp.connectionAddress);
     streams_.erase(it);
+    followRtcpBefore(info.multicast.port);
     reserveKeptChannels();
 
     // Notify callback
@@ -424,8 +467,8 @@ void StreamManager::removeAllStreams() {
         if (pair.second.transmitter) {
             pair.second.transmitter->stop();
             announcer_.withdraw(pair.first);
-            stopRtcp(pair.first);
         }
+        stopRtcp(pair.first);
         mapperFor(pair.second).removeMapping(pair.first);
         if (networkMonitor_) {  // already gone in the destructor
             networkMonitor_->unwatch(pair.second.networkInterface, pair.second.sdp.connectionAddress);
@@ -511,7 +554,7 @@ StreamID StreamManager::createTxStream(
 
     // Add mapping
     if (!outputMapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
+        AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
                    name.c_str(), mapping.deviceChannelStart, numChannels);
         return StreamID::null();
     }
@@ -615,8 +658,17 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         }
         if (managed.transmitter) {
             announceTx(id, managed);  // withdrawn if it did not restart
+        } else {
+            followRtcp(id, managed);
         }
         return false;
+    }
+
+    // Not started on its new channels yet, so a reason naming the old ones no
+    // longer holds. Any other reason (no interface, say) still does
+    if (managed.startFailure == StartFailure::noRoute(managed.isTransmit ? "output" : "input",
+                                                      previous.deviceChannelStart, managed.sdp.numChannels)) {
+        managed.startFailure = "The stream was moved to other channels and hasn't been started on them yet";
     }
 
     // A saved stream may take the channels it left
@@ -624,6 +676,8 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
     if (managed.transmitter) {
         announceTx(id, managed);  // withdrawn if it did not restart
+    } else {
+        followRtcp(id, managed);
     }
     reserveKeptChannels();
     notifyStreamStatusChanged(managed.info);
@@ -640,6 +694,28 @@ std::optional<ChannelMapping> StreamManager::getMapping(const StreamID& id) cons
         return std::nullopt;
     }
     return it->second.mapping;
+}
+
+std::vector<std::string> StreamManager::channelNames(Direction direction) const {
+    std::vector<std::string> names;
+    names.reserve(StreamChannelMapper::kMaxDeviceChannels);
+    for (size_t channel = 1; channel <= StreamChannelMapper::kMaxDeviceChannels; ++channel) {
+        names.push_back(std::to_string(channel));
+    }
+
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (const auto& [id, managed] : streams_) {
+        if (managed.isTransmit != (direction == Direction::Transmit)) continue;
+        // The name can come from the network. SDP writes " " or "-" for none
+        const std::string name = forLog(managed.sdp.sessionName, kMaxLoggedName);
+        if (name.find_first_not_of(" -") == std::string::npos) continue;
+        const size_t start = managed.mapping.deviceChannelStart;
+        const size_t count = managed.mapping.deviceChannelCount;
+        for (size_t i = 0; i < count && start + i < names.size(); ++i) {
+            names[start + i] = count == 1 ? name : name + " " + std::to_string(i + 1);
+        }
+    }
+    return names;
 }
 
 std::vector<ChannelMapping> StreamManager::getAllMappings(Direction direction) const {
@@ -678,6 +754,15 @@ std::optional<StreamInfo> StreamManager::getStreamInfo(const StreamID& id) const
     }
 
     return std::nullopt;
+}
+
+bool StreamManager::hasReceiveStream(const std::string& streamKey) const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    return std::any_of(streams_.begin(), streams_.end(), [&](const auto& entry) {
+        const ManagedStream& managed = entry.second;
+        return !managed.isTransmit &&
+               ClockSourceSetting::streamKey(managed.sdp.connectionAddress, managed.sdp.port) == streamKey;
+    });
 }
 
 bool StreamManager::hasStream(const StreamID& id) const {
@@ -788,6 +873,7 @@ void StreamManager::setIOActive(bool active) {
                            "on a timer, when IO next starts and when its interface changes",
                            managed.sdp.sessionName.c_str());
             }
+            followRtcp(id, managed);
             setStreamRunning(managed, started);
         }
     } else {
@@ -795,6 +881,7 @@ void StreamManager::setIOActive(bool active) {
         for (auto& [id, managed] : streams_) {
             if (managed.receiver) {
                 managed.receiver->stop();
+                stopRtcp(id);
             }
         }
     }
@@ -1051,6 +1138,11 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     const ChannelMapping& mapping,
     const std::string& networkInterface
 ) {
+    // This stream's packets would go to the RTCP socket of a unicast stream on
+    // the port before, which has its port to itself
+    for (const auto& [id, managed] : streams_) {
+        if (isUnicastStream(sdp) && usesForRtcp(managed.sdp, managed.isTransmit, sdp.port)) stopRtcp(id);
+    }
     // Receivers place decoded network audio by timestamp (Network → Core Audio)
     return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface);
 }
@@ -1073,13 +1165,22 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
         return;
     }
     const RTPTransmitter* transmitter = managed.transmitter.get();
-    if (!transmitter || !transmitter->isRunning()) {
+    const RTPReceiver* receiver = managed.receiver.get();
+    if (!(transmitter && transmitter->isRunning()) && !(receiver && receiver->isRunning())) {
         stopRtcp(id);
         return;
     }
     const SDPSession& sdp = managed.sdp;
+    for (const auto& [otherId, other] : streams_) {
+        if (other.isTransmit || !isUnicastStream(other.sdp) ||
+            !usesForRtcp(sdp, managed.isTransmit, other.sdp.port)) continue;
+        AES67_LOGF("RTCP: no reports for '%s': '%s' receives on the port after its own", sdp.sessionName.c_str(),
+                   other.sdp.sessionName.c_str());
+        stopRtcp(id);
+        return;
+    }
     constexpr double kHeaderBytes = 40.0;  // IP, UDP and RTP
-    const double frames = transmitter->framesPerPacket();
+    const double frames = framesPerPacket(sdp);
     const double packetBytes = kHeaderBytes + frames * sdp.numChannels * (sdp.encoding == "L16" ? 2 : 3);
 
     RtcpReporter::Stream stream;
@@ -1088,17 +1189,33 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
     stream.port = sdp.port;
     stream.networkInterface = managed.networkInterface;
     stream.ttl = sdp.ttl;
-    stream.ssrc = transmitter->ssrc();
     stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
-    stream.counters = [transmitter](uint64_t hostTime) {
-        const StatisticsSnapshot stats = transmitter->getStatistics();
-        return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime)};
-    };
+    if (transmitter) {
+        stream.ssrc = transmitter->ssrc();
+        stream.counters = [transmitter](uint64_t hostTime) {
+            const StatisticsSnapshot stats = transmitter->getStatistics();
+            return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime),
+                                          std::nullopt};
+        };
+    } else {
+        stream.role = RtcpSession::Role::Receiver;
+        stream.ssrc = static_cast<uint32_t>(sessionIdRandom_());
+        inet_pton(AF_INET, sdp.sourceAddress.c_str(), &stream.source);  // any if it isn't an address, as for RTP
+        stream.counters = [receiver](uint64_t) {
+            return RtcpReporter::Counters{0, 0, std::nullopt, receiver->getReception()};
+        };
+    }
     rtcp_->start(id, stream);
 }
 
 void StreamManager::stopRtcp(const StreamID& id) {
     if (rtcp_) rtcp_->stop(id);
+}
+
+void StreamManager::followRtcpBefore(uint16_t port) {
+    for (const auto& [id, managed] : streams_) {
+        if (usesForRtcp(managed.sdp, managed.isTransmit, port)) followRtcp(id, managed);
+    }
 }
 
 std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& id) const {
@@ -1360,8 +1477,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             continue;  // removed or moved meanwhile
         }
         ManagedStream& managed = it->second;
-        // Rejoin (a fresh IGMP report, so switches forward at once) and
-        // resend on the interface as it is now
+        // Join and send on the interface as it is now
         if (managed.receiver && ioActive_.load()) {
             managed.receiver->stop();
             const bool started = managed.receiver->start();
@@ -1369,6 +1485,10 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                 AES67_LOGF("StreamManager: '%s' could not rejoin on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
             }
+            followRtcp(id, managed);
+            // The restart alone may send no report, for one because an RTCP
+            // socket stayed in the group (#489)
+            if (started) groupRejoin_.interfaceChanged(managed.receiver->socket());
             setStreamRunning(managed, started);
             networkRestarts_.fetch_add(1);
         }
@@ -1442,6 +1562,9 @@ StreamManager::StreamsEditLock::~StreamsEditLock() {
     if (changed && manager_.compatibleRatesChangedCallback_) {
         manager_.compatibleRatesChangedCallback_();
     }
+    if (manager_.streamsEditedCallback_) {
+        manager_.streamsEditedCallback_();
+    }
     manager_.deliverStreamEvents();
 }
 
@@ -1504,7 +1627,9 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     // kept (and saved), but is not reported as active (#151)
     if (running) {
         managed.retryDelay = std::chrono::milliseconds(0);
+        managed.startFailure.clear();
     } else {
+        managed.startFailure = startFailureOf(managed);
         scheduleStartRetry(managed);
     }
     if (managed.info.isActive == running) return;
@@ -1524,6 +1649,16 @@ void StreamManager::scheduleStartRetry(ManagedStream& managed) {
     managed.retryDelay = managed.retryDelay.count() == 0 ? kFirstStartRetry
                                                          : std::min(managed.retryDelay * 2, kMaxStartRetry);
     managed.retryAt = std::chrono::steady_clock::now() + managed.retryDelay;
+}
+
+std::string StreamManager::startFailureOf(const ManagedStream& managed) {
+    std::string reason;
+    if (managed.receiver) {
+        reason = managed.receiver->startFailure();
+    } else if (managed.transmitter) {
+        reason = managed.transmitter->startFailure();
+    }
+    return reason.empty() ? "The driver couldn't start the stream" : reason;
 }
 
 StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
@@ -1549,7 +1684,7 @@ void StreamManager::rejoinSilentGroups() {
         const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
         members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
     }
-    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()));
+    groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()), rtcp_.get());
 }
 
 void StreamManager::retryFailedStarts() {
@@ -1568,6 +1703,7 @@ void StreamManager::retryFailedStarts() {
         } else if (managed.receiver && ioActive_.load()) {
             managed.receiver->stop();
             started = managed.receiver->start();
+            followRtcp(id, managed);
         } else {
             continue;  // a receiver is tried when IO next starts
         }
@@ -1591,25 +1727,33 @@ void StreamManager::logTroubledStreams() {
         if (managed.receiver) {
             const StatisticsSnapshot stats = managed.receiver->getStatistics();
             const auto placed = managed.receiver->getPlacementStatistics();
+            const auto rtcp = getRtcpStatus(id);
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
-                                          placed.earlyDrops, placed.foreignDrops, placed.missedPlayout}, now)) {
+                                          placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,
+                                          rtcp ? rtcp->unheardReports : 0}, now)) {
+                const std::string malformed = managed.receiver->lastMalformedText();
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
-                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed, "
-                              "%llu out of order, %s",
+                              "%llu read too late to play, %llu early, %llu from another sender, %llu malformed%s, "
+                              "%llu out of order, %s%s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsReceived),
                               count(stats.packetsLost), count(placed.lateDrops), count(placed.missedPlayout),
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
+                              malformed.empty() ? "" : (" (last: " + malformed + ")").c_str(),
                               count(stats.outOfOrderPackets),
                               marginText(managed.receiver->takeMargins(),
-                                         managed.receiver->getMarginsLastSecond()).c_str());
+                                         managed.receiver->getMarginsLastSecond()).c_str(),
+                              senderText(rtcp).c_str());
             }
         } else if (managed.transmitter) {
             const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            const uint64_t skipped = managed.transmitter->getTransmitStatistics().packetsSkipped;
+            const auto transmit = managed.transmitter->getTransmitStatistics();
+            const uint64_t skipped = transmit.packetsSkipped;
+            const std::string lastError =
+                transmit.lastSendError == 0 ? "" : std::string(" (last: ") + std::strerror(transmit.lastSendError) + ")";
             if (managed.troubleLog.isDue({stats.sendErrors, skipped}, now)) {
-                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send, %llu skipped, %s",
+                AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send%s, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
-                              count(stats.sendErrors), count(skipped),
+                              count(stats.sendErrors), lastError.c_str(), count(skipped),
                               latenessText(managed.transmitter->takeLateness(),
                                            managed.transmitter->getLatenessLastSecond()).c_str());
             }
@@ -1634,19 +1778,22 @@ void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
 bool StreamManager::loadSavedStreams() {
     // Read the file without the streams lock. Edits are saved first, and the
     // file is read again if one was made meanwhile: a stream just removed must
-    // not come back from the file
+    // not come back from the file. But if the file holds streams we haven't
+    // loaded, a save now would drop them (#447). Then the edit is saved after
+    // the load, together with them
     std::unique_lock<std::mutex> file(fileMutex_);
     std::unique_lock<std::mutex> streams(streamsMutex_, std::defer_lock);
     LoadedStreamConfig saved;
     do {
         if (streams.owns_lock()) streams.unlock();
-        savePendingEdits();
+        if (savedFileIsOurs_) savePendingEdits();
         saved = configManager_->loadConfig();
         streams.lock();
-    } while (savePending_);
+    } while (savedFileIsOurs_ && savePending_);
     const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
     const bool notLoaded = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
     savedFileNotLoaded_ = notLoaded;
+    savedFileIsOurs_ = !notLoaded;
 
     // Unlocked only now that we hold the streams lock: a save that waited for
     // the file then copies the streams after this load
@@ -1734,7 +1881,7 @@ std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded()
         SavedStreamInfo info;
         info.id = savedStreamID(entry);
         info.channelsReserved = kept.channelsReserved;
-        info.reason = kept.reason;
+        info.reason = notRunningReason(kept);
         info.direction = keptDirection(entry);
         if (const auto mapping = keptMapping(entry)) {
             info.deviceChannelStart = mapping->deviceChannelStart;
@@ -1751,6 +1898,50 @@ std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded()
         }
         result.push_back(std::move(info));
     }
+    return result;
+}
+
+std::string StreamManager::notRunningReason(const KeptStream& kept) const {
+    // NOTE: Caller must hold streamsMutex_ lock
+    const auto& config = kept.entry.config;
+    if (!config) {
+        return "Its entry in streams.json can't be read: a field is missing, has the wrong type or doesn't fit";
+    }
+    if (!config->enabled) return "Turned off in streams.json";
+    if (streams_.count(config->mapping.streamID) != 0) return "A running stream has the same ID in streams.json";
+    // The device's rate may have changed since the load
+    std::string error;
+    if (!validateSampleRate(config->sdp, &error)) return error;
+    return kept.reason.empty() ? "The driver couldn't load the stream" : kept.reason;
+}
+
+std::vector<Control::ListedStream> StreamManager::listStreams() const {
+    // Copy under the lock and make the JSON without it: StartIO needs the lock too
+    std::vector<std::pair<PersistedStreamConfig, std::optional<std::string>>> loaded;
+    std::vector<Control::ListedStream> kept;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        loaded.reserve(streams_.size());
+        for (const auto& [id, managed] : streams_) {
+            // Without IO a receiver only waits for it. Nothing tries its
+            // start again until then, so an earlier failure may no longer hold
+            const bool waitsForIO = managed.receiver && !ioActive_.load();
+            loaded.emplace_back(persistedConfig(managed), managed.info.isActive || waitsForIO
+                                                              ? std::nullopt
+                                                              : std::optional<std::string>(managed.startFailure));
+        }
+        kept.reserve(keptEntries_.size());
+        for (const auto& entry : keptEntries_) {
+            kept.push_back({entry.entry.raw, entry.entry.config.has_value(), notRunningReason(entry)});
+        }
+    }
+
+    std::vector<Control::ListedStream> result;
+    result.reserve(loaded.size() + kept.size());
+    for (auto& [config, reason] : loaded) {
+        result.push_back({StreamConfigManager::configToJSON(config), true, std::move(reason)});
+    }
+    std::move(kept.begin(), kept.end(), std::back_inserter(result));
     return result;
 }
 
@@ -1808,7 +1999,12 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Validate config
     if (!config.isValid()) {
-        AES67_LOGF("StreamManager: Invalid stream config: %s", config.sdp.sessionName.c_str());
+        const std::vector<std::string> errors = config.sdp.getValidationErrors();
+        const std::string error = errors.empty() ? config.mapping.getValidationError() : errors.front();
+        AES67_LOGF("StreamManager: Invalid stream config: %s: %s", config.sdp.sessionName.c_str(), error.c_str());
+        if (reasonOut) {
+            *reasonOut = error;
+        }
         return false;
     }
 
@@ -1834,8 +2030,12 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     // Add mapping to mapper
     StreamChannelMapper& mapper = mapperFor(directionOf(config.sdp));
     if (!mapper.addMapping(mapping)) {
-        AES67_LOGF("StreamManager: Failed to add mapping for stream: %s",
-                  config.sdp.sessionName.c_str());
+        error = mappingProblem(mapper, mapping, directionOf(config.sdp) == Direction::Transmit ? "output" : "input");
+        AES67_LOGF("StreamManager: Failed to add mapping for stream: %s: %s",
+                  config.sdp.sessionName.c_str(), error.c_str());
+        if (reasonOut) {
+            *reasonOut = error;
+        }
         return false;
     }
 
@@ -1866,7 +2066,11 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     } else {
         managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
         if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
+            if (reasonOut) {
+                *reasonOut = startFailureOf(managed);
+            }
             mapper.removeMapping(id);
+            followRtcpBefore(config.sdp.port);
             return false;
         }
     }
@@ -1899,6 +2103,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
     if (!started) {
+        managed.startFailure = startFailureOf(managed);
         scheduleStartRetry(managed);
     }
 
@@ -1907,6 +2112,8 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
     if (streams_[id].transmitter) {
         announceTx(id, streams_[id]);
+    } else {
+        followRtcp(id, streams_[id]);
     }
     checkRefClock(streams_[id]);
 
@@ -1936,6 +2143,15 @@ void StreamManager::savePendingEdits() {
     }
 }
 
+PersistedStreamConfig StreamManager::persistedConfig(const ManagedStream& managed) {
+    PersistedStreamConfig config = managed.saved;
+    config.sdp = managed.sdp;
+    config.mapping = managed.mapping;
+    config.networkInterface = managed.networkInterface;
+    config.dscp = managed.dscp;
+    return config;
+}
+
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold fileMutex_ and not streamsMutex_
 
@@ -1954,15 +2170,7 @@ bool StreamManager::saveAllStreamsInternal() {
     // Convert all streams to persisted configs
     configs.reserve(streams_.size());
     for (const auto& pair : streams_) {
-        const auto& managed = pair.second;
-
-        PersistedStreamConfig config = managed.saved;
-        config.sdp = managed.sdp;
-        config.mapping = managed.mapping;
-        config.networkInterface = managed.networkInterface;
-        config.dscp = managed.dscp;
-
-        configs.push_back(config);
+        configs.push_back(persistedConfig(pair.second));
     }
 
     kept.reserve(keptEntries_.size());
@@ -1975,7 +2183,8 @@ bool StreamManager::saveAllStreamsInternal() {
     bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
-        savedFileNotLoaded_ = false;  // the file is ours now
+        savedFileNotLoaded_ = false;
+        savedFileIsOurs_ = true;
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
     } else {
         AES67_LOG("StreamManager: Failed to save stream configurations");

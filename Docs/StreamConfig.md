@@ -120,9 +120,54 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
 
+### Clock source
+
+`clockSource`, next to `streams`, sets what the device clock may follow:
+
+```json
+{ "version": "1.0", "clockSource": "239.69.1.1:5004", "streams": [] }
+```
+
+| Value | The device clock follows |
+|---|---|
+| `"auto"`, or no `clockSource` | PTP while `ptp.json` turns it on and it is locked. Otherwise the first receive stream that is heard, and if that one is silent for a second, the next one heard. |
+| `"ptp"` | PTP only. Receive streams never steer the clock. |
+| `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
+| `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
+
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`.
+
+When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
+
+- A chosen stream counts as gone after 5 seconds without a packet the clock can follow. The log says `Clock source: nothing to follow from stream ...` once, and `Clock source: following stream ... again` when it is back.
+- PTP first holds over, up to its [holdover limit](#servo-settings). The log says `PTP: not locked` once.
+- Each start of audio on the device begins at the Mac's own rate, so that is the rate if the source is still away then. It is also the rate if the chosen stream isn't in the file or doesn't load, or if `ptp.json` leaves PTP off. The log says so when the driver loads.
+
+A receive stream that isn't on the clock the device follows drifts against it. When the drift has used up the latency, the driver places that stream again, which can be heard.
+
+The device's clock domain tells an aggregate device whether two devices share a clock. Core Audio takes two devices with the same domain, other than 0, to need no drift correction.
+
+- With PTP it comes from the grandmaster and the PTP domain.
+- With a chosen stream it comes from the stream's address and port, its sender's address and its SSRC. Two Macs have the same one only if they follow the same stream from the same sender, with one exception. If another device takes over the stream with the same SSRC in less than 5 seconds, a Mac that was already following keeps the first sender's domain. The device has it once the clock has settled on the sender, which takes from 10 seconds to a few minutes, and loses it when the stream is gone or audio stops.
+- Otherwise it is 0, also when `"auto"` follows a stream.
+
+### Device and channel names
+
+`deviceName`, next to `streams`, names the device in Core Audio, so that two Macs can be told apart:
+
+```json
+{ "version": "1.0", "deviceName": "Stage left Mac", "streams": [] }
+```
+
+It is optional: at most 64 bytes of UTF-8 text without control characters. Without it the device is "AES67 Device" with the UID `com.aes67.driver.device`. The driver ignores any other value and logs a warning. The driver's saves and `aes67ctl` keep the setting.
+
+A device with a name also has its own UID, `com.aes67.driver.device.` followed by the name: here `com.aes67.driver.device.Stage left Mac`. Apps remember a device by its UID, so after you set, change or remove the name, choose the device again in each app, in aggregate devices and as the Mac's output. The log line `AES67Device: name` shows both.
+
+Each channel is named after the running stream that uses it: "Stage box 1" and "Stage box 2" for the two channels of "Stage box", and only the stream's name for a 1-channel stream. Other channels have their number. The names change as streams are added, removed or moved. Not every app shows them.
+
 ### RTCP reports
 
-`rtcp`, next to `streams`, makes the send streams send RTCP reports (RFC 3550):
+`rtcp`, next to `streams`, makes the streams send RTCP reports (RFC 3550):
 
 ```json
 { "version": "1.0", "rtcp": true, "streams": [] }
@@ -132,7 +177,11 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 
 - Each send stream's reports go to its address on the port after its own (5005 for 5004), about every 5 seconds, and less often with many receivers. They have the packets and bytes sent, the wall clock time with the RTP timestamp that belongs to it, and a random name, new at each start, that says nothing about this Mac or its user. Don't use that port for another stream on the same address.
 - When receivers of a multicast stream report back, the log says how many do, and which one loses the most packets, on lines that start with `RTCP:`, at most once a minute for each stream. A receiver of a unicast stream is heard only if it answers to the address and port the reports come from.
-- Receive streams don't send reports yet.
+- Each receive stream reports on its sender while Core Audio IO runs: the packets lost, the highest sequence number, the jitter, and when the sender's last report came. A multicast stream's reports go to its group, on the same port and at the same intervals as a send stream's. A unicast stream's go to the address and port its sender's reports come from. That address must be the one its audio comes from, so reports from any other host are not answered. If the sender's address changes, the reports follow once a second of audio has come from the new one alone. They leave on the stream's own interface, even if the sender's came in on another. It sends none to a sender without RTCP, or once the sender has said goodbye or stopped reporting (after about 25 seconds). It also sends none while the port after its own is taken: by another unicast receive stream, by a multicast receive stream that was open on that port before it, or by another program. It tries that port again when it next starts, or when the receive stream that had it is removed.
+- A receive stream's `Stream counters:` log line says how many packets its sender has counted, and how many of the sender's reports told of packets sent while the stream received none. The line also appears when that number goes up: the sender is sending, and its packets don't reach the stream.
+- A report from the network never starts, stops or changes a stream.
+
+### Wide send streams
 
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
 
@@ -154,7 +203,7 @@ To put this right for the usual directory, install the driver again. `sudo aes67
 
 A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
-`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
+`version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, `clockSource`, `deviceName` and `rtcp`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
 
@@ -162,7 +211,8 @@ A send stream is announced over SAP only if its description, the SDP, is at most
 
 A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast group to the Mac. When none of a group's streams has had a packet for 10 seconds, the driver leaves the group, waits a second and joins it again, which makes the Mac send a new report. While the silence lasts it does this again 30 seconds after each join. [PTP](#when-ptp-goes-quiet) follows the same rule.
 
-- Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group.
+- Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group. With [`rtcp`](#rtcp-reports) on, the streams of that group stop hearing RTCP reports for that second too.
+- After a change of the interface, such as a new address or a cable plugged in again, the driver also does this once after 2 seconds. The other times stay the same.
 - If a stream has a `sourceAddress`, the driver joins again for that sender.
 - The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
@@ -184,10 +234,11 @@ PTP is off unless `ptp.json` turns it on:
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
+- `peerDelay` is optional, `false` by default. When `true`, the driver measures the network delay peer to peer instead of end to end. See [below](#peer-to-peer-delay). It can't be `true` together with `hybrid`.
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network.
+A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network, or one Pdelay_Req with `peerDelay`.
 
 ### When there is no grandmaster
 
@@ -244,6 +295,32 @@ The network can stop what the driver can't:
 - Use port security or 802.1X, and turn off ports that aren't used.
 - Give the grandmasters a lower priority1 than any other device. That stops accidents, not an attacker.
 
+### Peer-to-peer delay
+
+By default the driver measures the delay all the way to the master, with Delay_Req. On a network of switches that use peer-to-peer delay, nothing may answer that. Each device there measures only the link to its neighbour, with Pdelay_Req, and the switches add up the delays on the way in the Syncs' correction field:
+
+```json
+{ "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "peerDelay": true }
+```
+
+This has been tested in simulation and on the Mac's loopback interface only, not with a real switch ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). Turn it on only if every switch between the Mac and the master uses peer-to-peer delay. If one doesn't, its delay is missing and the Mac's time is late by that much.
+
+- The driver sends one Pdelay_Req a second to 224.0.0.107, and no Delay_Req. It answers the neighbour's Pdelay_Req, about 160 a second at most, and as many from all other ports together. It ignores peer delay messages that are not sent to that group.
+- The first port to answer is the neighbour. Answers from another port or address are ignored until the neighbour has left at least four in a row unanswered.
+- A delay over 0.5 ms is too long for one link and isn't used. The log then has a line `PTP: ignored N Pdelay_Resp`, at most every 10 seconds.
+- The path delay on the `PTP: locked` line is that of the link to the neighbour.
+- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
+- When the same grandmaster starts arriving through another device, the driver always starts a new timeline, which can interrupt streams.
+
+The driver logs these lines instead of the [path delay messages](#path-delay-messages). `aes67ctl status` doesn't show them.
+
+| The line says | What it means |
+|---|---|
+| `PTP: peer delay: being measured, N at ADDRESS answers Pdelay_Req` | It works. N is the neighbour's clock identity. |
+| `PTP: peer delay: no usable answer to Pdelay_Req` | Nothing has answered for 4 seconds or more, or only with times that can't be right or a delay over 0.5 ms. The switch port may not have peer-to-peer delay turned on. The driver carries on with the last delay it measured, or without one. |
+| `PTP: peer delay: cannot send Pdelay_Req` | macOS refused to send them, with the reason. |
+| `PTP: peer delay: more than one port answers Pdelay_Req` | A switch in between passes the messages on, so it doesn't use peer-to-peer delay, or an answer is forged. |
+
 ### Servo settings
 
 The defaults are what the driver is tested with. Change these only when the log shows PTP failing to lock or losing lock on your network, and one at a time. Each is optional, and one that is left out keeps its default, except that a short window also shortens the holdover limit (see below):
@@ -279,7 +356,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | The line says | What it means | What to check |
 |---|---|---|
 | `being measured` | The master answers and the driver uses the answers. The delay itself is on the `PTP: locked` line. | Nothing. |
-| `M has not answered any of N Delay_Req` | Syncs arrive, but master M has not answered one Delay_Req since the driver started on it. | That `hybrid` matches what the master supports. That the master uses end-to-end delay: the driver doesn't do peer-to-peer ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)). That nothing on the way blocks UDP port 319 from the Mac or port 320 to it. |
+| `M has not answered any of N Delay_Req` | Syncs arrive, but master M has not answered one Delay_Req since the driver started on it. | That `hybrid` matches what the master supports. That the master uses end-to-end delay: for peer-to-peer, see [`peerDelay`](#peer-to-peer-delay). That nothing on the way blocks UDP port 319 from the Mac or port 320 to it. |
 | `no answer in time from M to the last N Delay_Req` | Master M has answered before, and Syncs still arrive, but these requests had no answer by the time the next was due. | Whether the master, a switch or a firewall changed at that time. Whether the master limits how many devices it answers. Packet loss. |
 | `answers refused` ... `not from the master's address` | The answers name the master but come from another IP address than its Announces. | A master with two addresses, or another device using the master's identity. |
 | `answers refused` ... `late, or the wrong sequence number` | The answers don't match the latest Delay_Req. | An overloaded master or network that answers after the next Delay_Req has gone. Another PTP program on this Mac that uses the same clock identity also causes these. |
@@ -330,7 +407,7 @@ A switch with IGMP snooping sends PTP only to ports where a device has reported 
 
 Both lines start with `PTP:`. The first is logged once for a silence, however many times the driver joins again, and not again until the driver has heard the master it follows, or has started again because the interface went away and came back. So one line and no lock means that the network has no PTP master the driver can use, or that joining again didn't help. A line every few minutes, with lock kept or regained in between, means that joining again does help but something keeps stopping PTP. Check:
 
-1. Internet Sharing. `aes67ctl doctor` says whether an interface that `ptp.json` or `streams.json` uses is in a bridge. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. For `"auto"`, `doctor` checks the interface that routes the group now.
+1. Internet Sharing. `aes67ctl doctor` says whether an interface that `ptp.json` or `streams.json` uses is in a bridge, or is a bridge itself. A bridged Mac doesn't answer the switch's IGMP queries. Turn Internet Sharing off for that interface. For `"auto"`, `doctor` checks the interface that routes the group now.
 2. The switch's IGMP snooping and querier. With snooping on, one device on the network must be the querier. Without one, the Mac is never asked to report and the switch forgets its port. Turn the querier on, or turn snooping off.
 3. The master, the cable and the PTP VLAN, if the line comes once and PTP doesn't return.
 

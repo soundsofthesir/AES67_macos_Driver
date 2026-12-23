@@ -9,6 +9,7 @@
 #include "../Clock/RecoveredClockSource.h"
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 namespace AES67 {
 
@@ -21,6 +22,8 @@ struct RxContext {
     const std::atomic<int64_t>& linkOffsetFrames; // read point = now - link offset
     RecoveredClockSource* clockRecovery{nullptr}; // steers `clock` to a received stream (phase 3)
     const std::atomic<uint64_t>* inputUnderruns{nullptr};  // counted by the IO thread, logged by StreamManager
+    // The one stream that may steer `clock` (ClockSourceSetting::streamKey). Empty: any may
+    std::string clockStream{};
 };
 
 } // namespace AES67

@@ -32,6 +32,8 @@ public:
         // Join the group on this interface, 0 for interfaceIndex. Sending
         // still goes by interfaceIndex
         unsigned groupInterfaceIndex{0};
+        // Ask the kernel which address each packet was sent to (destination())
+        bool receiveDestination{false};
     };
 
     Socket() = default;
@@ -65,10 +67,22 @@ public:
     /// The socket still opens: it sends unmarked.
     const std::string& markFailure() const { return markFailure_; }
 
+    /// Why the last open() got no kernel receive times (strerror), or empty.
+    /// The socket still opens: receive() then gives hostTicks 0.
+    const std::string& timestampFailure() const { return timestampFailure_; }
+
+    /// The other options the last open() could not set but went on without,
+    /// e.g. "IP_MULTICAST_TTL: Invalid argument", or empty.
+    const std::string& optionFailures() const { return optionFailures_; }
+
     /// Non-blocking receive. @return bytes received, 0 if none waiting, -1 on error.
     /// @param hostTicks Kernel arrival time (mach ticks), 0 if unavailable.
     /// @param sourceAddress Sender's IPv4 address in network byte order.
     long receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t& sourceAddress);
+
+    /// Where the packet last received was sent to, in network byte order: a
+    /// group, or our own address. 0 if unknown, as without Options::receiveDestination
+    uint32_t destination() const { return destination_; }
 
     /// @param address IPv4 address in network byte order.
     /// @return false, with errno set, if it could not be sent.
@@ -84,7 +98,10 @@ private:
     int fd_{-1};
     Options options_;  // of the last open()
     bool inGroup_{false};
+    uint32_t destination_{0};
     std::string markFailure_;
+    std::string timestampFailure_;
+    std::string optionFailures_;
 };
 
 } // namespace Ptp
