@@ -674,7 +674,7 @@ Control::DriverStatus AES67Device::MakeDriverStatus() const {
     }
     if (ptp) {
         status.ptp = Control::ptpStatusFrom(ptp->status(), ptp->domain(), ptp->receiving(), ptp->usesPeerDelay(),
-                                            HostTimebase::current().ticksToNanos(hostTimeNow()));
+                                            ptp->hasFixedInterface(), HostTimebase::current().ticksToNanos(hostTimeNow()));
     }
     status.streams = streamManager_->streamStatuses();
     status.usedBy = clientRoutes_->processesWithIO();

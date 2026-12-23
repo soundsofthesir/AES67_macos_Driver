@@ -14,6 +14,7 @@ func testModel() {
     testSelection()
     testStates()
     testInterfaceNames()
+    testAddressNames()
     testApps()
     testDescriptionReads()
     testWarningStays()
@@ -106,6 +107,29 @@ private func testInterfaceNames() {
     waitUntil("the new one is looked up") { source.reads == 3 }
     run(0.05)
     expectEqual(model.networkFault?.text ?? "nil", "PTP can't use USB LAN.", "an adapter that has gone keeps its name")
+
+    // Another adapter gets the same BSD name while no stream uses it
+    source.set("Dock LAN", for: "en7")
+    take(driverData([reading("B", first: 1, count: 1, interface: "en0")]), after: 71)
+    waitUntil("read again when other interfaces are used") { source.reads == 4 && model.interfaceNames["en7"] == "Dock LAN" }
+    take(driverData([reading("A", first: 1, count: 1, interface: "en7")]), after: 72)
+    waitUntil("also when each has a name") { source.reads == 5 && model.interfaces == ["Dock LAN"] }
+}
+
+/// Streams of a driver before protocol 1.2 can be known by an address only
+private func testAddressNames() {
+    let source = NameReads()
+    source.set("Ethernet", for: "10.0.0.5")
+    let model = model(names: source.read)
+    let data = driverData([reading("A", first: 1, count: 1, interface: "10.0.0.5")])
+    model.take(.connected(data), at: situationTime)
+    waitUntil("the adapter with the address") { model.interfaces == ["Ethernet"] }
+    source.set("USB LAN", for: "10.0.0.5")
+    model.take(.connected(data), at: situationTime.addingTimeInterval(6))
+    waitUntil("the address has moved to another one") { model.interfaces == ["USB LAN"] }
+    source.set(nil, for: "10.0.0.5")
+    model.take(.connected(data), at: situationTime.addingTimeInterval(12))
+    waitUntil("no adapter has it") { model.interfaces == ["10.0.0.5"] }
 }
 
 private func testApps() {

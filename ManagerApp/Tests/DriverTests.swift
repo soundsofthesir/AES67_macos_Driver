@@ -107,7 +107,7 @@ private func testSampleMessages(_ samples: Samples) throws {
                                    isGrandmaster: false, offsetSamples: -0.125, pathDelayNs: 1250.5,
                                    ignoredGrandmaster: nil, otherDomain: nil,
                                    pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
-                                   networkInterface: "en0"),
+                                   networkInterface: "en0", fixedInterface: true),
                "PTP")
     expectTrue(status.usedBy == [501, 7332], "apps that use the device")
     expectTrue(status.streams.map(\.networkInterface) == ["en0", nil, nil], "interface of each stream")
@@ -128,7 +128,8 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(noMaster.clock.source == .internal && noMaster.ptp?.state == .acquiring, "no master")
     expectTrue(noMaster.ptp?.ignoredGrandmaster?.hasSuffix("not in expectedGrandmasters") == true &&
                    noMaster.ptp?.otherDomain?.hasPrefix("no master on domain 0") == true, "sentences")
-    expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil, "the other domain")
+    expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil
+                   && noMaster.ptp?.fixedInterface == false, "the other domain")
     expectTrue(noMaster.usedBy == [], "no app uses the device")
 
     let descriptions = try DriverMessage.decode(DriverMessage.Descriptions.self, from: samples.descriptions)
@@ -542,7 +543,7 @@ private func testPtpInterface(_ samples: Samples) {
     expectTrue(data(session.connection)?.ptpInterface == "en0", "PTP's interface")
     // The driver names none once PTP can't use it
     driver.texts[.status] = samples.status
-        .replacingOccurrences(of: ",\n\"networkInterface\": \"en0\"\n},\n\"streams\"", with: "\n},\n\"streams\"")
+        .replacingOccurrences(of: "\"networkInterface\": \"en0\",\n\"fixedInterface\"", with: "\"fixedInterface\"")
     session.readAgain()
     expectTrue(data(session.connection)?.status?.ptp?.networkInterface == nil
                    && data(session.connection)?.ptpInterface == "en0", "the last one stays")
@@ -550,6 +551,13 @@ private func testPtpInterface(_ samples: Samples) {
     driver.texts[.info] = samples.info.replacingOccurrences(of: "0f8fad5b", with: "cccccccc")
     session.readAgain()
     expectTrue(data(session.connection) != nil && data(session.connection)?.ptpInterface == nil, "not after a restart")
+
+    // It can have moved to another interface before that one failed too
+    driver.texts[.status] = samples.status
+        .replacingOccurrences(of: "\"fixedInterface\": true", with: "\"fixedInterface\": false")
+    session.readAgain()
+    expectTrue(data(session.connection)?.status?.ptp?.networkInterface == "en0"
+                   && data(session.connection)?.ptpInterface == nil, "none for certain if PTP chooses it")
 }
 
 // MARK: - Monitor

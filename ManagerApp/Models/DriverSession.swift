@@ -66,8 +66,9 @@ struct DriverData: Equatable {
     var loadSeenAt: Date?
     /// The SDP of each announced send stream, while somebody wants one
     var descriptions: [UUID: String] = [:]
-    /// The interface that PTP used last in this load of the driver. It stays
-    /// after the interface has gone, when the driver names none.
+    /// The interface that PTP is set to, as the driver named it last in this
+    /// load. It stays after the interface has gone, when the driver names
+    /// none. Nil if PTP can choose: it could have moved to another one since.
     var ptpInterface: String?
 
     /// Whether the driver says which interfaces are in use. If not, only the
@@ -264,7 +265,7 @@ final class DriverSession {
             earlierStatus = status
         }
         status = new
-        ptpInterface = new.ptp?.networkInterface ?? ptpInterface
+        ptpInterface = new.ptp?.fixedInterface == true ? new.ptp?.networkInterface ?? ptpInterface : nil
         return true
     }
 

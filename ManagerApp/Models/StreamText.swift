@@ -119,24 +119,27 @@ extension StreamReading {
         return seconds == 0 ? localized("Now") : localized("In %@", durationText(seconds))
     }
 
-    /// What the stream expects and what arrives, only where they differ. The
-    /// size of a packet doesn't say how many channels it has: 2 channels for
-    /// 1 ms are as many bytes as 1 channel for 2 ms.
+    /// What the stream expects and what arrives, only where they are known to
+    /// differ. The size of a packet doesn't say how many channels it has:
+    /// 2 channels for 1 ms are as many bytes as 1 channel for 2 ms. So the
+    /// channels are there with the size.
     private var formatFacts: [Fact] {
+        guard case .receive(let counters) = status?.counters, let wrong = counters.wrongFormat else { return [] }
         var expected: [String] = []
         var sent: [String] = []
         let bytes = entry.bytesPerPacket
-        var wrong: DriverMessage.WrongFormat?
-        if case .receive(let counters) = status?.counters { wrong = counters.wrongFormat }
-        if let type = wrong?.payloadType, type != entry.payloadType {
+        let isOtherType = wrong.payloadType != entry.payloadType
+        if isOtherType {
+            let type = wrong.payloadType
             sent.append(localized("payload type %@", "\(type)"))
             if let own = entry.payloadType { expected.append(localized("payload type %@", "\(own)")) }
         }
-        if let size = wrong?.payloadBytes, size != bytes {
-            sent.append(localized("%@ bytes per packet", countText(UInt64(clamping: size))))
+        // Without a size to compare with, it is wrong if nothing else is
+        if bytes.map({ $0 != wrong.payloadBytes }) ?? !(isOtherType && entry.payloadType != nil) {
+            sent.append(localized("%@ bytes per packet", countText(UInt64(clamping: wrong.payloadBytes))))
+            if let channels = entry.channels { expected.append(localized("%lld ch", channels)) }
             if let bytes { expected.append(localized("%@ bytes per packet", countText(UInt64(clamping: bytes)))) }
         }
-        if let channels = entry.channels { expected.insert(localized("%lld ch", channels), at: 0) }
         return [Fact(label: localized("Set up as"), value: expected.joined(separator: ", ")),
                 Fact(label: localized("Sent as"), value: sent.joined(separator: ", "))].filter { !$0.value.isEmpty }
     }

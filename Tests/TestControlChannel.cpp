@@ -946,7 +946,7 @@ void testPtp() {
     status.active = true;
     status.phaseErrorSamples = -0.25;
 
-    Control::PtpStatus ptp = Control::ptpStatusFrom(status, 3, true, false, 0);
+    Control::PtpStatus ptp = Control::ptpStatusFrom(status, 3, true, false, false, 0);
     CHECK(ptp.state == Control::PtpState::Locked && ptp.domain == 3 && ptp.receiving && !ptp.isGrandmaster, "locked");
     CHECK(ptp.grandmaster == identity(2).toString(), "to the grandmaster, not to the clock it hears it from");
     CHECK(ptp.offsetSamples == -0.25 && ptp.pathDelayNs == 1500.0, "with the offset and the path delay");
@@ -954,21 +954,23 @@ void testPtp() {
           "and how measuring it goes: " << ptp.pathDelayReport.value_or("nothing"));
     CHECK(!ptp.networkInterface, "no interface if the kernel chose it");
     status.receiver.networkInterface = "en7";
-    CHECK(Control::ptpStatusFrom(status, 3, true, false, 0).networkInterface == "en7", "or the one it uses");
+    CHECK(Control::ptpStatusFrom(status, 3, true, false, false, 0).networkInterface == "en7", "or the one it uses");
     CHECK(!ptp.ignoredGrandmaster && !ptp.otherDomain && !ptp.domainWithClock, "an ignored grandmaster doesn't matter while locked");
-    CHECK(!Control::ptpStatusFrom(status, 3, true, true, 0).pathDelayReport, "nothing measures it to the master with peerDelay");
+    CHECK(!Control::ptpStatusFrom(status, 3, true, true, false, 0).pathDelayReport, "nothing measures it to the master with peerDelay");
 
-    ptp = Control::ptpStatusFrom(status, 3, false, false, 0);
+    ptp = Control::ptpStatusFrom(status, 3, false, false, false, 0);
     CHECK(ptp.state == Control::PtpState::Acquiring && !ptp.receiving && !ptp.grandmaster && !ptp.offsetSamples &&
               !ptp.networkInterface,
           "without the interface, what was true before it went is left out");
+    CHECK(!ptp.fixedInterface && Control::ptpStatusFrom(status, 3, false, false, true, 0).fixedInterface,
+          "but not whether ptp.json names it");
 
     status.receiver.state = Ptp::Servo::State::Acquiring;
     status.receiver.master.reset();
     status.receiver.grandmaster.reset();
     status.receiver.otherDomain = Ptp::OtherDomain{1, identity(4), 0};
     status.active = false;
-    ptp = Control::ptpStatusFrom(status, 3, true, false, 0);
+    ptp = Control::ptpStatusFrom(status, 3, true, false, false, 0);
     CHECK(ptp.ignoredGrandmaster == "grandmaster X" && !ptp.pathDelayReport && !ptp.pathDelayNs && !ptp.offsetSamples,
           "without a master: the ignored one, and no path delay");
     CHECK(ptp.otherDomain == "no master on domain 3; Announces on domain 1 from grandmaster " + identity(4).toString(),

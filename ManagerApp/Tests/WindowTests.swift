@@ -65,7 +65,7 @@ private func testStreamTexts() {
     let allSilent = [faulty[1], silent("B", seconds: 3, first: 1, count: 1)]
     expectEqual(facts(allSilent[0], among: allSilent), "Other streams: Not arriving", "all silent")
     expectEqual(facts(faulty[1], among: [faulty[1], faulty[3]]), "", "send streams say nothing about it")
-    expectEqual(facts(faulty[2], among: faulty), "Set up as: 1 ch", "wrong format")
+    expectEqual(facts(faulty[2], among: faulty), "", "wrong format, from a driver that doesn't say which")
     expectEqual(facts(faulty[4], among: faulty), "Reason: No network interface \"en7\"", "failed start")
     expectEqual(facts(reading("A", first: 1, count: 1, .failedToStart(reason: nil)), among: []), "", "no reason yet")
     expectEqual(facts(faulty[0], among: faulty), "", "no fault")
@@ -95,14 +95,16 @@ private func testNewFacts() {
                                    activity: stream.activity, change: stream.change))
     }
     expectEqual(wrong(98, 288), "Set up as: 1 ch, 144 bytes per packet; Sent as: 288 bytes per packet", "another size")
-    expectEqual(wrong(97, 144), "Set up as: 1 ch, payload type 98; Sent as: payload type 97", "another type")
-    expectEqual(wrong(97, 1440), "Set up as: 1 ch, payload type 98, 144 bytes per packet; "
+    expectEqual(wrong(97, 144), "Set up as: payload type 98; Sent as: payload type 97", "another type")
+    expectEqual(wrong(97, 1440), "Set up as: payload type 98, 1 ch, 144 bytes per packet; "
                     + "Sent as: payload type 97, 1,440 bytes per packet", "both")
-    expectEqual(wrong(98, 144), "Set up as: 1 ch", "nothing that differs")
+    expectEqual(wrong(98, 144), "", "nothing that differs")
     expectEqual(wrong(98, 288) { $0.packetTimeMs = 0.333 },
                 "Set up as: 1 ch, 48 bytes per packet; Sent as: 288 bytes per packet", "333 us are 16 samples")
     expectEqual(wrong(98, 288) { $0.sampleRate = 44100 }, "Set up as: 1 ch; Sent as: 288 bytes per packet",
-                "44.1 kHz has more than one size")
+                "44.1 kHz has more than one size, and this is none of them")
+    expectEqual(wrong(97, 135) { $0.sampleRate = 44100 }, "Set up as: payload type 98; Sent as: payload type 97",
+                "the size can be right at 44.1 kHz")
     expectEqual(wrong(98, 288) { $0 = .init() }, "Sent as: payload type 98, 288 bytes per packet", "an empty entry")
     expectEqual(wrong(98, 288) { $0.channels = .max; $0.packetTimeMs = 1e300 },
                 "Set up as: 9,223,372,036,854,775,807 ch; Sent as: 288 bytes per packet",

@@ -82,6 +82,7 @@ DriverStatus sampleStatus() {
     ptp.pathDelayNs = 1250.5;
     ptp.pathDelayReport = std::string("being measured, ") + kGrandmaster + " answers Delay_Req";
     ptp.networkInterface = "en0";
+    ptp.fixedInterface = true;
     status.ptp = ptp;
 
     ReceiveCounters received;

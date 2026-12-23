@@ -62,7 +62,7 @@ final class ManagerModel: ObservableObject {
     private var statusTakenAt: DispatchTime?
     private var namesReadAt: Date?
     private var isReadingNames = false
-    private var missingNames: Set<String> = []
+    private var namedInterfaces: Set<String> = []
     private var processesInUse: [Int32] = []
     private var readsDescriptions = false
 
@@ -115,25 +115,33 @@ final class ManagerModel: ObservableObject {
 
     private static let namesPause: TimeInterval = 5
 
-    /// Only while one has no name, and again later: its adapter can be plugged in then
+    /// When other interfaces are used. Also every few seconds while one has no
+    /// name, as its adapter can be plugged in later, or is an address, which can
+    /// move to another adapter.
     private func updateInterfaceNames(at now: Date) {
-        let used = (data?.usedInterfaces ?? []) + [data?.ptpInterface].compactMap { $0 }
-        let missing = Set(used.filter { interfaceNames[$0] == nil })
+        let used = Set((data?.usedInterfaces ?? []) + [data?.ptpInterface].compactMap { $0 })
         let isDue = namesReadAt.map { abs(now.timeIntervalSince($0)) >= Self.namesPause } ?? true
-        guard !missing.isEmpty, !isReadingNames, isDue || missing != missingNames else { return }
+        let canChange = used.contains { interfaceNames[$0] == nil || Self.isAddress($0) }
+        guard !isReadingNames, used != namedInterfaces || isDue && canChange else { return }
+        namedInterfaces = used
+        guard !used.isEmpty else { return }
         isReadingNames = true
-        missingNames = missing
         namesReadAt = now
         namesQueue.async { [weak self, readInterfaceNames] in
             let names = readInterfaceNames()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isReadingNames = false
-                let all = self.interfaceNames.merging(names) { _, new in new }
+                // An adapter that has gone keeps its name, but an address
+                // that has gone is no longer that adapter's
+                let all = self.interfaceNames.filter { !Self.isAddress($0.key) }.merging(names) { _, new in new }
                 if all != self.interfaceNames { self.interfaceNames = all }
             }
         }
     }
+
+    /// Streams can be set to an address instead of an interface such as "en0"
+    private static func isAddress(_ interface: String) -> Bool { interface.contains(".") }
 
     /// Asks for the names when other processes use the device
     private func updateApps() {

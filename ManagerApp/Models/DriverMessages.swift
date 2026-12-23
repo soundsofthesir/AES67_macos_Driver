@@ -71,6 +71,9 @@ enum DriverMessage {
         /// The BSD name of the interface that PTP uses now. Nil while it uses
         /// none, and from a driver before protocol 1.2.
         var networkInterface: String?
+        /// Whether the settings name the interface. If not, PTP can move to
+        /// another one. Nil from a driver before protocol 1.2.
+        var fixedInterface: Bool?
     }
 
     struct StreamStatus: Decodable, Equatable {
