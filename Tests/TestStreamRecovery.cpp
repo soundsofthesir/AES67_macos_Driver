@@ -115,13 +115,15 @@ void sendToGroup(const char* group, uint16_t port, const std::vector<uint8_t>& d
     close(fd);
 }
 
-void setAddress(sockaddr_storage& storage, in_addr value) {
+sockaddr_storage storageFor(in_addr value) {
+    sockaddr_storage storage{};
     auto* address = reinterpret_cast<sockaddr_in*>(&storage);
 #ifdef __APPLE__
     address->sin_len = sizeof(sockaddr_in);
 #endif
     address->sin_family = AF_INET;
     address->sin_addr = value;
+    return storage;
 }
 
 in_addr addressOf(const char* text) {
@@ -131,25 +133,29 @@ in_addr addressOf(const char* text) {
 }
 
 /// These two take a socket out of its group, or put it in, without its owner
-/// knowing
+/// knowing. macOS packs the requests to 4 bytes, too few for a reference to
+/// their sockaddr_storage fields, so each address is copied in
 bool loseMembership(int fd, const char* group) {
     group_req request{};
     request.gr_interface = if_nametoindex(loopbackName());
-    setAddress(request.gr_group, addressOf(group));
+    const sockaddr_storage groupAddress = storageFor(addressOf(group));
+    std::memcpy(&request.gr_group, &groupAddress, sizeof(groupAddress));
     return setsockopt(fd, IPPROTO_IP, MCAST_LEAVE_GROUP, &request, sizeof(request)) == 0;
 }
 
 bool regainMembership(int fd, const char* group, in_addr sender) {
+    const sockaddr_storage groupAddress = storageFor(addressOf(group));
     if (sender.s_addr == 0) {
         group_req request{};
         request.gr_interface = if_nametoindex(loopbackName());
-        setAddress(request.gr_group, addressOf(group));
+        std::memcpy(&request.gr_group, &groupAddress, sizeof(groupAddress));
         return setsockopt(fd, IPPROTO_IP, MCAST_JOIN_GROUP, &request, sizeof(request)) == 0;
     }
     group_source_req request{};
     request.gsr_interface = if_nametoindex(loopbackName());
-    setAddress(request.gsr_group, addressOf(group));
-    setAddress(request.gsr_source, sender);
+    std::memcpy(&request.gsr_group, &groupAddress, sizeof(groupAddress));
+    const sockaddr_storage senderAddress = storageFor(sender);
+    std::memcpy(&request.gsr_source, &senderAddress, sizeof(senderAddress));
     return setsockopt(fd, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &request, sizeof(request)) == 0;
 }
 
