@@ -569,14 +569,15 @@ void testLowReplyAfterASmallStepUpStaysBounded() {
         for (const double lowUs : {400.0, 600.0}) check({syncHz, 1, 300, lowUs, 0.25}, false);
     }
     // Seeds on which the reply moved it further before #362. On the last four
-    // the path delay had already come down on exchanges that read low, and the
-    // reply was then used because it was near the path delay
+    // the path delay had already come down on exchanges that read low against
+    // a line that was too high, and the reply was then used because it was
+    // near the path delay
     for (const LowReply& c : {LowReply{8.0, 230047, 450, 400, 2.25}, LowReply{8.0, 230038, 450, 800, 0.25},
                               LowReply{8.0, 230040, 450, 800, 0.25}, LowReply{8.0, 230061, 450, 600, 0.25},
                               LowReply{1.0, 230064, 300, 800, 0.25}, LowReply{1.0, 230010, 200, 400, 2.25},
                               LowReply{1.0, 230050, 300, 600, 0.25},
                               LowReply{8.0, 363083, 450, 400, 2.25}, LowReply{8.0, 363083, 450, 800, 0.25},
-                              LowReply{8.0, 363136, 200, 400, 1.25}, LowReply{1.0, 363116, 450, 400, 2.25}}) {
+                              LowReply{8.0, 363136, 200, 400, 1.25}, LowReply{1.0, 363311, 450, 600, 0.25}}) {
         check(c, true);
     }
 }
