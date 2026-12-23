@@ -41,6 +41,10 @@ public:
         return true;
     }
 
+    /// The stream was started again: the failures before that were another
+    /// socket's. The next call only notes the counters. The pauses stay.
+    void restarted() { last_.reset(); }
+
 private:
     struct Counters {
         uint64_t sent;

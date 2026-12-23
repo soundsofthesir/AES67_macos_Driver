@@ -656,6 +656,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     // Move the receiver or transmitter, running again afterwards if it ran before
     const bool wasRunning = managed.receiver ? managed.receiver->isRunning() : managed.transmitter->isRunning();
     const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
+        managed.sendFailures.restarted();
         const auto route = [&](auto& endpoint) {
             return endpoint.updateMapping(mapping) && (!wasRunning || endpoint.isRunning() || endpoint.start());
         };
@@ -1562,7 +1563,7 @@ void StreamManager::reopenFailingSenders() {
         }
         sendReopens_.fetch_add(1);
         AES67_LOGF("StreamManager: every packet of '%s' failed to send; %s", managed.sdp.sessionName.c_str(),
-                   started ? "its socket was opened again" : "its socket could not be opened again; it is tried again");
+                   started ? "it has a new socket now" : "a new socket could not be opened and is tried again");
     }
 }
 
@@ -1680,6 +1681,7 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     // that was added while IO was stopped. A stream that could not start is
     // kept (and saved), but is not reported as active (#151)
     if (running) {
+        managed.sendFailures.restarted();
         managed.retryDelay = std::chrono::milliseconds(0);
         managed.startFailure.clear();
     } else {
