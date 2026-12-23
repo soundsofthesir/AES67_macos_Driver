@@ -4,6 +4,7 @@
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
@@ -451,15 +452,15 @@ static DriverNow driverNow() {
     // Both are whole seconds: a change in the second of the start may have come after it
     struct stat file {};
     driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) >= start;
+    std::string predicate = "subsystem == \"com.aes67driver\" AND (composedMessage BEGINSWITH \"StreamManager: PTP \"";
+    for (const char* words : {Ptp::LogLines::kOff, Ptp::LogLines::kServoWindow, Ptp::LogLines::kLocked,
+                              Ptp::LogLines::kNotLocked}) {
+        predicate += std::string(" OR composedMessage BEGINSWITH \"") + words + "\"";
+    }
+    predicate += ")";
     std::string output;
-    const int status = run({logTool(), "show", "--start", start, "--style", "compact", "--predicate",
-                            "subsystem == \"com.aes67driver\" AND "
-                            "(composedMessage BEGINSWITH \"StreamManager: PTP \" OR "
-                            "composedMessage BEGINSWITH \"PTP: off\" OR "
-                            "composedMessage BEGINSWITH \"PTP: servo window\" OR "
-                            "composedMessage BEGINSWITH \"PTP: locked\" OR "
-                            "composedMessage BEGINSWITH \"PTP: not locked\")"},
-                           &output);
+    const int status =
+        run({logTool(), "show", "--start", start, "--style", "compact", "--predicate", predicate}, &output);
     driver.isLogReadable = status == 0;  // 77 for an account that isn't an administrator
     if (driver.isLogReadable) readClockLog(output, driver);
     return driver;

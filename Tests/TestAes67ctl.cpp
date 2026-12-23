@@ -1,6 +1,7 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../NetworkEngine/PTP/PtpLogLines.h"
 #include "../NetworkEngine/PTP/PtpOtherDomains.h"
 #include "../NetworkEngine/PTP/PtpOwnSends.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
@@ -771,28 +772,60 @@ void testPtpLogPredicate() {
         for (size_t at = predicate.find(begins); at != std::string::npos; at = predicate.find(begins, at)) {
             at += begins.size();
             const std::string start = predicate.substr(at, predicate.find('"', at) - at);
-            if (("PTP: " + message).rfind(start, 0) == 0) return true;
+            if (message.rfind(start, 0) == 0) return true;
         }
         return false;
     };
     using Change = Ptp::SendFailures::Change;
     const std::vector<std::string> messages{
-        "locked to grandmaster G via M, path delay 62.0 us",
-        "not locked (no master); PTP lets go of the clock",
-        "not locked since PTP started on 'en9'",
-        "off (no ptp.json)",
-        "servo window 30 s, lock threshold 1000 ns, holdover limit 10 s",
-        "path delay: being measured, M answers Delay_Req",
-        "ignoring grandmaster B announced from 192.168.1.66",
-        "cannot start on 'en9', retrying: no such interface",
-        describe(Change::Fails, "en9", "No route to host"),
-        describe(Change::WorksAgain, "en9", ""),
-        Ptp::describe(Ptp::OtherDomain{}, 0),
-        Ptp::describe(std::nullopt, 0),
-        Ptp::describeOwnMaster(0),
+        Ptp::LogLines::kLockedTo,
+        Ptp::LogLines::kNoMaster,
+        Ptp::LogLines::kAcquiring,
+        Ptp::LogLines::kInterfaceNotUsable,
+        Ptp::LogLines::kNotLockedSince,
+        Ptp::LogLines::kOff,
+        Ptp::LogLines::kServoWindow,
+        Ptp::LogLines::kCannotStart,
+        "PTP: path delay: being measured, M answers Delay_Req",
+        "PTP: ignoring grandmaster B announced from 192.168.1.66",
+        "PTP: " + describe(Change::Fails, "en9", "No route to host"),
+        "PTP: " + describe(Change::WorksAgain, "en9", ""),
+        "PTP: " + Ptp::describe(Ptp::OtherDomain{}, 0),
+        "PTP: " + Ptp::describe(std::nullopt, 0),
+        "PTP: " + Ptp::describeOwnMaster(0),
     };
     for (const auto& message : messages) CHECK(isPrinted(message), "left out: " << message);
-    CHECK(!isPrinted("peer delay: being measured, M at 192.168.1.66 answers Pdelay_Req"), "others are left out");
+    CHECK(!isPrinted("PTP: peer delay: being measured, M at 192.168.1.66 answers Pdelay_Req"), "others are left out");
+}
+
+// #641: with the driver's own words. The other tests have them as text, as
+// the log of an installed driver of another version does
+void testDriverLogLines() {
+    std::cout << "#641: status and sdp know the words that the driver logs" << std::endl;
+    namespace LogLines = Ptp::LogLines;
+    const std::string prefix = "2026-12-15 12:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] ";
+    const std::string locked = prefix + LogLines::kLockedTo + " G via M, path delay 62.0 us\n";
+    const std::string ours = prefix + LogLines::kLockedTo + " G" + LogLines::kViaThisMac +
+                             ", which is the grandmaster\n";
+    const auto isLocked = [](const std::string& log) {
+        DriverNow driver;
+        readClockLog(log, driver);
+        return driver.isLocked;
+    };
+    CHECK(lockedGrandmaster(parsePtpLog(locked).lock) == "G" && isLocked(locked) == true, "a lock");
+    CHECK(!isOwnGrandmaster(parsePtpLog(locked).lock) && isOwnGrandmaster(parsePtpLog(ours).lock), "this Mac's own");
+    for (const char* words : {LogLines::kNoMaster, LogLines::kAcquiring, LogLines::kInterfaceNotUsable,
+                              LogLines::kNotLockedSince}) {
+        const std::string lost = locked + prefix + words + "\n";
+        CHECK(LogLines::kPrefix + parsePtpLog(lost).lock == words && isLocked(lost) == false, "no lock: " << words);
+    }
+    for (const char* words : {LogLines::kOff, LogLines::kServoWindow}) {
+        const std::string start = prefix + words + "\n";
+        CHECK(parsePtpLog(start).hasStart && isLocked(start) == false, "the driver's start: " << words);
+    }
+    const PtpLog failed = parsePtpLog(prefix + LogLines::kCannotStart + " 'en9', retrying: no such interface\n");
+    CHECK(failed.cannotStart == "last failed on 'en9': no such interface, logged 2026-12-15 12:00:00",
+          "a failed start: " << failed.cannotStart);
 }
 
 void testLockText() {
@@ -2844,6 +2877,7 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testPtpLogPredicate();
+    testDriverLogLines();
     testLockText();
     testLostLockLine();
     testRepeatedLockLines();

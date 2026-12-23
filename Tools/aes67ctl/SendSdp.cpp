@@ -5,6 +5,7 @@
 #include "../../NetworkEngine/ChannelAllocator.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamAddress.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
@@ -147,16 +148,16 @@ void readClockLog(const std::string& logShowOutput, DriverNow& driver) {
         const auto has = [&line](const char* text) { return line.find(text) != std::string::npos; };
         if (readGrandmasterLogLine(line, driver.grandmaster)) {
             driver.isClockKnown = true;
-        } else if (has("PTP: off") || has("PTP: servo window")) {
+        } else if (has(Ptp::LogLines::kOff) || has(Ptp::LogLines::kServoWindow)) {
             // The driver starts without PTP, or with PTP and no grandmaster yet
             driver.grandmaster.reset();
             driver.isLocked = false;
             driver.isClockKnown = true;
-        } else if (has("PTP: locked")) {
+        } else if (has(Ptp::LogLines::kLocked)) {
             driver.isLocked = true;
             // The line that names the announced grandmaster comes after this one
             if (!driver.grandmaster) driver.isClockKnown = false;
-        } else if (has("PTP: not locked")) {
+        } else if (has(Ptp::LogLines::kNotLocked)) {
             // The driver may go on announcing a grandmaster, so this doesn't say that there is none
             driver.isLocked = false;
         }
