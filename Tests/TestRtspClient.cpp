@@ -6,6 +6,7 @@
 // allocate what its headers ask for.
 //
 
+#include "ArtistSdp.h"
 #include "../NetworkEngine/Discovery/RTSPClient.h"
 #include "RtspTestServer.h"
 
@@ -227,6 +228,17 @@ void testLowercaseContentLengthFromTheServer() {
     CHECK(session && session->sessionName == "Lowercase", "the description should be the server's");
 }
 
+void testLongOriginNumbers() {
+    std::cout << "A description with an o= line above 64 bits is read" << std::endl;
+    TestServer server([](int cseq) { return Reply{{}, {sdpReply(cseq, TestSupport::artistSdp())}}; });
+    RTSPClient client(server.url());
+    client.setTimeout(2000);
+    const auto session = client.describe("/stream");
+    CHECK(session && session->sessionIDText == TestSupport::kArtistID &&
+              session->sessionVersionText == TestSupport::kArtistVersion,
+          "with every digit");
+}
+
 // Whether describe() reads a reply with at least `paddingBytes` of extra headers
 bool describeWithPaddedHead(size_t paddingBytes) {
     std::string padding;
@@ -370,6 +382,7 @@ int main() {
     testContentLengthFromTheServer();
     testHeaderNamesInAnyCase();
     testLowercaseContentLengthFromTheServer();
+    testLongOriginNumbers();
     testHeadSizeLimit();
     testLateReplyIsNotTakenForTheNext();
     testReplyWithoutItsCSeq();

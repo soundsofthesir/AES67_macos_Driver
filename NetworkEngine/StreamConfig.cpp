@@ -589,6 +589,8 @@ void addAll(JsonValue& json, const JsonValue::Object& members) {
 /// SDP text that is the same for nearly every stream: written only when it
 /// isn't, and read back if it is there.
 constexpr std::pair<const char*, std::string SDPSession::*> kRarelySetSdpText[] = {
+    {"sessionIDText", &SDPSession::sessionIDText},
+    {"sessionVersionText", &SDPSession::sessionVersionText},
     {"originNetworkType", &SDPSession::originNetworkType},
     {"originAddressType", &SDPSession::originAddressType},
     {"connectionType", &SDPSession::connectionType},

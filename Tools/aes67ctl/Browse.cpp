@@ -142,7 +142,9 @@ bool isSameStream(const DiscoveredSession& a, const DiscoveredSession& b) {
 /// sender: any host can copy an o= line and raise its version. Versions of
 /// different o= lines can't be compared.
 bool isNewerVersion(const DiscoveredSession& a, const DiscoveredSession& b) {
-    if (a.sdp.sessionVersion <= b.sdp.sessionVersion || !isSameStream(a, b)) return false;
+    if (!isNewerSessionVersion(sessionVersionDigits(a.sdp), sessionVersionDigits(b.sdp)) || !isSameStream(a, b)) {
+        return false;
+    }
     if (a.sourceAddress != b.sourceAddress || onlySender(a.sdp) != onlySender(b.sdp)) return false;
     const std::string identity = sapSessionIdentity(a.sdpText);
     return !identity.empty() && identity == sapSessionIdentity(b.sdpText);
@@ -193,6 +195,7 @@ void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac
 bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
     const SDPSession& sdp = session.sdp;
     const std::string identity = sapSessionIdentity(session.sdpText);
+    const std::string version = sessionVersionDigits(sdp);
     const auto known = std::find_if(streams_.begin(), streams_.end(), [&](const Stream& stream) {
         return stream.group == sdp.connectionAddress && stream.port == sdp.port &&
                (stream.sender == session.sourceAddress || (!identity.empty() && stream.identity == identity));
@@ -201,7 +204,7 @@ bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
     const size_t sdpHash = std::hash<std::string>{}(session.sdpText);
     if (known != streams_.end()) {
         // Versions of different o= lines can't be compared
-        const bool newer = known->identity == identity && sdp.sessionVersion > known->version;
+        const bool newer = known->identity == identity && isNewerSessionVersion(version, known->version);
         const bool changed = known->sdps[way] && (over == Over::Sap || known->sdps[way] != sdpHash);
         if (!newer && !changed) {
             known->sdps[way] = sdpHash;
@@ -211,7 +214,7 @@ bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
     } else if (streams_.size() >= kMaxListed) {
         streams_.erase(streams_.begin());
     }
-    streams_.push_back({identity, session.sourceAddress, sdp.connectionAddress, sdp.port, sdp.sessionVersion, {}});
+    streams_.push_back({identity, session.sourceAddress, sdp.connectionAddress, sdp.port, version, {}});
     streams_.back().sdps[way] = sdpHash;
     return true;
 }

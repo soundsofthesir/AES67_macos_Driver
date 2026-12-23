@@ -1,6 +1,7 @@
 /// @file TestStreamConfig.cpp
 /// @brief The JSON reader/writer and streams.json save/load (#65, #66, #67).
 
+#include "ArtistSdp.h"
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/ReadFile.h"
 #include "../NetworkEngine/StreamConfig.h"
@@ -447,6 +448,24 @@ void testClockReferencesRoundTrip() {
     tooMany.sdp.otherRefClocks.assign(kMaxOtherRefClocks + 1, "localmac=00-1D-C1-12-34-56");
     const auto many = StreamConfigManager::fromJSON(fileWithEntries({entryText(tooMany)}));
     CHECK(many && many->size() == 1 && !(*many)[0].config, "more references than the parser keeps are refused");
+}
+
+void testLongOriginNumbersRoundTrip() {
+    std::cout << "A session ID and version above 64 bits are saved as text, and only then" << std::endl;
+    CHECK(entryText(makeConfig("Plain")).find("Text\"") == std::string::npos, "not written for other streams");
+    PersistedStreamConfig artist = makeConfig("Artist");
+    const auto sdp = SDPParser::parseString(TestSupport::artistSdp());
+    CHECK(sdp.has_value(), "the description is read");
+    if (!sdp) return;
+    artist.sdp = *sdp;
+    const std::string text = entryText(artist);
+    // Versions before this one need a number here, and keep the texts as fields they don't know
+    CHECK(text.find("\"sessionID\": 0,") != std::string::npos && text.find("\"sessionVersion\": 0,") != std::string::npos,
+          "an older driver can still load the entry");
+    const auto loaded = StreamConfigManager::fromJSON(fileWithEntries({text}));
+    CHECK(loaded && loaded->size() == 1 && (*loaded)[0].config, "the entry reads back");
+    if (!loaded || loaded->empty() || !(*loaded)[0].config) return;
+    CHECK(SDPParser::generate((*loaded)[0].config->sdp) == SDPParser::generate(*sdp), "with the same description");
 }
 
 void testCorruptFileAndBackupAreLeftAlone() {
@@ -1059,6 +1078,7 @@ int main() {
     testDscpIsOptionalAndRoundTrips();
     testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
+    testLongOriginNumbersRoundTrip();
     testCorruptFileAndBackupAreLeftAlone();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();
