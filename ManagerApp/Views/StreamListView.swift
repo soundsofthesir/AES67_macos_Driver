@@ -23,8 +23,7 @@ struct StreamListView: View {
                         .tag(stream.id)
                         .contextMenu {
                             Button("Remove Stream", role: .destructive) {
-                                streamToRemove = stream
-                                showingRemoveConfirmation = true
+                                confirmRemoval(of: stream)
                             }
 
                             Button("Export SDP...") {
@@ -59,6 +58,11 @@ struct StreamListView: View {
             }
         }
         .listStyle(.sidebar)
+        .focusedSceneValue(\.selectedStreamActions, SelectedStreamActions(
+            hasStream: selectedStream != nil,
+            exportSDP: { if let stream = selectedStream { driverManager.exportSDP(for: stream) } },
+            remove: { if let stream = selectedStream { confirmRemoval(of: stream) } }
+        ))
         .onDrop(of: [.plainText, .fileURL], isTargeted: nil) { providers in
             driverManager.importDroppedSDP(providers)
         }
@@ -73,14 +77,66 @@ struct StreamListView: View {
             presenting: streamToRemove
         ) { stream in
             Button(localized("Remove \"%@\"", stream.name), role: .destructive) {
-                driverManager.removeStream(stream)
-                if selectedStreamID == stream.id {
+                if driverManager.removeStream(stream), selectedStreamID == stream.id {
                     selectedStreamID = nil
                 }
             }
             Button("Cancel", role: .cancel) { }
         } message: { _ in
             Text("The stream will be removed from the app.")
+        }
+    }
+
+    private var selectedStream: StreamInfo? {
+        driverManager.streams.first { $0.id == selectedStreamID }
+    }
+
+    private func confirmRemoval(of stream: StreamInfo) {
+        streamToRemove = stream
+        showingRemoveConfirmation = true
+    }
+}
+
+// MARK: - Menu
+
+/// What the File menu can do with the stream selected in the sidebar
+struct SelectedStreamActions {
+    let hasStream: Bool
+    let exportSDP: () -> Void
+    let remove: () -> Void
+}
+
+private struct SelectedStreamActionsKey: FocusedValueKey {
+    typealias Value = SelectedStreamActions
+}
+
+extension FocusedValues {
+    /// Nil unless the main window is the active one
+    var selectedStreamActions: SelectedStreamActions? {
+        get { self[SelectedStreamActionsKey.self] }
+        set { self[SelectedStreamActionsKey.self] = newValue }
+    }
+}
+
+struct SelectedStreamCommands: Commands {
+    @FocusedValue(\.selectedStreamActions) private var actions
+
+    var body: some Commands {
+        CommandGroup(after: .importExport) {
+            Button("Export SDP...") {
+                actions?.exportSDP()
+            }
+            .disabled(actions?.hasStream != true)
+
+            Button("Remove Stream") {
+                // The question can't show while a sheet covers the window
+                if NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+                    NSSound.beep()
+                } else {
+                    actions?.remove()
+                }
+            }
+            .disabled(actions?.hasStream != true)
         }
     }
 }

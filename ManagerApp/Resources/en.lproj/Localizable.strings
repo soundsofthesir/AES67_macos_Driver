@@ -5,7 +5,7 @@
 // AES67ManagerApp.swift
 "AES67 Manager" = "AES67 Manager";
 "Import SDP File..." = "Import SDP File...";
-"Add Stream Manually..." = "Add Stream Manually...";
+"Add Send Stream..." = "Add Send Stream...";
 "Refresh Status" = "Refresh Status";
 "Quick Start Guide..." = "Quick Start Guide...";
 "AES67 Manager Help" = "AES67 Manager Help";
@@ -18,7 +18,7 @@
 "Cancel" = "Cancel";
 "%@ kHz" = "%@ kHz";
 "%@ Hz" = "%@ Hz";
-"Add AES67 Stream" = "Add AES67 Stream";
+"Add Send Stream" = "Add Send Stream";
 "Stream Information" = "Stream Information";
 "Stream Name" = "Stream Name";
 "Description (optional)" = "Description (optional)";
@@ -121,6 +121,7 @@
 "Quick Actions" = "Quick Actions";
 "Auto-Map All Streams" = "Auto-Map All Streams";
 "Clear All Mappings" = "Clear All Mappings";
+"All mappings will be removed from the app." = "All mappings will be removed from the app.";
 "Advanced View" = "Advanced View";
 "128-Channel Device Layout" = "128-Channel Device Layout";
 "Streams" = "Streams";
@@ -153,7 +154,6 @@
 "No Stream Selected" = "No Stream Selected";
 "Add an AES67 stream to get started" = "Add an AES67 stream to get started";
 "Import SDP File" = "Import SDP File";
-"Add Manually" = "Add Manually";
 
 // PTPDiagnosticView.swift
 "Excellent" = "Excellent";
@@ -245,7 +245,7 @@
 "Finish" = "Finish";
 "Welcome to AES67 Manager" = "Welcome to AES67 Manager";
 "This wizard adds your first AES67 stream to the app." = "This wizard adds your first AES67 stream to the app.";
-"AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization." = "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.";
+"AES67 allows you to send and receive professional audio streams over your network with sample-accurate synchronization." = "AES67 allows you to send and receive professional audio streams over your network with sample-accurate synchronization.";
 "PTP synchronization for sample accuracy" = "PTP synchronization for sample accuracy";
 "Route up to 128 channels to any app" = "Route up to 128 channels to any app";
 "Get Started" = "Get Started";
@@ -263,7 +263,7 @@
 "AES67 driver loaded" = "AES67 driver loaded";
 "Driver not loaded" = "Driver not loaded";
 "Manual" = "Manual";
-"Add Your First Stream" = "Add Your First Stream";
+"Add Receive Stream" = "Add Receive Stream";
 "Choose how to add an AES67 stream" = "Choose how to add an AES67 stream";
 "Add Method" = "Add Method";
 "Skip & Continue" = "Skip & Continue";
@@ -391,7 +391,6 @@
 "✓ Driver Loaded" = "✓ Driver Loaded";
 "✗ Driver Not Loaded" = "✗ Driver Not Loaded";
 "Open Manager" = "Open Manager";
-"Add Stream..." = "Add Stream...";
 "  ... and %lld more" = "  ... and %lld more";
 "Preferences..." = "Preferences...";
 "Quit AES67 Manager" = "Quit AES67 Manager";
@@ -442,6 +441,7 @@
 "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@." = "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.";
 "Not even 1 channel fits at this packet time." = "Not even 1 channel fits at this packet time.";
 "The most is %lld." = "The most is %lld.";
+"A send stream carries at most %lld channels." = "A send stream carries at most %lld channels.";
 "Use two or more send streams." = "Use two or more send streams.";
 "Streams of 8 channels work with every AES67 receiver." = "Streams of 8 channels work with every AES67 receiver.";
 "Mapping for \"%@\" has 0 channels" = "Mapping for \"%@\" has 0 channels";

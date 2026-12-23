@@ -58,7 +58,8 @@ class DriverManager: ObservableObject {
     @Published var showAddStreamSheet: Bool = false
 
     // Sample rate management
-    @Published var currentDeviceSampleRate: Double = 48000.0
+    /// Nil when no driver is loaded
+    @Published private(set) var currentDeviceSampleRate: Double?
 
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
@@ -122,37 +123,45 @@ class DriverManager: ObservableObject {
 
     /// Maps `stream` to the first free block of device channels (#165), and
     /// adds and saves it. Returns why it was not added, or nil when it was.
-    func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
-        if let problem = addStreamProblem(stream, direction: direction, streams: streams,
-                                          deviceRate: currentDeviceSampleRate) {
+    /// With `changesDeviceRate`, the device changes to the stream's rate if it
+    /// has another one.
+    func addStream(_ stream: StreamInfo, direction: StreamDirection,
+                   changesDeviceRate: Bool = false) -> AddStreamProblem? {
+        // The driver may have loaded since the last refresh, or refresh is off
+        if currentDeviceSampleRate == nil { refreshStatus() }
+
+        let needsNewRate: Bool
+        switch addStreamProblem(stream, direction: direction, streams: streams,
+                                deviceRate: currentDeviceSampleRate) {
+        case nil:
+            needsNewRate = false
+        case .sampleRateMismatch where changesDeviceRate:
+            needsNewRate = true
+        case let problem:
             return problem
         }
 
         var newStream = stream
         newStream.direction = direction
         newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, direction: direction,
-                                                  streams: streams).map { start in
-            ChannelMappingInfo(
-                streamID: stream.id,
-                streamName: stream.name,
-                streamChannelCount: stream.numChannels,
-                deviceChannelStart: start,
-                deviceChannelCount: stream.numChannels
-            )
-        }
+                                                  streams: streams).map { ChannelMappingInfo(stream, start: $0) }
 
         do {
-            try configStore.add(newStream, to: &streams)
+            // Saved before the rate changes: Core Audio changes it a little
+            // later, and until then the device ignores a change back
+            let isAdded = try configStore.add(newStream, to: &streams, changeRate: {
+                !needsNewRate || setDeviceSampleRate(Double(stream.sampleRate))
+            })
+            return isAdded ? nil : .refused(rateChangeProblem(stream.sampleRate))
         } catch {
             showConfigurationAlert(for: error)
             return .notSaved
         }
-        return nil
     }
 
-    func removeStream(_ stream: StreamInfo) {
-        streams.removeAll { $0.id == stream.id }
-        saveConfiguration()
+    /// Returns false when the change can't be saved. The stream then stays.
+    func removeStream(_ stream: StreamInfo) -> Bool {
+        changeStreams(to: streams.filter { $0.id != stream.id })
     }
 
     func refreshStatus() {
@@ -166,7 +175,7 @@ class DriverManager: ObservableObject {
         let version = deviceID.flatMap { reportedVersion(of: $0) }
         if driverVersion != version { driverVersion = version }
 
-        let sampleRate = deviceID.flatMap { nominalSampleRate(of: $0) } ?? 48000.0
+        let sampleRate = deviceID.flatMap { nominalSampleRate(of: $0) }
         if currentDeviceSampleRate != sampleRate { currentDeviceSampleRate = sampleRate }
     }
 
@@ -180,23 +189,13 @@ class DriverManager: ObservableObject {
         noFreeBlockProblem(count: count, direction: direction, streams: streams)
     }
 
-    /// Maps each stream to the first block that no other stream uses, and
-    /// says which streams found no block. Those keep the mapping they had.
+    /// Maps each stream to the first block that no other stream uses, with one
+    /// save, and says which streams found no block. Those keep the mapping they had.
     func autoAssignMappings(streamIDs: [UUID]) {
-        var problems: [String] = []
-        for stream in streams where streamIDs.contains(stream.id) {
-            let others = streams.filter { $0.id != stream.id }
-            if let start = firstFreeChannelBlock(count: stream.numChannels, direction: stream.direction,
-                                                 streams: others) {
-                assignMapping(streamID: stream.id, deviceChannelStart: start,
-                              deviceChannelCount: stream.numChannels)
-            } else if let problem = noFreeBlockProblem(count: stream.numChannels, direction: stream.direction,
-                                                        streams: others) {
-                problems.append("\"\(stream.name)\": \(problem)")
-            }
-        }
-        if !problems.isEmpty {
-            showAlert(title: localized("Mapping Not Applied"), message: problems.joined(separator: "\n"))
+        let result = autoMapped(streams, streamIDs: streamIDs)
+        if result.mappedCount > 0 { changeStreams(to: result.streams) }
+        if !result.problems.isEmpty {
+            showAlert(title: localized("Mapping Not Applied"), message: result.problems.joined(separator: "\n"))
         }
     }
 
@@ -212,30 +211,9 @@ class DriverManager: ObservableObject {
         }
     }
 
-    func assignMapping(streamID: UUID, deviceChannelStart: UInt16, deviceChannelCount: UInt16) {
-        guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
-
-        let mapping = ChannelMappingInfo(
-            streamID: streamID,
-            streamName: streams[index].name,
-            streamChannelCount: streams[index].numChannels,
-            deviceChannelStart: deviceChannelStart,
-            deviceChannelCount: deviceChannelCount
-        )
-
-        if let problem = mappingProblem(mapping) {
-            showAlert(title: localized("Mapping Not Applied"), message: problem)
-            return
-        }
-
-        streams[index].mapping = mapping
-        saveConfiguration()
-    }
-
-    func clearMapping(streamID: UUID) {
-        guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
-        streams[index].mapping = nil
-        saveConfiguration()
+    /// Clears the mappings with one save, so that the backup keeps them all
+    func clearMappings(streamIDs: [UUID]) {
+        changeStreams(to: unmapped(streams, streamIDs: streamIDs))
     }
 
     // MARK: - SDP Import/Export
@@ -305,11 +283,7 @@ class DriverManager: ObservableObject {
         if case .sampleRateMismatch(let streamRate, let deviceRate) = problem,
            Self.supportedSampleRates.contains(Double(streamRate)) {
             guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
-            guard setDeviceSampleRate(Double(streamRate)) else {
-                showSDPProblem(rateChangeProblem(streamRate))
-                return
-            }
-            problem = addStream(stream, direction: .receive)
+            problem = addStream(stream, direction: .receive, changesDeviceRate: true)
         }
 
         switch problem {
@@ -385,6 +359,19 @@ class DriverManager: ObservableObject {
         }
     }
 
+    /// Changes the list once that is saved. Otherwise the list stays as it is,
+    /// and an alert says why.
+    @discardableResult
+    private func changeStreams(to changed: [StreamInfo]) -> Bool {
+        do {
+            try configStore.replace(&streams, with: changed)
+            return true
+        } catch {
+            showConfigurationAlert(for: error)
+            return false
+        }
+    }
+
     private func saveConfiguration() {
         do {
             try configStore.save(DriverConfiguration(streams))
@@ -397,7 +384,7 @@ class DriverManager: ObservableObject {
     /// read, the user may start a new one; until then every save is refused.
     private func showConfigurationAlert(for error: Error) {
         NSLog("AES67 Manager configuration: %@", "\(error)")
-        // Clearing all mappings saves once per stream: ask once
+        // Several dropped files can fail at once: ask once
         guard !isConfigurationAlertPending else { return }
         isConfigurationAlertPending = true
 

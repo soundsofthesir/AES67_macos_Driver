@@ -27,6 +27,7 @@ struct ChannelMappingView: View {
     @State private var hoveredChannel: Int? = nil
     @State private var viewMode: ChannelViewMode = .simple
     @State private var gridDirection: StreamDirection = .receive
+    @State private var showingClearConfirmation = false
 
     private let channelsPerRow = 16
     private let rows = 8
@@ -55,6 +56,14 @@ struct ChannelMappingView: View {
             .frame(maxHeight: .infinity)
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .confirmationDialog("Clear All Mappings", isPresented: $showingClearConfirmation) {
+            Button("Clear All Mappings", role: .destructive) {
+                driverManager.clearMappings(streamIDs: driverManager.streams.map(\.id))
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("All mappings will be removed from the app.")
+        }
     }
 
     // MARK: - Header View
@@ -267,7 +276,7 @@ struct ChannelMappingView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(unmappedStreamCount == 0)
 
-                Button(action: clearAllMappings) {
+                Button(action: { showingClearConfirmation = true }) {
                     HStack {
                         Image(systemName: "trash")
                             .accessibilityHidden(true)
@@ -311,20 +320,20 @@ struct ChannelMappingView: View {
     private var advancedGridView: some View {
         HStack(alignment: .top, spacing: 20) {
             // Channel Grid
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("128-Channel Device Layout")
-                        .font(.headline)
-                    Spacer()
-                    DirectionPicker(direction: $gridDirection)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("128-Channel Device Layout")
+                            .font(.headline)
+                        Spacer()
+                        DirectionPicker(direction: $gridDirection)
+                    }
+
+                    channelGridView
+
+                    channelInfoBar
                 }
                 .padding(.horizontal)
-
-                channelGridView
-                    .padding(.horizontal)
-
-                channelInfoBar
-                    .padding(.horizontal)
             }
             .frame(maxWidth: .infinity)
 
@@ -335,9 +344,7 @@ struct ChannelMappingView: View {
                 Text("Streams")
                     .font(.headline)
 
-                streamListView
-
-                Spacer()
+                streamListView  // takes the height that the controls leave
 
                 if let stream = selectedStream {
                     mappingControlsView(for: stream)
@@ -400,6 +407,10 @@ struct ChannelMappingView: View {
         .padding(8)
         .background(Color(nsColor: .textBackgroundColor))
         .cornerRadius(8)
+        .arrowKeySelection(selected: selectedChannel, count: deviceChannelLimit, columns: channelsPerRow) {
+            hoveredChannel = nil  // the info bar shows the selected channel
+            handleChannelTap($0)
+        }
     }
 
     // MARK: - Channel Info Bar
@@ -444,22 +455,34 @@ struct ChannelMappingView: View {
     // MARK: - Stream List View
 
     private var streamListView: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                ForEach(driverManager.streams) { stream in
-                    StreamMappingRow(
-                        stream: stream,
-                        mapping: stream.mapping,
-                        isSelected: selectedStreamID == stream.id,
-                        color: colorForStream(stream)
-                    )
-                    .selectable(isSelected: selectedStreamID == stream.id) {
-                        selectedStreamID = stream.id
-                        gridDirection = stream.direction ?? gridDirection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(driverManager.streams) { stream in
+                        StreamMappingRow(
+                            stream: stream,
+                            mapping: stream.mapping,
+                            isSelected: selectedStreamID == stream.id,
+                            color: colorForStream(stream)
+                        )
+                        .selectable(isSelected: selectedStreamID == stream.id) {
+                            selectStream(stream)
+                        }
                     }
                 }
             }
+            .arrowKeySelection(selected: driverManager.streams.firstIndex { $0.id == selectedStreamID },
+                               count: driverManager.streams.count) { index in
+                let stream = driverManager.streams[index]
+                selectStream(stream)
+                proxy.scrollTo(stream.id)
+            }
         }
+    }
+
+    private func selectStream(_ stream: StreamInfo) {
+        selectedStreamID = stream.id
+        gridDirection = stream.direction ?? gridDirection
     }
 
     // MARK: - Mapping Controls
@@ -475,6 +498,7 @@ struct ChannelMappingView: View {
                 Text(stream.name)
                     .font(.subheadline)
                     .fontWeight(.medium)
+                    .lineLimit(2)
 
                 Text(localized("%lld channels", Int(stream.numChannels)))
                     .font(.caption)
@@ -559,21 +583,13 @@ struct ChannelMappingView: View {
     }
 
     private func clearMapping(for stream: StreamInfo) {
-        driverManager.clearMapping(streamID: stream.id)
+        driverManager.clearMappings(streamIDs: [stream.id])
     }
 
     private func autoMapAllStreams() {
         // Auto-map all unmapped streams in order
         let unmapped = driverManager.streams.filter { $0.mapping == nil }
         driverManager.autoAssignMappings(streamIDs: unmapped.map(\.id))
-    }
-
-    private func clearAllMappings() {
-        for stream in driverManager.streams {
-            if stream.mapping != nil {
-                driverManager.clearMapping(streamID: stream.id)
-            }
-        }
     }
 }
 
@@ -803,6 +819,6 @@ struct LegendItem: View {
 #if DEBUG  // previews need Xcode: plain swiftc (build.sh) has no PreviewsMacros plugin
 #Preview {
     ChannelMappingView(driverManager: DriverManager())
-        .frame(width: 1200, height: 800)
+        .frame(width: 900, height: 600)
 }
 #endif

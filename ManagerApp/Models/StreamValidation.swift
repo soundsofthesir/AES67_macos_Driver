@@ -99,8 +99,9 @@ enum AddStreamProblem: Equatable {
 /// Why `stream` cannot be added next to `streams`, or nil when it can. The
 /// rate comes last: a mismatch means that a new device rate is all it takes,
 /// so the app doesn't change the rate for a stream that fails anyway (#451).
+/// Without a driver there is no device rate (nil), and none to differ from.
 func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
-                      streams: [StreamInfo], deviceRate: Double) -> AddStreamProblem? {
+                      streams: [StreamInfo], deviceRate: Double?) -> AddStreamProblem? {
     let networkProblem = streamAddressProblem(stream.multicastIP, direction: direction)
         ?? streamPortProblem(stream.port, direction: direction)
         ?? duplicateStreamProblem(address: stream.multicastIP, port: stream.port, direction: direction,
@@ -110,13 +111,24 @@ func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
         ?? streamChannelCountProblem(stream.numChannels)
         ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
                              packetTimeMs: stream.packetTimeMs, direction: direction)
+        ?? sendChannelProblem(channels: stream.numChannels, direction: direction)
         ?? noFreeBlockProblem(count: stream.numChannels, direction: direction, streams: streams) {
         return .refused(problem)
     }
-    guard stream.sampleRate == UInt32(deviceRate) else {
-        return .sampleRateMismatch(streamRate: stream.sampleRate, deviceRate: deviceRate)
-    }
-    return nil
+    guard let deviceRate, stream.sampleRate != UInt32(deviceRate) else { return nil }
+    return .sampleRateMismatch(streamRate: stream.sampleRate, deviceRate: deviceRate)
+}
+
+/// The most channels the driver sends in one stream (kMaxSendStreamChannels in
+/// Driver/SDPParser.h). Received streams may have more.
+let maxSendStreamChannels = 8
+
+/// Why a stream has too many channels to send, or nil when it doesn't. The
+/// driver checks this after the packet size, which allows fewer at high rates.
+func sendChannelProblem(channels: UInt16, direction: StreamDirection) -> String? {
+    guard direction == .send, Int(channels) > maxSendStreamChannels else { return nil }
+    return localized("A send stream carries at most %lld channels.", maxSendStreamChannels)
+        + " " + localized("Use two or more send streams.")
 }
 
 /// The most audio bytes a send stream puts in one packet, as the driver
@@ -170,8 +182,9 @@ func kilohertzText(_ sampleRate: UInt32) -> String {
 }
 
 /// Why packets of a stream don't fit in one network packet, or nil when they
-/// do. The same rule and message as the driver's packetSizeProblem(), which
-/// also names a shorter packet time: the Manager can't set one.
+/// do. The same rule as the driver's packetSizeProblem(). Its message also
+/// names a shorter packet time, which the Manager can't set. This one never
+/// says that more than maxSendStreamChannels can be sent.
 func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
                        packetTimeMs: Double = 1.0, direction: StreamDirection) -> String? {
     let limit = direction == .send ? maxSendPayloadBytes : maxReceivePayloadBytes
@@ -186,7 +199,8 @@ func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
     let bytesPerChannel = frames * (encoding == "L16" ? 2 : 3)
     let bytes = bytesPerChannel * Int(channels)
     guard bytes > limit else { return nil }
-    let most = limit / bytesPerChannel
+    let fitting = limit / bytesPerChannel
+    let most = direction == .send ? min(fitting, maxSendStreamChannels) : fitting
     var sentences = [localized("%1$lld channels don't fit in one packet at %2$@ kHz.",
                                Int(channels), kilohertzText(sampleRate))]
     if direction == .receive {
@@ -279,6 +293,38 @@ func firstFreeChannelBlock(count: UInt16, direction: StreamDirection?, streams: 
 func noFreeBlockProblem(count: UInt16, direction: StreamDirection?, streams: [StreamInfo]) -> String? {
     guard firstFreeChannelBlock(count: count, direction: direction, streams: streams) == nil else { return nil }
     return localized("No %lld free device channels in a row are left", Int(count))
+}
+
+/// `streams` with those in `streamIDs` mapped to the first block that no other
+/// stream uses, how many that were, and why the rest found no block. Those keep
+/// the mapping they had.
+func autoMapped(_ streams: [StreamInfo], streamIDs: [UUID])
+    -> (streams: [StreamInfo], mappedCount: Int, problems: [String]) {
+    var changed = streams
+    var mappedCount = 0
+    var problems: [String] = []
+    for index in changed.indices where streamIDs.contains(changed[index].id) {
+        let stream = changed[index]
+        let others = changed.filter { $0.id != stream.id }
+        if let start = firstFreeChannelBlock(count: stream.numChannels, direction: stream.direction,
+                                             streams: others) {
+            changed[index].mapping = ChannelMappingInfo(stream, start: start)
+            mappedCount += 1
+        } else if let problem = noFreeBlockProblem(count: stream.numChannels, direction: stream.direction,
+                                                    streams: others) {
+            problems.append("\"\(stream.name)\": \(problem)")
+        }
+    }
+    return (changed, mappedCount, problems)
+}
+
+/// `streams` without the mappings of those in `streamIDs`.
+func unmapped(_ streams: [StreamInfo], streamIDs: [UUID]) -> [StreamInfo] {
+    streams.map { stream in
+        var changed = stream
+        if streamIDs.contains(stream.id) { changed.mapping = nil }
+        return changed
+    }
 }
 
 /// Device inputs (.receive) or outputs (.send) in use. A channel that two

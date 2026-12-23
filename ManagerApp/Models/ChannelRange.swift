@@ -15,6 +15,15 @@ func channelRangeEnd(start: UInt16, count: UInt16) -> Int {
     Int(start) + Int(count)
 }
 
+/// The index that an arrow key goes to in a list or grid of `count` items: the
+/// first one when none is selected, and the same one at the edge.
+func movedIndex(from index: Int?, by offset: Int, count: Int) -> Int? {
+    guard count > 0 else { return nil }
+    guard let index else { return 0 }
+    let moved = index + offset
+    return (0..<count).contains(moved) ? moved : index
+}
+
 /// The device channels of `mapping` with their side, "In 0 - 7" or "Out 0 - 7",
 /// or nil when the direction isn't known.
 func directedRangeText(_ mapping: ChannelMappingInfo, direction: StreamDirection?) -> String? {

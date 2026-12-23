@@ -95,31 +95,33 @@ struct AudioSettings: View {
 
     var body: some View {
         Form {
-            Section("Device Sample Rate") {
-                Picker("Sample Rate", selection: Binding(
-                    get: { requestedRate ?? driverManager.currentDeviceSampleRate },
-                    set: { requestedRate = $0 }
-                )) {
-                    ForEach(DriverManager.supportedSampleRates, id: \.self) { rate in
-                        Text(DriverManager.formatSampleRate(rate)).tag(rate)
+            if let deviceRate = driverManager.currentDeviceSampleRate {
+                Section("Device Sample Rate") {
+                    Picker("Sample Rate", selection: Binding(
+                        get: { requestedRate ?? deviceRate },
+                        set: { requestedRate = $0 }
+                    )) {
+                        ForEach(DriverManager.supportedSampleRates, id: \.self) { rate in
+                            Text(DriverManager.formatSampleRate(rate)).tag(rate)
+                        }
                     }
-                }
-                .pickerStyle(.menu)
-                .onChange(of: requestedRate) { rate in
-                    guard let rate else { return }
-                    // After this update has drawn the picked rate, so that
-                    // going back to the device's rate is a change to draw
-                    DispatchQueue.main.async {
-                        driverManager.changeDeviceSampleRate(to: rate)
-                        requestedRate = nil
+                    .pickerStyle(.menu)
+                    .onChange(of: requestedRate) { rate in
+                        guard let rate else { return }
+                        // After this update has drawn the picked rate, so that
+                        // going back to the device's rate is a change to draw
+                        DispatchQueue.main.async {
+                            driverManager.changeDeviceSampleRate(to: rate)
+                            requestedRate = nil
+                        }
                     }
-                }
 
-                HStack {
-                    Text("Current device rate")
-                    Spacer()
-                    Text(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))
-                        .foregroundColor(.secondary)
+                    HStack {
+                        Text("Current device rate")
+                        Spacer()
+                        Text(DriverManager.formatSampleRate(deviceRate))
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
 

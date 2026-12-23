@@ -58,7 +58,7 @@ struct AES67ManagerApp: App {
             }
 
             CommandGroup(after: .newItem) {
-                Button("Add Stream Manually...") {
+                Button("Add Send Stream...") {
                     openWindow(id: "main")
                     driverManager.showAddStreamSheet = true
                 }
@@ -71,6 +71,8 @@ struct AES67ManagerApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
             }
+
+            SelectedStreamCommands()
 
             CommandGroup(replacing: .help) {
                 Button("Quick Start Guide...") {

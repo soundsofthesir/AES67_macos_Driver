@@ -140,7 +140,7 @@ struct WelcomeStep: View {
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
 
-                Text("AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.")
+                Text("AES67 allows you to send and receive professional audio streams over your network with sample-accurate synchronization.")
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
                     .font(.callout)
@@ -398,7 +398,8 @@ struct AddStreamStep: View {
                     .foregroundColor(.accentColor)
                     .accessibilityHidden(true)
 
-                Text("Add Your First Stream")
+                // An SDP import adds a receive stream
+                Text(addMethod == .manual ? localized("Add Send Stream") : localized("Add Receive Stream"))
                     .font(.title2)
                     .fontWeight(.semibold)
 
