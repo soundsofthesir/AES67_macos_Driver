@@ -298,6 +298,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     const double correction = last ? rateErrorPpm(device, (last->rate - 1.0) * 1e6) : 0.0;
     CHECK(last && std::fabs(correction) < 0.001,
           "at PTP's last rate, with no phase correction left in it (" << correction << " ppm, #508)");
+    CHECK(waitFor([&] { return !source.status().announcedGrandmaster; }, 1), "and its grandmaster is not announced");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
@@ -432,6 +433,7 @@ void testKeepsTheDomainWhenAnnouncesStop() {
     CHECK(source->status().receiver.state == Ptp::Servo::State::Holdover, "in holdover");
     CHECK(source->locked() && source->clockDomain() == expected, "still locked, and the domain is unchanged");
     CHECK(source->active(), "and PTP keeps the clock through holdover (#153)");
+    CHECK(source->status().announcedGrandmaster == master->identity().clock, "and its grandmaster stays announced");
     source->stop();
 }
 
@@ -445,6 +447,8 @@ void testLetsGoWhenHoldoverExpires() {
     const uint32_t generation = device.clock.snapshot().generation;
     source->start();
     CHECK(waitFor([&] { return source->locked() && source->active(); }, 20), "locks and has the clock");
+    CHECK(waitFor([&] { return source->status().announcedGrandmaster == master->identity().clock; }, 1),
+          "and its grandmaster is announced");
     const int changes = device.changes;
     master->stop();
     CHECK(waitFor([&] { return !source->active(); }, 10), "holdover expires: PTP lets go of the clock");
@@ -454,6 +458,7 @@ void testLetsGoWhenHoldoverExpires() {
     // Published just after active(): the source's thread may not be there yet
     CHECK(waitFor([&] { return !source->locked() && device.changes > changes; }, 1),
           "not locked, and the device was told");
+    CHECK(!source->status().announcedGrandmaster, "#518: with no grandmaster to announce");
     const int writes = device.rateWrites;
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(device.rateWrites == writes, "PTP writes no more rates, so the recovered clock steers alone");

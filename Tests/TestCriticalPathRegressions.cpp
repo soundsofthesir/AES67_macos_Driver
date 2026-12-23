@@ -2131,6 +2131,28 @@ void testTxAnnouncesThePtpGrandmaster() {
           "names the new grandmaster");
     CHECK(!newSessions.empty() && !sessions.empty() && newSessions.back().sessionVersion > sessions.back().sessionVersion,
           "with a newer version");
+
+    // #518: PTP let go of the clock, so the streams follow another one
+    const size_t beforeNone = capture.packets().size();
+    manager.setPtpGrandmaster(std::nullopt);
+    CHECK(TestWait::waitUntil([&] {
+              const auto since = packetsFrom(capture, beforeNone);
+              const auto described = announcedTexts(since, "SAP PTP");
+              return countDeletions(since) >= 1 && !described.empty() &&
+                     described.back().find("ts-refclk:ptp") == std::string::npos;
+          }),
+          "PTP lets go: re-announced without a grandmaster");
+    manager.setPtpGrandmaster(std::nullopt);  // changes nothing
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto afterNone = packetsFrom(capture, beforeNone);
+    const auto noneTexts = announcedTexts(afterNone, "SAP PTP");
+    const auto noneSessions = announcedSessions(afterNone, "SAP PTP");
+    CHECK(countDeletions(afterNone) == 1, "once (" << countDeletions(afterNone) << ")");
+    CHECK(!noneTexts.empty() && noneTexts.back().find("a=mediaclk") == std::string::npos, "with no mediaclk offset");
+    CHECK(!noneSessions.empty() && !newSessions.empty() &&
+              noneSessions.back().sessionVersion > newSessions.back().sessionVersion &&
+              noneSessions.back().sessionID == newSessions.back().sessionID,
+          "same session, newer version");
 }
 
 // #148: a TX stream is announced only while it runs and has an address, and

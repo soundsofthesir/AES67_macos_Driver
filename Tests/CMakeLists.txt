@@ -508,6 +508,19 @@ target_include_directories(TestSAPAnnouncer PRIVATE
 
 target_compile_features(TestSAPAnnouncer PRIVATE cxx_std_17)
 
+# Test: when the announcer opens its socket again. It sends nothing
+add_executable(TestSAPAnnouncerSockets
+    TestSAPAnnouncerSockets.cpp
+    ../NetworkEngine/Discovery/SAPAnnouncer.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestSAPAnnouncerSockets PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestSAPAnnouncerSockets PRIVATE cxx_std_17)
+
 # Test: network interface state and change monitoring
 add_executable(TestNetworkMonitor
     TestNetworkMonitor.cpp
@@ -784,6 +797,7 @@ add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Insta
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
+add_test(NAME SAPAnnouncerSockets COMMAND TestSAPAnnouncerSockets)
 add_test(NAME RtspClient COMMAND TestRtspClient)
 add_test(NAME NetworkMonitor COMMAND TestNetworkMonitor)
 add_test(NAME PtpMessages COMMAND TestPtpMessages)

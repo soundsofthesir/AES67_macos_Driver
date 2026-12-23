@@ -57,7 +57,11 @@ public:
     /// @param interfaceAddress IPv4 address to send from (also the SAP
     ///        originating source); empty uses the default route.
     /// @param ttl Multicast TTL, normally the session's own (0 = this host only).
-    bool announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress, uint8_t ttl);
+    /// @param newSocket Send from a new socket: the interface changed. One
+    ///        that went and came back with the same address leaves the open
+    ///        socket on the interface as it was.
+    bool announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress, uint8_t ttl,
+                  bool newSocket = false);
 
     /// Send a deletion for `id` and stop announcing it.
     void withdraw(const StreamID& id);
@@ -82,6 +86,7 @@ private:
     void run();
     void send(const Session& session, bool deletion);  // caller holds mutex_
     int socketFor(const std::string& interfaceAddress, uint8_t ttl);  // caller holds mutex_
+    void closeSocket(const std::string& interfaceAddress, uint8_t ttl);  // caller holds mutex_
     void closeUnusedSockets();  // caller holds mutex_
     std::chrono::steady_clock::duration jitteredInterval();  // caller holds mutex_
 

@@ -123,6 +123,8 @@ EXTRA_DEFS=()
 run TestTimestampContinuity Tests/TestTimestampContinuity.cpp
 run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+run TestSAPAnnouncerSockets Tests/TestSAPAnnouncerSockets.cpp NetworkEngine/Discovery/SAPAnnouncer.cpp \
+                        Shared/Types.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestRtcp            Tests/TestRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp NetworkEngine/RTP/RtcpSession.cpp

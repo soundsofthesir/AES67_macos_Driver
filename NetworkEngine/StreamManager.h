@@ -66,7 +66,9 @@ public:
     /// time): TX streams announce it (ts-refclk:ptp) instead of this Mac's own
     /// clock. A change re-announces them with a new session version.
     /// A change also checks every RX stream's ts-refclk against it.
-    void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
+    /// nullopt: PTP let go of the clock. TX streams announce this Mac's own
+    /// again, and RX streams are no longer checked.
+    void setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
 
     /// An RX stream's clock references against the grandmaster followed: see
@@ -496,8 +498,9 @@ private:
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP, or withdraw it when it isn't
-    // running or has no address (caller holds streamsMutex_)
-    void announceTx(const StreamID& id, ManagedStream& managed);
+    // running or has no address (caller holds streamsMutex_). After a change
+    // of its interface, from a new socket
+    void announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged = false);
 
     // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
     // reads the transmitter or receiver: call stopRtcp() before deleting it

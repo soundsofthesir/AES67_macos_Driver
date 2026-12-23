@@ -34,7 +34,8 @@ class PtpClockSource {
 public:
     /// Apply `samplesPerTick` if the clock is still on timeline `clockGeneration`.
     using RateWriter = std::function<void(uint32_t clockGeneration, double samplesPerTick)>;
-    /// Lock or clock domain changed (the device tells Core Audio).
+    /// Lock, clock domain or the announced grandmaster changed (the device
+    /// tells Core Audio and the send streams).
     using ChangeListener = std::function<void()>;
     /// A new offset (media position minus PTP time, samples) for timeline
     /// `clockGeneration`: the device fixes its network time mapping at it.
@@ -56,6 +57,9 @@ public:
         bool active{false};
         std::optional<int64_t> offset;  // media position minus PTP time, in samples
         double phaseErrorSamples{0.0};
+        // What send streams name as their clock: set on lock, kept until PTP
+        // lets go of the clock (AnnouncedGrandmaster.h)
+        std::optional<Ptp::ClockIdentity> announcedGrandmaster;
     };
 
     PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate, RateWriter writer,
@@ -106,7 +110,7 @@ private:
     bool interfaceExists() const;
     std::string interfaceName() const;  // for logs
     void restartReceiver();
-    void publishLock(bool locked, uint32_t domain);
+    void publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster);
 
     const Config config_;
     const MediaClock& clock_;
