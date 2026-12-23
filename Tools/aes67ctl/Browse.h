@@ -41,6 +41,10 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 /// session's, or "will play here" if there are none.
 std::string playText(const std::vector<std::string>& problems);
 
+/// The lines for a stream announced over SAP whose description can't be
+/// read, and why: "SAP stream  10.46.70.20  Stage Box 1-8" and the reason.
+std::string unreadableStream(const SAPAnnouncement& packet, const std::string& problem);
+
 /// Keeps a stream found in several ways from being listed more than once.
 class ListedStreams {
 public:
@@ -73,7 +77,8 @@ private:
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
 /// minute old. The devices `dante` finds that announce no stream are printed
 /// too, and the streams `ravenna` and `nmos` find are listed with the
-/// announced ones.
+/// announced ones. A stream whose description can't be read is printed once,
+/// with the reason.
 /// Those found and not read yet when `duration` is over are still read,
 /// which may take some seconds (their finish()). Returns an exit
 /// code.

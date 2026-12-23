@@ -784,6 +784,19 @@ void testSilentDante() {
           "no address is not checked, and a name can't send escape codes to the terminal");
 }
 
+void testUnreadableStream() {
+    std::cout << "#579: a stream announced with a description that can't be read" << std::endl;
+    SAPAnnouncement packet;
+    packet.sourceAddress = "10.46.70.20";
+    packet.sessionDescription = "v=0\r\ns=Stage\x1b[2J\r\nt=\x1b[2J\r\n";
+    std::string text = unreadableStream(packet, "its line t=\x1b[2J");
+    CHECK(text == "SAP stream  10.46.70.20  Stage?[2J\n    its description can't be read: its line t=?[2J\n",
+          "named, with the reason, and no escape codes for the terminal: " << text);
+    packet.sessionDescription = "v=0";
+    text = unreadableStream(packet, std::string(5000, 'a'));
+    CHECK(text.rfind("SAP stream  10.46.70.20  \n", 0) == 0 && text.size() < 300, "no name, and a long line cut");
+}
+
 using RavennaClock = RavennaStreams::Clock;
 
 // Calls take() at `now` until `count` sessions have been read or a wait far
@@ -913,6 +926,22 @@ void testRavennaStreams() {
         CHECK(streams.waiting(), "but later");
         failures = readUntil(streams, 0, start + kDescribeAgainAfter).failures;
         CHECK(failures.empty(), "without saying so twice: " << failures);
+    }
+    {
+        RtspTest::TestServer unreadable(
+            [](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
+        // Nothing answers on 127.0.0.2, which is tried last
+        const std::vector<MdnsService> services{{"Odd", {"127.0.0.1", "127.0.0.2"}, unreadable.port()}};
+        RavennaStreams streams([&services] { return services; });
+        std::string failures;
+        const auto before = RavennaClock::now();
+        while (failures.empty() && RavennaClock::now() - before < std::chrono::seconds(20)) {
+            failures += streams.take(start).failures;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(failures.rfind("RAVENNA stream  127.0.0.", 0) == 0 &&
+                  timesIn(failures, "  Odd\n    its description can't be read: its line a=ptime:fast\n") == 1,
+              "a description that can't be read isn't said to be missing (#579): " << failures);
     }
     {
         // Sessions of one device beyond its share wait; another device's don't
@@ -1124,10 +1153,12 @@ void testNmosDevices() {
             ++lists;
             return http("[" + senderJson("Stage", "\"" + base + "/stage.sdp\"") + "," +
                         senderJson("Evil\\u001b[2J", "\"" + base + "/none\"") + "," +
+                        senderJson("Odd", "\"" + base + "/odd.sdp\"") + "," +
                         senderJson("Off", "\"" + base + "/off\"", "1:0", "urn:x-nmos:transport:rtp", false) + "," +
                         senderJson("File", R"("file:///etc/passwd")") + "]");
         }
         if (asksFor(request, "/stage.sdp ")) return http(RtspTest::sdpNamed("Stage"));
+        if (asksFor(request, "/odd.sdp ")) return http(RtspTest::unreadableSdp("Odd"));
         return http("", "404 Not Found");
     });
     RtspTest::TestServer silent([](const std::string&) { return RtspTest::Reply{}; });
@@ -1142,6 +1173,8 @@ void testNmosDevices() {
                   timesIn(found.failures, "NMOS stream  127.0.0.1  Evil?[2J\n    no stream description: HTTP 404\n") == 1 &&
                   timesIn(found.failures, "NMOS stream  -  File\n") == 1,
               "senders without a description are named, but not one that is off: " << found.failures);
+        CHECK(timesIn(found.failures, "  Odd\n    its description can't be read: its line a=ptime:fast\n") == 1,
+              "one that can't be read is said to be so (#579): " << found.failures);
         streams.take(start + std::chrono::hours(1));
         CHECK(!streams.waiting() && lists == 1, "a device's list is read once");
     }
@@ -1291,6 +1324,7 @@ int main() {
     testSendFromThisMac();
     testNoPacketsText();
     testSilentDante();
+    testUnreadableStream();
     testRavennaUrl();
     testRavennaStreams();
     testBrowseEndsEarly();

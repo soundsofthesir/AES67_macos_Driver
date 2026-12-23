@@ -98,7 +98,7 @@ private:
 
     struct Description {
         std::optional<DiscoveredSession> session;
-        std::string problem;  ///< "" without a session: it has no audio
+        std::string problem;  ///< the line to print; "" without a session: it has no audio
     };
     struct Stream {
         enum class State { Waiting, Asked, Read, Failed };

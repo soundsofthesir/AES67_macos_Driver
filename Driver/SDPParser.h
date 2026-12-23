@@ -206,9 +206,10 @@ public:
     static std::optional<SDPSession> parseFile(const std::string& filepath);
 
     //
-    // Parse SDP from string
+    // Parse SDP from string. When it can't be read, `problem` says why. That
+    // may quote the SDP, so make it fit for printing with forLog()
     //
-    static std::optional<SDPSession> parseString(const std::string& sdp);
+    static std::optional<SDPSession> parseString(const std::string& sdp, std::string* problem = nullptr);
 
     //
     // Generate SDP string from session

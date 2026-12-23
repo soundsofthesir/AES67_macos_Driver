@@ -291,7 +291,12 @@ std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
     return parseString(text);
 }
 
-std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
+std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* problem) {
+    const auto refuse = [problem](const std::string& why) {
+        if (problem) *problem = why;
+        return std::nullopt;
+    };
+    const auto refuseLine = [&refuse](const std::string& line) { return refuse("its line " + line); };
     SDPSession session;
     auto lines = splitLines(sdp);
 
@@ -315,7 +320,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
         // RFC 4566 text never holds NUL or a bare CR. Rejecting them here
         // also keeps them out of every field generate() writes back (#118).
         if (line.find_first_of(std::string("\0\r", 2)) != std::string::npos) {
-            return std::nullopt;
+            return refuse("a line holds a CR or NUL character");
         }
         if (line.empty() || line[0] == '#') {
             continue;  // Skip empty lines and comments
@@ -334,7 +339,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 'o':  // Origin
                 if (!parseOriginLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 seenOrigin = true;
                 break;
@@ -352,13 +357,13 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
             case 'c':  // Connection (session-level, or the audio section's own)
                 if (section == Section::Ignored) break;
                 if (!parseConnectionLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 break;
 
             case 't':  // Timing
                 if (!parseTimingLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 break;
 
@@ -369,7 +374,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     break;
                 }
                 if (!parseMediaLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 section = Section::Audio;
                 seenAudio = true;
@@ -384,7 +389,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     if (section != Section::Audio) break;
                     bool forPayloadType = false;
                     if (!parseRTPMapAttribute(value.substr(7), session, forPayloadType)) {
-                        return std::nullopt;
+                        return refuseLine(line);
                     }
                     seenRtpmap = seenRtpmap || forPayloadType;
                     break;
@@ -409,7 +414,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                     break;
                 }
                 if (!parseAttributeLine(value, session)) {
-                    return std::nullopt;
+                    return refuseLine(line);
                 }
                 break;
 
@@ -421,18 +426,21 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
     // Checked here rather than in isValid(): sessions read from streams.json
     // have no o=, m= or rtpmap line to have seen
-    if (!seenOrigin || !seenAudio || !seenRtpmap) {
-        return std::nullopt;
-    }
+    if (!seenOrigin) return refuse("it has no o= line");
+    if (!seenAudio) return refuse("it has no m=audio line");
+    if (!seenRtpmap) return refuse("it has no a=rtpmap line for its payload type");
 
     if (!applySourceFilters(sourceFilters, session)) {
-        return std::nullopt;
+        return refuse("its a=source-filter line is incomplete");
     }
 
     // Validate parsed session
-    if (!session.isValid()) {
-        return std::nullopt;
+    if (const auto errors = session.getValidationErrors(); !errors.empty()) {
+        return refuse(errors.front());
     }
+
+    // The packet time decides when a=framecount gave no number of its own
+    if (session.framecount == 0) session.framecount = framesPerPacket(session);
 
     return session;
 }
@@ -492,13 +500,15 @@ bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session
 
 bool SDPParser::parseTimingLine(const std::string& line, SDPSession& session) {
     // Format: t=<start-time> <stop-time>
+    // Merging's guide has "t=0". Nothing here uses the times, so a missing
+    // stop time is read as 0, which means no end (#579)
     auto parts = splitString(line, ' ');
-    if (parts.size() < 2) {
+    if (parts.empty()) {
         return false;
     }
 
     const auto start = decimal(parts[0], UINT64_MAX);
-    const auto stop = decimal(parts[1], UINT64_MAX);
+    const auto stop = parts.size() >= 2 ? decimal(parts[1], UINT64_MAX) : std::optional<uint64_t>(0);
     if (!start || !stop) {
         return false;
     }
@@ -625,7 +635,16 @@ bool SDPParser::parsePTimeAttribute(const std::string& value, SDPSession& sessio
 }
 
 bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& session) {
-    const auto framecount = decimal(trim(value), UINT32_MAX);
+    // RAVENNA equipment may write the range it supports, as in "1-48". That
+    // doesn't say what a packet holds, so it is left out (#579). One number,
+    // with or without a sign, still has to be in range
+    const std::string text = trim(value);
+    const size_t digits = text.find_first_of("+-") == 0 ? 1 : 0;
+    if (text.empty() || text.find_first_not_of("0123456789", digits) != std::string::npos) {
+        session.framecount = 0;  // parseString() works it out
+        return true;
+    }
+    const auto framecount = decimal(text, UINT32_MAX);
     if (!framecount) {
         return false;
     }
