@@ -7,6 +7,7 @@
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
 #include "StartFailure.h"
+#include "../StreamTrim.h"
 #include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
 #include "../LogText.h"
@@ -38,12 +39,14 @@ RTPReceiver::RTPReceiver(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
     RxContext context,
-    const std::string& networkInterface
+    const std::string& networkInterface,
+    double trimDb
 )
     : sdp_(sdp)
     , mapping_(mapping)
     , context_(context)
     , bytesPerSample_(sdp.encoding == "L16" ? 2 : 3)
+    , trimGain_(trimGain(trimDb))
     , networkInterface_(networkInterface)
 {
     // The interface is resolved at each start(), never here: its address or
@@ -653,6 +656,9 @@ size_t RTPReceiver::decode(const uint8_t* payload, size_t payloadSize) {
             decodeBuffer_[i] = (static_cast<int32_t>(raw) >> 8) / 8388608.0f;
         }
     }
+    // Before the device's input volume. A boost may go past full scale:
+    // floats hold it, so the volume or the app can still bring it down
+    applyTrim(decodeBuffer_.data(), samples, trimGain_);
     return frames;
 }
 

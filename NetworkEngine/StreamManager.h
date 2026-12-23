@@ -480,14 +480,16 @@ private:
     std::unique_ptr<RTPReceiver> createReceiver(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
-        const std::string& networkInterface = ""
+        const std::string& networkInterface = "",
+        double trimDb = 0.0
     );
 
     std::unique_ptr<RTPTransmitter> createTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         const std::string& networkInterface,
-        uint8_t dscp
+        uint8_t dscp,
+        double trimDb = 0.0
     );
 
     // A change to report, and which callback to report it to

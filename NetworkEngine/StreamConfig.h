@@ -11,6 +11,7 @@
 #include "StreamChannelMapper.h"
 #include "Json.h"
 #include "Dscp.h"
+#include "StreamTrim.h"
 #include "Clock/ClockSourceSetting.h"
 #include <string>
 #include <vector>
@@ -42,6 +43,10 @@ struct PersistedStreamConfig {
     // Send streams: DSCP mark on their packets, 0 to 63. Saved only when not
     // the default.
     uint8_t dscp{kDscpRtp};
+
+    // Level correction in dB, kMinTrimDb to kMaxTrimDb (#172). Saved only when
+    // not 0.
+    double trimDb{0.0};
 
     // Fields of the entry and its "sdp" and "mapping" objects that this
     // version doesn't know, written back as they were (#157)

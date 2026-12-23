@@ -194,6 +194,14 @@ public:
         return count;
     }
 
+    /// The first sample of the next L24 packet, or 0 (silence) without one
+    float firstSample() {
+        uint8_t buf[2048];
+        if (recv(fd_, buf, sizeof(buf), 0) < 15) return 0.0f;
+        const uint32_t raw = uint32_t{buf[12]} << 24 | uint32_t{buf[13]} << 16 | uint32_t{buf[14]} << 8;
+        return static_cast<float>(static_cast<int32_t>(raw) >> 8) / 8388608.0f;
+    }
+
 private:
     int fd_{-1};
 };
@@ -3297,6 +3305,68 @@ void testOldFileSurvivesLoadAndSave() {
     CHECK(after[0].config->networkInterface == "lo0", "the interface setting should survive");
     CHECK(after[0].config->sdp.sessionID == UINT64_MAX && after[0].config->sdp.sessionVersion == 9007199254740993ull,
           "64-bit IDs above 2^53 should be exact");
+}
+
+// #172: a stream runs with the trim it was saved with, and a save keeps it
+void testSavedTrimIsApplied() {
+    std::cout << "#172: streams loaded from the file run with their trim and keep it" << std::endl;
+    const std::string path = useEmptyConfig("trim");
+    constexpr const char* kRxGroup = "239.69.99.112";
+    constexpr const char* kTxGroup = "239.69.99.113";
+    const uint16_t rxPort = testPort(25450);
+    const uint16_t txPort = testPort(25452);
+    const double halfDb = -20.0 * std::log10(2.0);
+    const auto entry = [&](const char* group, uint16_t port, const char* direction) {
+        SDPSession sdp = makeRxSDP(group, port, 2);
+        sdp.direction = direction;
+        PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, makeMapping(2, 0));
+        config.trimDb = halfDb;
+        return StreamConfigManager::configToJSON(config).dump();
+    };
+    writeStreamsFile(path, {entry(kRxGroup, rxPort, "recvonly"), entry(kTxGroup, txPort, "sendonly")});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 2, "both streams should load");
+    CHECK(manager.saveAllStreams(), "and save");
+    const auto saved = savedEntries(path);
+    CHECK(saved.size() == 2, "both streams should be in the file");
+    for (const auto& one : saved) {
+        CHECK(one.config && std::fabs(one.config->trimDb - halfDb) < 1e-9, "the trim should be saved");
+    }
+
+    // Send: the output holds 0.5, so the packets hold 0.25
+    MulticastListener listener(kTxGroup, txPort);
+    const std::vector<float> output(512 * TxRouting::kDeviceChannels, 0.5f);
+    int64_t written = harness.clock.snapshot().sampleAt(hostTimeNow());
+    float sent = 0.0f;
+    TestWait::waitUntil([&] {
+        for (; written < harness.clock.snapshot().sampleAt(hostTimeNow()) + 4096; written += 512) {
+            txRouting.read([&](const TxRouting::Route& route) {
+                route.buffer->write(written, 512, output.data(), TxRouting::kDeviceChannels, route.deviceChannelStart);
+            });
+        }
+        sent = listener.firstSample();
+        return sent != 0.0f;
+    });
+    CHECK(std::fabs(sent - 0.25f) < 1e-3f, "the send stream should be at half the output's level (got " << sent << ")");
+
+    // Receive: the packets hold 0.5, so the device's inputs hold 0.25
+    manager.setIOActive(true);
+    PlayoutReader reader(harness, 0);
+    LoopbackSender sender(kRxGroup, rxPort);
+    SendPacer pacer;
+    for (uint16_t i = 0; i < 200; ++i) {
+        sender.sendL24(i, i * kFramesPerPacket, 2, 0.5f);
+        pacer.wait();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // let playout pass the last packet
+    const auto heard = reader.stop();
+    manager.setIOActive(false);
+    CHECK(countNear(heard, 0.25f) > 0 && countNear(heard, 0.25f) == countNonSilent(heard),
+          "the receive stream should play at half its level (" << countNear(heard, 0.25f) << " of "
+                                                               << countNonSilent(heard) << " samples)");
 }
 
 // #157: a save used to replace a running stream's description with its SDP's
@@ -6502,6 +6572,7 @@ int main() {
     testConfigWithNoLoadableStreamIsKept();
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
+    testSavedTrimIsApplied();
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();

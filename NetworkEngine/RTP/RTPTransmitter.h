@@ -53,12 +53,14 @@ public:
     /// @param context Media clock and the routing the IO thread writes through.
     /// @param networkInterface Interface name ("en0") or IP to bind multicast. Empty = default.
     /// @param dscp DSCP mark on sent packets, 0 to 63.
+    /// @param trimDb Level correction of the sent audio, in dB.
     RTPTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         TxContext context,
         const std::string& networkInterface = "",
-        uint8_t dscp = kDscpRtp
+        uint8_t dscp = kDscpRtp,
+        double trimDb = 0.0
     );
 
     ~RTPTransmitter();
@@ -173,6 +175,7 @@ private:
     std::string networkInterface_;
     std::string startFailure_;
     const uint8_t dscp_;
+    const float trimGain_;
     const uint32_t framesPerPacket_;
     const int64_t maxLatePackets_;
     // Next packet's media position and RTP offset; kept across stop and

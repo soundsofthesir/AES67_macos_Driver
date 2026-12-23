@@ -595,6 +595,7 @@ JsonValue StreamConfigManager::configToJSON(const PersistedStreamConfig& config)
     if (config.dscp != kDscpRtp) {
         json.add("dscp", JsonValue::number(static_cast<uint64_t>(config.dscp)));
     }
+    if (config.trimDb != 0.0) json.add("trimDb", JsonValue::number(config.trimDb));
     JsonValue sdp = sdpToJSON(config.sdp);
     addAll(sdp, config.otherSdpFields);
     JsonValue mapping = mappingToJSON(config.mapping);
@@ -710,6 +711,19 @@ public:
         if (!value) return;
         const auto n = value->asDouble();
         if (!n) return fail(key);
+        out = *n;
+    }
+
+    /// A number from `min` to `max`; anything else is logged with the range.
+    void number(const char* key, double& out, double min, double max) {
+        const JsonValue* value = member(key);
+        if (!value) return;
+        const auto n = value->asDouble();
+        if (!n || !(*n >= min && *n <= max)) {
+            if (ok_) AES67_LOGF("StreamConfigManager: %s field \"%s\" must be %g to %g", what_, key, min, max);
+            ok_ = false;
+            return;
+        }
         out = *n;
     }
 
@@ -896,6 +910,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
     // routes the stream's group when it starts
     r.text("networkInterface", config.networkInterface);
     r.unsignedInt("dscp", config.dscp, kDscpMax);
+    r.number("trimDb", config.trimDb, kMinTrimDb, kMaxTrimDb);
 
     const JsonValue* sdp = r.object("sdp");
     const JsonValue* mapping = r.object("mapping");

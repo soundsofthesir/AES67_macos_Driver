@@ -1046,7 +1046,8 @@ bool StreamManager::validateUniqueGroup(const SDPSession& sdp, std::string* erro
 std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
-    const std::string& networkInterface
+    const std::string& networkInterface,
+    double trimDb
 ) {
     // This stream's packets would go to the RTCP socket of a unicast stream on
     // the port before, which has its port to itself
@@ -1054,7 +1055,7 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
         if (isUnicastStream(sdp) && usesForRtcp(managed.sdp, managed.isTransmit, sdp.port)) stopRtcp(id);
     }
     // Receivers place decoded network audio by timestamp (Network → Core Audio)
-    return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface);
+    return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface, trimDb);
 }
 
 namespace {
@@ -1445,10 +1446,11 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
     const std::string& networkInterface,
-    uint8_t dscp
+    uint8_t dscp,
+    double trimDb
 ) {
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
-    auto transmitter = std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp);
+    auto transmitter = std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp, trimDb);
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     transmitter->failStartsForTesting = failNewTransmitterStartsForTesting_;
 #endif
@@ -1950,7 +1952,8 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     // stopped, and a retry or its interface's next change starts it (#102, #158)
     bool started = true;
     if (managed.isTransmit) {
-        managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
+        managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp,
+                                                config.trimDb);
         if (!managed.transmitter) {
             channels_.removeMapping(direction, id);
             return false;
@@ -1961,7 +1964,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
                        config.sdp.sessionName.c_str(), config.networkInterface.c_str());
         }
     } else {
-        managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
+        managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface, config.trimDb);
         if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
             if (reasonOut) {
                 *reasonOut = startFailureOf(managed);
