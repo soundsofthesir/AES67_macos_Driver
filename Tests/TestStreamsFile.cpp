@@ -335,6 +335,38 @@ std::optional<int> linesLogged(const std::string& text, const std::function<void
 #endif
 }
 
+void testUnknownDirectionIsNamed() {
+    std::cout << "#623: a direction the driver doesn't know is logged, and its stream still loads" << std::endl;
+    const std::string path = newPath();
+    const auto linesFor = [&path](const std::string& direction) {
+        SDPSession sdp;
+        sdp.sessionName = "Mix";
+        sdp.connectionAddress = "239.69.1.1";
+        sdp.port = 5004;
+        sdp.numChannels = 2;
+        sdp.direction = direction;
+        ChannelMapping mapping;
+        mapping.streamID = StreamID::generate();
+        mapping.streamName = "Mix";
+        mapping.streamChannelCount = 2;
+        mapping.deviceChannelCount = 2;
+        writeFile(path, StreamConfigManager::toJSON({StreamConfigManager::createConfig(sdp, mapping)}));
+        StreamsFile file;
+        const std::string warning = "stream 'Mix' has the unknown direction \"" + direction + "\"";
+        return linesLogged(warning, [&] {
+            const auto entries = file.load().entries;
+            check(entries.size() == 1 && entries[0].config && entries[0].config->sdp.direction == direction,
+                  direction + " loads as it is written");
+        });
+    };
+    for (const char* direction : {"sendOnly", "send", ""}) {
+        check(linesFor(direction).value_or(1) == 1, "\"" + std::string(direction) + "\" is logged once");
+    }
+    for (const char* direction : {"recvonly", "sendonly", "sendrecv", "inactive"}) {
+        check(linesFor(direction).value_or(0) == 0, std::string(direction) + " is known");
+    }
+}
+
 void testSaveGoesOnWithoutLockOfStuckProcess() {
     std::cout << "A save goes on without the lock if a process never lets go" << std::endl;
     constexpr std::chrono::milliseconds kWait{200};
@@ -392,6 +424,7 @@ int main() {
     testTwoProcessesKeepEachOthersStreams();
     testSaveWaitsForAnotherProcess();
     testLockOfDeadProcessIsFree();
+    testUnknownDirectionIsNamed();
     testSaveGoesOnWithoutLockOfStuckProcess();
     testDirectoryThatCannotBeLocked();
 

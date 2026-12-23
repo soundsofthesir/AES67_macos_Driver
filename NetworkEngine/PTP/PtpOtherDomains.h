@@ -38,21 +38,25 @@ struct OtherDomain {
 /// Announce is recent, and the latest other one, which takes the first one's
 /// place after that. The first lets masters that take turns count. The second
 /// lets a real master count after one forged Announce that stays recent for
-/// 48 s. Other grandmasters that keep coming
-/// between a master's Announces can still keep it from counting.
+/// 48 s. Other grandmasters that keep coming between a master's Announces can
+/// still keep it from counting.
 ///
 /// With several domains, the hint is the one heard for the longest without a
 /// break (the lowest number if equal), and how many more there are. Domains
 /// that appear later cannot displace it while it is heard.
 ///
 /// A hint is logged when its domain or grandmaster is not the one logged last,
-/// or when our domain has had a master since. Lines are at least kLogEveryNs
-/// apart, also after begin(): Announces are not authenticated, so forged ones
-/// could otherwise flood the log. A change within that time is logged after
-/// it, if it still holds. When no other domain counts any more, that is logged
-/// too, with the same limit, so that aes67ctl status can drop the hint (#602).
-/// While our domain has a master nothing is logged, so an end that comes then
-/// is logged after that master has gone.
+/// or when our domain has had a master since. The lines of update() are at
+/// least kLogEveryNs apart, also after begin(): Announces are not
+/// authenticated, so forged ones could otherwise flood the log. A change within
+/// that time is logged after it, if it still holds. When no other domain counts
+/// any more, that is logged too, with the same limit, so that aes67ctl status
+/// can drop the hint (#602). While our domain has a master nothing is logged,
+/// so an end that comes then is logged after that master has gone. Only with
+/// peerDelay is it logged that our domain has a master again
+/// (ownMasterToLog()), because no path delay line follows there to drop the
+/// hint (#623). That line doesn't wait for kLogEveryNs, but it comes at most
+/// once per hint.
 ///
 /// One entry for each domain number, and nothing is allocated for a packet.
 /// Not thread-safe: the TimeReceiver's thread owns it.
@@ -124,6 +128,14 @@ public:
         return true;
     }
 
+    /// Call after update() while our domain has a master other than this Mac.
+    /// @return true if that is to be logged: once, and only if the last line still names another domain.
+    bool ownMasterToLog() {
+        const bool isDue = endToLog_;
+        endToLog_ = false;
+        return isDue;
+    }
+
     /// As of the last update(); empty while our domain has a master, for
     /// afterNs after it had one, and while no other domain counts.
     const std::optional<OtherDomain>& hint() const { return hint_; }
@@ -182,6 +194,11 @@ inline std::string describe(const std::optional<OtherDomain>& other, uint8_t own
         text += ", and on " + std::to_string(other->moreDomains) + (other->moreDomains == 1 ? " more domain" : " more domains");
     }
     return text;
+}
+
+/// The log line for OtherDomains::ownMasterToLog(), without its "PTP: ". aes67ctl status reads it.
+inline std::string describeOwnMaster(uint8_t ownDomain) {
+    return "domain " + std::to_string(ownDomain) + " has a master";
 }
 
 } // namespace Ptp

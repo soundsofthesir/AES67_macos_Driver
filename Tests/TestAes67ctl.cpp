@@ -707,6 +707,12 @@ void testPtpLog() {
     }
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
+    // #623: with peerDelay there is no path delay line, and a lock that was held logs nothing new
+    const std::string hasMaster = "2026-12-15 15:00:00.123" + prefix + Ptp::describeOwnMaster(0) + "\n";
+    log = parsePtpLog(locked + hint + hasMaster);
+    CHECK(log.otherDomain.empty() && log.lock.rfind("locked", 0) == 0,
+          "gone once the domain has a master again (" << log.otherDomain << ", " << log.lock << ")");
+    CHECK(!parsePtpLog(locked + hint + hasMaster + hint).otherDomain.empty(), "and back when that one goes");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
 
     // #419: no lock because the grandmaster isn't in expectedGrandmasters
@@ -721,6 +727,38 @@ void testPtpLog() {
           "left out while locked");
     CHECK(!parsePtpLog(ignoring + locked + lost).ignored.empty(), "back when the lock is lost, as it is logged only once");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
+}
+
+void testPtpLogPredicate() {
+    std::cout << "#623: log show prints every message that parsePtpLog() reads" << std::endl;
+    const std::string predicate = ptpLogPredicate();
+    const auto isPrinted = [&predicate](const std::string& message) {
+        const std::string begins = "composedMessage BEGINSWITH \"";
+        for (size_t at = predicate.find(begins); at != std::string::npos; at = predicate.find(begins, at)) {
+            at += begins.size();
+            const std::string start = predicate.substr(at, predicate.find('"', at) - at);
+            if (("PTP: " + message).rfind(start, 0) == 0) return true;
+        }
+        return false;
+    };
+    using Change = Ptp::SendFailures::Change;
+    const std::vector<std::string> messages{
+        "locked to grandmaster G via M, path delay 62.0 us",
+        "not locked (no master); PTP lets go of the clock",
+        "not locked since PTP started on 'en9'",
+        "off (no ptp.json)",
+        "servo window 30 s, lock threshold 1000 ns, holdover limit 10 s",
+        "path delay: being measured, M answers Delay_Req",
+        "ignoring grandmaster B announced from 192.168.1.66",
+        "cannot start on 'en9', retrying: no such interface",
+        describe(Change::Fails, "en9", "No route to host"),
+        describe(Change::WorksAgain, "en9", ""),
+        Ptp::describe(Ptp::OtherDomain{}, 0),
+        Ptp::describe(std::nullopt, 0),
+        Ptp::describeOwnMaster(0),
+    };
+    for (const auto& message : messages) CHECK(isPrinted(message), "left out: " << message);
+    CHECK(!isPrinted("peer delay: being measured, M at 192.168.1.66 answers Pdelay_Req"), "others are left out");
 }
 
 void testLockText() {
@@ -2621,6 +2659,7 @@ int main() {
     testCommandLimit();
     testPacketParsing();
     testPtpLog();
+    testPtpLogPredicate();
     testLockText();
     testLostLockLine();
     testRepeatedLockLines();

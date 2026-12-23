@@ -8,6 +8,7 @@
 //
 
 #include "../NetworkEngine/PTP/PtpTimeReceiver.h"
+#include "NoticeCount.h"
 #include "PtpTestMaster.h"
 #include "SocketFaults.h"
 #include "TestSkip.h"
@@ -1745,6 +1746,35 @@ void testAnnouncesFromOtherDomains() {
     CHECK(!hintAfter(buildAnnounce(master, 1, 1, 0, body), elsewhere), "not 255 steps removed");
 }
 
+// #623: status drops the hint on this line when no path delay line can come
+void testOwnMasterEndsTheHint() {
+    std::cout << "#623: a master on our domain is logged after a hint, only with peerDelay" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    AnnounceBody body;
+    body.grandmasterIdentity = SyncFeed::grandmaster(9);
+    for (const bool peerDelay : {false, true}) {
+        TimeReceiver::Config config;
+        config.peerDelay = peerDelay;
+        SyncFeed feed(config);
+        const auto noticesOfOnePass = [&] {
+            const int before = TestSupport::noticesLogged;
+            Access::otherDomain(feed.receiver, hostNanos());
+            return TestSupport::noticesLogged - before;
+        };
+        Access::beginOtherDomains(feed.receiver, hostNanos() - 11000000000ULL);
+        const PortIdentity elsewhere = SyncFeed::sender(2);
+        for (uint16_t i = 0; i < 2; ++i) {
+            Access::receive(feed.receiver, buildAnnounce(elsewhere, 1, i, 0, body), 0, SyncFeed::addressOf(elsewhere));
+        }
+        CHECK(noticesOfOnePass() == 1, "the hint is logged");
+        for (int i = 0; i < 2; ++i) feed.announce(SyncFeed::sender(1), SyncFeed::grandmaster(1), 1);
+        CHECK(Access::master(feed.receiver).has_value(), "our domain has a master");
+        const int lines = noticesOfOnePass();
+        CHECK(lines == (peerDelay ? 1 : 0), "peerDelay " << peerDelay << ": " << lines << " lines about it");
+        CHECK(noticesOfOnePass() == 0, "and none after that");
+    }
+}
+
 void testNamesAnotherDomain() {
     std::cout << "#321: a master on domain 1 is named while domain 0 has none" << std::endl;
     TimeReceiver::Config config = receiverConfig();
@@ -2845,6 +2875,7 @@ int main(int argc, char** argv) {
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
         {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
         {"otherDomainNamed", testNamesAnotherDomain},
+        {"otherDomainOwnMaster", testOwnMasterEndsTheHint},
         {"otherDomainAsGrandmaster", testNamesAnotherDomainAsGrandmaster},
         {"grandmasterOff", testNoGrandmasterUnlessAsked},
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
