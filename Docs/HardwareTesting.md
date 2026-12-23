@@ -111,6 +111,13 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
 5. If another device on the same grandmaster can send too, play the same click through both and record both on the receiver. Measure the gap between the two clicks at the start and again after 10 minutes. The gap should not change. Report both numbers in samples.
 6. Run the report script. **Newer version:** for a stream you send, a `Stream counters:` line shows packets that the Mac `failed to send` or `skipped`.
 
+## Volume and mute
+
+**Newer version:** this test is for the newer version only. Set up a send stream as above, choose "AES67 Device" as the output, and listen on the device.
+
+1. Mute the output of "AES67 Device" in Audio MIDI Setup. `aes67ctl status` should say `output   muted`.
+2. Run `sudo aes67ctl restart`. "AES67 Device" should not be muted any more, and `status` should not say so. Play audio again and check that the device plays it.
+
 ## Replug and sleep tests
 
 The driver should bring its streams back by itself. These two tests need no other device than the one you send to or receive from. Set up a receive stream and a send stream as above, and keep your recording app running and audio playing in both.
