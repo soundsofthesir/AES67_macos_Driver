@@ -71,6 +71,11 @@ final class DriverMonitor: ObservableObject {
         perform { $0.setWantsDescriptions(wanted) }
     }
 
+    /// Reads who uses the device too, while the status is read
+    func setWantsUsers(_ wanted: Bool) {
+        perform { $0.setWantsUsers(wanted) }
+    }
+
     private func changeWatches(_ changed: DriverReadingPace, by change: Int) {
         queue.async { [weak self] in
             guard let self else { return }

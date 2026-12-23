@@ -14,8 +14,8 @@ final class ManagerModel: ObservableObject {
     /// The names of the network interfaces, as System Settings has them. One
     /// that has gone keeps its name.
     @Published private(set) var interfaceNames: [String: String] = [:]
-    /// The names of the apps that use the device now
-    @Published private(set) var apps: [String] = []
+    /// The apps that use the device now
+    @Published private(set) var apps = AppsInUse()
 
     @Published var tab = ManagerTab.streams {
         didSet { updateDescriptionReads() }
@@ -52,7 +52,7 @@ final class ManagerModel: ObservableObject {
     // Both ask macOS, which can take a while: only on this queue
     private let namesQueue = DispatchQueue(label: ManagerModel.namesQueueName, qos: .userInitiated)
     private let readInterfaceNames: () -> [String: String]
-    private let readAppNames: ([Int32]) -> [String]
+    private let readAppNames: ([DeviceUser]) -> AppsInUse
     private let longestLiveAge: TimeInterval
     private var visibleViews: Set<UUID> = []
     private var liveWatch: DriverWatch?
@@ -63,12 +63,12 @@ final class ManagerModel: ObservableObject {
     private var namesReadAt: Date?
     private var isReadingNames = false
     private var namedInterfaces: Set<String> = []
-    private var processesInUse: [Int32] = []
+    private var namedUsers: [DeviceUser] = []
     private var readsDescriptions = false
 
     /// While someone looks, a status older than `longestLiveAge` isn't shown any more
     init(monitor: DriverMonitor?, settings: AppSettings, interfaceNames: @escaping () -> [String: String],
-         appNames: @escaping ([Int32]) -> [String], appVersion: String, longestLiveAge: TimeInterval = 5) {
+         appNames: @escaping ([DeviceUser]) -> AppsInUse, appVersion: String, longestLiveAge: TimeInterval = 5) {
         self.monitor = monitor
         self.settings = settings
         readInterfaceNames = interfaceNames
@@ -92,6 +92,7 @@ final class ManagerModel: ObservableObject {
         } else if liveWatch == nil {
             liveWatch = monitor?.watch(.live)
         }
+        monitor?.setWantsUsers(!visibleViews.isEmpty)
         updateDescriptionReads()
         limitAge()
     }
@@ -145,17 +146,17 @@ final class ManagerModel: ObservableObject {
 
     /// Asks for the names when other processes use the device
     private func updateApps() {
-        let processes = data?.status?.usedBy ?? []
-        guard processes != processesInUse else { return }
-        processesInUse = processes
-        guard !processes.isEmpty else {
-            if !apps.isEmpty { apps = [] }
+        let users = data?.users ?? []
+        guard users != namedUsers else { return }
+        namedUsers = users
+        guard !users.isEmpty else {
+            if apps != AppsInUse() { apps = AppsInUse() }
             return
         }
         namesQueue.async { [weak self, readAppNames] in
-            let names = readAppNames(processes)
+            let names = readAppNames(users)
             DispatchQueue.main.async {
-                guard let self, self.processesInUse == processes, self.apps != names else { return }
+                guard let self, self.namedUsers == users, self.apps != names else { return }
                 self.apps = names
             }
         }
@@ -191,6 +192,7 @@ final class ManagerModel: ObservableObject {
         data.status = nil
         data.streams = data.streams.map(\.withoutStatus)
         data.descriptions = [:]
+        data.users = nil
         connection = .connected(data)
         updateApps()
     }

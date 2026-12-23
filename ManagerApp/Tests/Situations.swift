@@ -63,14 +63,16 @@ let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: ni
 
 func driverData(_ streams: [StreamReading], ptp: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
                 source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true,
-                loadSeenAt: Date? = nil, protocolMinor: Int = 1, usedBy: [Int32]? = nil,
+                loadSeenAt: Date? = nil, protocolMinor: Int = 1, users: [DeviceUser]? = nil,
                 ptpInterface: String? = nil) -> DriverData {
     let clock = DriverMessage.Clock(source: source, sampleRate: 48000, stable: isStable, domain: 0)
     let status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
-                                      streams: streams.compactMap(\.status), usedBy: usedBy)
+                                      streams: streams.compactMap(\.status))
     let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: protocolMinor, commands: [], loadID: "1")
-    return DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
-                      loadSeenAt: loadSeenAt, ptpInterface: ptpInterface)
+    var data = DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
+                          loadSeenAt: loadSeenAt, ptpInterface: ptpInterface)
+    data.users = users
+    return data
 }
 
 extension StreamReading {
@@ -94,7 +96,10 @@ extension StreamReading {
 }
 
 /// The apps of the pictures, by their process IDs
-let appsInUse: [Int32: String] = [501: "REAPER", 7332: "Safari"]
+let appNamesInUse: [Int32: String] = [501: "REAPER", 7332: "Safari Graphics and Media"]
+
+let reaper = DeviceUser(object: 90, processID: 501, isRecording: true, isPlaying: true)
+let browser = DeviceUser(object: 91, processID: 7332, isRecording: false, isPlaying: true)
 
 enum Situation {
     static let stageBox = reading("Stage Box 1-8", first: 1, count: 8, sender: "10.46.70.20",
@@ -124,6 +129,12 @@ enum Situation {
         faulty[2].with(interface: "en0", runningFor: 10_560, wrongFormat: .init(payloadType: 98, payloadBytes: 288)),
         faulty[3].with(interface: "en0", runningFor: 10_560),
         faulty[4].with(nextTryInMs: 29_400)
+    ]
+
+    /// The network of the send streams is off
+    static let restarting = [
+        faulty[0].with(interface: "en0", runningFor: 10_560),
+        reading("Playback", .send, first: 1, count: 2, .noNetwork, address: "239.69.1.2").with(interface: "en0")
     ]
 
     static let waiting = [

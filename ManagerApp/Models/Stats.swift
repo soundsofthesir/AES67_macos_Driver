@@ -102,7 +102,7 @@ private extension StreamReading {
     var isSilent: Bool {
         switch fault {
         case .noPackets, .couldNotStart: return true
-        case .wrongFormat, nil: return false
+        case .wrongFormat, .noNetwork, nil: return false
         }
     }
 

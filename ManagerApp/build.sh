@@ -41,6 +41,7 @@ SOURCES=(
   Models/ClockHistory.swift
   Models/Stats.swift
   Models/DriverProblem.swift
+  Models/DeviceUsers.swift
   Models/AppNames.swift
   Models/ManagerModel.swift
   Models/SystemChecks.swift

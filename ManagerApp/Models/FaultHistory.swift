@@ -42,7 +42,9 @@ struct FaultRecord: Identifiable, Equatable {
         case (.noPackets, nil): what = localized("no packets")
         case (.wrongFormat, _): what = localized("wrong format")
         case (.couldNotStart, _): what = localized("could not start")
-        case (.noClock, _), (.noNetwork, _): what = text
+        case (.noNetwork, let seconds?): what = localized("no network for %@", durationText(seconds))
+        case (.noNetwork, nil): what = localized("no network")
+        case (.noClock, _): what = text
         }
         return start.map { localized("%1$@, %2$@", timeText($0), what) } ?? what
     }
@@ -169,6 +171,7 @@ private extension StreamReading {
         case .noPackets: return .some(.noPackets)
         case .wrongFormat: return .some(.wrongFormat)
         case .failedToStart: return .some(.couldNotStart)
+        case .noNetwork: return .some(.noNetwork)
         case .playing, .waitingForApp, .turnedOff: return .some(nil)
         case nil: return nil
         }

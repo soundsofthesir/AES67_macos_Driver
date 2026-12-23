@@ -10,6 +10,7 @@ enum StreamFault: Equatable {
     case noPackets(seconds: Int?)
     case wrongFormat
     case couldNotStart(reason: String?)
+    case noNetwork
 
     /// The reason has a line of its own
     var text: String {
@@ -18,6 +19,7 @@ enum StreamFault: Equatable {
         case .noPackets(nil): return localized("No packets")
         case .wrongFormat: return localized("Wrong format")
         case .couldNotStart: return localized("Could not start")
+        case .noNetwork: return localized("No network")
         }
     }
 }
@@ -75,6 +77,7 @@ extension StreamReading {
             return .noPackets(seconds: counters.lastPacketAgeMs.map { Int(min($0, UInt64(Int32.max)) / 1000) })
         case .wrongFormat: return .wrongFormat
         case .failedToStart(let reason): return .couldNotStart(reason: reason.map(singleLine))
+        case .noNetwork: return .noNetwork
         case .playing, .waitingForApp, .turnedOff, nil: return nil
         }
     }
@@ -108,7 +111,7 @@ extension StreamReading {
         case .couldNotStart(let reason):
             return [reason.map { Fact(label: localized("Reason"), value: $0) },
                     nextTryText.map { Fact(label: localized("Next try"), value: $0) }].compactMap { $0 }
-        case nil: return []
+        case .noNetwork, nil: return []
         }
     }
 

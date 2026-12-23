@@ -21,7 +21,7 @@ func model(_ connection: DriverConnection, tab: ManagerTab = .streams, selected:
     let names = ["en0": "Ethernet", "en7": "USB LAN"]
     let model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil),
                              interfaceNames: { names },
-                             appNames: { sortedNames($0.compactMap { appsInUse[$0] }) }, appVersion: "0.1.0")
+                             appNames: { appsInUse($0) { appNamesInUse[$0] } }, appVersion: "0.1.0")
     model.isAdvanced = isAdvanced
     model.take(connection, at: situationTime)
     model.select(selected)
@@ -31,10 +31,10 @@ func model(_ connection: DriverConnection, tab: ManagerTab = .streams, selected:
 
 /// What a driver with protocol 1.2 says
 func now(_ streams: [StreamReading], ptp clock: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
-         usedBy: [Int32] = [501, 7332]) -> DriverData {
+         users: [DeviceUser] = [reaper, browser]) -> DriverData {
     var clock = clock
     if clock?.receiving == true { clock?.networkInterface = "en0" }
-    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, usedBy: usedBy, ptpInterface: "en0")
+    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0")
     data.descriptions = Dictionary(uniqueKeysWithValues: streams
         .filter { $0.entry.direction == .send && $0.activity == .playing }
         .compactMap { stream in stream.status.map { ($0.id, "v=0") } })
@@ -168,7 +168,7 @@ if #available(macOS 14, *) {
     drawWindow("03-fault-advanced", model(.connected(faulty), selected: "Reaper stems", isAdvanced: true))
     drawWindow("04-no-clock", model(.connected(now(Situation.runningNow, ptp: noClock))))
     drawWindow("16-ptp-no-network", model(.connected(now(Situation.runningNow, ptp: noNetwork))))
-    drawWindow("05-waiting-for-app", model(.connected(now(Situation.waiting, usedBy: []))))
+    drawWindow("05-waiting-for-app", model(.connected(now(Situation.waiting, users: [browser]))))
     drawWindow("06-no-driver", model(.noDriver(isInstalled: true)))
     drawWindow("07-driver-too-old", model(.tooOld(version: "0.1.0 build 24 (abc1234)")))
     drawWindow("08-no-streams", model(.connected(now([]))))
@@ -184,6 +184,7 @@ if #available(macOS 14, *) {
     drawWindow("18-wrong-format", model(.connected(faulty), selected: "Comms Program"))
     drawWindow("19-older-driver", model(.connected(driverData(Situation.faulty)), selected: "Comms Program",
                                         isAdvanced: true))
+    drawWindow("26-send-no-network", model(.connected(now(Situation.restarting)), selected: "Playback", isAdvanced: true))
     draw("20-menu", MenuPanel(model: model(.connected(running))) {})
     draw("21-menu-fault", MenuPanel(model: history(Situation.faultyNow)) {})
     draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})

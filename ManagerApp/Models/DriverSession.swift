@@ -41,6 +41,8 @@ protocol DriverSource: AnyObject {
     /// Whether the driver's files are there, which Core Audio may not have loaded
     func isInstalled() -> Bool
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
+    /// The processes that play or record through the device. Nil if this macOS can't tell.
+    func users(of device: AudioObjectID) -> [DeviceUser]?
 }
 
 /// What the views can show
@@ -66,6 +68,9 @@ struct DriverData: Equatable {
     var loadSeenAt: Date?
     /// The SDP of each announced send stream, while somebody wants one
     var descriptions: [UUID: String] = [:]
+    /// Who plays or records through the device, while somebody wants to know.
+    /// Nil if it isn't known.
+    var users: [DeviceUser]?
     /// The interface that PTP is set to, as the driver named it last in this
     /// load. It stays after the interface has gone, when the driver names
     /// none. Nil if PTP can choose: it could have moved to another one since.
@@ -107,6 +112,9 @@ final class DriverSession {
     private var tooOldReads = 0
     private var wantsDescriptions = false
     private var descriptions: [UUID: String] = [:]
+    private var wantsUsers = false
+    private var users: [DeviceUser]?
+    private var restarts = StreamRestarts()
     private var ptpInterface: String?
 
     init(source: DriverSource, now: @escaping () -> Date = Date.init) {
@@ -152,6 +160,14 @@ final class DriverSession {
         update()
     }
 
+    /// The processes that use the device are read with each status while this is on
+    func setWantsUsers(_ wanted: Bool) {
+        guard wanted != wantsUsers else { return }
+        wantsUsers = wanted
+        readUsers()
+        update()
+    }
+
     /// Call once a second while someone looks
     func readAgain() {
         guard isWatched else { return }
@@ -183,7 +199,12 @@ final class DriverSession {
         }
         let version = source.read(.version, of: device).text
         connection = connect(to: device, version: version)
-        if !isConnected { forgetStatus() }
+        guard isConnected else {
+            forgetStatus()
+            return
+        }
+        readUsers()
+        update()
     }
 
     private func connect(to device: AudioObjectID, version: String?) -> DriverConnection {
@@ -243,6 +264,7 @@ final class DriverSession {
             return
         }
         readDescriptions()
+        readUsers()
         update()
     }
 
@@ -265,6 +287,7 @@ final class DriverSession {
             earlierStatus = status
         }
         status = new
+        restarts.add(new)
         ptpInterface = new.ptp?.fixedInterface == true ? new.ptp?.networkInterface ?? ptpInterface : nil
         return true
     }
@@ -278,17 +301,26 @@ final class DriverSession {
         descriptions = Dictionary(new.descriptions.map { ($0.id, $0.sdp) }, uniquingKeysWith: { first, _ in first })
     }
 
+    private func readUsers() {
+        users = nil
+        guard wantsUsers, isConnected, status != nil, let device else { return }
+        users = source.users(of: device)
+    }
+
     private func message<Message: Decodable>(_ property: DriverProperty, of device: AudioObjectID) -> Message? {
         source.read(property, of: device).text.flatMap { try? DriverMessage.decode(Message.self, from: $0) }
     }
 
-    private var readings: [StreamReading] { streamReadings(list: list, status: status, earlier: earlierStatus) }
+    private var readings: [StreamReading] { 
+        streamReadings(list: list, status: status, earlier: earlierStatus, restarting: restarts.streams)
+    }
 
     private func update() {
         guard case .connected(var data) = connection else { return }
         data.status = status
         data.streams = readings
         data.descriptions = descriptions
+        data.users = users
         data.ptpInterface = ptpInterface
         connection = .connected(data)
     }
@@ -297,6 +329,8 @@ final class DriverSession {
         status = nil
         earlierStatus = nil
         descriptions = [:]
+        users = nil
+        restarts = StreamRestarts()
         oldReads = 0
     }
 }

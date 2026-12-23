@@ -13,6 +13,9 @@ enum StreamActivity: Equatable {
     /// The driver tries a loaded stream again by itself. The reason is the
     /// driver's text, and nil until the list has it.
     case failedToStart(reason: String?)
+    /// A send stream that the driver starts again and again. It does that while
+    /// the stream's network is off, and says that the stream runs.
+    case noNetwork
     /// Turned off in streams.json
     case turnedOff
 }
@@ -36,7 +39,8 @@ struct StreamReading: Identifiable, Equatable {
     let activity: StreamActivity?
     /// Nil until there are two readings
     let change: CounterChange?
-    /// When it last started. Nil while it doesn't run, or the driver doesn't say.
+    /// When it last started. Nil while it doesn't run or doesn't keep running,
+    /// or the driver doesn't say.
     var runningSince: Date?
 }
 
@@ -44,10 +48,40 @@ struct StreamReading: Identifiable, Equatable {
 /// longest packets of a stream come 50 times a second.
 private let fewestWrongPackets: UInt64 = 10
 
+/// The send streams that don't keep running
+struct StreamRestarts {
+    /// The driver tries about once a second
+    static let longestTry: UInt64 = 3000
+    /// One can be a change of the stream's settings
+    static let fewestRestarts = 2
+
+    private var startsMs: [UUID: UInt64] = [:]
+    private var counts: [UUID: Int] = [:]
+
+    var streams: Set<UUID> { Set(counts.filter { $0.value >= Self.fewestRestarts }.keys) }
+
+    mutating func add(_ status: DriverMessage.Status) {
+        var starts: [UUID: UInt64] = [:]
+        var new: [UUID: Int] = [:]
+        for stream in status.streams {
+            guard case .send = stream.counters, stream.state == .running, let running = stream.runningForMs,
+                  running <= status.madeAtMs else { continue }
+            let start = status.madeAtMs - running
+            starts[stream.id] = start
+            guard running < Self.longestTry else { continue }
+            // The two times are read one after the other, so they can differ a little
+            let hasRestarted = startsMs[stream.id].map { start > $0 + 100 } ?? false
+            new[stream.id] = counts[stream.id, default: 0] + (hasRestarted ? 1 : 0)
+        }
+        startsMs = starts
+        counts = new
+    }
+}
+
 /// Joins the list with the live status. `earlier` is the reading before
 /// `status`, from the same load of the driver.
 func streamReadings(list: DriverMessage.StreamList, status: DriverMessage.Status?,
-                    earlier: DriverMessage.Status?) -> [StreamReading] {
+                    earlier: DriverMessage.Status?, restarting: Set<UUID> = []) -> [StreamReading] {
     let now = statusByID(status)
     let before = statusByID(earlier)
     // Of two entries with one ID the driver loads only the first, and lists
@@ -58,10 +92,12 @@ func streamReadings(list: DriverMessage.StreamList, status: DriverMessage.Status
         let live = ownID.flatMap { now[$0] }
         let last = ownID.flatMap { before[$0] }
         let change = counterChange(from: last, at: earlier?.madeAtMs, to: live, at: status?.madeAtMs)
+        let isRestarting = ownID.map(restarting.contains) ?? false
         return StreamReading(id: ownID?.uuidString ?? "entry \(index)", entry: stream.entry,
                              isReadable: stream.readable, status: live,
-                             activity: streamActivity(stream, status: live, earlier: last, change: change),
-                             change: change, runningSince: startTime(live, at: status?.madeAtMs))
+                             activity: isRestarting ? .noNetwork
+                                 : streamActivity(stream, status: live, earlier: last, change: change),
+                             change: change, runningSince: isRestarting ? nil : startTime(live, at: status?.madeAtMs))
     }
 }
 

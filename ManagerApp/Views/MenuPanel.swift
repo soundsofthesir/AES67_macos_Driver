@@ -34,8 +34,11 @@ struct MenuPanel: View {
             }
             line(localized("Receive"), Figure(text: localized("%lld streams", groups.receive.count)))
             line(localized("Send"), Figure(text: localized("%lld streams", groups.send.count)))
-            if !model.apps.isEmpty {
-                line(localized("Apps"), Figure(text: model.apps.joined(separator: ", ")))
+            if !model.apps.recording.isEmpty {
+                line(localized("Recording"), Figure(text: model.apps.recording.joined(separator: ", ")))
+            }
+            if !model.apps.playing.isEmpty {
+                line(localized("Playing"), Figure(text: model.apps.playing.joined(separator: ", ")))
             }
         }
     }
@@ -45,6 +48,7 @@ struct MenuPanel: View {
             Text(label).foregroundColor(.secondary)
             Spacer()
             FigureText(figure: value).multilineTextAlignment(.trailing).lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)

@@ -139,9 +139,9 @@ private func testNewFacts() {
 }
 
 private func testAppNames() {
-    func name(_ path: String?, _ listed: String? = nil, isInDock: Bool = false, _ bundleID: String? = nil) -> String {
-        appName(ProcessFacts(path: path, listedName: listed, isInDock: isInDock, bundleID: bundleID),
-                openApps: ["Safari", "Safari Technology Preview", "Mail"], bundleName: { "<\($0)>" }) ?? "nil"
+    func name(_ path: String?, _ listed: String? = nil, isInDock: Bool = false, user: UInt32? = 501) -> String {
+        appName(ProcessFacts(path: path, userID: user, listedName: listed, isInDock: isInDock),
+                bundleName: { "<\($0)>" }) ?? "nil"
     }
     expectEqual(name("/Applications/REAPER.app/Contents/MacOS/REAPER", "REAPER", isInDock: true), "REAPER", "an app")
     expectEqual(name("/Applications/Google Chrome.app/Contents/Frameworks/F.framework/Helpers/Google Chrome Helper.app"
@@ -150,13 +150,13 @@ private func testAppNames() {
     expectEqual(name("/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
                      "Simulator", isInDock: true), "Simulator", "an app inside another")
     let gpu = "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
-    expectEqual(name(gpu, "Safari Graphics and Media", "com.apple.WebKit.GPU"), "Safari", "Safari's helper")
-    expectEqual(name(gpu, "Safari Technology Preview Graphics and Media", "com.apple.WebKit.GPU"),
-                "Safari Technology Preview", "the longer name")
-    expectEqual(name(gpu, "Notes Graphics and Media", "com.apple.WebKit.GPU"), "Notes Graphics and Media", "app not known")
-    expectEqual(name("/opt/tool", "Mail Merge", "org.example"), "Mail Merge", "only WebKit's names are cut")
-    expectEqual(name("/usr/local/bin/aes67ctl"), "nil", "the keepalive service")
-    expectEqual(name("/Users/me/build/aes67ctl"), "nil", "the same from a build folder")
+    expectEqual(name(gpu, "Safari Graphics and Media"), "Safari Graphics and Media", "WebKit's helper, as macOS names it")
+    let ctl = "/usr/local/bin/aes67ctl"
+    expectEqual(name(ctl, user: nobodyUserID), "nil", "the keepalive service")
+    expectEqual(name(ctl), "aes67ctl", "its program, started by someone else")
+    expectEqual(name(ctl, user: nil), "aes67ctl", "a user that isn't known")
+    expectEqual(name("/Users/me/build/aes67ctl", user: nobodyUserID), "aes67ctl", "another program of that name")
+    expectEqual(name("/opt/tool", user: nobodyUserID), "tool", "another process of that user")
     expectEqual(name("/usr/sbin/coreaudiod"), "nil", "a part of macOS")
     expectEqual(name(gpu), "nil", "a part of macOS that isn't listed")
     expectEqual(name("/opt/homebrew/bin/ffplay"), "ffplay", "a command")
@@ -166,7 +166,13 @@ private func testAppNames() {
     // This process and launchd, which belongs to another user
     expectTrue(processFacts(getpid()).path?.hasSuffix("/TestManagerAppHelpers") == true, "path of this process")
     expectEqual(processFacts(1).path ?? "nil", "/sbin/launchd", "path of another user's process")
+    expectTrue(processFacts(getpid()).userID == geteuid() && processFacts(1).userID == 0, "users of both")
     expectTrue(processFacts(-1) == ProcessFacts(), "no such process")
+
+    let apps = appsInUse([reaper, browser, DeviceUser(object: 92, processID: 502, isRecording: true, isPlaying: false)]) {
+        [501: "REAPER", 7332: "Safari", 502: "REAPER"][$0]
+    }
+    expectTrue(apps == AppsInUse(recording: ["REAPER"], playing: ["REAPER", "Safari"]), "an app of both directions")
 }
 
 private func text(_ facts: [Fact]) -> String { facts.map { "\($0.label): \($0.value)" }.joined(separator: "; ") }

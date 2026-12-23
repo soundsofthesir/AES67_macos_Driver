@@ -5,7 +5,7 @@ import Foundation
 
 private func model(_ monitor: DriverMonitor? = nil, longestLiveAge: TimeInterval = 5,
                    names: @escaping () -> [String: String] = { ["en0": "Ethernet"] },
-                   apps: @escaping ([Int32]) -> [String] = { _ in [] }) -> ManagerModel {
+                   apps: @escaping ([DeviceUser]) -> AppsInUse = { _ in AppsInUse() }) -> ManagerModel {
     ManagerModel(monitor: monitor, settings: AppSettings(defaults: nil),
                  interfaceNames: names, appNames: apps, appVersion: "1.0", longestLiveAge: longestLiveAge)
 }
@@ -16,6 +16,7 @@ func testModel() {
     testInterfaceNames()
     testAddressNames()
     testApps()
+    testUserReads()
     testDescriptionReads()
     testWarningStays()
     testInstalledLater()
@@ -134,30 +135,52 @@ private func testAddressNames() {
 
 private func testApps() {
     let lock = NSLock()
-    var asked: [[Int32]] = []
+    var asked: [[DeviceUser]] = []
     var wasOnMainThread = false
-    let model = model(apps: { processes in
+    let model = model(apps: { users in
         lock.withLock {
-            asked.append(processes)
+            asked.append(users)
             wasOnMainThread = wasOnMainThread || Thread.isMainThread
         }
-        return sortedNames(processes.compactMap { appsInUse[$0] })
+        return appsInUse(users) { appNamesInUse[$0] }
     })
-    func expectApps(_ usedBy: [Int32]?, _ expected: [String], _ name: String) {
-        model.take(.connected(driverData(Situation.running, protocolMinor: 2, usedBy: usedBy)), at: situationTime)
-        waitUntil(name) { model.apps == expected }
+    let service = DeviceUser(object: 92, processID: 99, isRecording: false, isPlaying: true)
+    let onlyPlaying = DeviceUser(object: 90, processID: 501, isRecording: false, isPlaying: true)
+    func expectApps(_ users: [DeviceUser]?, _ recording: [String], _ playing: [String], _ name: String) {
+        model.take(.connected(driverData(Situation.running, users: users)), at: situationTime)
+        waitUntil(name) { model.apps == AppsInUse(recording: recording, playing: playing) }
     }
-    expectApps(nil, [], "an older driver doesn't say")
-    expectApps([], [], "no app")
-    expectApps([7332, 501], ["REAPER", "Safari"], "two apps")
-    expectApps([7332, 501], ["REAPER", "Safari"], "the same two")
-    expectApps([501], ["REAPER"], "one has stopped")
-    expectApps([99], [], "only the keepalive service")
-    expectTrue(lock.withLock { asked } == [[7332, 501], [501], [99]], "asked only after a change")
+    let safari = "Safari Graphics and Media"
+    expectApps(nil, [], [], "a macOS that can't tell")
+    expectApps([], [], [], "no app")
+    expectApps([browser, reaper], ["REAPER"], ["REAPER", safari], "two apps")
+    expectApps([browser, reaper], ["REAPER"], ["REAPER", safari], "the same two")
+    expectApps([reaper], ["REAPER"], ["REAPER"], "the first has stopped")
+    expectApps([onlyPlaying], [], ["REAPER"], "it no longer records")
+    expectApps([service], [], [], "only the keepalive service")
+    expectTrue(lock.withLock { asked } == [[browser, reaper], [reaper], [onlyPlaying], [service]], "asked only after a change")
     expectTrue(!lock.withLock { wasOnMainThread }, "app names are never read on the main thread")
-    expectApps([501], ["REAPER"], "an app again")
+    expectApps([reaper], ["REAPER"], ["REAPER"], "an app again")
     model.forgetStatus()
-    expectTrue(model.apps.isEmpty, "not known without a status")
+    expectTrue(model.apps == AppsInUse(), "not known without a status")
+}
+
+/// Core Audio is asked only while a view shows the apps
+private func testUserReads() {
+    let driver = CountingDriver()
+    let monitor = DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 0.02, retryInterval: 0.01)
+    let model = model(monitor, apps: { users in appsInUse(users) { appNamesInUse[$0] } })
+    waitUntil("the menu bar symbol reads the status") { driver.statusReads > 3 }
+    expectTrue(driver.userReads == 0, "but not the apps")
+    let window = UUID()
+    model.setVisible(window, true)
+    waitUntil("apps in the window") { model.apps.playing == ["REAPER"] }
+    model.setVisible(window, false)
+    waitUntil("none without a window") { model.apps == AppsInUse() }
+    run(0.05)
+    let before = (users: driver.userReads, status: driver.statusReads)
+    waitUntil("the symbol goes on") { driver.statusReads > before.status + 3 }
+    expectTrue(driver.userReads == before.users, "without the apps")
 }
 
 /// The SDPs are read only while the window can offer one
@@ -239,6 +262,7 @@ private final class CountingDriver: DriverSource {
     private var installed = false
     private var descriptions = #"[{"id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "sdp": "v=0\r\n"}]"#
     private var descriptionCount = 0
+    private var userCount = 0
     let hasDevice: Bool
     let streams: String
     let status: String
@@ -251,6 +275,7 @@ private final class CountingDriver: DriverSource {
 
     func setDescriptions(_ text: String) { lock.withLock { descriptions = text } }
     var descriptionReads: Int { lock.withLock { descriptionCount } }
+    var userReads: Int { lock.withLock { userCount } }
 
     func install() { lock.withLock { installed = true } }
     var statusReads: Int { lock.withLock { reads } }
@@ -260,6 +285,12 @@ private final class CountingDriver: DriverSource {
     func listenToStreamList(of device: AudioObjectID) {}
     func findDevice() -> AudioObjectID? { hasDevice ? 7 : nil }
     func isInstalled() -> Bool { lock.withLock { installed } }
+    func users(of device: AudioObjectID) -> [DeviceUser]? {
+        lock.withLock {
+            userCount += 1
+            return [reaper]
+        }
+    }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         switch property {

@@ -49,6 +49,8 @@
 "Lost" = "Lost";
 "no packets for %@" = "no packets for %@";
 "no packets" = "no packets";
+"no network for %@" = "no network for %@";
+"no network" = "no network";
 "wrong format" = "wrong format";
 "could not start" = "could not start";
 "%1$@, %2$@" = "%1$@, %2$@";
@@ -149,6 +151,8 @@
 "Open AES67 Manager" = "Open AES67 Manager";
 "%lld more" = "%lld more";
 "Earlier" = "Earlier";
+"Recording" = "Recording";
+"Playing" = "Playing";
 
 // SettingsView.swift
 "Advanced view" = "Advanced view";
@@ -159,7 +163,8 @@
 // Sidebar.swift
 "Waiting for an app to use AES67 Device" = "Waiting for an app to use AES67 Device";
 "Other" = "Other";
-"Apps" = "Apps";
+"Recording: %@" = "Recording: %@";
+"Playing: %@" = "Playing: %@";
 
 // StatsTables.swift
 "How long before its playout time the latest packet of the last second arrived" = "How long before its playout time the latest packet of the last second arrived";

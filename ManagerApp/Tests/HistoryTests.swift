@@ -37,6 +37,9 @@ private func testFaultTimes() {
     let failed = reading("A", first: 1, count: 1, .failedToStart(reason: "x"))
     expectEqual(records([(0, playing, locked), (1, failed, locked), (2, playing, locked)]), "1 A Could not start over",
                 "failed start")
+    let offline = reading("A", .send, first: 1, count: 1, .noNetwork)
+    expectEqual(records([(0, playing, locked), (1, offline, locked), (4, offline, locked), (5, playing, locked)]),
+                "1 A No network for 3 s over", "a send stream without its network")
     // A stream starts: one reading doesn't tell yet
     let unknown = reading("A", first: 1, count: 1, nil)
     expectEqual(records([(0, playing, locked), (1, unknown, locked), (2, silence(1), locked)]),
