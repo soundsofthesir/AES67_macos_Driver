@@ -226,9 +226,9 @@ struct DriverSettings: View {
             Section("Driver Status") {
                 HStack {
                     Text("Status")
-                        .accessibilityHidden(true)  // the badge has this label
                     Spacer()
-                    StatusBadge(isConnected: driverManager.isDriverLoaded)
+                    Text(driverManager.isDriverLoaded ? localized("Driver Loaded") : localized("Driver Not Loaded"))
+                        .foregroundColor(.secondary)
                 }
 
                 HStack {
