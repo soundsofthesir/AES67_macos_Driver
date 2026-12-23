@@ -387,8 +387,9 @@ public:
         // servo is Locked again when it has passed the test to acquire lock.
         //
         // Not followed this way: a step of upStepMinNs or less, and one that comes
-        // while neither line is trusted, nor was lately (trustMemorySyncs). The
-        // Syncs from before it then tilt the line until they leave the window.
+        // while neither line is trusted, nor was lately (trustMemorySyncs).
+        // Delay_Reqs can still show that one (upDelays). If they don't, the
+        // Syncs from before it tilt the line until they leave the window.
         // 0 upStepSyncs: off
         size_t upStepSyncs{3};
         size_t upStepPileSyncs{3};
@@ -399,6 +400,35 @@ public:
         // of the time since the first must be at least this fraction as high
         // as the highest
         double upStepEarlyFraction{0.8};
+        // A step up that the Syncs alone can't show, most often because too few
+        // are unqueued for a trusted line, or some came early. A step raises
+        // the Delay_Reqs by the same amount, the unqueued ones too, and
+        // queueing seldom holds all of those. So the Syncs are also measured
+        // against the servo's own line when that is not trusted, once it has
+        // half a window of Syncs. The step is followed, as above, when all of these hold for the Syncs since one
+        // of the first few above the line:
+        // - upStepPileSyncs of them agree on a height of more than
+        //   upStepMinNs, and those are spread over upDelaysSpanSeconds or
+        //   more. After a change of rate, or on a tilted line, the later ones
+        //   are higher. With 8 s instead of 16, more steps were found, but
+        //   Syncs held for 30 s of every minute were then taken for one more
+        //   often;
+        // - none of them is higher, or one where early timestamps are about;
+        // - they are upStepShare of the Syncs or more, and one in the first
+        //   half of the time is about as high (upStepEarlyFraction);
+        // - no Sync before them was between the line and that height, or one
+        //   where early timestamps are about;
+        // - so many Delay_Reqs were sent since that upDelaysExpected of them
+        //   should be lower than the step allows, going by those from before,
+        //   and at most upDelaysLow of that number are;
+        // - upDelaysNear Delay_Reqs are where the lowest from before would be
+        //   after the step.
+        // At 32 Sync/s or more the limit of 512 Syncs is too short for this.
+        // 0 upDelaysNear: off
+        size_t upDelaysNear{2};
+        double upDelaysExpected{8.0};
+        double upDelaysLow{0.1};
+        double upDelaysSpanSeconds{16.0};
         // The pile: this many Syncs at most trustBandNs below the line, and
         // trustExcessSyncs more than in the band of the same width below
         // that. Queued Syncs spread out, so they fill both bands alike. With 6
@@ -744,6 +774,13 @@ private:
         std::vector<double> all;  // the residuals of all, lowest first
     };
 
+    // A step up that Delay_Reqs have to show too (#339). counted, rising and
+    // so on are not used
+    struct UpStepWithDelays {
+        UpStep step;
+        UnqueuedDelays before;  // those from before the first of its Syncs
+    };
+
     // The Syncs since the last one on the line, while none is on it (#367)
     struct SmallDownStep {
         LineSnapshot line;    // before the first of them
@@ -886,7 +923,19 @@ private:
     void endUpStepSuspicion();  // not a step: its Syncs above the line came alone
     bool upStepSuspected() const;
     bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
-    void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
+    // The highest height that upStepPileSyncs of these share. Sorts them, highest first
+    std::optional<double> agreedHeight(std::vector<double>& heights) const;
+    void trackUpStepWithDelays(const Sample& sample, double error);
+    std::optional<UpStepWithDelays> startUpStepWithDelays(const Sample& sample, double error) const;
+    void judgeUpStepWithDelays();
+    // The height of a step that came just before this one of the Syncs, if they
+    // and the Delay_Reqs show one
+    std::optional<double> stepHeightFrom(size_t first, bool earlySyncs) const;
+    // Whether the Delay_Reqs sent since then came back higher by this much
+    bool delaysRoseBy(double height, uint64_t sinceHostNs) const;
+    bool upStepWithDelaysConfirmed() const { return upWithDelays_ && upWithDelays_->step.heightNs; }
+    // Keeps the timeline, or starts a new one over positiveStepThresholdNs
+    void followUpStep(const UpStep& step);
     void trackSmallDownStep(const Sample& sample, double error);
     // The newest Sync on this line, if it came within smallDownWindows windows
     // and no long gap came after it. An index into samples_
@@ -931,6 +980,7 @@ private:
     std::deque<RecentSync> recent_;        // newest last
     std::optional<DownStep> downStep_;     // while a step down is suspected
     std::optional<UpStep> upStep_;         // while a small step up is suspected
+    std::optional<UpStepWithDelays> upWithDelays_;  // while Syncs come above a line that may not be trusted
     std::optional<SmallDownStep> smallDown_;  // while no Sync comes on the line
     std::optional<TrustedLine> lastTrusted_;  // on this timeline, since the last small step
     std::deque<uint64_t> loneAbove_;       // host times of Syncs above the line that were no step

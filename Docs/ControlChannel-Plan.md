@@ -4,7 +4,7 @@ Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/sou
 
 This is a design. [Steps](#steps) says which parts are built. Steps 1 to 3 and 6 are among them: the driver publishes status and the stream list, `aes67ctl status` shows them, and `aes67ctl reload` has the driver read `streams.json` again. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
-The probe of step 0 ran on 23 December 2026 on a GitHub runner with macOS 15.8.3, and all ten items passed ([results](Spikes/S5-Control-Channel.md#results)). "Step 0 showed" below means that run. It says nothing about macOS 26. Items 6 and 10, and the sound part of item 7, still need a real Mac.
+The probe of step 0 ran on two machines on 23 December 2026, and all ten items passed on both ([results](Spikes/S5-Control-Channel.md#results)). The first was a GitHub runner with macOS 15.8.3 and System Integrity Protection (SIP) off. The second was a virtual machine with macOS 27.3.1 and SIP on. "Step 0 showed" below means both, unless a version is named. Nobody has run it on macOS 26, or on macOS 13 to 15 with SIP on.
 
 ## The question
 
@@ -14,10 +14,10 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 
 ## Recommendation
 
-1. **Use custom Core Audio properties on the AES67 device.** The driver already has one, the version (`aesv`), and `aes67ctl version` reads it. [Step 0](#step-0-probe) showed on macOS 15.8.3 that a client can also write one. This needs no helper process, no entitlement and no signing team.
+1. **Use custom Core Audio properties on the AES67 device.** The driver already has one, the version (`aesv`), and `aes67ctl version` reads it. [Step 0](#step-0-probe) showed on macOS 15.8.3 and 27.3.1 that a client can also write one. This needs no helper process, no entitlement and no signing team.
 2. **Send JSON text in them**, with stream entries in the form `streams.json` has.
 3. **Start with status, which only reads.** Then add a reload of `streams.json` without a restart. Then add changes made directly by an app.
-4. **Let only administrators change streams.** An app proves it by sending a key from a file that only administrators can read. This worked in step 0, but with System Integrity Protection (SIP) off, so a real Mac still has to confirm it. The owner [decided](#decisions) that administrators need no password.
+4. **Let only administrators change streams.** An app proves it by sending a key from a file that only administrators can read. This worked in step 0, also with SIP on. The owner [decided](#decisions) that administrators need no password.
 
 ## What happens today
 
@@ -39,7 +39,7 @@ Apple's text is in the overview of `CoreAudio/AudioServerPlugIn.h`, repeated in 
 - It may talk to other processes, but must list the Mach services it uses under `AudioServerPlugIn_MachServices` in its Info.plist.
 - The host offers [storage](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/writetostorage) that lasts across restarts.
 
-The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-Storage.md) showed that the driver can read and write `/Library/Application Support/AES67Driver`. The driver depends on that already, against Apple's text. A new channel should not add a second dependency of that kind.
+The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-Storage.md) showed that the driver can read and write `/Library/Application Support/AES67Driver`. The driver depends on that already, against Apple's text. A new channel should not add a second dependency of that kind. On macOS 27.3.1 the driver's process had no sandbox at all, on a real Mac and in the virtual machine ([S5](Spikes/S5-Control-Channel.md#the-sandbox-of-the-drivers-process)). Another macOS version can differ, so the driver must still cope with a refused file.
 
 ## Options
 
@@ -57,16 +57,18 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 
 **How it works.** The driver lists its properties, and Core Audio carries the values between the driver and its clients. Two types are allowed, text (`CFString`) and property lists ([`AudioServerPlugInCustomPropertyInfo`](https://developer.apple.com/documentation/coreaudio/audioserverplugincustompropertyinfo)). A client reads, writes ([`AudioObjectSetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioobjectsetpropertydata(_:_:_:_:_:_:))) and listens for changes ([`AudioObjectAddPropertyListenerBlock`](https://developer.apple.com/documentation/coreaudio/audioobjectaddpropertylistenerblock(_:_:_:_:))). The driver reports a change with [`PropertiesChanged`](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/propertieschanged). The header allows that call for a device when the change doesn't affect IO or the device's structure, as is the case here.
 
-**What we know.** Reading works: a comment in `AES67Device.cpp` says so, and `aesv` depends on it. Writing works too: step 0 showed it on macOS 15.8.3, for an administrator and for the account `nobody`, with a small driver that uses libASPL as ours does. Two open source drivers also do it: [Background Music](https://github.com/kyleneideck/BackgroundMusic/blob/8c25450e9b0d3867417c4872018b03fb30c0c85c/BGMDriver/BGMDriver/BGM_Device.cpp#L1166) takes app volumes from its app this way, and [eqMac](https://github.com/bitgapp/eqMac/blob/04e5a3a9bd3a65f2b5105cf54a76d2c72a1d00d7/native/driver/Source/EQMDevice.swift#L98-L100) has three properties that can be written. libASPL calls property code on a thread that isn't real-time ([`Object.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Object.hpp)).
+**What we know.** Reading works: a comment in `AES67Device.cpp` says so, and `aesv` depends on it. Writing works too: step 0 showed it on macOS 15.8.3 and 27.3.1, for an administrator and for the account `nobody`, with a small driver that uses libASPL as ours does. Two open source drivers also do it: [Background Music](https://github.com/kyleneideck/BackgroundMusic/blob/8c25450e9b0d3867417c4872018b03fb30c0c85c/BGMDriver/BGMDriver/BGM_Device.cpp#L1166) takes app volumes from its app this way, and [eqMac](https://github.com/bitgapp/eqMac/blob/04e5a3a9bd3a65f2b5105cf54a76d2c72a1d00d7/native/driver/Source/EQMDevice.swift#L98-L100) has three properties that can be written. libASPL calls property code on a thread that isn't real-time ([`Object.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Object.hpp)).
 
 **Limits.**
 
-- A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, and step 0 showed on macOS 15.8.3 that the error reaches the client. The result of a change has to be read separately in any case.
-- The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. In step 0 it was the client's own each time, on macOS 15.8.3. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
+- A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, and step 0 showed on macOS 15.8.3 and 27.3.1 that the error reaches the client. The result of a change has to be read separately in any case.
+- The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. In step 0 it was the client's own each time, on macOS 15.8.3 and 27.3.1. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit. Step 0 showed on macOS 15.8.3 that 1 MB passes, read and written. With 256 streams, the status is at most about 160 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
-- A slow getter holds up other calls to its device. Step 0 showed this on macOS 15.8.3 with the probe's device: while a getter took 2 seconds, another process's call to the probe waited almost as long, but calls to other devices didn't wait. Whether a slow getter can interrupt sound is **[not confirmed]**. The probe didn't test a slow setter. Both must return at once.
-- A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. Step 0 showed on macOS 15.8.3 that they don't leak in the driver host: it didn't grow in 10,000 reads and 10,000 writes of 4 KB. `coreaudiod` stayed at 6.4 MB over the reads and grew from 6.4 to 6.9 MB over the writes. The probe doesn't judge that, because other apps use `coreaudiod` too.
+- Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 160 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
+- **A getter and a setter must return at once.** A slow one holds up other calls to its device, but not a running app's calls to other devices. Step 0 also showed two worse effects, on macOS 27.3.1 in a virtual machine, with [a second test driver](Spikes/S5-Control-Channel.md#sound-during-a-slow-call):
+  - **The device's sound can stop.** If any app that uses Core Audio quits during the slow call, playing and recording on that device stop until the call returns. That app doesn't have to use the device. Calls of 0.1 seconds had this effect too. Other devices played on. Without an app that quit, there was one gap of 13 ms on the slow device in all runs, and it may come from the virtual machine.
+  - **An app that starts has to wait.** Its first Core Audio calls wait for the end of the slow call, even if it wants another device.
+- A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. Step 0 showed on macOS 15.8.3 that they don't leak in the driver host: it didn't grow in 10,000 reads and 10,000 writes of 4 KB. `coreaudiod` stayed at 6.4 MB over the reads and grew from 6.4 to 6.9 MB over the writes. On macOS 27.3.1 the driver host didn't grow either. The probe doesn't judge `coreaudiod`, because other apps use `coreaudiod` too.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver's tracer writes nothing ([#595](https://github.com/soundsofthesir/AES67_macos_Driver/issues/595)), so an app that reads status once a second doesn't fill the log.
 
 ### XPC with a Mach service
@@ -75,9 +77,9 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 
 **For it.** It has the best caller check. The daemon gets the caller's [user ID](https://developer.apple.com/documentation/xpc/xpc_connection_get_euid(_:)), and from macOS 12 it can [require a code signature](https://developer.apple.com/documentation/xpc/xpc_connection_set_peer_code_signing_requirement(_:_:)). Messages have answers.
 
-**Against it.** It adds a process that must be installed, updated, removed and running, and a second connection that can break. A useful signature rule names a signing team ([TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)). Builds from source are signed ad hoc and have no team, so the rule would shut them out. The plain user ID check needs no team. No paid entitlement is needed. Whether the driver host reaches our service on current macOS is **[not confirmed]**: it did in step 0, but with SIP off.
+**Against it.** It adds a process that must be installed, updated, removed and running, and a second connection that can break. A useful signature rule names a signing team ([TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)). Builds from source are signed ad hoc and have no team, so the rule would shut them out. The plain user ID check needs no team. No paid entitlement is needed. The driver host reached our service in step 0, also with SIP on.
 
-This is the fallback if properties can't carry writes. On macOS 15.8.3 they can. macOS 26 is still to be tested.
+This is the fallback if properties can't carry writes. On macOS 15.8.3 and 27.3.1 they can. Nobody has tested macOS 26.
 
 ### Unix socket
 
@@ -125,7 +127,7 @@ Status and list are separate because the list changes seldom. The driver notifie
 
 ### Reading status
 
-The getter must not wait for `streamsMutex_`, which is held while streams start and stop. So a control thread builds the text and the getter returns a copy of the last one, under a lock held only for that copy.
+The getter must not wait for `streamsMutex_`, which is held while streams start and stop. A getter that waits can stop the device's sound ([Limits](#custom-device-properties)). So a control thread builds the text and the getter returns a copy of the last one, under a lock held only for that copy. The control thread never holds that lock while it builds a text or waits.
 
 The control thread sleeps unless someone reads. A read wakes it, and it refreshes the text once a second until 10 seconds after the last read. Every status has the time it was made, so an app can tell that the first one after a pause is old and read again. The driver makes the first texts while it loads, so there is a text from the first read on.
 
@@ -137,7 +139,7 @@ Status holds only what any user can read in `streams.json` today, plus counters 
 
 1. The app writes a request to `aesq`: the [key](#who-may-change-streams) on the first line, its own random ID on the second, then JSON with the command, the revision it saw and the data. The ID has its own line so that the setter can answer a request for a full queue without reading JSON.
 2. The setter checks the size and then the key, before it reads anything else. Without the right key it returns an error and keeps nothing. So a program without the key can't fill the queue or push out anyone's results.
-3. With the right key, the setter puts the request in a queue of at most 16 and returns. If the queue is full, it adds a refused result.
+3. With the right key, the setter puts the request in a queue of at most 16 and returns. If the queue is full, it adds a refused result. It doesn't parse the JSON, read a file or wait for `streamsMutex_`, because a slow setter can stop the device's sound.
 4. The control thread checks the request, applies it through `StreamManager`, waits for the save, stores the result and notifies.
 5. The app finds its ID in the results. Without one after 10 seconds, it reads the key and the list again, as the key is new after a restart of Core Audio. It doesn't repeat the request blindly. A repeated ID gets the old result and isn't applied twice.
 
@@ -160,16 +162,28 @@ A send stream can put the Mac's sound on the network. macOS asks the user before
 What this does and doesn't give:
 
 - It works for builds from source, and needs no signing, entitlement or password prompt.
-- If the directory is missing or has another owner or mode, the driver refuses changes and status still works.
+- If the directory is missing or isn't exactly as the installer made it, the driver refuses changes and status still works. [The checks](#checks-before-the-driver-writes-the-key) are below.
 - It proves that the *user* is an administrator, not that the *app* is ours. Any program that an administrator runs can read the key. That is weaker than today, when a change needs `sudo` and a password.
 - Other driver plug-ins run as `_coreaudiod` too, so they can read the key, with either mode. They can already write `streams.json` today.
-- Listeners are told only [which property changed](https://developer.apple.com/documentation/coreaudio/audioobjectpropertylistenerproc), not its value, and the driver never returns a request. Step 0 showed on macOS 15.8.3 that another client can't see a written value, by reading or through a listener.
+- Listeners are told only [which property changed](https://developer.apple.com/documentation/coreaudio/audioobjectpropertylistenerproc), not its value, and the driver never returns a request. Step 0 showed on macOS 15.8.3 and 27.3.1 that another client can't see a written value, by reading or through a listener.
 
 **Asking for a password each time** was the safer choice, and the owner [decided](#decisions) against it. It would use the same key, readable by root only: the app would run `aes67ctl` as root, which writes the file, reads the key and sends `reload`. [Authorization Services](https://developer.apple.com/documentation/security/authorization-services) could check a password inside the driver, but that needs a system service that the sandbox may block **[not confirmed]**.
 
 **`reload` needs the key too**, though it only makes the driver read a file that root or the driver wrote. Otherwise any program could load a hand edit before the editor is ready.
 
 **Anyone may read status.** Stream names and addresses are readable by every user in `streams.json` already.
+
+#### Checks before the driver writes the key
+
+Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Channel.md#the-key-file)). Owner and mode alone are not enough: an access control list (ACL) on the directory let a standard user read a key with mode 0600. So the driver does this at each load:
+
+1. It opens the directory without following a link, and makes all later calls relative to that open directory.
+2. It refuses the directory unless the owner is its own account, the mode is exactly the planned one, the group is the planned one (`wheel` in step 6, `admin` in step 8a), and there is no ACL. With mode 0750 and the group `staff`, every standard user could read the key.
+3. It deletes the old key and creates a new file that must not exist yet (`O_EXCL` and `O_NOFOLLOW`). This replaces a link, a hard link or a file of another owner without touching what it pointed to. Opening the existing name instead wrote through a link.
+4. It creates that file with mode 0600, clears its ACL and sets the final mode with `fchmod`. Then it checks the file's owner, group and mode, and only after that writes the key.
+5. If any of this fails, it has no key and refuses every change.
+
+**The installer repairs the directory on every install**, not only when it is missing. It replaces a link at `control` with a directory, sets owner, group and mode, removes the ACL (`chmod -N`), and then checks all four. Otherwise the driver would refuse a directory with an ACL for good. The same goes for a change of build: step 8a needs another group and mode than step 6, and going back to a step 6 build needs the old ones again.
 
 ### No work on audio threads
 
@@ -220,7 +234,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
 | 5 | #141 part 1 (saved file), then #141 part 3 (start, stop, retry): two PRs | [#464](https://github.com/soundsofthesir/AES67_macos_Driver/pull/464) | Existing tests pass unchanged, and each part gets its own |
-| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can, and warns before a `reload` that adds a send stream with longer packets | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. Installer tests check owner and mode. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses. The reported latency stays when the send stream with the longest packets goes. `aes67ctl` warns when a new or changed send stream has longer packets than the reported latency, and not when they are equal or shorter |
+| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can, and warns before a `reload` that adds a send stream with longer packets | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. A write returns while `streamsMutex_` is held. Installer tests check owner, group, mode and that there is no ACL, on a new install and over a link, an ACL and the directory of a step 8a build. A directory with a wrong owner, group or mode, with an ACL, or that is a link gives no key, and a link in place of the key file is replaced. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses. The reported latency stays when the send stream with the longest packets goes. `aes67ctl` warns when a new or changed send stream has longer packets than the reported latency, and not when they are equal or shorter |
 | 7 | #141 part 2 (channels) | 5 | As step 5 |
 | 8a | `add` and `remove`. The key readable by administrators | 6, 7 | Old revision, file edited meanwhile, failed save, no free channels, wrong rate. ThreadSanitizer with changes during IO. Installer tests for the new mode |
 | 8b | `remap` | 8a | Move a stream during IO, to free channels and to taken ones. A failed move leaves it on its old channels |
@@ -230,10 +244,10 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 Where the steps stand on 23 December 2026:
 
 - **Built:** steps 1, 2, 3, 5 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** the views of step 4.
-- **Wait for the key file (item 6) on a real Mac with SIP on:** step 6 for the key that only root can read, and step 8a for the one that administrators can read. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more. The probe may run on a real Mac, but has not run there yet.
+- **Can start now:** the views of step 4, and step 6.
+- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 8a can start once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
 
-macOS 26 can still change step 2, if reads give old values there (item 8). It can change step 6 too, if writes fail there (items 1, 2 and 4) or other clients see them (item 9).
+macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 
 ### What each step needs from the StreamManager split
 
@@ -252,7 +266,7 @@ Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/iss
 
 ### Step 0: probe
 
-A small driver and client next to the other spikes in `Tools/`, to run once on a real Mac, at a time the owner chooses. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it and has the [results](Spikes/S5-Control-Channel.md#results). So far it has run only on a GitHub runner with macOS 15.8.3, where all ten items passed. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 (calls) and 8 must be known before step 2, and the rest before step 6.
+A small driver and client next to the other spikes in `Tools/`, to run once on a real Mac, at a time the owner chooses. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it and has the [results](Spikes/S5-Control-Channel.md#results). It has run on a GitHub runner with macOS 15.8.3 and in a virtual machine with macOS 27.3.1 and SIP on, and all ten items passed on both. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 (calls) and 8 must be known before step 2, and the rest before step 6.
 
 1. Text of 1 KB, 64 KB and 1 MB, read and written by a client, arrives whole.
 2. A normal user and an administrator can both read and write.
@@ -260,12 +274,12 @@ A small driver and client next to the other spikes in `Tools/`, to run once on a
 4. A change reaches a listener in another process.
 5. The driver host's memory after 10,000 reads and 10,000 writes.
 6. The driver can create the key file. With mode 0600 only root and `_coreaudiod` can read it, and with group `admin` and mode 0640 administrators can too.
-7. A getter that takes 2 seconds: whether it holds up other apps' Core Audio calls or audio.
+7. A getter that takes 2 seconds: whether it holds up other apps' Core Audio calls or audio. The probe plays only to the default output. Sound on the slow device itself needed [another test](Spikes/S5-Control-Channel.md#sound-during-a-slow-call).
 8. A value that changes once a second, without a notification from the driver: whether each read gets the new value, or Core Audio returns an old one it kept.
 9. Whether another client can see a value that a client wrote, by reading the property or through a listener.
 10. Whether the driver host reaches a Mach service of ours, listed in the probe's Info.plist and offered by a small LaunchDaemon that comes with the probe.
 
-If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same. On macOS 15.8.3 none of this happened.
+If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same. On macOS 15.8.3 and 27.3.1 none of this happened.
 
 `.github/workflows/control-probe.yml` runs the probe on a CI runner, and starts only by hand. The run showed that a driver can be installed, loaded and removed on a `macos-15` runner. So the AES67 driver could perhaps be tested there through Core Audio every night. Nobody has tried that yet. [S5](Spikes/S5-Control-Channel.md#on-a-github-runner) says which answers count for a real Mac.
 
@@ -276,4 +290,4 @@ The owner decided these four on 23 December 2026.
 1. **Any administrator of the Mac may add, change and remove streams, without a password.** Guests and standard users can't. The cost: any program that an administrator runs can do it too. [Who may change streams](#who-may-change-streams) has the check.
 2. **Adding a stream may interrupt the sound for a moment, with a warning first.** This is allowed only when a new send stream has longer packets than the output latency that the device reports now. Without a send stream since Core Audio started, that latency is 0, so the first one always gives the warning. [No work on audio threads](#no-work-on-audio-threads) says why it happens.
 3. **The app offers once to add the streams saved in it, one by one.** They have never reached the driver. The old file stays where it is. The app never adds them on its own, because they could start sending.
-4. **The probe may run on a real Mac, at a time the owner chooses.** It has not run there yet. It is needed for the key file (item 6), sound during a slow call (item 7) and the Mach service (item 10), and to test macOS 26. It restarts Core Audio twice, a few minutes apart, and all sound stops for a moment each time.
+4. **The probe may run on a real Mac, at a time the owner chooses.** It has not run there yet. No step needs that run any more. It would add sound on real hardware during a slow call (item 7), and macOS 26 if the Mac has it. It restarts Core Audio twice, a few minutes apart, and all sound stops for a moment each time.
