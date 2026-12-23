@@ -20,7 +20,7 @@ PtpClockControl::Config controlConfigFor(const PtpClockSource::Config& config) {
 
 PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate,
                                RateWriter writer, ChangeListener listener, OffsetWriter offsetWriter,
-                               OffsetReader offsetReader)
+                               OffsetReader offsetReader, OffsetReleaser offsetReleaser)
     : config_(std::move(config)),
       clock_(clock),
       sampleRate_(sampleRate),
@@ -28,6 +28,7 @@ PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std
       listener_(std::move(listener)),
       offsetWriter_(std::move(offsetWriter)),
       offsetReader_(std::move(offsetReader)),
+      offsetReleaser_(std::move(offsetReleaser)),
       receiver_(config_.receiver),
       control_(controlConfigFor(config_)) {}
 
@@ -144,6 +145,11 @@ void PtpClockSource::run() {
             }
             if (receiving_.load(std::memory_order_relaxed)) {
                 step();
+            }
+            // After the lock is published: a timeline restart from here on
+            // carries no offset over
+            if (offsetReleaser_ && activeTimeline_.load(std::memory_order_relaxed) == 0) {
+                offsetReleaser_();
             }
         });
         const bool receiving = passed && receiving_.load(std::memory_order_relaxed);

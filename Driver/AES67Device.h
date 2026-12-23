@@ -300,6 +300,7 @@ private:
     void StartPtp();
     void ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick);
     void ApplyPtpOffset(uint32_t clockGeneration, int64_t offset);
+    void ReleasePtpOffset();
     void OnPtpChanged();
 
     // Receive latency: playout reads this far behind now. "latencyMs" in

@@ -53,6 +53,7 @@ struct Device {
     std::atomic<int> changes{0};
     std::atomic<int64_t> fixedOffset{0};
     std::atomic<uint32_t> fixedGeneration{0};
+    std::atomic<bool> offsetIsPtps{false};  // set, and not released since
     std::atomic<bool> carryOffset{false};  // a restart carries PTP's offset over
 
     Device() { restart(7000000); }
@@ -91,8 +92,10 @@ struct Device {
             [this](uint32_t generation, int64_t offset) {
                 fixedGeneration = generation;
                 fixedOffset = offset;
+                offsetIsPtps = true;
             },
-            [this](uint32_t) { return carryOffset ? std::optional<int64_t>(fixedOffset.load()) : std::nullopt; });
+            [this](uint32_t) { return carryOffset ? std::optional<int64_t>(fixedOffset.load()) : std::nullopt; },
+            [this] { offsetIsPtps = false; });
     }
 };
 
@@ -250,7 +253,8 @@ void testRejoinsWhenItsInterfaceChanges() {
             std::lock_guard<std::mutex> lock(device.writeMutex);
             if (device.clock.snapshot().generation == generation) device.clock.setRate(hostTimeNow(), samplesPerTick);
         },
-        [&] { ++changes; });
+        [&] { ++changes; }, [&](uint32_t, int64_t) { device.offsetIsPtps = true; }, {},
+        [&] { device.offsetIsPtps = false; });
     source.start();
     CHECK(waitFor([&] { return source.locked(); }, 20), "locks");
     const uint32_t generation = source.status().receiver.generation;
@@ -280,7 +284,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(source.status().receiver.state == Ptp::Servo::State::Locked, "locked, not holding over, once Syncs return");
     CHECK(source.status().receiver.generation == generation,
           "on the same timeline (" << source.status().receiver.generation << " after " << generation << ")");
-    CHECK(source.active(), "PTP keeps the clock");
+    CHECK(source.active() && device.offsetIsPtps, "PTP keeps the clock, and the mapping its offset");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
     {
@@ -292,6 +296,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     // receiving() turns false before the rest is published: wait for it
     CHECK(waitFor([&] { return !source.locked() && source.clockDomain() == 0; }, 1),
           "and not reported locked while it cannot hear the master");
+    CHECK(waitFor([&] { return !device.offsetIsPtps; }, 1), "PTP lets go of the mapping, so streams move it together (#564)");
     CHECK(waitFor([&] { return !source.active() && !source.status().active && !source.status().offset; }, 1),
           "and PTP lets go of the clock, so a received stream can steer it (#153)");
     {
@@ -300,6 +305,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     }
     CHECK(waitFor([&] { return source.receiving(); }, 2), "back: receiving again");
     CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "and PTP takes the clock again");
+    CHECK(device.offsetIsPtps, "and fixes the mapping again");
     source.stop();
 }
 
@@ -427,6 +433,7 @@ void testKeepsTheDomainWhenAnnouncesStop() {
     CHECK(waitFor([&] { return !source->status().receiver.master; }, 5), "the master's Announces time out");
     CHECK(source->status().receiver.state == Ptp::Servo::State::Holdover, "in holdover");
     CHECK(source->locked() && source->clockDomain() == expected, "still locked, and the domain is unchanged");
+    CHECK(device.offsetIsPtps, "the mapping stays fixed (#564)");
     CHECK(source->active(), "and PTP keeps the clock through holdover (#153)");
     source->stop();
 }
@@ -447,6 +454,7 @@ void testLetsGoWhenHoldoverExpires() {
     const PtpClockSource::Status status = source->status();
     CHECK(status.receiver.state != Ptp::Servo::State::Holdover && !status.active && !status.offset,
           "out of holdover, status() reports no offset");
+    CHECK(waitFor([&] { return !device.offsetIsPtps; }, 1), "the mapping is no longer fixed (#564)");
     // Published just after active(): the source's thread may not be there yet
     CHECK(waitFor([&] { return !source->locked() && device.changes > changes; }, 1),
           "not locked, and the device was told");

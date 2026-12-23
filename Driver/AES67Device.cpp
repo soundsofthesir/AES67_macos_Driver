@@ -504,7 +504,8 @@ void AES67Device::StartPtp() {
         [this](uint32_t generation, double samplesPerTick) { ApplyPtpRate(generation, samplesPerTick); },
         [this] { OnPtpChanged(); },
         [this](uint32_t generation, int64_t offset) { ApplyPtpOffset(generation, offset); },
-        [this](uint32_t generation) { return networkTime_.fixedOffsetFor(generation); });
+        [this](uint32_t generation) { return networkTime_.fixedOffsetFor(generation); },
+        [this] { ReleasePtpOffset(); });
     PtpClockSource* const started = clock.get();
     {
         // HAL property reads and receive threads read ptpClock_ under this lock (#112)
@@ -546,6 +547,11 @@ void AES67Device::ApplyPtpOffset(uint32_t clockGeneration, int64_t offset) {
     }
     // Network time is now PTP time: receivers place by it, transmitters stamp by it
     networkTime_.fix(offset, clockGeneration);
+}
+
+void AES67Device::ReleasePtpOffset() {
+    std::lock_guard<std::mutex> lock(clockWriteMutex_);
+    networkTime_.release();
 }
 
 void AES67Device::OnPtpChanged() {
