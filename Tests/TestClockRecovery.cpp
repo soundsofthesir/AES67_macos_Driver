@@ -502,8 +502,8 @@ size_t packetsBehind(const std::vector<PacketTime>& times, const PacketTime& fir
 
 // The checks on a run's packets (#364). A machine that holds a thread up makes
 // packets late, and silence with them. The receiver's own counts say how much
-// silence that explains, and the test's times say whether those counts are
-// true, so a receiver can't excuse a good packet it threw away.
+// silence that explains. The arrival times say whether its drops were late, so
+// it can't excuse a good packet it threw away.
 uint64_t droppedPackets(const LoopbackRun& run) { return run.stats.lateDrops + run.stats.earlyDrops; }
 
 bool everyPacketReceived(const LoopbackRun& run) {
@@ -518,8 +518,19 @@ bool missedWereTakenLate(const LoopbackRun& run) {
     return droppedPackets(run) + run.stats.missedPlayout <= run.takenLate + 1;
 }
 
+// A receive thread that is slow through its own fault takes packets up late as
+// well, so the check above excuses it. In 431 CI runs about 8 packets at most
+// arrived in time but missed playout. The longest hold-up in them was 64 ms, of
+// a sender. On the receive thread that would miss the 57 packets that waited
+// over 7 ms. 60 of the 8000 allows for one of those, not for a slow receiver.
+constexpr uint64_t kMostMissed = 60;
+
+bool fewMissed(const LoopbackRun& run) { return run.stats.missedPlayout <= kMostMissed; }
+
+// One packet to spare: a hold-up between the receiver's look at the read point
+// and its write leaves silence that nothing counts
 size_t silenceLimit(const LoopbackRun& run) {
-    return (droppedPackets(run) + run.stats.missedPlayout) * kFramesPerPacket;
+    return (droppedPackets(run) + run.stats.missedPlayout + 1) * kFramesPerPacket;
 }
 
 // Where the silence came from (#364). A late drop reached this host too late,
@@ -733,6 +744,7 @@ void testLoopbackChecks() {
         if (!everyPacketReceived(run)) failed += "lost ";
         if (!dropsArrivedLate(run)) failed += "dropped ";
         if (!missedWereTakenLate(run)) failed += "missed ";
+        if (!fewMissed(run)) failed += "slow ";
         if (run.gaps > silenceLimit(run)) failed += "silent ";
         return failed;
     };
@@ -752,7 +764,7 @@ void testLoopbackChecks() {
     CHECK(verdicts(lost) == "lost ", "a lost packet fails (" << verdicts(lost) << ")");
 
     LoopbackRun silent = heldUp;
-    silent.gaps = 28 * kFramesPerPacket + 1;
+    silent.gaps = 29 * kFramesPerPacket + 1;
     CHECK(verdicts(silent) == "silent ", "silence that no count explains fails (" << verdicts(silent) << ")");
 
     LoopbackRun dropped = heldUp;  // one of the 7 taken up late had arrived in time
@@ -763,6 +775,18 @@ void testLoopbackChecks() {
     LoopbackRun misplaced = heldUp;
     misplaced.stats.missedPlayout = 9;
     CHECK(verdicts(misplaced) == "missed ", "writing prompt packets too late fails (" << verdicts(misplaced) << ")");
+
+    LoopbackRun heldOnce = good;  // the receive thread, for 64 ms
+    heldOnce.stats.missedPlayout = 57;
+    heldOnce.takenLate = 58;
+    heldOnce.gaps = 57 * kFramesPerPacket;
+    CHECK(verdicts(heldOnce).empty(), "one long hold-up passes (" << verdicts(heldOnce) << ")");
+
+    LoopbackRun slow = good;  // held for 20 ms in every 100
+    slow.stats.missedPlayout = 1000;
+    slow.takenLate = 1000;
+    slow.gaps = 1000 * kFramesPerPacket;
+    CHECK(verdicts(slow) == "slow ", "a slow receive thread fails (" << verdicts(slow) << ")");
 
     // The times: a sender 1500 ppm fast gains 12 ms in 8 s, so by the nominal
     // rate its last packets would never look late
@@ -798,6 +822,8 @@ void testLoopbackDriftingSender() {
     CHECK(everyPacketReceived(recovered), "recovered: no packet lost (" << why << ")");
     CHECK(dropsArrivedLate(recovered), "recovered: only packets that arrived late are dropped (" << why << ")");
     CHECK(missedWereTakenLate(recovered), "recovered: only packets taken up late miss playout (" << why << ")");
+    CHECK(fewMissed(recovered),
+          "recovered: at most " << kMostMissed << " packets that came in time miss playout (" << why << ")");
     CHECK(recovered.gaps <= silenceLimit(recovered) && recovered.heard > 6 * 48000,
           "recovered: continuous audio (" << why << "; limit " << silenceLimit(recovered) << " silent samples)");
     CHECK(std::fabs((recovered.meanRatio - 1.0) * 1e6 - kPpm) < 100.0,
