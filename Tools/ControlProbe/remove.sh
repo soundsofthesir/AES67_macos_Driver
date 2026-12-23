@@ -6,9 +6,16 @@
 # and can be run again if it is stopped itself. See
 # Docs/Spikes/S5-Control-Channel.md.
 #
-#   sudo Tools/ControlProbe/remove.sh
+#   sudo Tools/ControlProbe/remove.sh [--yes]
+#
+# It asks before it changes anything. --yes answers for a run without a person.
 #
 set -u
+
+YES=false
+if [ "${1:-}" = "--yes" ]; then
+    YES=true
+fi
 
 # install.sh has the same four lines
 DRIVER="/Library/Audio/Plug-Ins/HAL/AES67ControlProbe.driver"
@@ -47,8 +54,12 @@ else
     echo "Core Audio hasn't loaded the probe, so it isn't restarted."
 fi
 echo ""
-read -p "Continue? (y/N): " -n 1 -r
-echo
+if [ "$YES" = true ]; then
+    REPLY=y
+else
+    read -p "Continue? (y/N): " -n 1 -r
+    echo
+fi
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     echo "Nothing was changed."
     exit 0

@@ -1,0 +1,138 @@
+name: Control channel probe
+
+# Installs the probe of #27 (Tools/ControlProbe) on a runner, runs its ten
+# checks and removes it. Docs/Spikes/S5-Control-Channel.md says how to start
+# this, and which of the answers count for a real Mac.
+#
+# Only by hand: it answers a question once, and is not a test of a change. The
+# run fails if there is no result or the probe can't be removed. An item that
+# fails is a result, so it doesn't fail the run.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: control-probe
+  cancel-in-progress: false
+
+env:
+  ASPL_VERSION: v3.1.2
+
+jobs:
+  probe:
+    name: Control channel probe
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same steps and key as in ci.yml, so they share the cache
+      - name: Cache libASPL
+        id: aspl-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: aspl-prefix
+          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+
+      - name: Build libASPL
+        if: steps.aspl-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
+          cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
+          cmake --install aspl-build
+
+      - name: Build the probe
+        run: |
+          cmake -S . -B build-probe -DBUILD_SPIKES=ON -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
+          cmake --build build-probe -j "$(sysctl -n hw.ncpu)" \
+            --target AES67ControlProbe AES67ControlProbeClient
+
+      # What can make a runner's answers differ from a real Mac's. Listing the
+      # sound devices also starts coreaudiod if it isn't running: install.sh
+      # stops when it has no coreaudiod to restart.
+      - name: Describe the runner
+        timeout-minutes: 5
+        run: |
+          mkdir -p results
+          echo "PROBE_START=$(date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+          {
+            sw_vers
+            csrutil status || true
+            echo "Groups of the account that runs sudo: $(id -Gn)"
+            system_profiler SPAudioDataType || true
+            echo "coreaudiod before the install: $(pgrep -x coreaudiod || echo none)"
+          } 2>&1 | tee results/runner.txt
+
+      - name: Install the probe
+        timeout-minutes: 5
+        run: |
+          sudo Tools/ControlProbe/install.sh --yes
+          echo "coreaudiod after the install: $(pgrep -x coreaudiod || echo none)" | tee -a results/runner.txt
+
+      - name: Run the probe
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          status=0
+          sudo build-probe/Tools/AES67ControlProbeClient --yes 2> results/messages.txt \
+            | tee results/control-probe-result.txt || status=$?
+          cat results/messages.txt
+          exit "$status"
+
+      # Also after a failed or cancelled step. It does nothing if the probe was
+      # never installed.
+      - name: Remove the probe
+        if: always()
+        timeout-minutes: 5
+        run: sudo Tools/ControlProbe/remove.sh --yes
+
+      # The driver host's process has the bundle's name, or the name of
+      # Apple's program. The kernel logs what the sandbox refuses, with the
+      # process name in the text.
+      - name: Read the driver host's log
+        if: always() && env.PROBE_START != ''
+        timeout-minutes: 5
+        run: |
+          echo "coreaudiod after the removal: $(pgrep -x coreaudiod || echo none)" | tee -a results/runner.txt
+          # shellcheck disable=SC2024 # the file is meant to belong to this account
+          sudo /usr/bin/log show --start "$PROBE_START" --info --debug --style compact --predicate '
+            process CONTAINS "Core Audio Driver" OR processImagePath CONTAINS "Core-Audio-Driver-Service"
+            OR eventMessage CONTAINS "ControlProbe" OR eventMessage CONTAINS "com.aes67driver.controlprobe"
+            OR (process == "coreaudiod" AND (messageType == error OR messageType == fault))' \
+            > results/driver-host.log
+          wc -l results/driver-host.log
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Control channel probe'
+            echo '```'
+            if [ -s results/control-probe-result.txt ]; then
+              cat results/control-probe-result.txt
+            else
+              echo 'No result.'
+              cat results/messages.txt 2>/dev/null || true
+            fi
+            echo '```'
+            echo '```'
+            cat results/runner.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the result and the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: control-probe
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 90

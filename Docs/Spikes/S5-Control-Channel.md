@@ -29,7 +29,7 @@ Run these in the folder of the repository.
    sudo Tools/ControlProbe/install.sh
    ```
 
-3. Test. Item 7 makes one Core Audio call take 2 seconds, which can hold up the sound of other apps for that time. It also plays silence to the default output for about 10 seconds. The program asks before it starts, and Return skips item 7. So does `--skip-slow`.
+3. Test. Item 7 makes one Core Audio call take 2 seconds, which can hold up the sound of other apps for that time. It also plays silence to the default output for about 10 seconds. The program asks before it starts, and Return skips item 7. So does `--skip-slow`, without a question.
 
    ```bash
    sudo build-probe/Tools/AES67ControlProbeClient | tee control-probe-result.txt
@@ -46,6 +46,47 @@ Run these in the folder of the repository.
 6. Delete the folder `build-probe`.
 
 If the removal says that it isn't complete, run it again. If that doesn't help, restart the Mac and run it once more.
+
+The scripts and the program take `--yes` for a run without a person. They then ask nothing, and item 7 runs.
+
+## On a GitHub runner
+
+The workflow [Control channel probe](../../.github/workflows/control-probe.yml) does steps 1 to 4 on a `macos-15` runner, a virtual machine that GitHub throws away afterwards. It starts only by hand, and only once it is on `main`:
+
+```bash
+gh workflow run control-probe.yml --ref main
+```
+
+The run's summary shows the result. The artifact `control-probe` has these files:
+
+| File | What |
+|---|---|
+| `control-probe-result.txt` | The result. Missing or empty if Core Audio didn't load the probe |
+| `messages.txt` | What the program said meanwhile, and why there is no result |
+| `runner.txt` | The macOS version, whether System Integrity Protection (SIP) is on, the groups of the account, the sound devices, and the process ID of `coreaudiod` before the install, after it and after the removal |
+| `driver-host.log` | The log lines of the driver host and about the probe, and the errors of `coreaudiod` |
+
+The run is green when there is a result and the probe is gone again, also if items failed. Read the items.
+
+What is different there, as far as we know before the first run:
+
+- **Sound.** There is no real output. GitHub's images can have a virtual one, the "Null Audio Device", which is [sometimes missing](https://github.com/actions/runner-images/issues/13668). Without an output, item 7 can only fail or say "Not tested". With the virtual one the program plays to it, so item 7 can say "PASS", but that says nothing about a real sound device.
+- **Account.** `sudo` comes from the account `runner` and asks for no password. The program stops if that account isn't an administrator.
+- **Core Audio.** `sudo killall coreaudiod` [has loaded a new driver on a runner](https://github.com/actions/runner-images/issues/11746). The script fails if `coreaudiod` isn't running, so the workflow lists the sound devices first, which should start it.
+- **Signing.** The build signs the driver ad hoc on the machine that runs it, the same as in step 1 above.
+- **SIP.** It has been off on [some images](https://github.com/actions/runner-images/issues/8162). With SIP off, macOS may allow more than on a user's Mac.
+- **macOS.** The answers are for macOS 15. Spikes S1, S2 and S4 ran on macOS 26, and nobody knows yet whether this part of Core Audio differs.
+
+| Item | Does a runner's answer count for a real Mac with the same macOS? |
+|---|---|
+| 1, 3, 4, 8, 9 | Yes. They need no sound device. The times in milliseconds don't count |
+| 2 | Yes, with the limit below for `nobody` |
+| 5 | Yes for a pass. Run it again after a fail, because the machine is shared. "Not tested" can mean that it was too slow for 10,000 calls in 2 minutes |
+| 6 | Yes if SIP is on. If it is off, a fail counts, and a pass needs a real Mac |
+| 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. The sound part never counts, so item 7 still needs a real Mac |
+| 10 | As item 6 |
+
+If the probe doesn't load on a runner, that says nothing about a real Mac.
 
 ## What is installed
 

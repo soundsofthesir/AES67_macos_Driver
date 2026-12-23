@@ -8,7 +8,8 @@
 # Cases:
 #   - the names in the scripts, the driver and Info.plist agree, and none is
 #     the real driver's
-#   - "no" changes nothing, for both scripts
+#   - "no" changes nothing, for both scripts, and neither does no answer
+#   - with --yes both scripts run without an answer
 #   - install, then remove: one Core Audio restart each, nothing left behind,
 #     and files that aren't the probe's stay
 #   - install stopped at each command that can fail: remove cleans up, and
@@ -71,9 +72,9 @@ esac'
     done
 }
 
-# run <script> <answer> <expected exit status>
+# run <script> <answer> <expected exit status> [option]
 run() {
-    printf '%s' "$2" | PATH="$WORK/bin:$PATH" bash "$WORK/$1.sh" "$WORK/build" > "$WORK/output.txt" 2>&1
+    printf '%s' "$2" | PATH="$WORK/bin:$PATH" bash "$WORK/$1.sh" ${4:+"$4"} "$WORK/build" > "$WORK/output.txt" 2>&1
     local status=$?
     if [ "$status" -ne "$3" ]; then
         fail "$1.sh exited with $status, not $3"
@@ -121,11 +122,25 @@ echo "Case: answering no"
 setup
 run install n 0
 expect_clean
+run install "" 0
+expect_clean
 run install y 0
 find "$WORK/HAL" "$WORK/Support" "$WORK/Daemons" | sort > "$WORK/installed"
 run remove n 0
+run remove "" 0
 find "$WORK/HAL" "$WORK/Support" "$WORK/Daemons" | sort | diff "$WORK/installed" - || fail "remove.sh changed files after a no"
 expect_restarts 1
+teardown
+
+echo "Case: --yes, without an answer"
+setup
+run install "" 0 --yes
+expect_restarts 1
+[ -f "$WORK/HAL/AES67ControlProbe.driver/Contents/Info.plist" ] || fail "driver not installed"
+[ -f "$WORK/service" ] || fail "service not started"
+run remove "" 0 --yes
+expect_restarts 2
+expect_clean
 teardown
 
 echo "Case: install, then remove"
