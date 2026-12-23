@@ -13,8 +13,8 @@ func expectEqual(_ actual: String, _ expected: String, _ name: String) {
 }
 
 // The texts come from the folder that ctest passes, in English on every Mac
-guard CommandLine.arguments.count > 1, let resources = Bundle(path: CommandLine.arguments[1] + "/en.lproj") else {
-    print("Usage: TestManagerAppHelpers <ManagerApp/Resources>")
+guard CommandLine.arguments.count > 2, let resources = Bundle(path: CommandLine.arguments[1] + "/en.lproj") else {
+    print("Usage: TestManagerAppHelpers <ManagerApp/Resources> <Tests/ControlMessages>")
     exit(2)
 }
 textBundle = resources
@@ -1280,6 +1280,9 @@ expectMove(125, 16, 128, 125, "down in the last row")
 expectMove(127, 1, 128, 127, "right at the last channel")
 expectMove(0, -1, 128, 0, "left at the first channel")
 expectMove(nil, 1, 0, nil, "no streams")
+
+// #27: the driver's live data
+testDriver(messagesFolder: CommandLine.arguments[2])
 
 if failures > 0 {
     exit(1)

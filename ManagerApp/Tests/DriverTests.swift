@@ -1,0 +1,467 @@
+// Tests for how the app gets the driver's live data (#27), run by main.swift.
+// The driver's own tests hold it to the same files in Tests/ControlMessages.
+
+import CoreAudio
+import Foundation
+
+private let firstID = "11111111-2222-3333-4444-555555555555"
+private let sampleTime: UInt64 = 1_766_400_000_123
+
+/// Stands in for the driver. Its device is number 7.
+private final class FakeDriver: DriverSource {
+    var device: AudioObjectID? = 7
+    var texts: [DriverProperty: String] = [:]
+    var failing: Set<DriverProperty> = []
+    var reads: [DriverProperty: Int] = [:]
+    var readOnMainThread = false
+    var coreAudioListens = 0
+    var listDevices: [AudioObjectID] = []
+    var handler: (DriverEvent) -> Void = { _ in }
+    /// Runs before each read
+    var onRead: (DriverProperty) -> Void = { _ in }
+
+    func setEventHandler(_ handler: @escaping (DriverEvent) -> Void) { self.handler = handler }
+    func listenToCoreAudio() { coreAudioListens += 1 }
+    func listenToStreamList(of device: AudioObjectID) { listDevices.append(device) }
+    func findDevice() -> AudioObjectID? { device }
+
+    func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
+        if Thread.isMainThread { readOnMainThread = true }
+        reads[property, default: 0] += 1
+        onRead(property)
+        guard device == self.device, let text = texts[property] else { return .missing }
+        return failing.contains(property) ? .failed : .text(text)
+    }
+}
+
+private struct Samples {
+    let info: String
+    let status: String
+    let noMaster: String
+    let list: String
+
+    init(folder: String) throws {
+        func read(_ name: String) throws -> String {
+            try String(contentsOfFile: "\(folder)/\(name).json", encoding: .utf8)
+        }
+        info = try read("aesi")
+        status = try read("aess")
+        noMaster = try read("aess-no-master")
+        list = try read("aesl")
+    }
+
+    func driver() -> FakeDriver {
+        let driver = FakeDriver()
+        driver.texts = [.version: "0.1.0 build 24 (abc1234)", .info: info, .status: status, .streams: list]
+        return driver
+    }
+
+    func status(at time: UInt64) -> String {
+        status.replacingOccurrences(of: "\(sampleTime)", with: "\(time)")
+    }
+}
+
+private func data(_ connection: DriverConnection) -> DriverData? {
+    if case .connected(let data) = connection { return data }
+    return nil
+}
+
+private func date(_ milliseconds: UInt64) -> Date { Date(timeIntervalSince1970: Double(milliseconds) / 1000) }
+
+func testDriver(messagesFolder: String) {
+    do {
+        let samples = try Samples(folder: messagesFolder)
+        try testSampleMessages(samples)
+        try testOtherMessages(samples)
+        try testActivities(samples)
+        testCounterChanges()
+        testDriverUIDs()
+        testConnections(samples)
+        testStatusReads(samples)
+        testDriverEvents(samples)
+        testMonitor(samples)
+    } catch {
+        expectTrue(false, "driver messages: \(error)")
+    }
+}
+
+// MARK: - Messages
+
+private func testSampleMessages(_ samples: Samples) throws {
+    let info = try DriverMessage.decode(DriverMessage.Info.self, from: samples.info)
+    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 1, commands: ["reload", "add"],
+                             loadID: "0f8fad5b-d9cb-469f-a165-70867728950e"), "aesi")
+
+    let status = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status)
+    expectTrue(status.madeAtMs == sampleTime, "time of the status")
+    expectTrue(status.clock == .init(source: .ptp, sampleRate: 48000, stable: true, domain: 305_419_896), "clock")
+    expectTrue(status.ptp == .init(state: .locked, domain: 0, receiving: true, grandmaster: "00-1D-C1-FF-FE-D1-7B-F3",
+                                   isGrandmaster: false, offsetSamples: -0.125, pathDelayNs: 1250.5,
+                                   ignoredGrandmaster: nil, otherDomain: nil,
+                                   pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req"),
+               "PTP")
+    expectTrue(status.streams.map(\.state) == [.running, .startFailed, .waitingForIO], "states")
+    expectTrue(status.streams.first?.id == UUID(uuidString: firstID) && status.streams.first?.connected == true,
+               "first stream")
+    expectTrue(status.streams.first?.counters == .receive(.init(
+        packetsReceived: 360_000, packetsLost: 3, malformedPackets: 1, outOfOrderPackets: 2,
+        bytesReceived: 103_680_000, lateDrops: 4, earlyDrops: 5, foreignDrops: 6, missedPlayout: 7, reanchors: 8,
+        lastPacketAgeMs: 1, smallestMarginMs: 2.375)), "receive counters")
+    expectTrue(status.streams[1].counters == .send(.init(packetsSent: 48000, sendErrors: 2, bytesSent: 6_912_000,
+                                                         packetsSkipped: 9)), "send counters")
+    expectTrue(status.streams[2].counters == .receive(.init()), "counters of a waiting stream")
+
+    let noMaster = try DriverMessage.decode(DriverMessage.Status.self, from: samples.noMaster)
+    expectTrue(noMaster.clock.source == .internal && noMaster.ptp?.state == .acquiring, "no master")
+    expectTrue(noMaster.ptp?.ignoredGrandmaster?.hasSuffix("not in expectedGrandmasters") == true &&
+                   noMaster.ptp?.otherDomain?.hasPrefix("no master on domain 0") == true, "sentences")
+
+    let list = try DriverMessage.decode(DriverMessage.StreamList.self, from: samples.list)
+    expectTrue(list.revision == 7 && list.streams.map(\.readable) == [true, true, true, false], "list")
+    expectTrue(list.streams[0].entry == .init(
+        id: UUID(uuidString: firstID), isEnabled: true, name: "Bühne \"Links\" \\ 1\t\u{7}", direction: .receive,
+        address: "239.69.1.1", port: 5004, sourceAddress: nil, originAddress: "192.168.1.20", encoding: "L24",
+        sampleRate: 48000, channels: 2, packetTimeMs: 1, networkInterface: "en0", firstDeviceChannel: 0,
+        deviceChannels: 2), "entry")
+    expectTrue(list.streams[1].entry.direction == .send && list.streams[1].entry.packetTimeMs == 0.125, "send entry")
+    expectTrue(list.streams[2].entry.isEnabled == false && list.streams[2].entry.firstDeviceChannel == 2,
+               "entry that is turned off")
+    // Its port is a text
+    expectTrue(list.streams[3].entry == .init(name: "Edited by hand"), "entry that the driver can't read")
+}
+
+private func testOtherMessages(_ samples: Samples) throws {
+    func fails<Message: Decodable>(_ type: Message.Type, _ text: String, _ name: String) {
+        expectTrue((try? DriverMessage.decode(type, from: text)) == nil, name)
+    }
+    for text in ["", " ", "null", "[]", "{}", "{\"revision\": -1, \"streams\": []}", "\u{0}"] {
+        fails(DriverMessage.Info.self, text, "aesi is \(text)")
+        fails(DriverMessage.Status.self, text, "aess is \(text)")
+        fails(DriverMessage.StreamList.self, text, "aesl is \(text)")
+    }
+    fails(DriverMessage.Info.self, String(samples.info.dropLast(4)), "aesi cut off")
+    fails(DriverMessage.Status.self, String(samples.status.prefix(samples.status.count / 2)), "aess cut off")
+    fails(DriverMessage.StreamList.self, String(samples.list.dropLast(4)), "aesl cut off")
+
+    // The driver's messages without streams, which it has before it has loaded
+    let status = try DriverMessage.decode(DriverMessage.Status.self, from: """
+        {"madeAtMs": 0, "clock": {"source": "internal", "stable": false, "domain": 0}, "streams": []}
+        """)
+    expectTrue(status.ptp == nil && status.clock.sampleRate == nil && status.streams.isEmpty, "empty status")
+    let list = try DriverMessage.decode(DriverMessage.StreamList.self, from: "{\"revision\": 0, \"streams\": []}")
+    expectTrue(list.streams.isEmpty, "empty list")
+
+    // A newer minor version: more fields, and names that this app doesn't know
+    let newer = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status
+        .replacingOccurrences(of: "\"clock\": {", with: "\"new\": [{}], \"clock\": {\"new\": null,")
+        .replacingOccurrences(of: "\"waitingForIO\"", with: "\"paused\"")
+        .replacingOccurrences(of: "\"locked\"", with: "\"new\"")
+        .replacingOccurrences(of: "\"counters\": {", with: "\"counters\": {\"new\": 1.5,"))
+    expectTrue(newer.streams.map(\.state) == [.running, .startFailed, .other] && newer.ptp?.state == .other,
+               "status from a newer driver")
+    // And an older one
+    let older = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status
+        .replacingOccurrences(of: ",\n\"smallestMarginMs\": 2.375", with: ""))
+    if case .receive(let counters) = older.streams[0].counters {
+        expectTrue(counters.smallestMarginMs == nil && counters.lastPacketAgeMs == 1, "no margin from protocol 1.0")
+    }
+
+    // The largest numbers, a number that was too large for JSON, and entries that aren't objects
+    let odd = try DriverMessage.decode(DriverMessage.StreamList.self, from: """
+        {"revision": 18446744073709551615, "streams": [{"entry": null, "readable": false},
+        {"entry": [1], "readable": false}, {"entry": {"sdp": 3, "mapping": {"streamID": "x"}}, "readable": false},
+        {"entry": {"enabled": null, "sdp": {"port": null, "numChannels": 1e300, "direction": "sendrecv"}},
+        "readable": false}]}
+        """)
+    expectTrue(odd.revision == .max && odd.streams.prefix(3).allSatisfy { $0.entry == .init() }, "odd entries")
+    expectTrue(odd.streams[3].entry == .init(direction: .send), "odd fields")
+}
+
+// MARK: - Streams
+
+private func received(_ packets: UInt64, malformed: UInt64 = 0, lost: UInt64 = 0, late: UInt64 = 0,
+                      outOfOrder: UInt64 = 0, age: UInt64? = nil) -> DriverMessage.Counters {
+    .receive(.init(packetsReceived: packets, packetsLost: lost, malformedPackets: malformed,
+                   outOfOrderPackets: outOfOrder, lateDrops: late, lastPacketAgeMs: age))
+}
+
+private func stream(_ counters: DriverMessage.Counters, _ state: DriverMessage.StreamStatus.State = .running,
+                    connected: Bool = false) -> DriverMessage.StreamStatus {
+    .init(id: UUID(uuidString: firstID)!, state: state, connected: connected, counters: counters)
+}
+
+private func activity(_ status: DriverMessage.StreamStatus?, after earlier: DriverMessage.StreamStatus? = nil,
+                      reason: String? = nil, isEnabled: Bool = true) -> StreamActivity? {
+    let listed = DriverMessage.ListedStream(entry: .init(isEnabled: isEnabled), readable: true,
+                                            notRunningReason: reason)
+    let change = counterChange(from: earlier, at: 1000, to: status, at: 2000)
+    return streamActivity(listed, status: status, earlier: earlier, change: change)
+}
+
+private func testActivities(_ samples: Samples) throws {
+    let playing = stream(received(5000, age: 1), connected: true)
+    expectTrue(activity(playing) == .playing, "packets arrive")
+    expectTrue(activity(stream(.send(.init())), after: nil) == .playing, "a send stream runs")
+    expectTrue(activity(stream(received(0), .waitingForIO), after: playing) == .waitingForApp, "no app")
+    expectTrue(activity(stream(received(0), .startFailed), reason: "No interface") ==
+                   .failedToStart(reason: "No interface"), "failed start")
+    expectTrue(activity(stream(received(0), .startFailed)) == .failedToStart(reason: nil),
+               "failed start before the list has the reason")
+    expectTrue(activity(stream(received(0), .other)) == nil, "state of a newer driver")
+
+    // Not loaded: only the list has it
+    expectTrue(activity(nil, reason: "Same ID") == .failedToStart(reason: "Same ID"), "not loaded")
+    expectTrue(activity(nil, reason: "Turned off in streams.json", isEnabled: false) == .turnedOff, "turned off")
+    expectTrue(activity(nil) == nil, "no status yet")
+
+    // No packets
+    let silent = stream(received(5000, age: 1500))
+    expectTrue(activity(silent) == .noPackets, "packets stopped, one reading")
+    expectTrue(activity(silent, after: playing) == .noPackets, "packets stopped")
+    expectTrue(activity(stream(received(0))) == nil, "no packet yet, one reading")
+    expectTrue(activity(stream(received(0)), after: stream(received(0), .waitingForIO)) == nil, "just started")
+    expectTrue(activity(stream(received(0)), after: playing) == nil, "just started again")
+    expectTrue(activity(stream(received(0)), after: stream(received(0))) == .noPackets, "no packet in a second")
+
+    // Wrong format
+    let wrong = stream(received(0, malformed: 1000))
+    expectTrue(activity(wrong) == nil, "unusable packets, one reading")
+    expectTrue(activity(wrong, after: stream(received(0))) == .wrongFormat, "only unusable packets")
+    expectTrue(activity(wrong, after: wrong) == .noPackets, "unusable packets stopped")
+    expectTrue(activity(stream(received(0, malformed: 2)), after: stream(received(0))) == .noPackets, "stray packets")
+    expectTrue(activity(stream(received(6000, malformed: 1000, age: 1), connected: true), after: playing) == .playing,
+               "another sender's unusable packets beside the stream")
+
+    // The sample files together
+    let list = try DriverMessage.decode(DriverMessage.StreamList.self, from: samples.list)
+    let status = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status)
+    let readings = streamReadings(list: list, status: status, earlier: nil)
+    expectTrue(readings.map(\.activity) == [.playing, .failedToStart(reason: "No network interface \"en7\""),
+                                            .waitingForApp, .failedToStart(reason: "Can't read the entry")],
+               "activities of the sample: \(readings.map(\.activity))")
+    expectTrue(readings.map(\.id) == [firstID, "66666666-7777-8888-9999-AAAAAAAAAAAA",
+                                      "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF", "entry 3"], "IDs of the sample")
+
+    // Two entries with one ID: the driver loads the first
+    let copied = DriverMessage.StreamList(revision: 1, streams: [
+        list.streams[0], .init(entry: list.streams[0].entry, readable: true, notRunningReason: "Same ID")
+    ])
+    let copies = streamReadings(list: copied, status: status, earlier: nil)
+    expectTrue(copies.map(\.activity) == [.playing, .failedToStart(reason: "Same ID")] &&
+                   copies[0].id != copies[1].id && copies[1].status == nil, "two entries with one ID")
+}
+
+private func testCounterChanges() {
+    func change(_ old: DriverMessage.Counters, _ new: DriverMessage.Counters,
+                _ times: (UInt64, UInt64) = (1000, 2500)) -> CounterChange? {
+        counterChange(from: stream(old), at: times.0, to: stream(new), at: times.1)
+    }
+    let old = received(1000, lost: 5, late: 2, outOfOrder: 1)
+    expectTrue(change(old, received(2500, lost: 8, late: 4, outOfOrder: 1, age: 3)) ==
+                   .init(seconds: 1.5, counters: received(1500, lost: 3, late: 2, age: 3)), "counters since then")
+    // A packet counted as lost came after all
+    expectTrue(change(old, received(2500, lost: 4, late: 2, outOfOrder: 2)) ==
+                   .init(seconds: 1.5, counters: received(1500, outOfOrder: 1)), "never below 0")
+    expectTrue(change(old, received(20, lost: 7)) == .init(seconds: 1.5, counters: received(20, lost: 7)),
+               "stream started again")
+    expectTrue(change(.send(.init(packetsSent: 10, sendErrors: 1)), .send(.init(packetsSent: 30, sendErrors: 4))) ==
+                   .init(seconds: 1.5, counters: .send(.init(packetsSent: 20, sendErrors: 3))), "send counters")
+    expectTrue(change(old, .send(.init())) == nil, "another direction")
+    expectTrue(change(old, old, (1000, 1000)) == nil, "same reading")
+    expectTrue(change(old, old, (2000, 1000)) == nil, "clock set back")
+    expectTrue(counterChange(from: nil, at: nil, to: stream(old), at: 1000) == nil, "first reading")
+}
+
+private func testDriverUIDs() {
+    expectTrue(isDriverDeviceUID("com.aes67.driver.device"), "UID")
+    expectTrue(isDriverDeviceUID("com.aes67.driver.device.Stage left Mac"), "UID of a renamed device")
+    expectTrue(isDriverDeviceUID("com.aes67.driver.device.\u{301}x"), "name that starts with a combining mark")
+    expectTrue(!isDriverDeviceUID("com.aes67.driver.device2"), "another device")
+    expectTrue(!isDriverDeviceUID("BuiltInSpeakerDevice"), "speaker")
+}
+
+// MARK: - Session
+
+private func testConnections(_ samples: Samples) {
+    let version = "0.1.0 build 24 (abc1234)"
+    func connection(_ change: (FakeDriver) -> Void) -> DriverConnection {
+        let driver = samples.driver()
+        change(driver)
+        let session = DriverSession(source: driver, now: { date(sampleTime) })
+        session.setWatched(true)
+        session.start()
+        return session.connection
+    }
+    let connected = data(connection { _ in })
+    expectTrue(connected?.version == version && connected?.info.protocolMinor == 1 &&
+                   connected?.status?.madeAtMs == sampleTime && connected?.streams.count == 4, "connected")
+
+    expectTrue(connection { $0.device = nil } == .noDriver, "no driver")
+    expectTrue(connection { $0.texts[.info] = nil } == .tooOld(version: version), "driver without aesi")
+    expectTrue(connection { $0.texts = [:] } == .tooOld(version: nil), "driver without a version")
+    expectTrue(connection { driver in
+        driver.texts[.info] = nil
+        driver.onRead = { if $0 == .info { driver.device = nil } }
+    } == .noDriver, "device gone meanwhile")
+    expectTrue(connection { $0.texts[.info] = "{\"protocolMajor\": 2, \"new\": {}}" } ==
+                   .otherProtocol(major: 2, minor: nil, version: version), "another major number")
+    expectTrue(connection { $0.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 1", with: "Minor\": 9") }
+                   != .noValidAnswer(version: version), "a newer minor number")
+    for property in [DriverProperty.info, .status, .streams] {
+        expectTrue(connection { $0.failing = [property] } == .noValidAnswer(version: version), "\(property) fails")
+        expectTrue(connection { $0.texts[property] = "{" } == .noValidAnswer(version: version), "\(property) damaged")
+    }
+
+    // Another major number: nothing else is read, however long someone looks
+    let driver = samples.driver()
+    driver.texts[.info] = "{\"protocolMajor\": 2}"
+    let session = DriverSession(source: driver)
+    session.start()
+    session.setWatched(true)
+    session.readAgain()
+    expectTrue(driver.reads[.status] == nil && driver.reads[.streams] == nil && driver.reads[.info] == 1,
+               "another protocol isn't read")
+}
+
+private func testStatusReads(_ samples: Samples) {
+    let driver = samples.driver()
+    var now = sampleTime + 60_000
+    let session = DriverSession(source: driver, now: { date(now) })
+    session.start()
+    session.readAgain()
+    expectTrue(driver.reads[.status] == nil && driver.reads[.streams] == 1, "status isn't read while nobody looks")
+    expectTrue(data(session.connection)?.streams.first?.entry.port == 5004, "but the list is there")
+
+    // From before the pause
+    session.setWatched(true)
+    expectTrue(data(session.connection) != nil && data(session.connection)?.status == nil && session.wantsStatusSoon,
+               "an old status isn't shown")
+    driver.texts[.status] = samples.status(at: now - 1900)
+    session.readAgain()
+    expectTrue(data(session.connection)?.status?.madeAtMs == now - 1900 && !session.wantsStatusSoon, "a new one is")
+    expectTrue(data(session.connection)?.streams.first?.change == nil, "one reading has no change")
+
+    // The next second
+    now += 1000
+    driver.texts[.status] = samples.status(at: now)
+        .replacingOccurrences(of: "\"packetsLost\": 3", with: "\"packetsLost\": 5")
+    session.readAgain()
+    let lost: (DriverSession) -> UInt64? = {
+        guard case .receive(let counters) = data($0.connection)?.streams.first?.change?.counters else { return nil }
+        return counters.packetsLost
+    }
+    expectTrue(lost(session) == 2, "lost since the last reading")
+    session.readAgain()
+    expectTrue(lost(session) == 2, "the same status again changes nothing")
+
+    // The driver stops making new ones
+    now += 5000
+    session.readAgain()
+    expectTrue(data(session.connection)?.status != nil && session.wantsStatusSoon, "an old one leaves the last")
+    for _ in 1..<DriverSession.mostOldReads { session.readAgain() }
+    expectTrue(data(session.connection) != nil && data(session.connection)?.status == nil && !session.wantsStatusSoon,
+               "but not for long")
+
+    driver.texts[.status] = samples.status(at: now)
+    session.readAgain()
+    session.setWatched(false)
+    let reads = driver.reads[.status]
+    session.readAgain()
+    expectTrue(driver.reads[.status] == reads && data(session.connection)?.status == nil, "nobody looks any more")
+
+    // A read that fails while the driver is replaced
+    session.setWatched(true)
+    driver.device = nil
+    session.readAgain()
+    expectTrue(session.connection == .noDriver, "driver gone")
+    driver.device = 9
+    session.readAgain()
+    expectTrue(data(session.connection)?.status != nil && driver.listDevices.last == 9, "driver back")
+}
+
+private func testDriverEvents(_ samples: Samples) {
+    let driver = samples.driver()
+    var now = sampleTime
+    let session = DriverSession(source: driver, now: { date(now) })
+    session.start()
+    session.setWatched(true)
+    expectTrue(driver.coreAudioListens == 1 && driver.listDevices == [7], "listens at start")
+
+    driver.texts[.streams] = "{\"revision\": 8, \"streams\": []}"
+    session.handle(.streamListChanged)
+    expectTrue(data(session.connection)?.streams.isEmpty == true, "another list")
+
+    let reads = driver.reads
+    session.handle(.devicesChanged)
+    expectTrue(driver.reads == reads, "another app's device changes nothing")
+
+    // Core Audio restarts: the device is gone, and then there with a new load
+    driver.device = nil
+    session.handle(.coreAudioRestarted)
+    expectTrue(session.connection == .noDriver && driver.coreAudioListens == 2, "restart")
+    now += 1000
+    driver.device = 7
+    driver.texts[.streams] = samples.list
+    driver.texts[.info] = samples.info.replacingOccurrences(of: "0f8fad5b", with: "aaaaaaaa")
+    driver.texts[.status] = samples.status(at: now)
+    session.handle(.devicesChanged)
+    expectTrue(data(session.connection)?.info.loadID.hasPrefix("aaaaaaaa") == true && driver.listDevices == [7, 7] &&
+                   data(session.connection)?.streams.count == 4, "everything is read again")
+
+    // A restart that was over before anyone noticed: only the load ID tells.
+    // The new counters are higher, so nothing else could
+    now += 1000
+    driver.texts[.info] = samples.info
+    driver.texts[.status] = samples.status(at: now).replacingOccurrences(of: "360000", with: "370000")
+    session.handle(.coreAudioRestarted)
+    expectTrue(data(session.connection)?.status?.madeAtMs == now &&
+                   data(session.connection)?.streams.first?.change == nil, "no change across two loads")
+}
+
+// MARK: - Monitor
+
+private func testMonitor(_ samples: Samples) {
+    let driver = samples.driver()
+    let lock = NSLock()
+    var statusReads = 0
+    // The first status is old, as after a pause
+    driver.onRead = { property in
+        guard property == .status else { return }
+        lock.withLock { statusReads += 1 }
+        let old = driver.reads[.status] == 1
+        driver.texts[.status] = samples.status(at: UInt64(Date().timeIntervalSince1970 * 1000) - (old ? 60_000 : 0))
+    }
+    let count = { lock.withLock { statusReads } }
+    func wait(_ name: String, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        expectTrue(condition(), name)
+    }
+
+    var monitor: DriverMonitor? = DriverMonitor(source: driver, readInterval: 0.02, retryInterval: 0.01)
+    wait("monitor connects") { data(monitor!.connection) != nil }
+    expectTrue(count() == 0, "monitor reads no status while nobody looks")
+
+    monitor?.addWatcher()
+    monitor?.addWatcher()
+    wait("monitor reads again and again") { count() > 5 && data(monitor!.connection)?.status != nil }
+    monitor?.removeWatcher()
+    let before = count()
+    wait("one of two still looks") { count() > before + 3 }
+
+    monitor?.removeWatcher()
+    wait("monitor forgets the status") { data(monitor!.connection)?.status == nil }
+    let after = count()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expectTrue(count() == after, "monitor stops when nobody looks")
+
+    driver.handler(.streamListChanged)
+    driver.handler(.coreAudioRestarted)
+    wait("monitor takes events") { driver.coreAudioListens == 2 }
+    expectTrue(!driver.readOnMainThread, "monitor never reads on the main thread")
+
+    weak var gone: DriverMonitor?
+    gone = monitor
+    monitor = nil
+    wait("monitor ends") { gone == nil }
+}

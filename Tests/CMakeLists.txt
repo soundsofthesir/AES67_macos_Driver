@@ -1171,6 +1171,12 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
+            ${MANAGER_APP_DIR}/Models/DriverMessages.swift
+            ${MANAGER_APP_DIR}/Models/StreamReading.swift
+            ${MANAGER_APP_DIR}/Models/DriverSession.swift
+            ${MANAGER_APP_DIR}/Models/CoreAudioDriverSource.swift
+            ${MANAGER_APP_DIR}/Models/DriverMonitor.swift
+            ${MANAGER_APP_DIR}/Tests/DriverTests.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
         DEPENDS ${MANAGER_APP_DIR}/Models/Localization.swift
             ${MANAGER_APP_DIR}/Models/SystemChecks.swift
@@ -1180,6 +1186,12 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/StreamValidation.swift
             ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
+            ${MANAGER_APP_DIR}/Models/DriverMessages.swift
+            ${MANAGER_APP_DIR}/Models/StreamReading.swift
+            ${MANAGER_APP_DIR}/Models/DriverSession.swift
+            ${MANAGER_APP_DIR}/Models/CoreAudioDriverSource.swift
+            ${MANAGER_APP_DIR}/Models/DriverMonitor.swift
+            ${MANAGER_APP_DIR}/Tests/DriverTests.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift
         COMMENT "Building ManagerApp helper tests"
@@ -1188,7 +1200,8 @@ if(APPLE)
     add_custom_target(TestManagerAppHelpersBuild ALL
         DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
     add_test(NAME ManagerAppHelpers
-        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers ${MANAGER_APP_DIR}/Resources)
+        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers ${MANAGER_APP_DIR}/Resources
+            ${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages)
 endif()
 
 # The two PTP tests leave processors free for ctest to fill. Starting them after
