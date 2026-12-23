@@ -6,6 +6,7 @@
 #include "../Shared/Types.h"
 #include "../Driver/SDPParser.h"
 #include "ChannelAllocator.h"
+#include "SilenceNotices.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
 #include "StreamLifecycle.h"
@@ -443,6 +444,8 @@ private:
         // reports of packets that never came.
         // TX: send errors, skipped
         TroubleLog<7> troubleLog;
+        ReasonLog reasonLog;
+        FirstPacketWatch firstPacketWatch;  // RX only
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
@@ -544,8 +547,13 @@ private:
     // network monitor's thread)
     void rejoinSilentGroups();
 
-    // Log the counters of each stream in trouble (on the network monitor's
-    // thread; see TroubleLog for how often)
+    // Log why a stream isn't running, once for each reason (on the network
+    // monitor's thread). Streams that only wait for IO are left out
+    void logStreamsNotRunning();
+
+    // Log the counters of each stream in trouble, and a receive stream that
+    // has never had a packet (on the network monitor's thread; see TroubleLog
+    // and FirstPacketWatch for how often)
     void logTroubledStreams();
 
     std::string notRunningReason(const KeptStream& kept) const;  // caller holds streamsMutex_

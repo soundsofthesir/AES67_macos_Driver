@@ -216,7 +216,8 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group. With [`rtcp`](#rtcp-reports) on, the streams of that group stop hearing RTCP reports for that second too.
 - After a change of the interface, such as a new address or a cable plugged in again, the driver also does this once after 2 seconds. The other times stay the same.
 - If a stream has a `sourceAddress`, the driver joins again for that sender.
-- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs no such line for a group that has had no packet since the driver joined it.
+- A stream that has never had a packet gets one line that starts with `RTP: no packet yet for`, after 10 seconds in which an app used the device. It isn't logged again before Core Audio restarts.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
 - `RTP: already out of` means that macOS had dropped the stream from its group, or that the interface is gone. The driver joins the group again. It logs the line once until packets have come again.
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
@@ -228,8 +229,9 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 A stream can fail to start because its interface isn't up yet, for example, or because another program has its port. The driver tries it again after about 1 second, then after 2, 4, 8 and 16 seconds, and then every 30 seconds. It also tries when the stream's interface changes. You don't need to restart Core Audio.
 
 - It tries a receive stream only while an app uses the device.
-- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs.
-- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why. Correct the entry, then restart Core Audio.
+- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs. macOS keeps those lines only for a few hours.
+- One line that contains `isn't running:` has the reason, and stays in the log for days. The driver logs it once for each reason, and again only if the stream has run in between.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why, on such a line. Correct the entry, then restart Core Audio.
 
 ## ptp.json
 

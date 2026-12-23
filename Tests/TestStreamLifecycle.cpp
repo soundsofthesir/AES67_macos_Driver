@@ -1,6 +1,8 @@
 /// @file TestStreamLifecycle.cpp
 /// @brief How one stream starts, stops and is tried again, and why it isn't running (#141).
+/// Also when the reason for a silent stream is logged (#577).
 
+#include "../NetworkEngine/SilenceNotices.h"
 #include "../NetworkEngine/StreamLifecycle.h"
 #include "TestReport.h"
 #include <chrono>
@@ -269,6 +271,37 @@ void testFailingSends() {
     check(!receiver.shouldReopenSender(start + 1s), "a receiver sends nothing");
 }
 
+void testReasonIsLoggedOnce() {
+    ReasonLog log;
+    check(log.isNews("no interface"), "the first failure is logged");
+    check(!log.isNews("no interface") && !log.isNews("no interface"), "the retries aren't");
+    check(log.isNews("port in use"), "another reason is");
+    log.runs();
+    check(log.isNews("port in use"), "and one that comes back after the stream ran");
+}
+
+void testNoPacketIsNoticedOnce() {
+    constexpr uint64_t kSecond = 1'000'000'000;
+    constexpr uint64_t kStart = 1000 * kSecond;
+    FirstPacketWatch silent;
+    bool isEarly = false;
+    for (uint64_t s = 0; s < 60; ++s) isEarly = isEarly || silent.isDue(false, 0, kStart + s * kSecond);
+    for (uint64_t s = 60; s < 65; ++s) isEarly = isEarly || silent.isDue(true, 0, kStart + s * kSecond);
+    isEarly = isEarly || silent.isDue(false, 0, kStart + 65 * kSecond);
+    for (uint64_t s = 70; s < 80; ++s) isEarly = isEarly || silent.isDue(true, 0, kStart + s * kSecond);
+    check(!isEarly, "nothing without IO, or before 10 s of it in a row");
+    check(silent.isDue(true, 0, kStart + 80 * kSecond), "then the notice");
+    int more = 0;
+    for (uint64_t s = 81; s < 600; ++s) more += silent.isDue(s % 100 < 50, 0, kStart + s * kSecond) ? 1 : 0;
+    check(more == 0, "once, also when IO starts again");
+
+    FirstPacketWatch heard;
+    check(!heard.isDue(true, 0, kStart) && !heard.isDue(true, 1, kStart + 5 * kSecond), "a packet came");
+    // The counters start over with the next IO
+    check(!heard.isDue(true, 0, kStart + 6 * kSecond) && !heard.isDue(true, 0, kStart + 100 * kSecond),
+          "so there is never a notice");
+}
+
 } // namespace
 
 int main() {
@@ -280,5 +313,7 @@ int main() {
     testMoves();
     testReasonAfterMove();
     testFailingSends();
+    testReasonIsLoggedOnce();
+    testNoPacketIsNoticedOnce();
     return TestReport::finish();
 }

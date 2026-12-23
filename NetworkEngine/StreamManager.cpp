@@ -68,6 +68,13 @@ void warnIfOutsideDanteRange(const SDPSession& sdp) {
 
 constexpr size_t kMaxLoggedName = 64;
 constexpr size_t kMaxLoggedRefClock = 96;
+constexpr size_t kMaxLoggedReason = 300;
+
+/// A stream for the log: "'Stage Box' (239.69.1.1:5004)".
+std::string streamText(const SDPSession& sdp) {
+    return "'" + forLog(sdp.sessionName, kMaxLoggedName) + "' (" + forLog(sdp.connectionAddress, kMaxLoggedName) + ":" +
+           std::to_string(sdp.port) + ")";
+}
 
 /// Receive margins for the log. `last` is the last whole second.
 std::string marginText(const TimingRange& sinceLogged, const std::optional<TimingStats::Second>& last) {
@@ -149,6 +156,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
             retryFailedStarts();
             reopenFailingSenders();
             rejoinSilentGroups();
+            logStreamsNotRunning();
             logTroubledStreams();
         });
 }
@@ -1618,16 +1626,54 @@ void StreamManager::retryFailedStarts() {
     }
 }
 
+void StreamManager::logStreamsNotRunning() {
+    // A notice, unlike the lines of each try: kept on disk, so that a silent
+    // stream can be explained afterwards
+    const auto log = [](const std::string& stream, const std::string& reason) {
+        AES67_NOTICEF("StreamManager: %s isn't running: %s", stream.c_str(), forLog(reason, kMaxLoggedReason).c_str());
+    };
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (auto& [id, managed] : streams_) {
+        if (managed.lifecycle.isRunning()) {
+            managed.reasonLog.runs();
+        } else if (const auto reason = managed.lifecycle.notRunningReason(ioActive_.load());
+                   reason && managed.reasonLog.isNews(*reason)) {
+            log(streamText(managed.sdp), *reason);
+        }
+    }
+    for (auto& kept : keptEntries_) {
+        const auto& config = kept.entry.config;
+        if (config && !config->enabled) continue;
+        const std::string reason = notRunningReason(kept);
+        if (!kept.reasonLog.isNews(reason)) continue;
+        log(config ? streamText(config->sdp)
+                   : "'" + forLog(rawText(kept.entry.raw, "sdp", "sessionName"), kMaxLoggedName) + "'",
+            reason);
+    }
+}
+
 void StreamManager::logTroubledStreams() {
     const auto count = [](uint64_t value) { return static_cast<unsigned long long>(value); };
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
+    const uint64_t nowNs = HostTimebase::current().ticksToNanos(hostTimeNow());
     for (auto& [id, managed] : streams_) {
         // Notices: kept on disk, so a dropout can be explained afterwards
         if (managed.receiver()) {
             const StatisticsSnapshot stats = managed.receiver()->getStatistics();
             const auto placed = managed.receiver()->getPlacementStatistics();
             const auto rtcp = getRtcpStatus(id);
+            if (managed.firstPacketWatch.isDue(managed.receiver()->isRunning(),
+                                               stats.packetsReceived + stats.malformedPackets + placed.foreignDrops,
+                                               nowNs)) {
+                const std::string& sender = managed.sdp.sourceAddress;
+                AES67_NOTICEF("RTP: no packet yet for %s%s on '%s' after %llu s. Check that the sender is on and "
+                              "sends to this address, then the switch's IGMP querier and the firewall",
+                              streamText(managed.sdp).c_str(),
+                              sender.empty() ? "" : (" from " + forLog(sender, kMaxLoggedName)).c_str(),
+                              managed.networkInterface.empty() ? "auto" : managed.networkInterface.c_str(),
+                              count(FirstPacketWatch::kWaitNs / 1'000'000'000));
+            }
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,
                                           rtcp ? rtcp->unheardReports : 0}, now)) {
