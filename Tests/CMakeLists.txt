@@ -90,6 +90,17 @@ target_include_directories(TestTimestampContinuity PRIVATE
 
 target_compile_features(TestTimestampContinuity PRIVATE cxx_std_17)
 
+# Test: volume and mute changes ramp (#596)
+add_executable(TestLevelRamp
+    TestLevelRamp.cpp
+)
+
+target_include_directories(TestLevelRamp PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestLevelRamp PRIVATE cxx_std_17)
+
 # Test: RTP Transmitter
 add_executable(TestRTPTransmitter
     TestRTPTransmitter.cpp
@@ -290,6 +301,7 @@ target_compile_features(TestToolChecks PRIVATE cxx_std_17)
 add_executable(BenchmarkIOHandler
     BenchmarkIOHandler.cpp
     ../Driver/AES67IOHandler.cpp
+    ../Driver/VolumeScale.cpp
     ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
     ../Shared/Types.cpp
 )
@@ -336,6 +348,7 @@ target_compile_features(TestIntegrationAudioPath PRIVATE cxx_std_17)
 add_executable(LoadTest
     LoadTest.cpp
     ../Driver/AES67IOHandler.cpp
+    ../Driver/VolumeScale.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/SimpleRTP.cpp
@@ -909,6 +922,7 @@ add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
+add_test(NAME LevelRamp COMMAND TestLevelRamp)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME StreamRecovery COMMAND TestStreamRecovery)
 add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
