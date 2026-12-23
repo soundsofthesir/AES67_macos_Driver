@@ -570,8 +570,10 @@ void AES67Device::SendNotice(size_t notice) {
 void AES67Device::SendClockIsStable() {
     // Core Audio (macOS 27.3.1) stops and starts IO at each of these notices.
     // Both change the answer when a stream steers the clock, so a notice while
-    // IO runs led to the next one, many times a second. StopIO posts it again.
-    if (streamManager_ && streamManager_->isIOActive()) return;
+    // IO runs led to the next one, many times a second. EndIO() posts it again.
+    // If IO starts between this check and the call, it restarts once for a real
+    // change; the next check finds nothing new to tell.
+    if (ioInUse_) return;
     // Not a virtual call: a subclass may be on its way out
     const bool stable = AES67Device::GetClockIsStable();
     if (stable == clockIsStableTold_) return;
@@ -820,6 +822,7 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
             RestartTimeline(currentSampleRate_.load(), false);
 
             // Start RTP network threads now that a client needs audio
+            ioInUse_ = true;
             if (streamManager_) {
                 streamManager_->setIOActive(true);
             }
@@ -830,14 +833,22 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
     if (status != kAudioHardwareNoError && startCount == 0) {
         // The HAL does not call StopIO after a failed StartIO: stop the network
         // side here, or the next StartIO finds it active and starts nothing
-        RunHalCallback("StartIO rollback", [this]() -> OSStatus {
-            if (streamManager_) {
-                streamManager_->setIOActive(false);
-            }
-            return kAudioHardwareNoError;
-        });
+        EndIO("StartIO rollback");
     }
     return status;
+}
+
+void AES67Device::EndIO(const char* what) {
+    RunHalCallback(what, [this]() -> OSStatus {
+        if (streamManager_) {
+            streamManager_->setIOActive(false);
+        }
+        return kAudioHardwareNoError;
+    });
+    // Only now, also after an exception: the receivers stop one by one, and
+    // while one still runs it can take over the clock from one that stopped
+    ioInUse_ = false;
+    halNotifier_.post(kNoticeClockIsStable);  // what changed meanwhile, if it still holds
 }
 
 OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
@@ -854,14 +865,7 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
     // Stop RTP network threads, no client needs audio anymore. An error here
     // is only logged: returned, it would keep the device counted as running
     // with its receivers stopped.
-    RunHalCallback("StopIO network stop", [this]() -> OSStatus {
-        if (streamManager_) {
-            streamManager_->setIOActive(false);
-        }
-        // A change while IO ran is told now, if it still holds
-        halNotifier_.post(kNoticeClockIsStable);
-        return kAudioHardwareNoError;
-    });
+    EndIO("StopIO network stop");
     return kAudioHardwareNoError;
 }
 

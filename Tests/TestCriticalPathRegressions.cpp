@@ -6765,6 +6765,48 @@ void testReceivedStreamSendsNoClockStableNotice() {
     }
 }
 
+// StopIO stops the receivers one by one. The first may be the one that steers
+// the clock: the next packet of another then steers it, until that stops too.
+void testStoppingTwoStreamsSendsNoClockStableNotice() {
+    std::cout << "Two received streams: stopping them one by one sends no clock notice" << std::endl;
+    const std::string path = useEmptyConfig("clock-stable-two");
+    const char* const groups[] = {kDeviceRxGroup, "239.69.99.246"};
+    const uint16_t ports[] = {static_cast<uint16_t>(kDeviceRxPort), testPort(25436)};
+    writeStreamsFile(path, {savedEntry(makeRxSDP(groups[0], ports[0], 2), makeMapping(2, 0), true),
+                            savedEntry(makeRxSDP(groups[1], ports[1], 2), makeMapping(2, 2), true)});
+    clockstable::notices = 0;
+    auto context = std::make_shared<aspl::Context>();
+    context->Host = &clockstable::host;
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+
+    // Either stream can be the one that stops first, so each steers the clock in turn
+    for (int session = 0; session < 20; ++session) {
+        CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+        std::atomic<bool> sending{true};
+        std::atomic<bool> both{false};
+        std::thread network([&] {
+            LoopbackSender first(groups[session % 2], ports[session % 2]);
+            LoopbackSender second(groups[1 - session % 2], ports[1 - session % 2]);
+            for (uint32_t packet = 0; sending; ++packet) {
+                first.sendL24(static_cast<uint16_t>(packet), packet * kFramesPerPacket, 2, 0.5f);
+                if (both) second.sendL24(static_cast<uint16_t>(packet), packet * kFramesPerPacket, 2, 0.5f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        CHECK(TestWait::waitUntil([&] { return !device->GetClockIsStable(); }), "the first stream steers the clock");
+        both = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+        sending = false;
+        network.join();
+        CHECK(device->GetClockIsStable(), "stable once both have stopped");
+    }
+    CHECK(TestWait::waitUntil([&] { return AES67DeviceTestAccess::noticesSent(*device); }),
+          "the notifier has nothing left to do");
+    CHECK(clockstable::notices == 0, "Core Audio is told nothing (got " << clockstable::notices << ")");
+}
+
 void testClockStableNoticeWaitsForIOToStop() {
     std::cout << "PTP locks while IO runs: Core Audio is told once IO has stopped" << std::endl;
     useEmptyConfig("clock-stable-ptp");
@@ -6890,6 +6932,7 @@ int main() {
     testRatesNoticeDuringTeardown();
     testStopIODoesNotWaitForANotice();
     testReceivedStreamSendsNoClockStableNotice();
+    testStoppingTwoStreamsSendsNoClockStableNotice();
     testClockStableNoticeWaitsForIOToStop();
     testTxOptionsAreSaved();
     testInterfaceSettingSurvivesReloadAndSave();
