@@ -223,6 +223,8 @@ The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#buil
 3. Turn on VoiceOver and go through the window. Report what it leaves out or says twice.
 4. In System Settings > Displays, choose the largest text. Report any text in the window that is cut off.
 5. Choose Driver > System Checks and click Firewall Settings. Report which pane opens, and your macOS version.
+6. Play through AES67 Device from an app, then from a browser, and stop each again. Report if the names after Apps in the sidebar are wrong or stay, or if a name is there while no app uses the device.
+7. In Settings, turn on Advanced view, choose a send stream and click Copy SDP. Report if another device can't use the copied text.
 
 ## PTP tests
 

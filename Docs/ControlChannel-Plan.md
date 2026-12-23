@@ -124,7 +124,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 
 Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
-Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess` or `aesd`. The app reads `aess` once a second while its window is open, and `aesd` when a user asks for an SDP.
+Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess` or `aesd`. The app reads `aess` once a second while its window is open, and `aesd` with it while the advanced view shows a send stream, whose SDP can be copied there.
 
 The SDP texts have a message of their own because of their size. An announced one has up to 1,448 bytes, and `aess` is read every second. In `aesl`, whose largest text is already about 960 KB, they could pass the 1 MB that step 0 tested. In `aesd` they are at most about 530 KB, and an SDP is whole or left out, never cut.
 
