@@ -185,6 +185,42 @@ void testDisabledStreamHoldsItsChannels() {
     CHECK(read.size() == 1 && read[0].config && read[0].config->enabled, "with one that is enabled");
 }
 
+// #517: older versions could put a stream on a disabled one's channels. Adding
+// that stream again must still work.
+void testStreamAlreadyOnDisabledChannelsStays() {
+    std::cout << "#517: a stream already on a disabled one's channels can be added again there" << std::endl;
+    StreamRequest parked = receiveRequest("239.69.2.20");  // inputs 1-2
+    parked.name = "Parked";
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+    const SavedStreamEntry running{build(receiveRequest("239.69.2.21")), {}};
+    StreamRequest elsewhere = receiveRequest("239.69.2.21");
+    elsewhere.firstDeviceChannel = 2;
+    const SavedStreamEntry moving{build(elsewhere), {}};
+    StreamRequest half = receiveRequest("239.69.2.21");
+    half.channels = 1;
+    const SavedStreamEntry onInput1{build(half), {}};
+
+    const PersistedStreamConfig again = build(receiveRequest("239.69.2.21"));
+    std::string error;
+    const std::vector<std::vector<SavedStreamEntry>> files{{disabled, running}, {running, disabled}};
+    for (const auto& file : files) {
+        const auto added = addStream(file, again, &error);
+        CHECK(added && added->size() == 2, "it stays on inputs 1-2, in either file order: " << error);
+    }
+    const auto refused = [&again](const std::vector<SavedStreamEntry>& file, const char* what) {
+        std::string reason;
+        CHECK(!addStream(file, again, &reason) && reason.find("disabled stream Parked") != std::string::npos,
+              what << " is refused (got '" << reason << "')");
+    };
+    refused({disabled}, "a new stream");
+    refused({disabled, moving}, "a stream that moves there from inputs 3-4");
+    refused({disabled, onInput1}, "a stream that had only input 1");
+    SavedStreamEntry off = running;
+    off.config->enabled = false;
+    refused({disabled, off}, "a stream that was disabled there too");
+}
+
 void testFirstFreeChannel() {
     std::cout << "The first free device channels are found per direction" << std::endl;
     StreamRequest mono = receiveRequest("239.69.2.10");
@@ -445,6 +481,35 @@ void testReAddingASplitStreamReplacesItsParts() {
     CHECK(entries && entries->size() == 3 && directionOf((*entries)[0]) == Direction::Send &&
               directionOf((*entries)[1]) == Direction::Receive,
           "the receive stream on .3 is kept");
+}
+
+// #517: as testStreamAlreadyOnDisabledChannelsStays(), for the parts that
+// addSendStream() replaces
+void testSplitAlreadyOnDisabledChannelsStays() {
+    std::cout << "#517: a split stream already on a disabled one's channels can be added again" << std::endl;
+    StreamRequest parked = sendRequest("239.69.1.40");
+    parked.name = "Parked";
+    parked.firstDeviceChannel = 8;  // outputs 9-10, in the second part
+    SavedStreamEntry disabled{build(parked), {}};
+    disabled.config->enabled = false;
+
+    std::string error;
+    CHECK(!addSendStream({disabled}, deskRequest(16), kAddress, &error) &&
+              error.find("disabled stream Parked") != std::string::npos,
+          "a new split stream is refused (got '" << error << "')");
+
+    auto file = addSendStream({}, deskRequest(16), kAddress, &error).value_or(std::vector<SavedStreamEntry>{});
+    file.push_back(disabled);
+    const auto again = addSendStream(file, deskRequest(16), kAddress, &error);
+    CHECK(again && again->size() == 3, "both parts are replaced where they are: " << error);
+
+    StreamRequest moved = deskRequest(16);
+    moved.firstDeviceChannel = 16;
+    file = addSendStream({}, moved, kAddress, &error).value_or(std::vector<SavedStreamEntry>{});
+    file.push_back(disabled);
+    CHECK(!addSendStream(file, deskRequest(16), kAddress, &error) &&
+              error.find("disabled stream Parked") != std::string::npos,
+          "a split stream that moves there is refused (got '" << error << "')");
 }
 
 void testSplitNeverTakesAnotherStreamsAddress() {
@@ -787,6 +852,7 @@ int main() {
     testAddReplacesTheSameStream();
     testAddRefusesOverlappingChannels();
     testDisabledStreamHoldsItsChannels();
+    testStreamAlreadyOnDisabledChannelsStays();
     testFirstFreeChannel();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
@@ -798,6 +864,7 @@ int main() {
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();
     testReAddingASplitStreamReplacesItsParts();
+    testSplitAlreadyOnDisabledChannelsStays();
     testSplitNeverTakesAnotherStreamsAddress();
     testRemoveNineChannelSplit();
     testRemoveThreeAndMorePartSplits();

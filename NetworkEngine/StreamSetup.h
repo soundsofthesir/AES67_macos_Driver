@@ -57,7 +57,9 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
-/// device channels overlap another entry of the same direction.
+/// device channels overlap another entry of the same direction, disabled
+/// ones included. Only channels that an enabled entry it replaces already
+/// shares with a disabled one may stay shared.
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);
