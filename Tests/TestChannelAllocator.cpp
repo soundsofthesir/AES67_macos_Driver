@@ -199,7 +199,7 @@ void testEntriesThatHoldNothing() {
                                  readable(noID),
                                  readable(makeMapping("PastTheEnd", 127, 2)),
                                  unreadable("", 60, 2),
-                                 unreadable(StreamID::generate().toString(), 65536, 2),
+                                 unreadable(StreamID::generate().toString(), 65596, 2),  // 60 in 16 bits, which is free
                                  unreadable(StreamID::generate().toString(), 60, 0),
                                  KeptStream{}};
     channels.reserveKeptChannels(kept);
