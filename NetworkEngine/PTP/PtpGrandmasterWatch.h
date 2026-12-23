@@ -68,9 +68,25 @@ public:
     /// @return the line to log now, without its "PTP: ", if any.
     std::optional<std::string> ignored(const AnnounceBody& announce, const std::string& address, uint64_t nowNs) {
         const ClockIdentity& grandmaster = announce.grandmasterIdentity;
+        const auto text = [&] {
+            return "grandmaster " + grandmaster.toString() + " announced from " + address + quality(announce) +
+                   ": not in expectedGrandmasters";
+        };
+        if (!ignoredNow(nowNs)) {
+            shown_ = Shown{grandmaster, text(), nowNs};
+        } else if (shown_->grandmaster == grandmaster) {
+            shown_->heardNs = nowNs;
+        }
         if (!ignored_.isDue(grandmaster, nowNs)) return std::nullopt;
-        return "ignoring grandmaster " + grandmaster.toString() + " announced from " + address + quality(announce) +
-               ": not in expectedGrandmasters";
+        return "ignoring " + text();
+    }
+
+    /// A grandmaster that is ignored now: the line about it, without its
+    /// "PTP: ignoring ". With several it is the one heard first, for as long as
+    /// it keeps announcing, so that the text doesn't alternate.
+    std::optional<std::string> ignoredNow(uint64_t nowNs) const {
+        if (!shown_ || nowNs >= shown_->heardNs + kIgnoredLogEveryNs) return std::nullopt;
+        return shown_->text;
     }
 
     /// An Announce was dropped because of where it was sent: to this Mac's own address, for example.
@@ -113,7 +129,14 @@ private:
                std::to_string(announce.grandmasterClockClass) + ")";
     }
 
+    struct Shown {
+        ClockIdentity grandmaster;
+        std::string text;
+        uint64_t heardNs{0};  // when it was last heard
+    };
+
     std::optional<ClockIdentity> followed_;
+    std::optional<Shown> shown_;  // for ignoredNow()
     std::string latestChange_;
     uint64_t unloggedChanges_{0};
     std::optional<uint64_t> changeLogNs_;
