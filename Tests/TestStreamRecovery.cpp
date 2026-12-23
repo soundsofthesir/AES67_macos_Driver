@@ -47,7 +47,9 @@ extern "C" int setsockopt(int fd, int level, int option, const void* value, sock
     static const auto real =
         reinterpret_cast<int (*)(int, int, int, const void*, socklen_t)>(dlsym(RTLD_NEXT, "setsockopt"));
     const int result = real(fd, level, option, value, length);
-    if (result == 0 && level == IPPROTO_IP && option == MCAST_JOIN_GROUP) lastJoined = fd;
+    if (result == 0 && level == IPPROTO_IP && (option == MCAST_JOIN_GROUP || option == MCAST_JOIN_SOURCE_GROUP)) {
+        lastJoined = fd;
+    }
     return result;
 }
 
@@ -103,63 +105,90 @@ void sendToGroup(const char* group, uint16_t port, const std::vector<uint8_t>& d
     close(fd);
 }
 
-/// Takes a socket out of its group, or puts it in, without its owner knowing
-bool changeMembership(int fd, const char* group, int option) {
-    group_req request{};
-    request.gr_interface = if_nametoindex(loopbackName());
-    auto* address = reinterpret_cast<sockaddr_in*>(&request.gr_group);
+void setAddress(sockaddr_storage& storage, in_addr value) {
+    auto* address = reinterpret_cast<sockaddr_in*>(&storage);
 #ifdef __APPLE__
     address->sin_len = sizeof(sockaddr_in);
 #endif
     address->sin_family = AF_INET;
-    inet_pton(AF_INET, group, &address->sin_addr);
-    return setsockopt(fd, IPPROTO_IP, option, &request, sizeof(request)) == 0;
+    address->sin_addr = value;
 }
 
-void testReceiverJoinsAgainAfterALostMembership() {
-    std::cout << "A receive socket that lost its membership joins its group again" << std::endl;
-    constexpr const char* kGroup = "239.69.94.1";
-    const uint16_t port = testPort(17000);
+in_addr addressOf(const char* text) {
+    in_addr address{};
+    inet_pton(AF_INET, text, &address);
+    return address;
+}
+
+/// These two take a socket out of its group, or put it in, without its owner
+/// knowing
+bool loseMembership(int fd, const char* group) {
+    group_req request{};
+    request.gr_interface = if_nametoindex(loopbackName());
+    setAddress(request.gr_group, addressOf(group));
+    return setsockopt(fd, IPPROTO_IP, MCAST_LEAVE_GROUP, &request, sizeof(request)) == 0;
+}
+
+bool regainMembership(int fd, const char* group, in_addr sender) {
+    if (sender.s_addr == 0) {
+        group_req request{};
+        request.gr_interface = if_nametoindex(loopbackName());
+        setAddress(request.gr_group, addressOf(group));
+        return setsockopt(fd, IPPROTO_IP, MCAST_JOIN_GROUP, &request, sizeof(request)) == 0;
+    }
+    group_source_req request{};
+    request.gsr_interface = if_nametoindex(loopbackName());
+    setAddress(request.gsr_group, addressOf(group));
+    setAddress(request.gsr_source, sender);
+    return setsockopt(fd, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &request, sizeof(request)) == 0;
+}
+
+/// @param sender The only host to accept packets from; 0.0.0.0 accepts any
+void testReceiverJoinsAgainAfterALostMembership(const char* group, uint16_t port, in_addr sender) {
+    std::cout << "A receive socket" << (sender.s_addr != 0 ? " for one sender" : "")
+              << " that lost its membership joins its group again" << std::endl;
     RTP::RTPSocket receiver;
-    CHECK(receiver.openReceiver(kGroup, port, if_nametoindex(loopbackName())), "the receiver should open");
+    CHECK(receiver.openReceiver(group, port, if_nametoindex(loopbackName()), sender), "the receiver should open");
 
     std::vector<uint8_t> packet(sizeof(RTP::RTPHeader) + 6);
     packet[0] = 0x80;  // RTP version 2
     const auto hears = [&](std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
-        sendToGroup(kGroup, port, packet);
+        sendToGroup(group, port, packet);
         uint8_t buffer[64];
         RTP::RTPPacket received;
         return TestWait::waitUntil([&] { return receiver.receive(received, buffer, sizeof(buffer)) > 0; }, timeout);
     };
     CHECK(hears(), "it hears its group");
-    CHECK(changeMembership(receiver.getFd(), kGroup, MCAST_LEAVE_GROUP), "the membership should go");
+    CHECK(loseMembership(receiver.getFd(), group), "the membership should go");
     CHECK(!hears(kQuiet), "then it hears nothing");
     CHECK(receiver.leaveGroup() && !receiver.inGroup(), "leaving a group it is no longer in works");
+    CHECK(receiver.lostMembership(), "and it can tell");
     CHECK(receiver.joinGroup() && receiver.inGroup(), "and so does joining it");
     CHECK(hears(), "it hears its group again");
 
-    CHECK(receiver.leaveGroup() && changeMembership(receiver.getFd(), kGroup, MCAST_JOIN_GROUP),
-          "the membership should come back by itself");
+    // As after a leave that failed because the interface was gone
+    CHECK(receiver.leaveGroup() && !receiver.lostMembership(), "a normal leave lost nothing");
+    CHECK(regainMembership(receiver.getFd(), group, sender), "the membership should be there without its knowledge");
     CHECK(receiver.joinGroup() && receiver.inGroup(), "joining a group it is already in works too");
+    CHECK(hears(), "and it hears its group");
 }
 
-void testRtcpSocketJoinsAgainAfterALostMembership() {
-    std::cout << "An RTCP socket that lost its membership joins its group again" << std::endl;
-    constexpr const char* kGroup = "239.69.94.2";
+void testRtcpSocketJoinsAgainAfterALostMembership(const char* group, uint16_t port, in_addr sender) {
+    std::cout << "An RTCP socket" << (sender.s_addr != 0 ? " for one sender" : "")
+              << " that lost its membership joins its group again" << std::endl;
     constexpr uint32_t kSsrc = 0x562;
-    const uint16_t port = testPort(17002);
-    in_addr group{};
-    inet_pton(AF_INET, kGroup, &group);
+    const in_addr groupAddress = addressOf(group);
     const unsigned interfaceIndex = if_nametoindex(loopbackName());
 
     RtcpReporter reporter;
     const StreamID id = StreamID::generate();
     RtcpReporter::Stream stream;
     stream.name = "Lost membership";
-    stream.address = kGroup;
+    stream.address = group;
     stream.port = port;
     stream.networkInterface = loopbackName();
     stream.ssrc = kSsrc;
+    stream.source = sender;
     stream.rtpBytesPerSecond = 1000.0;
     stream.counters = [](uint64_t) { return RtcpReporter::Counters{}; };
     lastJoined = -1;
@@ -178,15 +207,20 @@ void testRtcpSocketJoinsAgainAfterALostMembership() {
     };
     const auto hears = [&](std::chrono::milliseconds timeout = TestWait::kDefaultTimeout) {
         const uint64_t before = lossReports();
-        sendToGroup(kGroup, static_cast<uint16_t>(port + 1), packet);
+        sendToGroup(group, static_cast<uint16_t>(port + 1), packet);
         return TestWait::waitUntil([&] { return lossReports() > before; }, timeout);
     };
     CHECK(hears(), "it hears its receivers");
-    CHECK(changeMembership(fd, kGroup, MCAST_LEAVE_GROUP), "the membership should go");
+    CHECK(loseMembership(fd, group), "the membership should go");
     CHECK(!hears(kQuiet), "then it hears nothing");
-    CHECK(reporter.leaveGroup(interfaceIndex, group), "leaving a group it is no longer in works");
-    CHECK(reporter.joinGroup(interfaceIndex, group), "and so does joining it");
+    CHECK(reporter.leaveGroup(interfaceIndex, groupAddress), "leaving a group it is no longer in works");
+    CHECK(reporter.joinGroup(interfaceIndex, groupAddress), "and so does joining it");
     CHECK(hears(), "it hears its receivers again");
+
+    CHECK(reporter.leaveGroup(interfaceIndex, groupAddress) && regainMembership(fd, group, sender),
+          "the membership should be there without its knowledge");
+    CHECK(reporter.joinGroup(interfaceIndex, groupAddress), "joining a group it is already in works too");
+    CHECK(hears(), "and it hears its receivers");
 }
 
 void testWhenASendSocketIsOpenedAgain() {
@@ -226,6 +260,12 @@ void testWhenASendSocketIsOpenedAgain() {
     for (int i = 0; i < 40; ++i) pass(1000, 0);
     CHECK(pass(0, 1000), "a new failure is acted on at once");
     CHECK(!pass(0, 1000) && pass(0, 1000), "and again after 2 s");
+
+    // Started again for another reason, such as a change of its interface
+    for (int i = 0; i < 40; ++i) pass(1000, 0);
+    watch.restarted();
+    CHECK(!pass(0, 1000), "failures from before a restart don't count");
+    CHECK(pass(0, 1000), "those after it do");
 }
 
 void testANewSendSocketCarriesTheStreamOn() {
@@ -273,8 +313,12 @@ void testANewSendSocketCarriesTheStreamOn() {
 } // namespace
 
 int main() {
-    testReceiverJoinsAgainAfterALostMembership();
-    testRtcpSocketJoinsAgainAfterALostMembership();
+    const in_addr any{};
+    const in_addr loopback = addressOf("127.0.0.1");  // what a socket on loopback sends from
+    testReceiverJoinsAgainAfterALostMembership("239.69.94.1", testPort(17000), any);
+    testReceiverJoinsAgainAfterALostMembership("239.69.94.3", testPort(17006), loopback);
+    testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.2", testPort(17002), any);
+    testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.4", testPort(17008), loopback);
     testWhenASendSocketIsOpenedAgain();
     testANewSendSocketCarriesTheStreamOn();
 

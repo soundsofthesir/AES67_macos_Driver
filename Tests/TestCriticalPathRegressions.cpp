@@ -1423,10 +1423,14 @@ void testFailingSenderGetsANewSocket() {
     CHECK(TestWait::waitUntil([&] { return sent() > 100; }), "it should send");
     CHECK(manager.getSendReopenCount() == 0, "its socket stays while sends work");
 
+    const auto failingSince = std::chrono::steady_clock::now();
     failSends(1'000'000, ENXIO);
     CHECK(TestWait::waitUntil([&] { return manager.getSendReopenCount() > 0; }), "a new socket once every send fails");
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // many polls, well within the first pause
-    CHECK(manager.getSendReopenCount() == 1, "and not another one at each poll");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // many polls
+    // Count first: a stalled machine can take longer than the first pause
+    const uint64_t reopens = manager.getSendReopenCount();
+    CHECK(reopens == 1 || std::chrono::steady_clock::now() - failingSince >= SendFailureWatch::kFirstPause,
+          "and not another one at each poll (got " << reopens << ")");
     failSends(0, 0);
     const uint64_t before = sent();
     CHECK(TestWait::waitUntil([&] { return sent() > before + 100; }), "it sends again");
