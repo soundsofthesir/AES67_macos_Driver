@@ -381,8 +381,11 @@ void Servo::addSample(const Sample& sample) {
     samples_.back().repeated = repeated;
     std::optional<uint64_t> remeasureFromNs = trackGap();
     if (const auto fromNs = dropOldSyncs()) remeasureFromNs = fromNs;
+    const std::optional<KeptRate> kept = keptRate_;
     refit();
     if (remeasureFromNs) raiseDelays(*remeasureFromNs);
+    // Released: against a rate that was too high, the Delay_Reqs read low
+    if (kept && !keptRate_) raiseDelays(kept->sinceNs);
     updatePathDelay(false);
     // The estimates after a Sync and after its repeats agree whether the line
     // is right or not, so only the last of them is kept (#341)
@@ -496,6 +499,8 @@ void Servo::raiseDelays(uint64_t sinceHostNs) {
 
 void Servo::keepRateAfterGap() {
     if (config_.gapKeepRateNs <= 0.0 || heldSlope_ || !gapHolds()) return;
+    // Kept since an earlier gap: slope_ is that rate, and its limit still counts from there
+    if (keptRate_) return;
     if (std::fabs(highestFrom(newestSyncs(config_.gapContradictSyncs))) > config_.gapKeepRateNs) return;
     const uint64_t firstNs = samples_[newestSyncs(gap_->syncs)].host;
     if (nanosBetween(samples_.back().host, firstNs) < config_.minSpanSeconds * 1e9) return;
