@@ -34,6 +34,7 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -437,8 +438,8 @@ void testPropertiesWhileTheStreamsAreLocked() {
         kAudioLevelControlPropertyDecibelRange, kAudioLevelControlPropertyConvertScalarToDecibels,
         kAudioLevelControlPropertyConvertDecibelsToScalar, kAudioBooleanControlPropertyValue,
         kVersionPropertySelector, Control::kInfoPropertySelector, Control::kStatusPropertySelector,
-        Control::kStreamsPropertySelector, Control::kRequestsPropertySelector,
-        AES67Device::kWantsControlsRestoredSelector,
+        Control::kStreamsPropertySelector, Control::kDescriptionsPropertySelector,
+        Control::kRequestsPropertySelector, AES67Device::kWantsControlsRestoredSelector,
     };
     aspl::Object* const objects[] = {&device, device.GetInputStream().get(), device.GetOutputStream().get(),
                                      device.GetInputVolumeControl().get(), device.GetOutputVolumeControl().get(),
@@ -596,6 +597,43 @@ void testOnlyChangedStreamsStop() {
                                 << received(rig.manager(), playingID).packetsReceived);
     CHECK(received(rig.manager(), playingID).packetsLost == 0, "none is lost");
     CHECK(sent(rig.manager(), sendingID).packetsSkipped == 0, "none is skipped");
+    stopIO(rig);
+}
+
+// The descriptions, by stream ID
+std::map<std::string, std::string> descriptionsIn(const Rig& rig) {
+    std::map<std::string, std::string> found;
+    const auto json = JsonValue::parse(rig.read(Control::kDescriptionsPropertySelector));
+    const JsonValue* all = json ? json->find("descriptions") : nullptr;
+    CHECK(all && all->asArray(), "there should be descriptions");
+    if (!all || !all->asArray()) return found;
+    for (const auto& item : *all->asArray()) found[*item.find("id")->asString()] = *item.find("sdp")->asString();
+    return found;
+}
+
+void testDescriptionsAfterAReload() {
+    std::cout << "The descriptions are those of the new list once the result is there" << std::endl;
+    const auto stays = sender("Stays", kPlaying, 0);
+    const auto goes = sender("Goes", kSending, 2);
+    auto changes = sender("Changes", kOther, 4);
+    writeStreams({stays, goes, changes});
+    Rig rig;
+    startIO(rig);
+    const auto before = descriptionsIn(rig);
+    CHECK(before.size() == 3, "all are announced, got " << before.size());
+
+    changes.sdp.sessionName = "Changed";
+    const auto comes = sender("Comes", kExtra, 6);
+    writeStreams({stays, changes, comes});
+    const JsonValue result = rig.reload();
+    // One read at once: a second one could get a later pass
+    auto after = descriptionsIn(rig);
+    CHECK(countsIn(result) == "1 2 2 0", "one stays: " << result.dump(0));
+    CHECK(after.size() == 3 && after.count(goes.mapping.streamID.toString()) == 0, "the one that goes has none");
+    const auto id = stays.mapping.streamID.toString();
+    CHECK(before.count(id) == 1 && after[id] == before.at(id), "the one that stays is announced as before");
+    CHECK(after[changes.mapping.streamID.toString()].find("s=Changed") != std::string::npos, "the new name");
+    CHECK(after[comes.mapping.streamID.toString()].find("s=Comes") != std::string::npos, "the new stream");
     stopIO(rig);
 }
 
@@ -898,6 +936,7 @@ int main() {
     testRateChangeIsOnlyAsked();
     testDeviceGoesWhileRequestsWait();
     testOnlyChangedStreamsStop();
+    testDescriptionsAfterAReload();
     testAFileThatCannotBeUsed();
     testStreamsThatDoNotLoad();
     testOthersGetInBetweenStreams();
