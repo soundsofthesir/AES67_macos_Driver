@@ -161,9 +161,11 @@ std::string kilohertz(uint32_t sampleRate) {
     return text + "." + decimals;
 }
 
-// The longest AES67 packet time, in ms, below the send stream's own at which
-// its channels fit in one packet. Empty if there is none, or if it has more
-// channels than a send stream may carry at any packet time
+// The longest of 1 ms (1.09 at 44.1 kHz), 0.25 and 0.125 that is below the send
+// stream's own packet time and at which its channels fit in one packet. AES67's
+// 0.333 is left out: what fits in it fits in 0.25 too. Empty if there is none,
+// or if the stream has more channels than a send stream may carry at any
+// packet time
 std::string shorterPacketTime(const SDPSession& session) {
     if (session.numChannels > kMaxSendStreamChannels) return {};
     SDPSession shorter = session;

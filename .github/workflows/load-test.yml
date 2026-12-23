@@ -112,7 +112,8 @@ jobs:
           done
           # 125 us packets (#540): 64,000 packets a second in all, as many as
           # 32 streams each way of 1 ms packets. Only to read, so an error is
-          # a warning
+          # a warning. "TX skipped" and "TX wake late" are the columns for
+          # #540. Late, early and lost packets can be #309, at this packet rate
           echo "::group::4 streams each way, 125 us packets, 30 s"
           sudo build/Tests/LoadTest --streams 4 --seconds 30 --buffer "$BUFFER" --packet-us 125 \
             --json results/load-4-packet-125.json || echo "::warning::The load test with 125 us packets had an error"

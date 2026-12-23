@@ -127,8 +127,8 @@ public:
     /// The same limit for packets of `framesPerPacket` frames. Packets under
     /// 1 ms get as many as fit in the 4 ms that 1 ms packets have, so a thread
     /// that is 0.5 ms late doesn't cost 125 us packets any audio (#540). At
-    /// most 16: AES67 wants a sender's jitter under 17 packet times (or 17 ms,
-    /// if that is less), and recommends that receivers buffer 20.
+    /// most 16, so that a receiver that buffers 20 packets still gets the
+    /// oldest packet of a burst in time.
     static constexpr int64_t maxLatePackets(uint32_t framesPerPacket, uint32_t sampleRate) {
         constexpr int64_t kMaxLateMs = 4;
         constexpr int64_t kMostLatePackets = 16;

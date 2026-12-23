@@ -4,6 +4,8 @@
 
 It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), at 4 with 125 us packets (`--packet-us 125`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s. In the case with 125 us packets those are only a warning.
 
+In that case, read TX skipped and TX wake late: they show whether short packets are skipped because their thread was late (#540). Late, early and lost packets there can come from the delivery problem of #309, because the case handles 64,000 packets a second.
+
 ## Running it on a Mac
 
 ```bash
@@ -36,7 +38,7 @@ All counts cover the measured time only.
 | Field | Meaning |
 |---|---|
 | CPU | The process's user plus system time over wall time, as a percentage of one core |
-| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind (12 with 333 us packets, 16 with 250 and 125 us) or passed over when the media clock restarted; and media clock timeline restarts they followed |
+| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind (16 with 250 and 125 us packets) or passed over when the media clock restarted; and media clock timeline restarts they followed |
 | Received, lost, late, malformed | From the receivers: packets read with a valid header (late ones included), sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read some or all of them) |
 | Early, foreign | Packets dropped for arriving too far ahead of playout, and packets from another sender (SSRC) on the stream's group |
 | Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it followed: marked ones after one correct step, any after 8 in a row |
