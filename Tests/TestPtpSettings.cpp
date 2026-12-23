@@ -43,6 +43,7 @@ void testDefaults() {
           "an empty object is all defaults, PTP off");
     CHECK(none.dscp == 46, "PTP packets are marked EF (46) by default, got " << int(none.dscp));
     CHECK(!none.kernelSendTime, "t3 is the user-space time by default (#122)");
+    CHECK(!none.peerDelay, "the delay is measured end to end by default (#349)");
     CHECK(!none.grandmaster, "the Mac is never the grandmaster unless asked (#380)");
     const Settings on = Settings::parse(R"({"enabled":true})");
     CHECK(!on.grandmaster, "nor when only PTP is on");
@@ -68,6 +69,8 @@ void testRejectsBadFiles() {
         R"({"enabled": true, "dscp": "46"})",
         R"({"enabled": true, "kernelSendTime": 1})",
         R"({"enabled": true, "grandmaster": "yes"})",
+        R"({"enabled": true, "peerDelay": 1})",
+        R"({"enabled": true, "hybrid": true, "peerDelay": true})",  // Delay_Req to the master, and none at all
         R"({"enabled": true, "expectedGrandmasters": "00-1D-C1-FF-FE-12-34-56"})",  // not a list
         R"({"enabled": true, "expectedGrandmasters": []})",
         R"({"enabled": true, "expectedGrandmasters": [7]})",
@@ -94,6 +97,10 @@ void testRejectsBadFiles() {
     CHECK(Settings::parse(R"({"enabled": true, "kernelSendTime": true})").kernelSendTime,
           "kernelSendTime true turns the kernel t3 on");
     CHECK(Settings::parse(R"({"enabled": true, "grandmaster": true})").grandmaster, "grandmaster true allows it");
+    CHECK(Settings::parse(R"({"enabled": true, "hybrid": false, "peerDelay": true})").peerDelay,
+          "peerDelay true turns peer-to-peer delay on (#349)");
+    CHECK(Settings::parse(R"({"enabled": true, "hybrid": true, "peerDelay": false})").unicastDelayRequests,
+          "and false leaves hybrid mode alone");
 }
 
 // #150: the only grandmasters to follow
@@ -128,7 +135,7 @@ void testUnknownKeysAreReported() {
           "also when PTP is off");
     const Settings known = Settings::parse(
         R"({"enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "dscp": 46, "kernelSendTime": false,
-            "grandmaster": false, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
+            "grandmaster": false, "peerDelay": false, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
             "servo": {"windowSeconds": 64, "lockThresholdNs": 100000, "holdoverLimitSeconds": 60, "maxRateErrorPpm": 500}})",
         &error);
     CHECK(known.enabled && known.unknownKeys.empty(), "none in a file with every setting (" << error << ")");

@@ -6,6 +6,7 @@
 
 #include "SimpleRTP.h"
 #include "../Dscp.h"
+#include "../../Driver/DebugLog.h"
 #include "../Clock/HostTime.h"
 #include <cstring>
 #include <unistd.h>
@@ -17,6 +18,20 @@
 
 namespace AES67 {
 namespace RTP {
+
+namespace {
+
+/// Logs an option the socket works without. Uses errno: call it right after the failure.
+void logOptionFailure(const char* what, const char* address, uint16_t port) {
+    AES67_NOTICEF("RTP %s:%u: %s (%s)", address, port, what, strerror(errno));
+}
+
+bool setNonBlocking(int fd) {
+    const int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+} // namespace
 
 //
 // RTPSocket Implementation
@@ -33,31 +48,40 @@ RTPSocket::~RTPSocket() {
     close();
 }
 
-bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender) {
+bool RTPSocket::failOpen(const char* what, int error) {
+    if (sockfd_ >= 0) {
+        ::close(sockfd_);
+        sockfd_ = -1;
+    }
+    openFailure_ = std::string(what) + " (" + strerror(error) + ")";
+    return false;
+}
+
+bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned interfaceIndex, in_addr sender,
+                             int receiveBufferBytes) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Allow multiple sockets to bind to same port (for multiple streams)
     // macOS/BSD requires both SO_REUSEADDR and SO_REUSEPORT for UDP port sharing
     int reuse = 1;
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEADDR failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
     if (setsockopt(sockfd_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: SO_REUSEPORT failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the port can't be shared", error);
     }
 
     // Bind to the port on every address. Bound to the group, this socket would
@@ -70,11 +94,13 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     bindAddr.sin_port = htons(port);
 
     if (bind(sockfd_, (struct sockaddr*)&bindAddr, sizeof(bindAddr)) < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: bind() failed on port %u (errno=%d: %s)\n",
                 port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen(error == EADDRINUSE ? "another app uses the port and doesn't share it. Quit that app, or "
+                                              "give the stream another port"
+                                            : "the port can't be opened",
+                        error);
     }
 
     // A unicast stream needs no join: the socket bound to INADDR_ANY above
@@ -86,30 +112,33 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
     joinedInterfaceIndex_ = interfaceIndex;
     inGroup_ = false;
     if (isMulticast() && !joinGroup()) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openReceiver: joining %s:%u on interface %u failed (errno=%d: %s)\n",
                 multicastIP, port, interfaceIndex, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the multicast group can't be joined", error);
     }
 
     // Set non-blocking mode
-    int flags = fcntl(sockfd_, F_GETFL, 0);
-    fcntl(sockfd_, F_SETFL, flags | O_NONBLOCK);
+    if (!setNonBlocking(sockfd_)) {
+        logOptionFailure("cannot make the receive socket non-blocking", multicastIP, port);
+    }
 
     // Add receive timeout (100ms) to prevent indefinite blocking
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 100000; // 100ms
     if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
-        // Log warning but continue - non-critical
         // Timeout is a safeguard; non-blocking mode is primary mechanism
+        logOptionFailure("cannot set SO_RCVTIMEO", multicastIP, port);
     }
 
     // Kernel arrival timestamps in host ticks: receive threads in the driver
     // host can be scheduled tens of milliseconds late (Docs/Spikes/S1-PTP-Sandbox.md)
     int timestampOn = 1;
-    setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &timestampOn, sizeof(timestampOn)) < 0) {
+        logOptionFailure("no kernel receive times: using the time the thread wakes, which can be tens of "
+                         "milliseconds late", multicastIP, port);
+    }
 
     // Where each packet was sent: the group, or this host's own address
     int destinationOn = 1;
@@ -118,9 +147,9 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, unsigned in
                 multicastIP, port, errno, strerror(errno));
     }
 
-    // Increase receive buffer size (4 MB for high channel counts)
-    int rcvbuf = 4 * 1024 * 1024;
-    setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_RCVBUF, &receiveBufferBytes, sizeof(receiveBufferBytes)) < 0) {
+        logOptionFailure("cannot set SO_RCVBUF, using the default size", multicastIP, port);
+    }
 
     isReceiver_ = true;
 
@@ -203,9 +232,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: socket() failed for %s:%u (errno=%d: %s)\n",
                 multicastIP, port, errno, strerror(errno));
-        return false;
+        return failOpen("the system gave it no network socket", error);
     }
 
     // Multicast and unicast sends take their TTL and interface from
@@ -217,11 +247,10 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     const int ttlResult = isMulticast ? setsockopt(sockfd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl))
                                       : setsockopt(sockfd_, IPPROTO_IP, IP_TTL, &unicastTTL, sizeof(unicastTTL));
     if (ttlResult < 0) {
+        const int error = errno;
         fprintf(stderr, "AES67 RTP openTransmitter: setting TTL %u failed for %s:%u (errno=%d: %s)\n",
                 ttl, multicastIP, port, errno, strerror(errno));
-        ::close(sockfd_);
-        sockfd_ = -1;
-        return false;
+        return failOpen("the TTL can't be set", error);
     }
 
     // Send on the interface by index (0 lets the routing table choose), so a
@@ -229,17 +258,25 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
     if (interfaceIndex != 0) {
         const int option = isMulticast ? IP_MULTICAST_IFINDEX : IP_BOUND_IF;
         if (setsockopt(sockfd_, IPPROTO_IP, option, &interfaceIndex, sizeof(interfaceIndex)) < 0) {
+            const int error = errno;
             fprintf(stderr, "AES67 RTP openTransmitter: binding to interface %u failed for %s:%u (errno=%d: %s)\n",
                     interfaceIndex, multicastIP, port, errno, strerror(errno));
-            ::close(sockfd_);
-            sockfd_ = -1;
-            return false;
+            return failOpen("the network interface can't be used", error);
         }
     }
 
     // Increase send buffer size
     int sndbuf = 4 * 1024 * 1024;
-    setsockopt(sockfd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    if (setsockopt(sockfd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
+        logOptionFailure("cannot set SO_SNDBUF, using the default size", multicastIP, port);
+    }
+
+    // A full send buffer must not hold up the transmit thread
+    if (!setNonBlocking(sockfd_)) {
+        const int error = errno;
+        logOptionFailure("cannot make the send socket non-blocking", multicastIP, port);
+        return failOpen("the network socket can't be set up", error);
+    }
 
     isReceiver_ = false;
 
@@ -294,7 +331,14 @@ ssize_t RTPSocket::send(const RTPPacket& packet) {
     msg.msg_iov = iov;
     msg.msg_iovlen = 2;
 
-    return sendmsg(sockfd_, &msg, 0);
+    // Tries again at once, never waits: the next packet is due soon
+    for (int attempt = 1;; ++attempt) {
+        const ssize_t sent = sendmsg(sockfd_, &msg, 0);
+        const bool canRetry = sent < 0 && (errno == EINTR || errno == EAGAIN);
+        if (!canRetry || attempt == kSendAttempts) {
+            return sent;
+        }
+    }
 }
 
 ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize, uint64_t* kernelHostTime) {
@@ -350,6 +394,7 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {
         return kUnreadable;
     }
+    packet.source = from.sin_addr;
 
     return bytesReceived;
 }
@@ -387,24 +432,19 @@ bool RTPSocket::isValid() const {
 
 namespace {
 
-/// A sample clipped to [-1, 1]. NaN, for which every comparison in a clamp
-/// is false and so came out as +1, is silence (#60).
-float clipSample(float sample) {
-    if (std::isnan(sample)) return 0.0f;
-    return std::max(-1.0f, std::min(1.0f, sample));
-}
+// What decode() divides by. Encoding multiplies by the same number, so a
+// received sample goes out again unchanged (#136)
+constexpr float kFullScaleL16 = 32768.0f;    // 2^15
+constexpr float kFullScaleL24 = 8388608.0f;  // 2^23
 
-// Decode divides by 2^(N-1) (full scale); encode must multiply by the same
-// power of two or decode -> encode is not the identity (#136).
-constexpr float kL16Scale = 32768.0f;    // 2^15
-constexpr float kL24Scale = 8388608.0f;  // 2^23
-
-/// sample * scale rounded to nearest (ties to even, current FP mode), then
-/// clamped to [lo, hi]. +1.0 maps one step past the positive end of two's
-/// complement (+32768 / +8388608) and is the only value the clamp touches.
-int32_t quantize(float sample, float scale, int32_t lo, int32_t hi) {
-    const long scaled = std::lrintf(clipSample(sample) * scale);
-    return static_cast<int32_t>(std::min<long>(hi, std::max<long>(lo, scaled)));
+/// The PCM code nearest to `sample`, exact halves to the even one. Samples
+/// outside the range get the lowest or highest code, NaN is silence (#60).
+int32_t nearestCode(float sample, float fullScale) {
+    if (std::isnan(sample)) return 0;
+    // Clamped before the conversion, which is undefined for a value that
+    // doesn't fit. A float holds both limits exactly.
+    const float scaled = std::clamp(sample * fullScale, -fullScale, fullScale - 1.0f);
+    return static_cast<int32_t>(std::lrintf(scaled));
 }
 
 } // namespace
@@ -415,8 +455,7 @@ int32_t quantize(float sample, float scale, int32_t lo, int32_t hi) {
 
 void L16Codec::encode(const float* samples, size_t numSamples, uint8_t* output) {
     for (size_t i = 0; i < numSamples; i++) {
-        // Exact inverse of decode (x / 32768): round to nearest, clamp to int16 range
-        const int16_t pcm = static_cast<int16_t>(quantize(samples[i], kL16Scale, -32768, 32767));
+        const int32_t pcm = nearestCode(samples[i], kFullScaleL16);
 
         // Store as big-endian (network byte order)
         output[i * 2 + 0] = (pcm >> 8) & 0xFF;  // MSB
@@ -444,8 +483,7 @@ void L16Codec::decode(const uint8_t* input, size_t numBytes, float* samples) {
 
 void L24Codec::encode(const float* samples, size_t numSamples, uint8_t* output) {
     for (size_t i = 0; i < numSamples; i++) {
-        // Exact inverse of decode (x / 2^23): round to nearest, clamp to 24-bit range
-        const int32_t pcm = quantize(samples[i], kL24Scale, -8388608, 8388607);
+        const int32_t pcm = nearestCode(samples[i], kFullScaleL24);
 
         // Store as big-endian 24-bit (network byte order)
         output[i * 3 + 0] = (pcm >> 16) & 0xFF;  // MSB

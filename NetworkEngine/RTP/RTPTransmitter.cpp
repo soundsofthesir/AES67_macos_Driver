@@ -6,6 +6,7 @@
 
 #include "RTPTransmitter.h"
 #include "SimpleRTP.h"
+#include "StartFailure.h"
 #include "CriticalWait.h"
 #include "../../Driver/DebugLog.h"
 #include "../Clock/HostTime.h"
@@ -55,9 +56,7 @@ RTPTransmitter::RTPTransmitter(
     std::random_device rd;
     ssrc_ = rd();
     nextTimestamp_ = rd();  // RFC 3550: start the RTP timeline at a random value
-    // RFC 3550 section 5.1: the initial sequence number SHOULD be random too
-    // (truncating an unsigned is well-defined and keeps it uniform)
-    sequenceNumber_ = static_cast<uint16_t>(rd());
+    sequenceNumber_ = static_cast<uint16_t>(rd());  // and the packet numbers (#124)
 
     const size_t channels = std::max<size_t>(sdp_.numChannels, 1);
     buffer_ = std::make_unique<TimestampedAudioBuffer>(
@@ -73,27 +72,32 @@ RTPTransmitter::~RTPTransmitter() {
 }
 
 bool RTPTransmitter::start() {
+    startFailure_.clear();
     if (running_ || rtpSocket_.isOpen()) {
+        startFailure_ = "The stream is already running";
         AES67_LOGF("RTPTransmitter::start: already running or socket open (stream=%s)",
                    sdp_.sessionName.c_str());
         return false; // Already running
     }
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     if (failStartsForTesting) {
+        startFailure_ = "A test made this start fail";
         return false;
     }
 #endif
 
     // Validate SDP configuration
     if (sdp_.connectionAddress.empty() || sdp_.port == 0) {
-        AES67_LOGF("RTPTransmitter::start: invalid SDP - address='%s' port=%u (stream=%s)",
-                   sdp_.connectionAddress.c_str(), sdp_.port, sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::noAddress();
+        AES67_LOGF("RTPTransmitter::start: invalid SDP - address='%s' port=%u: %s (stream=%s)",
+                   sdp_.connectionAddress.c_str(), sdp_.port, startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
 
     if (sdp_.numChannels == 0 || sdp_.numChannels > DeviceConfig::kMaxChannels) {
-        AES67_LOGF("RTPTransmitter::start: invalid channel count %u (stream=%s)",
-                   sdp_.numChannels, sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::badChannelCount(sdp_.numChannels);
+        AES67_LOGF("RTPTransmitter::start: invalid channel count %u: %s (stream=%s)",
+                   sdp_.numChannels, startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
 
@@ -102,14 +106,17 @@ bool RTPTransmitter::start() {
     std::string interfaceDescription;
     if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
                                                          interfaceDescription)) {
-        AES67_LOGF("RTPTransmitter::start: interface %s (stream=%s)", interfaceDescription.c_str(),
-                   sdp_.sessionName.c_str());
+        startFailure_ = StartFailure::noInterface(networkInterface_);
+        AES67_LOGF("RTPTransmitter::start: interface %s: %s (stream=%s)", interfaceDescription.c_str(),
+                   startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
     if (!rtpSocket_.openTransmitter(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sdp_.ttl)) {
-        AES67_LOGF("RTPTransmitter::start: socket open failed for %s:%u on %s (stream=%s)",
+        startFailure_ = "Can't send to " + sdp_.connectionAddress + ":" + std::to_string(sdp_.port) + " (" +
+                        interfaceDescription + "): " + rtpSocket_.openFailure();
+        AES67_LOGF("RTPTransmitter::start: socket open failed for %s:%u on %s: %s (stream=%s)",
                    sdp_.connectionAddress.c_str(), sdp_.port, interfaceDescription.c_str(),
-                   sdp_.sessionName.c_str());
+                   startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
     // Unmarked packets still play: a failure only costs their priority
@@ -120,12 +127,11 @@ bool RTPTransmitter::start() {
 
     // The IO thread writes this stream's output channels into the buffer
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
-        // %zu takes a size_t: cast, since the channel fields are narrower
-        AES67_LOGF("RTPTransmitter::start: no route for device channels %zu-%zu (stream=%s)",
-                   static_cast<size_t>(mapping_.deviceChannelStart),
-                   static_cast<size_t>(mapping_.deviceChannelStart + sdp_.numChannels - 1),
-                   sdp_.sessionName.c_str());
         rtpSocket_.close();
+        startFailure_ = StartFailure::noRoute("output", mapping_.deviceChannelStart, sdp_.numChannels);
+        AES67_LOGF("RTPTransmitter::start: no route for device channels %d-%d: %s (stream=%s)",
+                   mapping_.deviceChannelStart, mapping_.deviceChannelStart + sdp_.numChannels - 1,
+                   startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
     published_ = true;
@@ -158,8 +164,9 @@ bool RTPTransmitter::start() {
     } catch (const std::exception& e) {
         rollback();
         try {
+            startFailure_ = std::string("The driver couldn't set up sending: ") + e.what();
             AES67_LOGF("RTPTransmitter::start: thread creation failed: %s (stream=%s)",
-                       e.what(), sdp_.sessionName.c_str());
+                       startFailure_.c_str(), sdp_.sessionName.c_str());
         } catch (...) {
         }
         return false;
@@ -312,6 +319,7 @@ RTPTransmitter::TransmitStatistics RTPTransmitter::getTransmitStatistics() const
     s.packetsSkipped = packetsSkipped_.load(std::memory_order_relaxed);
     s.timelineRestarts = timelineRestarts_.load(std::memory_order_relaxed);
     s.timestampSteps = timestampSteps_.load(std::memory_order_relaxed);
+    s.lastSendError = lastSendError_.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -377,16 +385,9 @@ bool RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
     ssize_t bytesSent = rtpSocket_.send(packet);
 
     if (bytesSent < 0) {
-        uint64_t count = stats_.sendErrors.fetch_add(1, std::memory_order_relaxed) + 1;
-        // Log first occurrence and then every 100th to avoid flooding
-        if (count == 1 || count % 100 == 0) {
-            // The sequence number just sent, as a 16-bit value: it can now be
-            // 0 after wrapping, and (sequenceNumber_ - 1) would then be int -1
-            const unsigned sentSequence = static_cast<uint16_t>(sequenceNumber_ - 1);
-            AES67_LOGF("RTPTransmitter::sendPacket: send failed #%llu (seq=%u, errno=%d: %s) stream=%s",
-                       (unsigned long long)count, sentSequence,
-                       errno, strerror(errno), sdp_.sessionName.c_str());
-        }
+        // StreamManager logs these: this thread must not
+        lastSendError_.store(errno, std::memory_order_relaxed);
+        stats_.sendErrors.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     return true;

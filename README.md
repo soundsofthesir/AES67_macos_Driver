@@ -19,7 +19,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 **Works today (tested in Core Audio with test streams):**
 
 - Receives AES67 streams at a fixed latency, 8 ms unless [`latencyMs`](Docs/StreamConfig.md#latency) sets it from 2 to 20. Streams from senders on the same clock stay sample-aligned, and several apps can record at once.
-- Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts.
+- Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts. [`clockSource`](Docs/StreamConfig.md#clock-source) can limit it to one stream, PTP or the Mac's own clock.
 - Rides out short network stalls without losing sync.
 - Sends AES67 streams continuously, on the device clock or PTP time, and announces them over SAP.
 
@@ -28,7 +28,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Rejoining streams after a network change (new IP address, Wi-Fi roam, cable replug).
 - Returning an error instead of terminating coreaudiod when a Core Audio callback hits a C++ exception, such as a failed allocation. A start that fails partway is rolled back.
 - A main volume and mute for input and for output.
-- RTCP reports for send streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
+- RTCP reports for send and receive streams, off unless [`rtcp`](Docs/StreamConfig.md#rtcp-reports) turns them on.
 
 PTP is off by default. With `ptp.json` turning it on (see [Setting up a stream](#setting-up-a-stream)), the device clock runs on PTP time, received audio is placed by it, and sent streams are stamped with it and name the grandmaster in their SAP announcements.
 
@@ -61,8 +61,8 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 - Don't bridge the AES67 interface, for example with Internet Sharing. While the interface is in a bridge, macOS doesn't answer the switch's IGMP queries, so a snooping switch stops forwarding PTP and audio groups about 4 minutes after the driver joins them. Receivers drop the Mac's audio and receive streams go silent. The driver joins the PTP group and each receive stream's group again when they go quiet, which should bring them back, but that hasn't been tried on a bridged interface ([#353](https://github.com/soundsofthesir/AES67_macos_Driver/issues/353)).
 - Without PTP the driver follows one sender's clock, and a second sender on a different clock drifts and occasionally resyncs. With PTP the same goes for any sender that isn't on the grandmaster ([#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43)).
 - With more than 8 streams each way, packets can arrive late and play as silence ([#309](https://github.com/soundsofthesir/AES67_macos_Driver/issues/309)). The nightly CI load test runs at 8 and at 16 streams each way, with nothing in between. From 12 to 16 December 2026, under 0.5% of packets were late at 8, and 8 to 29% at 16. It hasn't been measured on a real Mac.
-- PTP can report lock while its time is more than 100 µs off. In simulation this still happens in some runs after a small step up in the master's time, for 20 seconds to about 2 minutes ([#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339)). After a step down of 0.15 to 0.45 ms it happens for about 4 to 16 seconds on average and 94 at worst, and for longer when the network delays nearly all PTP packets or the master answers few Delay_Reqs. A sudden fall of the master's rate can be followed as if it were such a step. It also happens when some Syncs are timestamped early ([#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337)) and after gaps in the Syncs ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
-- PTP measures the network delay end to end, with Delay_Req. It doesn't support peer-to-peer delay ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)).
+- PTP can report lock while its time is more than 100 µs off. In simulation this still happens in some runs after a small step up in the master's time, for 20 seconds to about 2 minutes ([#339](https://github.com/soundsofthesir/AES67_macos_Driver/issues/339)). With end-to-end delay, after a step down of 0.15 to 0.45 ms it happens for about 4 to 16 seconds on average and 94 at worst, and for longer when the network delays nearly all PTP packets or the master answers few Delay_Reqs. A sudden fall of the master's rate can be followed as if it were such a step. With [peer-to-peer delay](Docs/StreamConfig.md#peer-to-peer-delay) the driver doesn't recognise a step down of up to 10 ms, so it lasts longer. It also happens when some Syncs are timestamped early ([#337](https://github.com/soundsofthesir/AES67_macos_Driver/issues/337)) and after gaps in the Syncs ([#342](https://github.com/soundsofthesir/AES67_macos_Driver/issues/342)).
+- PTP measures the network delay end to end, with Delay_Req. [Peer-to-peer delay](Docs/StreamConfig.md#peer-to-peer-delay) is an option in `ptp.json`, off by default and not tested with a real switch ([#349](https://github.com/soundsofthesir/AES67_macos_Driver/issues/349)).
 - Received packets that arrive later than the receive latency (8 ms by default) play as silence. So do packets that arrive on time but that the receive thread writes after Core Audio has read past them, which happens when the thread is held off the CPU. The driver counts both per stream and writes the counts to its log, on the `Stream counters:` line.
 - The Manager app doesn't control the driver yet.
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
@@ -102,9 +102,9 @@ sudo cmake --install .
 
 `Installer/build-installer.sh --build` builds the same install as a .pkg, without the Manager app. [Installer/README.md](Installer/README.md) covers signing and notarization.
 
-The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs.
+The device appears as "AES67 Device" in Audio MIDI Setup, with 128 inputs and 128 outputs. [Docs/StreamConfig.md](Docs/StreamConfig.md#device-and-channel-names) says how to give it another name.
 
-Apps that pick a device by UID need `com.aes67.driver.device`. JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
+Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](Docs/StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
 
 ```bash
 jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
@@ -119,7 +119,7 @@ aes67ctl doctor --interface en0
 sudo aes67ctl setup --interface en0 --send 239.69.1.2
 ```
 
-`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. It only reads.
+`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
 
 `setup` does these steps in order:
 
@@ -225,7 +225,7 @@ receive  239.69.1.1:5004  4 ch  inputs 1-4  en0  Studio-Mac in
 
 `aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio.
 
-A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. Adding the stream by its group instead accepts any sender, but loses the saved format and port. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
+A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. `--session` hears only streams announced with SAP, so add any other by its group, with `--port` to keep its port, which accepts any sender but loses the saved format. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
 A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Without a source address, neither command shows which device sends a receive stream.
 
@@ -260,8 +260,8 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 - CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks and SwiftLint, and a separate job runs `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
 - A PR starts only the macOS jobs that can test its changes (`.github/scripts/ci-jobs.sh` has the rules, and a path without a rule runs everything), and a draft PR starts none until it is marked ready for review. CodeQL analyses the C++ code after a merge and weekly.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
-- `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (RTP, PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`) with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each parser for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
-- `ctest` runs 43 tests, one of which checks the driver bundle's signature. A test that can't make all its checks on this Mac prints `SKIPPED:` with the reason, and `ctest` lists it as skipped. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
+- `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (RTP, PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`), and what a receive stream does with a series of packets, with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each target for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
+- `ctest` runs the tests, one of which checks the driver bundle's signature. A test that can't make all its checks on this Mac prints `SKIPPED:` with the reason, and `ctest` lists it as skipped. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
@@ -287,7 +287,7 @@ Hardware test reports are the most useful thing right now, especially with Dante
 
 ## License
 
-GPL-3.0. Uses [libASPL](https://github.com/gavv/libASPL) (MIT).
+[MIT](LICENSE). Releases made before the change from GPL-3.0 stay under GPL-3.0. Uses [libASPL](https://github.com/gavv/libASPL) (MIT).
 
 ## Thanks
 

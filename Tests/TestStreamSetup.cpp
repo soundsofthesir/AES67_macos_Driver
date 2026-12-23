@@ -255,7 +255,7 @@ void testPtpFileKeepsTheOptionalSettings() {
     std::cout << "A rewritten ptp.json keeps dscp, kernelSendTime, grandmaster and servo" << std::endl;
     std::string error;
     const std::string before = R"({"enabled": false, "interface": "en0", "domain": 1, "hybrid": true,
-        "dscp": 10, "kernelSendTime": true, "grandmaster": true,
+        "dscp": 10, "kernelSendTime": true, "grandmaster": true, "peerDelay": true,
         "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
         "servo": {"windowSeconds": 40.50, "lockThresholdNs": 1.5e5, "later": ["x"]}})";
     const auto text = ptpFileText(before, "en9", 3, false, &error);
@@ -269,6 +269,9 @@ void testPtpFileKeepsTheOptionalSettings() {
           "and the old servo settings");
     CHECK(settings.dscp == 10 && settings.kernelSendTime, "and the old DSCP and send time settings");
     CHECK(settings.grandmaster, "and whether the Mac may be the grandmaster (#380)");
+    CHECK(settings.peerDelay, "and peer-to-peer delay (#349)");
+    CHECK(!ptpFileText(before, "en9", 3, true, &error) && error.find("peerDelay") != std::string::npos,
+          "which hybrid mode can't be added to (" << error << ")");
     CHECK(settings.expectedGrandmasters.size() == 1, "and the only grandmaster to follow (#150)");
     CHECK(text->find("40.50") != std::string::npos && text->find("1.5e5") != std::string::npos &&
               text->find("later") != std::string::npos,

@@ -65,6 +65,21 @@ public:
         UInt32 bytesCount
     ) override;
 
+    // Called with one client's output before Core Audio mixes it, and only
+    // while an app has a route (AES67Device::WillDoIOOperationImpl). Moves the
+    // client's channels to those of its route. Replaces libASPL's default,
+    // which would apply the volume here and again to the mix.
+    // `client` must come from ClientRoutes, as every client of the device does
+    void OnProcessClientOutput(
+        const std::shared_ptr<aspl::Client>& client,
+        const std::shared_ptr<aspl::Stream>& stream,
+        Float64 zeroTimestamp,
+        Float64 timestamp,
+        Float32* frames,
+        UInt32 frameCount,
+        UInt32 channelCount
+    ) override;
+
     // Called when Core Audio has output data for device
     // Receives the mix of all clients (DeviceParameters::EnableMixing is true,
     // so libASPL never calls OnWriteClientOutput) and writes it into each TX

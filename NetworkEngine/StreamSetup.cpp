@@ -500,7 +500,7 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
         .add("interface", JsonValue::string(networkInterface))
         .add("domain", JsonValue::number(static_cast<uint64_t>(domain)))
         .add("hybrid", JsonValue::boolean(hybrid));
-    for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "expectedGrandmasters", "servo"}) {
+    for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters", "servo"}) {
         if (const JsonValue* const kept = old ? old->find(key) : nullptr) settings.add(key, *kept);
     }
     const std::string text = settings.dump() + "\n";

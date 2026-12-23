@@ -122,8 +122,11 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           case "$NAME" in
-            # The configuration the README tells people to build: universal, Release
-            release) args="-DCMAKE_BUILD_TYPE=Release" ;;
+            # The configuration the README tells people to build: universal,
+            # Release. Also the spikes in Tools/. Without that option, CI
+            # compiles only one of their files, ClockProbeClient.cpp, through
+            # AES67ClockProbeClientCompile.
+            release) args="-DCMAKE_BUILD_TYPE=Release -DBUILD_SPIKES=ON" ;;
             # ASan + UBSan over the whole suite, arm64 only to keep it quick
             sanitizers) args="-DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_MANAGER_APP=OFF" ;;
             # Data races between the network, audio and clock threads
@@ -246,16 +249,25 @@ jobs:
 
       # Two copies of one test binary at once, as when two checkouts run the
       # suite side by side: each must keep to its own ports (#254). Runs even
-      # when an earlier test step failed, so its result is still reported
+      # when an earlier test step failed, so its result is still reported.
+      # The two PTP tests, which mostly wait, run beside each other. The first
+      # test stays alone: it paces audio packets, and a busy runner makes them late
       - name: Two copies at once
         if: always() && matrix.name == 'release'
         env:
           AES67_TEST_RELAXED_TIMING: "1"
         run: |
+          two_copies() {
+            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$1"
+          }
           status=0
-          for test in TestCriticalPathRegressions TestPtpTimeReceiver TestPtpClockSource TestSAPAnnouncer; do
-            sudo --preserve-env=AES67_TEST_RELAXED_TIMING,HOME .github/scripts/run-two-copies.sh build "$test" || status=1
-          done
+          two_copies TestCriticalPathRegressions || status=1
+          two_copies TestPtpTimeReceiver > "$RUNNER_TEMP/two-time-receivers.log" 2>&1 &
+          time_receivers=$!
+          two_copies TestPtpClockSource || status=1
+          wait "$time_receivers" || status=1
+          cat "$RUNNER_TEMP/two-time-receivers.log"
+          two_copies TestSAPAnnouncer || status=1
           exit "$status"
 
       # The report and the log a failing test wrote, kept even when the step
@@ -308,7 +320,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' }}
         run: |
           status=0
-          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh; do
+          for test in Tests/Installer/test-uninstall.sh Tests/Installer/test-build-installer.sh Tests/test-hardware-report.sh Tests/test-control-probe-scripts.sh; do
             echo "== $test"
             bash "$test" || status=1
           done
@@ -341,7 +353,7 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: Tests/Linux/run-portable-tests.sh build-linux
 
-      # Every input in Tests/Fuzz/corpus, once, through the parser fuzz targets
+      # Every input in Tests/Fuzz/corpus, once, through the fuzz targets
       # (libFuzzer needs clang). Open-ended fuzzing runs nightly in fuzz.yml.
       - name: Replay fuzz corpus
         if: matrix.cxx == 'clang++'
@@ -507,6 +519,7 @@ jobs:
           cmake -S . -B build-tidy -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DBUILD_SPIKES=ON
           -DCMAKE_PREFIX_PATH="$PWD/aspl-prefix"
 
       - name: Fetch the base branch
