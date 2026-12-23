@@ -101,6 +101,10 @@ run TestStreamsFile     Tests/TestStreamsFile.cpp NetworkEngine/StreamsFile.cpp 
 run TestChannelAllocator Tests/TestChannelAllocator.cpp NetworkEngine/ChannelAllocator.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestStreamLifecycle Tests/TestStreamLifecycle.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
+EXTRA_DEFS=(-DAES67_STREAM_MANAGER_TEST_HOOK)
+run TestStreamAnnouncer Tests/TestStreamAnnouncer.cpp NetworkEngine/StreamAnnouncer.cpp \
+                        NetworkEngine/SendDescription.cpp NetworkEngine/NetworkInterfaceDetection.cpp \
+                        NetworkEngine/Discovery/SAPAnnouncer.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
