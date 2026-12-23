@@ -492,13 +492,23 @@ void testSeveralInterfaces() {
     auto resent = sent;
     CHECK(savedField(sent, resent) == "session ID 5 kept", "got: " << savedField(sent, resent));
     resent.config->sdp.sessionID = 6;
-    CHECK(savedField(sent, resent).empty(), "nothing of a new session ID");
+    CHECK(savedField(sent, resent) == "new session ID 6 instead of 5", "got: " << savedField(sent, resent));
+    auto without = sent;
+    without.config->sdp.sessionID = 0;
+    CHECK(savedField(without, resent).empty(), "nothing if there was no old one");
+    CHECK(savedFieldText({sent, without}, {sent}, request) == "session ID 5 kept", "it can come from an earlier entry");
     CHECK(savedFieldText({}, {sent}, request).empty(), "nor for a new stream");
     request.direction = Setup::Direction::Receive;
     auto heard = stream("en7", "239.69.1.1");
     const auto anySender = heard;
     heard.config->sdp.sourceAddress = "192.0.2.5";
-    CHECK(savedField(heard, heard) == "source address 192.0.2.5 kept", "got: " << savedField(heard, heard));
+    const std::string kept = "source address 192.0.2.5 kept; to accept another sender, remove the stream first";
+    CHECK(savedField(heard, heard) == kept, "got: " << savedField(heard, heard));
+    auto later = heard;
+    later.config->sdp.sourceAddress = "192.0.2.6";
+    CHECK(savedFieldText({heard, later}, {heard}, request) == kept, "the one that is kept, also from an earlier entry");
+    CHECK(savedFieldText({heard, anySender}, {heard}, request) == kept, "or with a later entry that has none");
+    CHECK(savedField(heard, later).empty(), "nothing if the stream has a new one");
     CHECK(savedField(heard, anySender) == "source address 192.0.2.5 not kept, so it plays any sender",
           "got: " << savedField(heard, anySender));
     CHECK(savedField(anySender, heard).empty() && savedField(anySender, anySender).empty(), "nothing without an old one");

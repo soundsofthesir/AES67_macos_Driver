@@ -90,6 +90,9 @@ add receive G expects payload type 97, L24, 48 kHz and 1 ms packets. If the
 sender uses others, give them, for example --payload-type 98 --rate 96000
 --packet-time 0.125. The driver drops packets that differ.
 
+add receive G and setup keep the source address of the stream they replace.
+To accept another sender, run remove G first, which removes every stream on G.
+
 The device runs at one sample rate, and new streams are 48 kHz unless
 announced otherwise or set with --rate. setup and add refuse, and write nothing, if saved
 streams at another rate would stop playing.

@@ -418,7 +418,14 @@ sessionID="$(grep "\"sessionID\"" "$AES67_CONFIG_PATH" | tail -1 | tr -dc 0-9)"
 sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
 setupRun --receive 239.69.252.5 --send 239.69.252.6
 check "setup keeps and prints the session ID ($sessionID)" '[ $? -eq 0 ] && grep -q "\"sessionID\": $sessionID," "$AES67_CONFIG_PATH" && grep -q "^send .*  session ID $sessionID kept$" "$DIR/out"'
-check "and the source address" '"$CTL" list | grep -q "^receive  239.69.252.5:.*  from 192.0.2.5" && grep -q "^receive .*  source address 192.0.2.5 kept$" "$DIR/out"'
+check "and the source address" '"$CTL" list | grep -q "^receive  239.69.252.5:.*  from 192.0.2.5" && grep -q "^receive .*  source address 192.0.2.5 kept; to accept another sender, remove the stream first$" "$DIR/out"'
+check "the help says how to accept another sender" '"$CTL" help | grep -q "^To accept another sender, run remove G first"'
+
+# Two send streams with one session ID, as copied by hand: the one set up again gets its own (#629)
+"$CTL" add send 239.69.252.7 --interface lo0 --no-restart >/dev/null
+sed -i.orig "s/\"sessionID\": [1-9][0-9]*/\"sessionID\": 4242/" "$AES67_CONFIG_PATH"
+setupRun --send 239.69.252.6
+check "setup says that a stream gets a new session ID" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  new session ID [0-9]* instead of 4242$" "$DIR/out" && [ "$(grep -c "\"sessionID\": 4242," "$AES67_CONFIG_PATH")" -eq 1 ]'
 
 # With two lists the driver reads the last, and a change would lose the first (#629)
 echo '{"version": "1.0", "streams": [{"note": "first"}], "streams": []}' >"$AES67_CONFIG_PATH"
