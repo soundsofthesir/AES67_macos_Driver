@@ -72,13 +72,18 @@ struct PacketTime {
     double ms;
     size_t fewestFrames;  // that a packet may hold
     size_t mostFrames;
+    size_t alsoFrames{0};  // one more count it may hold, or 0
+
+    bool takes(size_t frames) const {
+        return (frames >= fewestFrames && frames <= mostFrames) || (alsoFrames != 0 && frames == alsoFrames);
+    }
 };
 constexpr std::array<PacketTime, 8> kPacketTimes{{
     {48000, 1.0, 48, 48},
     {48000, 0.125, 6, 6},
     {48000, 0.25, 12, 12},
     {48000, 0.333, 16, 16},
-    {44100, 1.0, 44, 45},
+    {44100, 1.0, 44, 45, 48},  // AES67's "1 ms" is 48 frames here too (#509)
     {96000, 1.0, 96, 96},
     {48000, 4.0, 192, 192},
     {96000, 4.0, 384, 384},
@@ -384,8 +389,8 @@ private:
 
         const size_t frames = packet.payloadSize / format_.frameBytes();
         const bool usable = packet.header.version == 2 && packet.header.payloadType == kPayloadType &&
-                            packet.payloadSize % format_.frameBytes() == 0 && frames >= format_.time.fewestFrames &&
-                            frames <= format_.time.mostFrames;
+                            packet.payloadSize % format_.frameBytes() == 0 && format_.time.takes(frames) &&
+                            packet.payloadSize <= kMaxReceivePayloadBytes;
 
         // Another sender's packet is in no count while there is no timeline to place it on
         const uint64_t counted = malformed + received + foreign;
