@@ -1,6 +1,6 @@
 /// @file Browse.h
-/// @brief aes67ctl browse: the streams announced over SAP, and finding one by
-/// name for add receive --session (#376). Only listens, apart from the mDNS
+/// @brief aes67ctl browse: the streams other devices offer, and finding one by
+/// name for add receive --session (#376, #580). Only listens, apart from the mDNS
 /// queries for Dante devices (#385), RAVENNA streams, whose SDP it asks
 /// their devices for (#379), and NMOS registries and devices, which it asks
 /// for their senders (#384).
@@ -36,6 +36,10 @@ std::string sessionLine(const DiscoveredSession& session);
 /// The sessions named exactly `name`, and on `group` unless it is empty.
 std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession>& sessions, const std::string& name,
                                              const std::string& group = "");
+
+/// How long findSession() listens at least when it has the group, so that a
+/// device that offers the stream in two ways is heard in both.
+constexpr std::chrono::seconds kOtherWaysWait{3};
 
 /// `problems` (see playProblems()) as indented lines to print under a
 /// session's, or "will play here" if there are none.
@@ -85,13 +89,36 @@ private:
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
            const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos);
 
-/// The session named `name` on `interfaceAddress`. With `group`, the first
-/// one heard on it, within `timeout`. Without, the one heard in the whole
-/// of `timeout`, since another device may announce the same name later.
-/// nullopt with `error` set if none is heard, or more than one matches.
-std::optional<DiscoveredSession> findSession(const std::string& name, const std::string& group,
-                                             const std::string& interfaceAddress, std::chrono::seconds timeout,
-                                             std::string* error);
+/// A stream's description, and the way it was found.
+struct Offer {
+    DiscoveredSession session;
+    ListedStreams::Over over{ListedStreams::Over::Sap};
+};
+
+/// The longest description pickOffer() takes: what SAPListener reads in one
+/// packet. Those read over RTSP and NMOS can be longer.
+constexpr size_t kMaxOfferBytes = 4096;
+
+/// "SAP", "RTSP" or "NMOS"
+const char* overText(ListedStreams::Over over);
+
+/// The one stream that `offers`, all named `name`, describe. A description is
+/// left out if there is a newer version of it. The same stream found in more
+/// than one way counts once if the driver would play it alike from each
+/// description, and the first of those is returned. nullopt with `error` set
+/// if there is no offer, more than one stream or description is left, or the
+/// one that is left is too long.
+std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error);
+
+/// The stream named `name` on `interfaceAddress`, announced over SAP or among
+/// those `ravenna` and `nmos` find. With `group`, the first one found on it,
+/// within `timeout` but not before kOtherWaysWait. Without, the one found in
+/// the whole of `timeout`, since another device may announce the same name
+/// later. Those found and not read yet by then are still read, as in browse().
+/// nullopt with `error` set if none is found, or pickOffer() can't tell which.
+std::optional<Offer> findSession(const std::string& name, const std::string& group,
+                                 const std::string& interfaceAddress, std::chrono::seconds timeout,
+                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error);
 
 }  // namespace Ctl
 }  // namespace AES67

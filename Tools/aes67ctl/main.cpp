@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -64,6 +65,8 @@ const char* kUsageText = R"(usage:
                    [--no-default-output] [--no-restart]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
+                   receive only: [--payload-type N] [--encoding L16|L24]
+                   [--rate HZ] [--packet-time MS]
   aes67ctl add     receive [G] --session NAME --interface IF [--first-channel N]
                    [--seconds N] [--no-restart]
   aes67ctl remove  G [--no-restart]
@@ -78,8 +81,12 @@ Channels are 1-based in output: a 2-channel send stream from channel 1
 carries the Mac's stereo output. Without --first-channel, add places the
 stream on the first free channels in its direction.
 
+add receive G expects payload type 97, L24, 48 kHz and 1 ms packets. If the
+sender uses others, give them, for example --payload-type 98 --rate 96000
+--packet-time 0.125. The driver drops packets that differ.
+
 The device runs at one sample rate, and new streams are 48 kHz unless
-announced otherwise. setup and add refuse, and write nothing, if saved
+announced otherwise or set with --rate. setup and add refuse, and write nothing, if saved
 streams at another rate would stop playing.
 
 An AES67 send stream carries at most 8 channels. setup writes a wider one
@@ -98,10 +105,11 @@ Under each it says what would stop it from playing here: its format, PTP,
 no free inputs or no packets. It also lists the Dante devices that announce
 no stream for 40 s, and what to turn on.
 
-add receive --session adds the stream with that name as announced: its
-group, port, channels and format. It hears only streams announced over
-SAP. It listens 45 s (--seconds), to be sure no other stream has the name.
-With G it takes the first stream of that name on G, so it is done sooner.
+add receive --session adds the stream with that name as its sender describes
+it: its group, port, channels and format. It finds the streams browse lists.
+It listens 45 s (--seconds), to be sure no other stream has the name. With G
+it takes the first stream of that name on G, so it is done sooner. If it
+finds descriptions of the stream that differ, it lists them and adds nothing.
 It then makes the same check as browse.
 )";
 
@@ -433,6 +441,33 @@ Setup::StreamRequest baseRequest(Setup::Direction direction, const std::string& 
     return request;
 }
 
+/// The format of a stream added by its group (#580). With --session it comes
+/// from the sender's description.
+constexpr const char* kFormatOptions[] = {"--payload-type", "--encoding", "--rate", "--packet-time"};
+constexpr double kMaxPacketTimeMs = 100;  // the driver's own limit is lower, and depends on the rate
+
+/// The driver's own check of the values together is in Setup::buildStream()
+bool readFormatOptions(const Args& args, Setup::StreamRequest& request) {
+    if (!readNumber(args, "--payload-type", 96, 127, request.payloadType) ||
+        !readNumber(args, "--rate", 1, 999999, request.sampleRate)) {
+        return false;
+    }
+    request.encoding = args.value("--encoding", request.encoding);
+    if (request.encoding != "L16" && request.encoding != "L24") {
+        std::cerr << "--encoding must be L16 or L24" << std::endl;
+        return false;
+    }
+    if (const std::string text = args.value("--packet-time"); !text.empty()) {
+        const auto ms = decimalNumber(text);
+        if (!ms || *ms <= 0 || *ms > kMaxPacketTimeMs) {
+            std::cerr << "--packet-time must be in milliseconds, such as 1 or 0.125" << std::endl;
+            return false;
+        }
+        request.packetTimeMs = *ms;
+    }
+    return true;
+}
+
 bool readCommonOptions(const Args& args, Setup::StreamRequest& request) {
     return readNumber(args, "--port", 1, 65535, request.port) && readNumber(args, "--ttl", 0, 255, request.ttl);
 }
@@ -611,13 +646,15 @@ ThisMac lookAtThisMac(const std::string& interfaceName) {
     return mac;
 }
 
-/// add receive [G] --session NAME: the stream as its sender announces it (#376)
+/// add receive [G] --session NAME: the stream as its sender describes it (#376)
 int addAnnounced(const Args& args) {
     if (args.positional.empty() || args.positional[0] != "receive" || args.positional.size() > 2) {
         std::cerr << "usage: aes67ctl add receive [GROUP] --session NAME --interface IF" << std::endl;
         return kUsage;
     }
-    for (const char* option : {"--channels", "--port", "--ttl", "--name"}) {
+    std::vector<std::string> notHere{"--channels", "--port", "--ttl", "--name"};
+    notHere.insert(notHere.end(), std::begin(kFormatOptions), std::end(kFormatOptions));
+    for (const auto& option : notHere) {
         if (!args.value(option).empty()) {
             std::cerr << option << " can't be used with --session: the stream is added as announced" << std::endl;
             return kUsage;
@@ -646,11 +683,14 @@ int addAnnounced(const Args& args) {
                                 : "waiting up to " + std::to_string(seconds) + " s for \"")
               << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << std::endl;
     std::string error;
-    const auto found = findSession(sessionName, group, address, std::chrono::seconds(seconds), &error);
-    if (!found) {
+    const auto offer = findSession(sessionName, group, address, std::chrono::seconds(seconds), ravennaOn(name),
+                                   nmosOn(name), &error);
+    if (!offer) {
         std::cerr << error << std::endl;
         return kFailed;
     }
+    const DiscoveredSession* const found = &offer->session;
+    std::cout << "found over " << overText(offer->over) << ": " << sessionLine(*found) << std::endl;
     // Said once it is added, not a reason to refuse: the sender or PTP may
     // only be off for now. Before the file is read, as the check takes a while
     const auto problems = playProblems(found->sdp, lookAtThisMac(name), countOn(address));
@@ -710,14 +750,20 @@ int add(const Args& args) {
         std::cerr << "--seconds is only for --session" << std::endl;
         return kUsage;
     }
+    const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
+    for (const char* option : kFormatOptions) {
+        if (direction == Setup::Direction::Send && !args.value(option).empty()) {
+            std::cerr << option << " is only for receive streams" << std::endl;
+            return kUsage;
+        }
+    }
     const std::string name = args.value("--interface");
     if (!checkInterface(name) || !checkGroups({args.positional[1]})) return kUsage;
-    const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
     Setup::StreamRequest request = baseRequest(direction, args.positional[1], name);
     unsigned long firstChannel = 1;
     if (!readNumber(args, "--channels", 1, Setup::kMaxStreamChannels, request.channels) ||
         !readNumber(args, "--first-channel", 1, StreamChannelMapper::kMaxDeviceChannels, firstChannel) ||
-        !readCommonOptions(args, request)) {
+        !readCommonOptions(args, request) || !readFormatOptions(args, request)) {
         return kUsage;
     }
     request.firstDeviceChannel = static_cast<uint16_t>(firstChannel - 1);
@@ -742,7 +788,12 @@ int add(const Args& args) {
     std::vector<Setup::StreamRequest> added;
     const bool ok = direction == Setup::Direction::Send ? addSendTo(*entries, request, added)
                                                         : addTo(*entries, request, added);
-    if (!ok || !keepsStreamsPlaying(*saved, *entries) || !saveStreams(*entries, *lock)) return kFailed;
+    if (!ok || !keepsStreamsPlaying(*saved, *entries)) return kFailed;
+    if (const std::string clash = Setup::rateClash(*entries, request.sampleRate); !clash.empty()) {
+        std::cerr << request.group << ": " << clash << ". Nothing was changed" << std::endl;
+        return kFailed;
+    }
+    if (!saveStreams(*entries, *lock)) return kFailed;
     lock.reset();
     for (const auto& part : added) printAdded(part, *entries);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;

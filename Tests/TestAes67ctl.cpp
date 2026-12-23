@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -117,6 +118,11 @@ void testArgs() {
     refused("setup", {"en0"}, "unexpected argument: en0");
     refused("status", {"--no-restart"}, "unknown option: --no-restart");
     refused("list", {"-v"}, "unexpected argument: -v");
+    CHECK(decimalNumber("0.125") == 0.125 && decimalNumber("4") == 4.0 && decimalNumber(".25") == 0.25,
+          "packet times are read");
+    for (const char* bad : {"", ".", "1.0.0", "-1", "1e3", "1ms", "nan", "0,125", " 1", "0.33333333333"}) {
+        CHECK(!decimalNumber(bad), "not a packet time: " << bad);
+    }
     CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
 }
 
@@ -1303,6 +1309,109 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+// "Stage" with payload type 98, as another device might describe it
+std::string stage98() {
+    std::string sdp = RtspTest::sdpNamed("Stage");
+    sdp.replace(sdp.find("AVP 96"), 6, "AVP 98");
+    return sdp.replace(sdp.find("rtpmap:96"), 9, "rtpmap:98");
+}
+
+void testPickOffer() {
+    std::cout << "#580: one stream found in several ways" << std::endl;
+    using Over = ListedStreams::Over;
+    const auto offer = [](Over over, const std::string& id = "7", uint64_t version = 1,
+                          const std::string& sender = "10.46.70.50", const std::string& group = "239.69.1.1") {
+        DiscoveredSession session = discovered("Stage", group, 48000, 1);
+        session.sdp.sessionVersion = version;
+        session.sdpText = "v=0\r\no=- " + id + " " + std::to_string(version) + " IN IP4 10.46.70.50\r\n";
+        session.sourceAddress = sender;
+        return Offer{session, over};
+    };
+    const auto refused = [](const std::vector<Offer>& offers, const std::string& expected) {
+        std::string error;
+        CHECK(!pickOffer(offers, "Stage", &error) && error.find(expected) != std::string::npos,
+              "expected <" << expected << ">, got <" << error << ">");
+    };
+    std::string error;
+    const Offer sap = offer(Over::Sap);
+    const auto same = pickOffer({sap, offer(Over::Rtsp, "7", 1, "169.254.1.2"), offer(Over::Nmos, "8")}, "Stage", &error);
+    CHECK(same && same->over == Over::Sap, "the same o= line or the same sender is one stream: " << error);
+    refused({}, "no stream named \"Stage\"");
+    refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "more than one description of \"Stage\" on 239.69.1.1; ");
+    refused({sap, offer(Over::Rtsp, "7", 1, "10.46.70.50", "239.69.1.2")}, "give its group as well");
+
+    const auto differs = [&](const std::string& what, const std::function<void(SDPSession&)>& change) {
+        Offer other = offer(Over::Rtsp);
+        change(other.session.sdp);
+        refused({sap, other}, "with another " + what + ";");
+        refused({other, sap}, "with another " + what + ";");
+        // A newer version replaces the older one, whichever way it came
+        other.session = offer(Over::Rtsp, "7", 2).session;
+        change(other.session.sdp);
+        const auto newer = pickOffer({sap, other}, "Stage", nullptr);
+        CHECK(newer && newer->over == Over::Rtsp, "the newer version is taken: " << what);
+    };
+    differs("payload type", [](SDPSession& sdp) { sdp.payloadType = 98; });
+    differs("format", [](SDPSession& sdp) { sdp.encoding = "L16"; });
+    differs("format", [](SDPSession& sdp) { sdp.sampleRate = 96000; });
+    differs("format", [](SDPSession& sdp) { sdp.numChannels = 2; });
+    differs("packet time", [](SDPSession& sdp) { sdp.ptime = 0.125; });
+    differs("source address", [](SDPSession& sdp) { sdp.sourceAddress = "10.46.70.50"; });
+    differs("clock", [](SDPSession& sdp) { sdp.ptpDomain = 5; });
+    differs("clock", [](SDPSession& sdp) { sdp.mediaClockType = "direct=9"; });
+
+    Offer other = offer(Over::Rtsp);
+    other.session.sdp.payloadType = 98;
+    refused({sap, other}, "Stage  payload type 98, over RTSP");
+    Offer reworded = offer(Over::Rtsp, "8", 2);
+    reworded.session.sdp.payloadType = 98;
+    refused({sap, reworded}, "with another payload type");  // versions of different o= lines
+    Offer longOne = offer(Over::Rtsp);
+    longOne.session.sdpText.append(kMaxOfferBytes, 'a');
+    refused({longOne}, "is over 4096 bytes");
+}
+
+void testFindSession() {
+    std::cout << "#580: add receive --session finds streams over RTSP and NMOS" << std::endl;
+    RtspTest::TestServer ravenna(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, stage98())}}; });
+    std::atomic<bool> differs{false};
+    RtspTest::TestServer device([&differs](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Stage", "\"" + serverOf(request) + "/stage.sdp\"") + "]");
+        }
+        return http(differs ? RtspTest::sdpNamed("Stage") : stage98());
+    });
+    const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+    const MdnsFinder rtsp = [&ravenna] {
+        return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()}};
+    };
+    const NmosFinders nmos = nmosFinders({}, {nmosService("Device", device.port())});
+    std::string error;
+    const auto find = [&error](const std::string& name, const std::string& group, const MdnsFinder& overRtsp,
+                               const NmosFinders& overNmos, int seconds = 1) {
+        error.clear();
+        return findSession(name, group, "127.0.0.1", std::chrono::seconds(seconds), overRtsp, overNmos, &error);
+    };
+    const auto isStage98 = [](const std::optional<Offer>& offer, ListedStreams::Over over) {
+        return offer && offer->over == over && offer->session.sdp.payloadType == 98 &&
+               offer->session.sdp.connectionAddress == "239.69.1.1";
+    };
+    CHECK(isStage98(find("Stage", "", rtsp, nmosFinders({})), ListedStreams::Over::Rtsp), "over RTSP: " << error);
+    CHECK(isStage98(find("Stage", "", none, nmos), ListedStreams::Over::Nmos), "over NMOS: " << error);
+    CHECK(isStage98(find("Stage", "", rtsp, nmos), ListedStreams::Over::Rtsp), "over both, alike: " << error);
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(isStage98(find("Stage", "239.69.1.1", rtsp, nmos, 60), ListedStreams::Over::Rtsp), "on its group: " << error);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30), "without the whole wait");
+    CHECK(!find("Desk", "", rtsp, nmos) && error.find("no stream named \"Desk\" found in 1 s") == 0,
+          "another name: " << error);
+    CHECK(!find("Stage", "239.69.1.2", rtsp, nmos) && error.find("\"Stage\" on 239.69.1.2 found") != std::string::npos,
+          "another group: " << error);
+    differs = true;
+    CHECK(!find("Stage", "", rtsp, nmos) && error.find("with another payload type") != std::string::npos,
+          "descriptions that differ: " << error);
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
@@ -1333,6 +1442,8 @@ int main() {
     testNmosDevices();
     testBrowseNmos();
     testListedOnce();
+    testPickOffer();
+    testFindSession();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

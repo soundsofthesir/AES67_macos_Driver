@@ -188,7 +188,15 @@ Dante device  10.46.70.40  FOH-Console
 
 In Dante Controller, AES67 mode is on the AES67 Config tab of the device's Device View, if the device supports AES67, and the device restarts to change it. This hasn't been tried with a real Dante device yet.
 
-`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`. It hears only streams announced over SAP. Add one that `browse` found only over RTSP or NMOS by its group, as in `add receive 239.69.12.1 --channels 8`.
+`add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check as `browse` and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`. It finds the streams `browse` lists, over SAP, RTSP and NMOS, and says which way it found the one it adds. If the same stream has descriptions that differ, for example in the payload type, it lists them and adds nothing, unless one is a newer version of the other.
+
+`add receive` with only a group expects payload type 97, L24, 48 kHz and 1 ms packets. The driver drops packets with another payload type or size, so a stream that uses other values stays silent. Many devices use payload type 96 or 98. If `--session` can't find the stream, give the sender's values:
+
+```bash
+sudo aes67ctl add receive 239.69.12.1 --interface en0 --channels 8 --payload-type 98
+```
+
+`--encoding` takes `L16` or `L24`, `--rate` the sample rate in Hz, and `--packet-time` the packet time in ms, such as `0.125`. `aes67ctl` refuses values the driver can't play.
 
 ### Sending and receiving at once
 
@@ -238,11 +246,11 @@ receive  239.69.1.1:5004  4 ch  inputs 1-4  en0  Studio-Mac in
 
 `aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio. It doesn't listen to a unicast stream, because that could take the driver's packets, or to a disabled one.
 
-For a receive stream, `status` counts only packets with the sender, payload type and size that the driver expects. It can't see packets that the driver drops for coming too late or too early. If the sender uses another payload type, or packets of another size, it says what differs: `payload type 98, the stream expects 97: the driver can't play it`. Packets of another size come from another channel count, sample format, sample rate or packet time. Two formats whose packets have the same size can't be told apart. To take the format from the sender's announcement, add the stream again with `add receive --session`.
+For a receive stream, `status` counts only packets with the sender, payload type and size that the driver expects. It can't see packets that the driver drops for coming too late or too early. If the sender uses another payload type, or packets of another size, it says what differs: `payload type 98, the stream expects 97: the driver can't play it`. Packets of another size come from another channel count, sample format, sample rate or packet time. Two formats whose packets have the same size can't be told apart. To take the format from the sender's announcement, add the stream again with `add receive --session`. Without a description, add it again by its group with `--payload-type`, `--encoding`, `--rate`, `--packet-time` and `--channels`.
 
 For a send stream, `status` counts only packets from this Mac, and names another device that sends to the same group.
 
-A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. `--session` hears only streams announced with SAP, so add any other by its group, with `--port` to keep its port, which accepts any sender but loses the saved format. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
+A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. If `--session` can't find the stream, add it by its group. That accepts any sender but loses the saved port and format, so give those with `--port`, `--channels`, `--payload-type`, `--encoding`, `--rate` and `--packet-time`. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
 A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Without a source address, neither command shows which device sends a receive stream.
 
@@ -251,13 +259,13 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `aes67ctl status` | PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
-| `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
-| `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |
+| `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. For a receive stream, `--payload-type`, `--encoding`, `--rate` and `--packet-time` set the format (default 97, L24, 48000 and 1). |
+| `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream with that name, as its sender describes it over SAP, RTSP or NMOS. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
 | `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
 
-The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
+The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate, and `add receive --rate`. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 
 An option or argument that a command doesn't have is an error: `aes67ctl` names it, changes nothing and exits with 2.
 

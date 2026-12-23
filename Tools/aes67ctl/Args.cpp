@@ -16,7 +16,8 @@ std::optional<CommandOptions> optionsOf(const std::string& command) {
           {"--ptp-hybrid", "--no-ptp", "--no-default-output", "--no-restart"}}},
         {"add",
          {2,
-          {"--interface", "--channels", "--first-channel", "--port", "--ttl", "--name", "--session", "--seconds"},
+          {"--interface", "--channels", "--first-channel", "--port", "--ttl", "--name", "--session", "--seconds",
+           "--payload-type", "--encoding", "--rate", "--packet-time"},
           {"--no-restart"}}},
         {"remove", {1, {}, {"--no-restart"}}},
         {"browse", {0, {"--interface", "--seconds"}, {}}},
@@ -59,6 +60,15 @@ std::optional<Args> parseArgs(const CommandOptions& allowed, const std::vector<s
         }
     }
     return args;
+}
+
+std::optional<double> decimalNumber(const std::string& text) {
+    const size_t point = text.find('.');
+    if (text.size() > 10 || text.find_first_of("0123456789") == std::string::npos ||
+        text.find_first_not_of("0123456789.") != std::string::npos || text.find('.', point + 1) != std::string::npos) {
+        return std::nullopt;
+    }
+    return std::stod(text);
 }
 
 }  // namespace Ctl
