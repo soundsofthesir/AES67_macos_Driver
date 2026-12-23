@@ -233,6 +233,16 @@ bool isReplacedBy(const SavedStreamEntry& entry, const PersistedStreamConfig& st
            entry.config->sdp.port == stream.sdp.port;
 }
 
+/// `stream` with the trim of the entry it replaces, if there is one: it
+/// belongs to the device at the other end, which stays the same (#172)
+PersistedStreamConfig withSavedTrim(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing) {
+    const Direction direction = directionOf({stream, {}});
+    for (const auto& entry : existing) {
+        if (isReplacedBy(entry, stream, direction)) stream.trimDb = entry.config->trimDb;
+    }
+    return stream;
+}
+
 /// addStream(), for a stream that also replaces enabled entries already taken
 /// out of `existing`, which had the channels `had`
 std::optional<std::vector<SavedStreamEntry>> addReplacing(const std::vector<SavedStreamEntry>& existing,
@@ -392,7 +402,8 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error) {
-    return addReplacing(existing, stream, DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
+    return addReplacing(existing, withSavedTrim(stream, existing),
+                        DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
 }
 
 std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error) {
@@ -462,7 +473,7 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
         } else {
             stream->sdp.sessionID = partSessionID(firstSessionID, static_cast<uint32_t>(i));
         }
-        result = addReplacing(*result, *stream, had, error);
+        result = addReplacing(*result, withSavedTrim(*stream, existing), had, error);
         if (!result) return std::nullopt;
     }
     return result;
