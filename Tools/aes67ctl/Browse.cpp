@@ -23,6 +23,8 @@ constexpr auto kPollInterval = std::chrono::milliseconds(200);
 constexpr size_t kMaxListed = 1024;
 /// Streams joined at once to count packets, so a long list doesn't fill the link
 constexpr size_t kCheckedAtOnce = 8;
+/// Devices that didn't answer, kept to print at the end of findSession()
+constexpr size_t kMaxNotReadBytes = 64u << 10;
 /// Reading the driver's log takes seconds, so not for every stream
 constexpr auto kLookAgainAfter = std::chrono::seconds(60);
 
@@ -127,6 +129,45 @@ private:
     ListedUnreadable unreadable_;
     std::string unreadableText_;  ///< not printed yet
 };
+
+/// Whether both describe one stream: the same address and port, and the same
+/// o= line or the same sender, as for ListedStreams
+bool isSameStream(const DiscoveredSession& a, const DiscoveredSession& b) {
+    if (a.sdp.connectionAddress != b.sdp.connectionAddress || a.sdp.port != b.sdp.port) return false;
+    const std::string identity = sapSessionIdentity(a.sdpText);
+    return a.sourceAddress == b.sourceAddress || (!identity.empty() && identity == sapSessionIdentity(b.sdpText));
+}
+
+/// Whether `a` is a later version of the description `b`, from the same
+/// sender: any host can copy an o= line and raise its version. Versions of
+/// different o= lines can't be compared.
+bool isNewerVersion(const DiscoveredSession& a, const DiscoveredSession& b) {
+    if (a.sdp.sessionVersion <= b.sdp.sessionVersion || !isSameStream(a, b)) return false;
+    if (a.sourceAddress != b.sourceAddress || onlySender(a.sdp) != onlySender(b.sdp)) return false;
+    const std::string identity = sapSessionIdentity(a.sdpText);
+    return !identity.empty() && identity == sapSessionIdentity(b.sdpText);
+}
+
+/// The error when a limit was passed, so the real description may be missing
+std::string tooMany(const std::string& what) {
+    return "more than " + std::to_string(SAPSessionTable::kMaxSessions) + " " + what +
+           ", too many to be sure of the right one; add it by its group, with its port and format";
+}
+
+/// What the driver would do differently for the two descriptions, or empty
+std::string playDifference(const SDPSession& a, const SDPSession& b) {
+    if (a.payloadType != b.payloadType) return "payload type";
+    if (a.encoding != b.encoding || a.sampleRate != b.sampleRate || a.numChannels != b.numChannels) return "format";
+    if (packetFrameRange(a) != packetFrameRange(b) || namedPacketFrames(a) != namedPacketFrames(b)) {
+        return "packet time";
+    }
+    if (onlySender(a) != onlySender(b)) return "source address";
+    if (a.ptpMasterMAC != b.ptpMasterMAC || a.ptpDomain != b.ptpDomain || a.otherRefClocks != b.otherRefClocks ||
+        a.mediaClockType != b.mediaClockType) {
+        return "clock";
+    }
+    return "";
+}
 
 /// Check `sessions` side by side and print them in order.
 void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac& mac, const PacketCounter& count) {
@@ -330,48 +371,147 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     return 0;
 }
 
-std::optional<DiscoveredSession> findSession(const std::string& name, const std::string& group,
-                                             const std::string& interfaceAddress, std::chrono::seconds timeout,
-                                             std::string* error) {
-    // Written on the listener's thread, and read once that has ended
-    std::string unreadable;
+const char* overText(ListedStreams::Over over) {
+    switch (over) {
+        case ListedStreams::Over::Sap: return "SAP";
+        case ListedStreams::Over::Rtsp: return "RTSP";
+        case ListedStreams::Over::Nmos: return "NMOS";
+    }
+    return "";
+}
+
+std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error) {
+    const std::string quoted = "\"" + forLog(name, kMaxNameLength) + "\"";
+    const auto fits = [](const Offer& offer) { return offer.session.sdpText.size() <= kMaxOfferBytes; };
+    const auto wereRead = std::count_if(offers.begin(), offers.end(), [](const Offer& offer) {
+        return offer.over != ListedStreams::Over::Sap;
+    });
+    if (static_cast<size_t>(wereRead) > SAPSessionTable::kMaxSessions) {
+        if (error) *error = tooMany("descriptions of " + quoted + " were found over RTSP and NMOS");
+        return std::nullopt;
+    }
+    std::vector<Offer> found;
+    std::string differ;
+    for (const Offer& offer : offers) {
+        const bool outdated = std::any_of(offers.begin(), offers.end(), [&offer](const Offer& other) {
+            return isNewerVersion(other.session, offer.session);
+        });
+        if (outdated) continue;
+        const auto known = std::find_if(found.begin(), found.end(), [&](const Offer& other) {
+            if (!isSameStream(other.session, offer.session)) return false;
+            const std::string difference = playDifference(other.session.sdp, offer.session.sdp);
+            if (differ.empty()) differ = difference;
+            return difference.empty();
+        });
+        if (known == found.end()) {
+            found.push_back(offer);
+        } else if (!fits(*known) && fits(offer)) {
+            *known = offer;
+        }
+    }
+    if (found.size() == 1 && fits(found.front())) return found.front();
+    if (!error) return std::nullopt;
+    if (found.size() == 1) {
+        *error = "the description of " + quoted + " is over " + std::to_string(kMaxOfferBytes) + " bytes";
+        return std::nullopt;
+    }
+    if (found.empty()) {
+        *error = "no stream named " + quoted;
+        return std::nullopt;
+    }
+    const std::string& group = found.front().session.sdp.connectionAddress;
+    const bool oneGroup = std::all_of(found.begin(), found.end(), [&group](const Offer& offer) {
+        return offer.session.sdp.connectionAddress == group;
+    });
+    *error = oneGroup ? "more than one description of " + quoted + " on " + forLog(group, kMaxNameLength) +
+                            (differ.empty() ? "" : ", with another " + differ) +
+                            "; add it by its group, with its port and format:"
+                      : "more than one stream is named " + quoted + "; give its group as well:";
+    for (const Offer& offer : found) {
+        *error += "\n  " + sessionLine(offer.session) + "  payload type " +
+                  std::to_string(offer.session.sdp.payloadType) + ", over " + overText(offer.over);
+    }
+    return std::nullopt;
+}
+
+std::optional<Offer> findSession(const std::string& name, const std::string& group,
+                                 const std::string& interfaceAddress, std::chrono::seconds timeout,
+                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error,
+                                 std::string* notRead) {
+    using Clock = std::chrono::steady_clock;
+    // Why a stream that may be the one asked for can't be read, or empty
+    const auto whyUnreadable = [&](const std::string& sdpText, const std::string& sender, const std::string& problem) {
+        const Outline said = outlineOf(sdpText);
+        // Without a group in it, it may still be the one asked for
+        if (said.name != name || (!group.empty() && !said.group.empty() && said.group != group)) return std::string();
+        return "can't add \"" + forLog(name, kMaxNameLength) + "\" from " + sender + ": " + unreadableText(problem);
+    };
+    std::string unreadable;      // over SAP: written on the listener's thread, and read once that has ended
+    std::string unreadableRead;  // over RTSP and NMOS
     SAPListener::Config config;
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
     listener.registerUnreadableCallback([&](const SAPAnnouncement& packet, const std::string& problem) {
-        const Outline said = outlineOf(packet.sessionDescription);
-        // Without a group in it, it may still be the one asked for
-        if (said.name != name || (!group.empty() && !said.group.empty() && said.group != group)) return;
-        unreadable = "can't add \"" + forLog(name, kMaxNameLength) + "\" from " + packet.sourceAddress + ": " +
-                     unreadableText(problem);
+        const std::string why = whyUnreadable(packet.sessionDescription, packet.sourceAddress, problem);
+        if (!why.empty()) unreadable = why;
     });
     if (!startListening(listener, error)) return std::nullopt;
+    RavennaStreams ravennaStreams(ravenna);
+    NmosStreams nmosStreams(nmos, interfaceAddress);
+    std::vector<Offer> read;  // over RTSP and NMOS
+    const auto keep = [&](const RavennaStreams::Found& found, ListedStreams::Over over) {
+        for (const auto& session : sessionsNamed(found.sessions, name, group)) {
+            // A flood can't grow memory. pickOffer() refuses one over the limit.
+            if (read.size() <= SAPSessionTable::kMaxSessions) read.push_back({session, over});
+        }
+        for (const auto& stream : found.unreadable) {
+            const std::string why = whyUnreadable(stream.sdpText, stream.sourceAddress, stream.problem);
+            if (!why.empty()) unreadableRead = why;
+        }
+        if (notRead && notRead->size() < kMaxNotReadBytes) *notRead += found.failures;
+    };
+    const auto announced = [&] { return sessionsNamed(listener.discoveredSessions(), name, group); };
     // Without a group, two devices may announce the same name tens of
     // seconds apart, so only the whole wait shows there is one
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    std::vector<DiscoveredSession> named;
-    while ((named.empty() || group.empty()) && std::chrono::steady_clock::now() < deadline) {
+    const auto start = Clock::now();
+    bool stoppedEarly = false;
+    for (auto now = start; now < start + timeout; now = Clock::now()) {
+        keep(ravennaStreams.take(now), ListedStreams::Over::Rtsp);
+        keep(nmosStreams.take(now), ListedStreams::Over::Nmos);
+        stoppedEarly = !group.empty() && now >= start + kOtherWaysWait && !(read.empty() && announced().empty());
+        if (stoppedEarly) break;
         std::this_thread::sleep_for(kPollInterval);
-        named = sessionsNamed(listener.discoveredSessions(), name, group);
     }
     listener.stop();
-    if (named.empty()) {
+    // Side by side, so the two together take no longer than one
+    auto nmosRest = std::async(std::launch::async, [&nmosStreams, stoppedEarly] {
+        return nmosStreams.finish(kFinishAsking, stoppedEarly);
+    });
+    keep(ravennaStreams.finish(kFinishAsking, stoppedEarly), ListedStreams::Over::Rtsp);
+    keep(nmosRest.get(), ListedStreams::Over::Nmos);
+    if (listener.overflowed()) {
+        if (error) *error = tooMany("streams are announced");
+        return std::nullopt;
+    }
+
+    std::vector<Offer> offers;
+    for (const auto& session : announced()) offers.push_back({session, ListedStreams::Over::Sap});
+    offers.insert(offers.end(), read.begin(), read.end());
+    // Which answer came first is chance, and pickOffer() takes the first
+    std::stable_sort(offers.begin(), offers.end(), [](const Offer& a, const Offer& b) { return a.over < b.over; });
+    if (offers.empty()) {
+        if (unreadable.empty()) unreadable = unreadableRead;
         if (error && !unreadable.empty()) {
             *error = unreadable;
         } else if (error) {
             *error = "no stream named \"" + forLog(name, kMaxNameLength) + "\"" + (group.empty() ? "" : " on " + group) +
-                     " announced in " + std::to_string(timeout.count()) + " s";
+                     " found in " +
+                     std::to_string(std::chrono::round<std::chrono::seconds>(Clock::now() - start).count()) +
+                     " s; aes67ctl browse lists the streams it finds, and those it can't read";
         }
         return std::nullopt;
     }
-    if (named.size() > 1) {
-        std::string text = "more than one stream is named \"" + forLog(name, kMaxNameLength) +
-                           "\"; give its group as well:";
-        for (const auto& session : named) text += "\n  " + sessionLine(session);
-        if (error) *error = text;
-        return std::nullopt;
-    }
-    return named.front();
+    return pickOffer(offers, name, error);
 }
 
 }  // namespace Ctl

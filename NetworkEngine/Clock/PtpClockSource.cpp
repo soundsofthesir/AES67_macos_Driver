@@ -153,13 +153,15 @@ void PtpClockSource::run() {
                                             : "there is no such network interface now");
                     }
                 } else if (receiver_.start()) {
-                    loggedStartFailure_.clear();
-                    // Without a master no other line follows, and aes67ctl status
-                    // would go on showing "interface not usable"
+                    // Without a master no other line follows, and aes67ctl status would
+                    // go on showing "interface not usable" or the failed start
                     if (wasLocked) {
                         AES67_NOTICEF("PTP: not locked since interface '%s' came back", interfaceName().c_str());
                         wasLocked = false;
+                    } else if (!loggedStartFailure_.empty()) {
+                        AES67_NOTICEF("PTP: not locked since PTP started on '%s'", interfaceName().c_str());
                     }
+                    loggedStartFailure_.clear();
                     receiving_.store(true, std::memory_order_release);
                     AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
                                static_cast<unsigned>(config_.receiver.domain),

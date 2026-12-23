@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 
 namespace AES67 {
 
@@ -55,17 +54,11 @@ Float32 VolumeScale::GainForRaw(SInt32 raw) noexcept {
     return gainTable[static_cast<size_t>(std::clamp<SInt32>(raw, 0, kRawSteps))];
 }
 
-void VolumeScale::Apply(Float32* samples, size_t count, Float32 gain) noexcept {
-    if (gain == 1.0f) {
-        return;
+Float32 LevelControls::gain() const {
+    if (mute && mute->GetIsMuted()) {
+        return 0.0f;
     }
-    if (gain == 0.0f) {
-        std::memset(samples, 0, count * sizeof(Float32));
-        return;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        samples[i] *= gain;
-    }
+    return volume ? VolumeScale::GainForRaw(volume->GetRawValue()) : 1.0f;
 }
 
 } // namespace AES67

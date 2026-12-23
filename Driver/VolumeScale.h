@@ -6,16 +6,17 @@
 
 #pragma once
 
+#include <aspl/MuteControl.hpp>
 #include <aspl/VolumeControl.hpp>
-#include <cstddef>
+#include <memory>
 
 namespace AES67 {
 
 //
 // The device's volume controls are libASPL VolumeControls with this range.
-// Their gain is applied here rather than by VolumeControl::ApplyProcessing,
-// which multiplies by the slider (scalar) value and clamps every sample to
-// [-1, 1], even at full volume. Here:
+// AES67IOHandler applies their gain (LevelRamp) rather than
+// VolumeControl::ApplyProcessing, which multiplies by the slider (scalar)
+// value and clamps every sample to [-1, 1], even at full volume. Here:
 //   - at 0 dB (the default) samples pass through untouched, bit for bit;
 //   - otherwise they are scaled by the linear gain of the dB value, never
 //     clipped (the encoders saturate on their own);
@@ -34,9 +35,15 @@ struct VolumeScale {
 
     // RT-SAFE: a table lookup (raw values outside the range are clamped)
     static Float32 GainForRaw(SInt32 raw) noexcept;
+};
 
-    // RT-SAFE: no allocation, no locks
-    static void Apply(Float32* samples, size_t count, Float32 gain) noexcept;
+// One direction's volume and mute controls. Without them the gain is 1.
+struct LevelControls {
+    std::shared_ptr<aspl::VolumeControl> volume;
+    std::shared_ptr<aspl::MuteControl> mute;
+
+    // RT-SAFE: two atomic loads and a table lookup
+    Float32 gain() const;
 };
 
 } // namespace AES67

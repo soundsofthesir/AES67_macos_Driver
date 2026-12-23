@@ -17,8 +17,6 @@ namespace Setup {
 namespace {
 
 constexpr uint32_t kSampleRate = 48000;
-constexpr double kPacketTimeMs = 1.0;
-constexpr uint8_t kPayloadType = 97;
 /// Room for what the driver adds to a send stream's SDP when it announces it:
 /// the clock reference, the media clock and a longer version number
 constexpr size_t kAnnouncedExtraBytes = 200;
@@ -47,6 +45,12 @@ bool validate(const StreamRequest& request, const std::string& interfaceAddress,
         return fail(error, request.networkInterface + " has no IPv4 address");
     }
     return true;
+}
+
+/// Why the driver refuses `sdp` when it loads the stream (StreamManager), or empty
+std::string driverProblem(const SDPSession& sdp) {
+    const auto errors = sdp.getValidationErrors();
+    return errors.empty() ? packetSizeProblem(sdp) : errors.front();
 }
 
 uint32_t randomSessionID() {
@@ -285,6 +289,39 @@ std::optional<std::vector<SavedStreamEntry>> addReplacing(const std::vector<Save
     return result;
 }
 
+/// "8 ch, L24, 48 kHz, 1 ms packets, payload type 98"
+std::string formatText(const SDPSession& sdp) {
+    char packetTime[32];
+    std::snprintf(packetTime, sizeof(packetTime), "%g ms", sdp.ptime);
+    return std::to_string(sdp.numChannels) + " ch, " + forLog(sdp.encoding, 16) + ", " + rateText(sdp.sampleRate) +
+           ", " + packetTime + " packets, payload type " + std::to_string(sdp.payloadType);
+}
+
+bool hasSameFormat(const SDPSession& a, const SDPSession& b) {
+    return a.numChannels == b.numChannels && a.encoding == b.encoding && a.sampleRate == b.sampleRate &&
+           a.payloadType == b.payloadType && framesPerPacket(a) == framesPerPacket(b);
+}
+
+/// ptp.json's text as a JSON object, or nullopt with `error` set
+std::optional<JsonValue> ptpObject(const std::string& text, std::string* error) {
+    std::string reason;
+    auto object = JsonValue::parse(text, &reason);
+    if (object && object->asObject()) return object;
+    fail(error, object ? "not a JSON object" : "not valid JSON " + reason);
+    return std::nullopt;
+}
+
+/// The text of a ptp.json with `settings`, or nullopt with `error` set if the
+/// driver would refuse it
+std::optional<std::string> acceptedPtpText(const JsonValue& settings, std::string* error) {
+    const std::string text = settings.dump() + "\n";
+    std::string refused;
+    Ptp::Settings::parse(text, &refused);
+    if (refused.empty()) return text;
+    fail(error, refused);
+    return std::nullopt;
+}
+
 }  // namespace
 
 bool isMulticastIPv4(const std::string& text) {
@@ -316,13 +353,21 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
     sdp.connectionAddress = request.group;
     sdp.port = request.port;
     sdp.ttl = request.ttl;
-    sdp.encoding = "L24";
-    sdp.payloadType = kPayloadType;
-    sdp.sampleRate = kSampleRate;
+    sdp.encoding = request.encoding;
+    sdp.payloadType = request.payloadType;
+    sdp.sampleRate = request.sampleRate;
     sdp.numChannels = request.channels;
-    sdp.ptime = kPacketTimeMs;
-    sdp.framecount = static_cast<uint32_t>(kSampleRate * kPacketTimeMs / 1000.0);
+    sdp.ptime = request.packetTimeMs;
     sdp.direction = send ? "sendonly" : "recvonly";
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver refuses it: " + forLog(problem, 256));
+        return std::nullopt;
+    }
+    if (!isDeviceRate(sdp.sampleRate)) {
+        fail(error, "the device can't run at " + rateText(sdp.sampleRate));
+        return std::nullopt;
+    }
+    sdp.framecount = framesPerPacket(sdp);
     if (send) {
         sdp.sessionID = randomSessionID();
         sdp.sessionVersion = 1;
@@ -375,11 +420,8 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
     SDPSession sdp = announced;
     sdp.direction = "recvonly";
     if (sdp.sessionName.empty()) sdp.sessionName = sdp.connectionAddress;
-    auto problems = sdp.getValidationErrors();
-    // The driver refuses these when it loads the stream (StreamManager)
-    if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) problems.push_back(tooBig);
-    if (!problems.empty()) {
-        fail(error, "the driver can't receive it: " + forLog(problems.front(), 256));
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver can't receive it: " + forLog(problem, 256));
         return std::nullopt;
     }
 
@@ -404,6 +446,17 @@ std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedSt
                                                        std::string* error) {
     return addReplacing(existing, withSavedTrim(stream, existing),
                         DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
+}
+
+std::string replacedReceiveFormat(const std::vector<SavedStreamEntry>& existing, const PersistedStreamConfig& stream) {
+    for (const auto& entry : existing) {
+        if (!isReplacedBy(entry, stream, Direction::Receive) || hasSameFormat(entry.config->sdp, stream.sdp)) continue;
+        const SDPSession& sdp = entry.config->sdp;
+        return sdp.connectionAddress + ":" + std::to_string(sdp.port) + " has the receive stream " +
+               forLog(sdp.sessionName, 128) + " (" + formatText(sdp) + "), and the new one is " +
+               formatText(stream.sdp);
+    }
+    return {};
 }
 
 std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error) {
@@ -515,6 +568,13 @@ std::string rateText(uint32_t sampleRate) {
     return text;
 }
 
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate) {
+    const auto rate = startRate(entries);
+    if (!rate || *rate == sampleRate) return {};
+    return "it is " + rateText(sampleRate) + ", and the streams already set up here run the device at " +
+           rateText(*rate);
+}
+
 std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {
     const auto now = startRate(before);
     const auto then = startRate(after);
@@ -587,12 +647,8 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
                                        uint8_t domain, bool hybrid, std::string* error) {
     std::optional<JsonValue> old;
     if (existing) {
-        std::string reason;
-        old = JsonValue::parse(*existing, &reason);
-        if (!old || !old->asObject()) {
-            fail(error, old ? "not a JSON object" : "not valid JSON " + reason);
-            return std::nullopt;
-        }
+        old = ptpObject(*existing, error);
+        if (!old) return std::nullopt;
     }
     JsonValue settings = JsonValue::object();
     settings.add("enabled", JsonValue::boolean(true))
@@ -602,14 +658,37 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
     for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters", "servo"}) {
         if (const JsonValue* const kept = old ? old->find(key) : nullptr) settings.add(key, *kept);
     }
-    const std::string text = settings.dump() + "\n";
-    std::string refused;
-    Ptp::Settings::parse(text, &refused);
-    if (!refused.empty()) {
-        fail(error, refused);
-        return std::nullopt;
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error) {
+    const auto old = existing ? ptpObject(*existing, error) : std::optional<JsonValue>(JsonValue::object());
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    settings.add("enabled", JsonValue::boolean(true)).add("interface", JsonValue::string(networkInterface));
+    if (domain || !old->find("domain")) {
+        settings.add("domain", JsonValue::number(static_cast<uint64_t>(domain.value_or(0))));
     }
-    return text;
+    if (hybrid || !old->find("hybrid")) settings.add("hybrid", JsonValue::boolean(hybrid));
+    settings.add("grandmaster", JsonValue::boolean(isOn));
+    const JsonValue changed = settings;
+    for (const auto& member : *old->asObject()) {
+        if (!changed.find(member.key)) settings.add(member.key, member.value);
+    }
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error) {
+    const auto old = ptpObject(existing, error);
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    settings.add("enabled", JsonValue::boolean(false));
+    for (const auto& member : *old->asObject()) {
+        if (member.key != "enabled") settings.add(member.key, member.value);
+    }
+    return settings.dump() + "\n";
 }
 
 }  // namespace Setup

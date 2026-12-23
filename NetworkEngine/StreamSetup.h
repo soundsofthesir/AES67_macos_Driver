@@ -35,11 +35,17 @@ struct StreamRequest {
     std::string networkInterface;    ///< "en10"; required
     std::string name;                ///< session name; empty = a default from the group
     uint8_t ttl{32};
+    // The format. aes67ctl changes it only for a receive stream (#580)
+    uint8_t payloadType{97};
+    std::string encoding{"L24"};
+    uint32_t sampleRate{48000};
+    double packetTimeMs{1.0};
 };
 
-/// A complete entry for `request`: L24, 48 kHz, 1 ms packets, a new stream
-/// ID and, for a send stream, a random session ID and `interfaceAddress` as
-/// its source. nullopt with `error` set if the request can't be a stream.
+/// A complete entry for `request`: its format, a new stream ID and, for a
+/// send stream, a random session ID and `interfaceAddress` as its source.
+/// nullopt with `error` set if the request can't be a stream, or the driver
+/// would refuse its format.
 std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
                                                  const std::string& interfaceAddress,
                                                  std::string* error);
@@ -64,6 +70,11 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);
+
+/// The receive stream in `existing` that addStream() would replace with
+/// `stream` although its format or channel count differs, with both formats
+/// (#590). Empty if there is none.
+std::string replacedReceiveFormat(const std::vector<SavedStreamEntry>& existing, const PersistedStreamConfig& stream);
 
 /// The send streams `request` is written as (#171): `request` itself when it
 /// has at most kMaxStreamChannels channels, otherwise parts of that many (the
@@ -109,6 +120,10 @@ bool isDeviceRate(uint32_t rate);
 /// "48 kHz", "44.1 kHz"
 std::string rateText(uint32_t sampleRate);
 
+/// Why a stream at `sampleRate` wouldn't play beside `entries`: they start the
+/// device at another rate. Empty if they don't.
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate);
+
 /// Why the driver would no longer play streams of `before` once the file holds
 /// `after`: the device would start at another rate (#515). It names those
 /// streams. Empty if all that play now still do, or are no longer in the file.
@@ -142,6 +157,19 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::
 /// and leave PTP off.
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error);
+
+/// ptp.json text that turns PTP on for `networkInterface`, with "grandmaster"
+/// as `isOn` and every other field as `existing` has it, also those this
+/// version doesn't know (#591). "domain" and "hybrid" change only if `domain`
+/// has a value and `hybrid` is true. nullopt with `error` set as for ptpFileText().
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error);
+
+/// `existing`, the text of a ptp.json, with "enabled" false and every other
+/// field as it is, also those this version doesn't know (#590). nullopt with
+/// `error` set if it isn't a JSON object.
+std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error);
 
 /// A dotted-quad IPv4 multicast address (224.0.0.0/4), nothing looser.
 bool isMulticastIPv4(const std::string& text);

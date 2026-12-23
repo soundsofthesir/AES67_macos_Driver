@@ -35,6 +35,9 @@
 #include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <syslog.h>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -59,6 +62,11 @@ extern "C" void* Create(CFAllocatorRef allocator, CFUUIDRef requestedType);
 static uint16_t testPort(int lane0Port) {
     return AES67::TestSupport::rowPort(AES67::TestSupport::kHalExceptionsRtpRow, lane0Port);
 }
+
+// Takes the place of the system's syslog() for the code linked into this
+// binary, libASPL's tracer among it: counts the lines and writes none.
+static std::atomic<int> syslogLines{0};
+extern "C" void syslog(int, const char*, ...) { ++syslogLines; }
 
 // ---------------------------------------------------------------------------
 // Allocation failure injection
@@ -396,6 +404,45 @@ void testFactoryChecksTheRequestedType() {
         // libASPL never frees it: a plug-in lives as long as coreaudiod
         delete aspl::Driver::GetDriver(static_cast<AudioServerPlugInDriverRef>(plugIn));
     }
+}
+
+// Starts and stops IO for two clients, as when a second app uses the device.
+// Returns how many lines went to syslog meanwhile.
+int syslogLinesOfTwoClients(aspl::Device& device) {
+    const int before = syslogLines;
+    const AudioObjectID id = device.GetID();
+    CHECK(device.StartIO(id, kClient) == kAudioHardwareNoError, "IO should start");
+    CHECK(device.StartIO(id, kClient + 1) == kAudioHardwareNoError, "IO should start for a second client");
+    CHECK(device.StopIO(id, kClient + 1) == kAudioHardwareNoError, "IO should stop for the second client");
+    CHECK(device.StopIO(id, kClient) == kAudioHardwareNoError, "IO should stop");
+    return syslogLines - before;
+}
+
+// libASPL logs in StartIO and StopIO while it holds the lock that every audio
+// call takes, so the plug-in's context must have a tracer that writes nothing.
+void testPlugInWritesNothingToSyslog() {
+    std::cout << "#595: the plug-in writes nothing to syslog when apps start and stop IO" << std::endl;
+    useOneStreamConfig("syslog");
+    {
+        // With the default tracer, to show that lines are counted here
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        CHECK(syslogLinesOfTwoClients(*device) > 0, "libASPL's default tracer should write to syslog");
+    }
+
+    const int before = syslogLines;
+    void* plugIn = Create(kCFAllocatorDefault, kAudioServerPlugInTypeUUID);
+    CHECK(plugIn != nullptr, "the plug-in should be made");
+    if (!plugIn) return;
+    aspl::Driver* driver = aspl::Driver::GetDriver(static_cast<AudioServerPlugInDriverRef>(plugIn));
+    const auto device = driver->GetPlugin()->GetDeviceByIndex(0);
+    CHECK(device != nullptr, "the plug-in should have a device");
+    if (device) {
+        const int lines = syslogLinesOfTwoClients(*device);
+        CHECK(lines == 0, "starting and stopping IO should write nothing (got " << lines << " lines)");
+    }
+    CHECK(syslogLines == before, "nor should making the plug-in (got " << syslogLines - before << " lines)");
+    delete driver;
 }
 
 // ---------------------------------------------------------------------------
@@ -741,19 +788,32 @@ void testIOCallbacksAllocateNothing() {
     constexpr UInt32 kBlock = 512;
     std::vector<float> frames(kBlock * kChannels, 0.25f);
     const auto bytes = static_cast<UInt32>(frames.size() * sizeof(float));
-    const long before = allocations;
+    long made = 0;
+    bool hasRamped = true;
     for (int cycle = 0; cycle < 1000; ++cycle) {
+        // Every block has a new gain, so every block ramps. Setting it isn't
+        // done on the IO thread, so it may allocate
+        const Float32 decibels = cycle % 2 == 0 ? -20.0f : -6.0f;
+        CHECK(device->GetInputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError &&
+                  device->GetOutputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError,
+              "the volumes should be set");
+        const long before = allocations;
         const Float64 at = cycle * static_cast<Float64>(kBlock);
         io.OnReadClientInput(client, in, at, at, frames.data(), bytes);
         io.OnProcessClientInput(client, in, at, at, frames.data(), kBlock, kChannels);
         io.OnProcessClientOutput(client, out, at, at, frames.data(), kBlock, kChannels);
+        std::fill(frames.begin(), frames.end(), 0.25f);
         io.OnProcessMixedOutput(out, at, at, frames.data(), kBlock, kChannels);
+        // The first block starts at its gain
+        hasRamped = hasRamped && (cycle == 0 || frames.front() != frames.back());
         io.OnWriteMixedOutput(out, at, at, frames.data(), bytes);
+        made += allocations - before;
     }
-    const long made = allocations - before;
+    CHECK(hasRamped, "every change of the volume should ramp");
     CHECK(made == 0, "1000 IO cycles should allocate nothing (" << made << " allocations)");
+    const long before = allocations;
     ::operator delete(::operator new(1));
-    CHECK(allocations - before == made + 1, "the count should see an allocation");
+    CHECK(allocations - before == 1, "the count should see an allocation");
     device->StopIOImpl(kClient, 0);
 }
 
@@ -773,6 +833,7 @@ int main() {
     testIOHandlerGoesBeforeWhatItUses();
     testSampleRateAllocationFailures();
     testFactoryChecksTheRequestedType();
+    testPlugInWritesNothingToSyslog();
     testAudioThroughTheDevice();
     testIOCallbacksAllocateNothing();
 

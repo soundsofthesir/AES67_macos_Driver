@@ -9,6 +9,8 @@
 
 #include "../Shared/Types.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
+#include "LevelRamp.h"
+#include "VolumeScale.h"
 #include <aspl/IORequestHandler.hpp>
 #include <aspl/Client.hpp>
 #include <aspl/Stream.hpp>
@@ -50,6 +52,9 @@ public:
 
     ~AES67IOHandler() override;
 
+    // Before the handler is given to the device, so before any IO; never changed after
+    void SetLevelControls(LevelControls input, LevelControls output);
+
     //
     // aspl::IORequestHandler overrides (RT-SAFE!)
     //
@@ -65,6 +70,20 @@ public:
         UInt32 bytesCount
     ) override;
 
+    // Called with what OnReadClientInput gave one client. Applies the input's
+    // volume and mute, with the client's own ramp, as every client reads the
+    // input by itself. Without a client a change takes effect at once.
+    // `client` must come from ClientRoutes, as every client of the device does
+    void OnProcessClientInput(
+        const std::shared_ptr<aspl::Client>& client,
+        const std::shared_ptr<aspl::Stream>& stream,
+        Float64 zeroTimestamp,
+        Float64 timestamp,
+        Float32* frames,
+        UInt32 frameCount,
+        UInt32 channelCount
+    ) override;
+
     // Called with one client's output before Core Audio mixes it, and only
     // while an app has a route (AES67Device::WillDoIOOperationImpl). Moves the
     // client's channels to those of its route. Replaces libASPL's default,
@@ -72,6 +91,17 @@ public:
     // `client` must come from ClientRoutes, as every client of the device does
     void OnProcessClientOutput(
         const std::shared_ptr<aspl::Client>& client,
+        const std::shared_ptr<aspl::Stream>& stream,
+        Float64 zeroTimestamp,
+        Float64 timestamp,
+        Float32* frames,
+        UInt32 frameCount,
+        UInt32 channelCount
+    ) override;
+
+    // Called with the mix of all clients before OnWriteMixedOutput. Applies
+    // the output's volume and mute.
+    void OnProcessMixedOutput(
         const std::shared_ptr<aspl::Stream>& stream,
         Float64 zeroTimestamp,
         Float64 timestamp,
@@ -103,6 +133,11 @@ private:
     // Uses batch processing for optimal performance
     void processOutput(const float* inputData, UInt32 frameCount, UInt32 channelCount, Float64 sampleTime) noexcept;
 
+    // Apply the controls' gain to a block at device time `sampleTime`
+    // RT-SAFE: no allocation, no locks
+    void applyLevel(const LevelControls& controls, LevelRamp& ramp, Float32* frames, UInt32 frameCount,
+                    UInt32 channelCount, Float64 sampleTime) const;
+
     // Whether a read of [start, end) that found audio missing is a new
     // underrun. Every client reads the same positions, so only the first one
     // to find them missing counts. RT-SAFE.
@@ -118,6 +153,13 @@ private:
     const UInt32 cachedChannelCount_;
     const UInt32 cachedBytesPerSample_;
     const UInt32 cachedBytesPerFrame_;   // cachedChannelCount_ * cachedBytesPerSample_
+
+    LevelControls inputLevel_;
+    LevelControls outputLevel_;
+    // Only the IO calls use it. libASPL's lock keeps those apart. Each
+    // client's input ramp is in its RoutedClient.
+    LevelRamp outputRamp_;
+    const double ticksPerRamp_;  // host ticks
 
     // How far underruns have been counted, on which timeline of the clock
     std::atomic<uint32_t> underrunGeneration_{0};

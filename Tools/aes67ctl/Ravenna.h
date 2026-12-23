@@ -31,6 +31,11 @@ constexpr std::chrono::seconds kDescribeAgainAfter{30};
 /// How long finish() goes on asking
 constexpr std::chrono::seconds kFinishAsking{5};
 
+/// Why finish() left something unread
+inline std::string outOfTime(bool stoppedEarly) {
+    return stoppedEarly ? "before the search stopped" : "in time: try a longer --seconds";
+}
+
 /// Looks for RAVENNA sessions with macOS's mDNS on `interfaceName`. If that
 /// fails it says so on stderr, and finds none.
 MdnsFinder ravennaOn(const std::string& interfaceName);
@@ -80,8 +85,9 @@ public:
     /// The rest, before browse ends: asks for the sessions found by now and
     /// not read yet, and waits for the answers. It stops asking after
     /// `asking`, so it takes at most that and the timeout, and `failures`
-    /// then names those still not asked.
-    Found finish(std::chrono::milliseconds asking = kFinishAsking);
+    /// then names those still not asked. `stoppedEarly` says that the time
+    /// wasn't used up, so a longer one wouldn't help them.
+    Found finish(std::chrono::milliseconds asking = kFinishAsking, bool stoppedEarly = false);
 
     /// Whether any answer is still to come
     bool waiting() const;

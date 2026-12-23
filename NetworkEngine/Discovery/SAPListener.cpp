@@ -119,9 +119,12 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
     if (packet.sessionDescription.empty()) return {};
     // Our own announcer once wrote 0.0.0.0 here (#125); the sender is the
     // better name for the origin then
-    const std::string origin = packet.originatingSource.empty() || packet.originatingSource == "0.0.0.0"
+    const std::string source = packet.originatingSource.empty() || packet.originatingSource == "0.0.0.0"
                                    ? packet.sourceAddress
                                    : packet.originatingSource;
+    // With the address the packet came from, as any host can write another's
+    // originating source and o= line (#580)
+    const std::string origin = packet.sourceAddress + " " + source;
     const std::string identity = sapSessionIdentity(packet.sessionDescription);
     std::string problem;
     const auto sdp = SDPParser::parseString(packet.sessionDescription, &problem);
@@ -182,6 +185,7 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
             return a.second.session.lastHeard < b.second.session.lastHeard;
         });
         entries_.erase(oldest);
+        overflowed_ = true;
     }
     Entry entry;
     entry.session.sdp = *sdp;
@@ -260,6 +264,11 @@ public:
         std::lock_guard<std::mutex> lock(tableMutex_);
         table_.expire(SAPSessionTable::Clock::now());
         return table_.sessions();
+    }
+
+    bool overflowed() {
+        std::lock_guard<std::mutex> lock(tableMutex_);
+        return table_.overflowed();
     }
 
 private:
@@ -364,5 +373,7 @@ void SAPListener::registerUnreadableCallback(const SAPUnreadableCallback& callba
 }
 
 std::vector<DiscoveredSession> SAPListener::discoveredSessions() const { return pimpl_->discoveredSessions(); }
+
+bool SAPListener::overflowed() const { return pimpl_->overflowed(); }
 
 } // namespace AES67

@@ -33,27 +33,6 @@ public:
     UInt32 GetTerminalType() const override {
         return kAudioStreamTerminalTypeDigitalAudioInterface;
     }
-
-    // Before the stream is added to the device, so before any IO; never changed after
-    void SetLevelControls(std::shared_ptr<aspl::VolumeControl> volume, std::shared_ptr<aspl::MuteControl> mute) {
-        volume_ = std::move(volume);
-        mute_ = std::move(mute);
-    }
-
-    // Called by libASPL's default OnProcessClientInput (input) and
-    // OnProcessMixedOutput (output), which AES67IOHandler keeps. In place of
-    // the controls' own processing, which clips (see VolumeScale).
-    // RT-SAFE: two atomic loads and a table lookup
-    void ApplyProcessing(Float32* frames, UInt32 frameCount, UInt32 channelCount) const override {
-        const size_t samples = static_cast<size_t>(frameCount) * channelCount;
-        const bool muted = mute_ && mute_->GetIsMuted();
-        const Float32 gain = muted ? 0.0f : (volume_ ? VolumeScale::GainForRaw(volume_->GetRawValue()) : 1.0f);
-        VolumeScale::Apply(frames, samples, gain);
-    }
-
-private:
-    std::shared_ptr<aspl::VolumeControl> volume_;
-    std::shared_ptr<aspl::MuteControl> mute_;
 };
 
 // The caller releases it. Null if `text` isn't UTF-8.
@@ -245,7 +224,6 @@ void AES67Device::InitializeStreams() {
         inputParams
     );
     InitializeControls(kAudioObjectPropertyScopeInput, inputVolume_, inputMute_);
-    inputStream->SetLevelControls(inputVolume_, inputMute_);
     inputStream_ = inputStream;
     AES67_LOG("InitializeStreams: Input stream created, adding to device");
     AddStreamAsync(inputStream_);
@@ -274,7 +252,6 @@ void AES67Device::InitializeStreams() {
         outputParams
     );
     InitializeControls(kAudioObjectPropertyScopeOutput, outputVolume_, outputMute_);
-    outputStream->SetLevelControls(outputVolume_, outputMute_);
     outputStream_ = outputStream;
     AES67_LOG("InitializeStreams: Output stream created, adding to device");
     AddStreamAsync(outputStream_);
@@ -286,7 +263,7 @@ void AES67Device::InitializeStreams() {
 void AES67Device::InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
                                      std::shared_ptr<aspl::MuteControl>& mute) {
     // Main element only: one control for all 128 channels. Not attached to the
-    // stream (AttachVolumeControl): AES67NetworkStream applies them itself.
+    // stream (AttachVolumeControl): AES67IOHandler applies them itself.
     // A new VolumeControl starts at the top of its range, 0 dB.
     volume = AddVolumeControlAsync(VolumeScale::Parameters(scope));
     mute = AddMuteControlAsync(scope);
@@ -299,6 +276,7 @@ void AES67Device::InitializeIOHandler() {
         kNumChannels,           // Cache channel count for RT-safe access
         sizeof(Float32)         // Cache bytes per sample for RT-safe access
     );
+    ioHandler_->SetLevelControls({inputVolume_, inputMute_}, {outputVolume_, outputMute_});
     AES67_LOG("InitializeIOHandler: IOHandler created successfully");
 
     // Register IO handler with device
@@ -473,7 +451,8 @@ void AES67Device::StartPtp() {
         AES67_NOTICEF("PTP: unknown settings in %s are ignored: %s", path.c_str(), forLog(unknown, 256).c_str());
     }
     if (!settings.enabled) {
-        AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
+        // A notice, so that it stays in the log: aes67ctl sdp reads it
+        AES67_NOTICEF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
         return;
     }
     if (!clockSource_.usesPtp()) {
@@ -705,15 +684,20 @@ bool AES67Device::IsChannelName(AudioObjectID objectID, const AudioObjectPropert
            address->mElement >= 1 && address->mElement <= kNumChannels;
 }
 
+bool AES67Device::IsWantsControlsRestored(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const {
+    return address && objectID == GetID() && address->mSelector == kWantsControlsRestoredSelector &&
+           address->mScope == kAudioObjectPropertyScopeGlobal && address->mElement == kAudioObjectPropertyElementMain;
+}
+
 Boolean AES67Device::HasProperty(AudioObjectID objectID, pid_t clientPID,
                                  const AudioObjectPropertyAddress* address) const {
-    if (IsChannelName(objectID, address)) return true;
+    if (IsChannelName(objectID, address) || IsWantsControlsRestored(objectID, address)) return true;
     return aspl::Device::HasProperty(objectID, clientPID, address);
 }
 
 OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID,
                                          const AudioObjectPropertyAddress* address, Boolean* outIsSettable) const {
-    if (!IsChannelName(objectID, address)) {
+    if (!IsChannelName(objectID, address) && !IsWantsControlsRestored(objectID, address)) {
         return aspl::Device::IsPropertySettable(objectID, clientPID, address, outIsSettable);
     }
     if (outIsSettable) *outIsSettable = false;
@@ -723,6 +707,10 @@ OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID
 OSStatus AES67Device::GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID,
                                           const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
                                           const void* qualifierData, UInt32* outDataSize) const {
+    if (IsWantsControlsRestored(objectID, address)) {
+        if (outDataSize) *outDataSize = sizeof(UInt32);
+        return kAudioHardwareNoError;
+    }
     if (!IsChannelName(objectID, address)) {
         return aspl::Device::GetPropertyDataSize(objectID, clientPID, address, qualifierDataSize, qualifierData,
                                                  outDataSize);
@@ -735,6 +723,13 @@ OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
                                       const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
                                       const void* qualifierData, UInt32 inDataSize, UInt32* outDataSize,
                                       void* outData) const {
+    if (IsWantsControlsRestored(objectID, address)) {
+        if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        if (!outDataSize || !outData) return kAudioHardwareIllegalOperationError;
+        *static_cast<UInt32*>(outData) = 0;
+        *outDataSize = sizeof(UInt32);
+        return kAudioHardwareNoError;
+    }
     if (!IsChannelName(objectID, address)) {
         return aspl::Device::GetPropertyData(objectID, clientPID, address, qualifierDataSize, qualifierData,
                                              inDataSize, outDataSize, outData);

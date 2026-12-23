@@ -43,6 +43,9 @@ class AES67Device : public aspl::Device {
 public:
     static constexpr size_t kNumChannels = DeviceConfig::kMaxChannels;
 
+    // kAudioDevicePropertyWantsControlsRestored, which the macOS 15 SDK doesn't have
+    static constexpr AudioObjectPropertySelector kWantsControlsRestoredSelector = 'resc';
+
     // Nominal rate at startup (AES67 baseline). Must be passed to libASPL via
     // DeviceParameters::SampleRate, whose own default is 44.1 kHz.
     static constexpr UInt32 kDefaultSampleRate = 48000;
@@ -85,8 +88,10 @@ public:
     std::vector<AudioChannelDescription> GetPreferredChannels() const override;
 
     // Channel names (#172): kAudioObjectPropertyElementName of channels 1 to
-    // 128 in the input and output scopes, which libASPL doesn't have. Every
-    // other property goes to libASPL.
+    // 128 in the input and output scopes, which libASPL doesn't have. And
+    // kAudioDevicePropertyWantsControlsRestored, which is 0 (#595): without it
+    // Core Audio saves volume and mute and sets them again at the next load.
+    // Every other property goes to libASPL.
     Boolean HasProperty(AudioObjectID objectID, pid_t clientPID,
                         const AudioObjectPropertyAddress* address) const override;
     OSStatus IsPropertySettable(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
@@ -113,8 +118,8 @@ public:
     // Main volume and mute of each direction (VolumeScale's range). The
     // direction's stream applies them on the IO thread to what clients read
     // (input) and to the mix before it is sent (output). Start at 0 dB and
-    // unmuted, where they leave the audio untouched. Not saved: every load
-    // starts there.
+    // unmuted, where they leave the audio untouched. Not saved, by the driver
+    // or by Core Audio (see HasProperty): every load starts there.
     std::shared_ptr<aspl::VolumeControl> GetInputVolumeControl() const { return inputVolume_; }
     std::shared_ptr<aspl::VolumeControl> GetOutputVolumeControl() const { return outputVolume_; }
     std::shared_ptr<aspl::MuteControl> GetInputMuteControl() const { return inputMute_; }
@@ -227,6 +232,9 @@ private:
 
     // Whether `address` is the name of one of this device's channels
     bool IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
+
+    // Whether `address` asks if Core Audio should save and restore this device's controls
+    bool IsWantsControlsRestored(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
 
     // Take the channel names from the streams and have the HAL told which changed.
     // Runs on the thread that edited the streams, never the IO thread.

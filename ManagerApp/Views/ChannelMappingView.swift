@@ -332,7 +332,7 @@ struct ChannelMappingView: View {
 
             // Stream List & Controls
             VStack(alignment: .leading, spacing: 12) {
-                Text("Active Streams")
+                Text("Streams")
                     .font(.headline)
 
                 streamListView

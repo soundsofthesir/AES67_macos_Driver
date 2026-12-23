@@ -109,6 +109,76 @@ void testReceiveStream() {
     CHECK(config->mapping.deviceChannelStart == 0 && config->sdp.numChannels == 1, "one channel on input 1");
 }
 
+void testReceiveFormat() {
+    std::cout << "#580: a receive stream added by its group can have another format" << std::endl;
+    const JsonValue plain = StreamConfigManager::configToJSON(build(receiveRequest()));
+    const JsonValue* const saved = plain.find("sdp");
+    const std::string text = saved ? saved->dump() : "";
+    CHECK(text == R"({
+  "sessionName": "239.69.1.1",
+  "sessionInfo": "",
+  "sessionID": 0,
+  "sessionVersion": 0,
+  "originUsername": "-",
+  "originAddress": "",
+  "connectionAddress": "239.69.1.1",
+  "ttl": 32,
+  "port": 5004,
+  "payloadType": 97,
+  "encoding": "L24",
+  "sampleRate": 48000,
+  "numChannels": 2,
+  "ptime": 1,
+  "framecount": 48,
+  "sourceAddress": "",
+  "ptpDomain": 0,
+  "ptpMasterMAC": "",
+  "mediaClockType": "direct=0",
+  "direction": "recvonly"
+})", "without a format it is saved as before: " << text);
+
+    StreamRequest request = receiveRequest();
+    request.payloadType = 98;
+    request.encoding = "L16";
+    request.sampleRate = 96000;
+    request.packetTimeMs = 0.125;
+    const auto read = reread({{build(request), StreamConfigManager::configToJSON(build(request))}});
+    CHECK(read.size() == 1 && read[0].config, "the driver reads the entry back");
+    if (read.size() == 1 && read[0].config) {
+        const SDPSession& sdp = read[0].config->sdp;
+        CHECK(sdp.payloadType == 98 && sdp.encoding == "L16" && sdp.sampleRate == 96000 && sdp.ptime == 0.125 &&
+                  sdp.framecount == 12,
+              "with the format asked for, and 12 frames in a packet");
+    }
+    request = receiveRequest();
+    request.packetTimeMs = 0.333;
+    CHECK(build(request).sdp.framecount == 16, "333 us is 16 frames");
+
+    const auto refused = [](const StreamRequest& wrong, const std::string& expectedError) {
+        std::string error;
+        CHECK(!buildStream(wrong, "", &error) && error.find(expectedError) != std::string::npos,
+              "expected <" << expectedError << ">, got <" << error << ">");
+    };
+    request = receiveRequest();
+    request.encoding = "AM824";
+    refused(request, "Unsupported encoding: AM824");
+    request = receiveRequest();
+    request.payloadType = 11;
+    refused(request, "Payload type must be 96-127");
+    request = receiveRequest();
+    request.packetTimeMs = 20;
+    refused(request, "Packet time (ptime)");
+    request = receiveRequest();
+    request.sampleRate = 32000;
+    refused(request, "the device can't run at 32 kHz");
+    request = receiveRequest();
+    request.sampleRate = 96000;
+    request.channels = 8;
+    refused(request, "8 channels don't fit in one packet");
+    request.packetTimeMs = 0.25;
+    CHECK(build(request).sdp.framecount == 24, "8 channels at 96 kHz fit in shorter packets");
+}
+
 void testInvalidRequests() {
     std::cout << "Requests that can't be a stream are refused with a reason" << std::endl;
     const auto refused = [](StreamRequest request, const std::string& address, const std::string& expected) {
@@ -319,6 +389,16 @@ void testAddingAtAnotherRateSilencesSavedStreams() {
     CHECK(silencedByRate(odd, withStream(odd, sendRequest(), 48000)).empty(), "nor does one the device can't run at");
 }
 
+void testRateClash() {
+    std::cout << "#580: a stream at another rate than the device's would be silent" << std::endl;
+    const auto normal = withStream({}, receiveRequest(), 48000);
+    CHECK(rateClash({}, 96000).empty(), "no streams, no clash");
+    CHECK(rateClash(normal, 48000).empty(), "nor at the same rate");
+    const std::string why = rateClash(withStream(normal, receiveRequest("239.69.1.9"), 96000), 96000);
+    CHECK(why.find("it is 96 kHz") == 0 && why.find("run the device at 48 kHz") != std::string::npos, "got: " << why);
+    CHECK(rateClash(withStream(normal, receiveRequest(), 96000), 96000).empty(), "the only stream is replaced");
+}
+
 void testClockSourceOf() {
     std::cout << "#515: clockSource is read from the file text as the driver reads it" << std::endl;
     const auto of = [](const std::string& value, const std::string& version = "1.0") {
@@ -432,6 +512,125 @@ void testPtpFileKeepsTheOptionalSettings() {
         CHECK(!ptpFileText(r.existing, "en9", 3, false, &error) && error.find(r.reason) != std::string::npos,
               "refused, nothing to write: " << r.existing << " (" << error << ")");
     }
+}
+
+// #590: setup --no-ptp without a stream turns PTP off, and only that
+void testPtpFileOff() {
+    std::cout << "PTP is turned off in ptp.json, and the other fields stay" << std::endl;
+    std::string error;
+    const std::string before = R"({"interface": "en0", "enabled": true, "domain": 5, "hybrid": true, "dscp": 10,
+        "grandmaster": true, "later": "x", "servo": {"windowSeconds": 40.50}, "enabled": true})";
+    const auto text = ptpFileTextOff(before, &error);
+    CHECK(text.has_value(), "text for a file with PTP on (" << error << ")");
+    if (!text) return;
+    CHECK(text->find("\"enabled\"") == text->rfind("\"enabled\"") && text->find("40.50") != std::string::npos &&
+              text->find("later") != std::string::npos,
+          "a repeated \"enabled\" goes, and the rest is as written: " << *text);
+    const auto off = Ptp::Settings::parse(*text, &error);
+    CHECK(error.empty() && !off.enabled && off.networkInterface == "en0" && off.domain == 5 &&
+              off.unicastDelayRequests && off.grandmaster,
+          "the driver reads it as off, with the same settings (" << error << ")");
+    CHECK(ptpFileTextOff(*text, &error) == text, "turning it off again changes nothing");
+    // The driver refuses a list in a field it doesn't know, so only the text is checked
+    const auto list = ptpFileTextOff(R"({"enabled": true, "later": ["x"]})", &error);
+    CHECK(list && list->find("[\"x\"]") != std::string::npos, "a list stays too: " << list.value_or(error));
+    for (const char* bad : {"", "not json", "[]"}) {
+        error.clear();
+        CHECK(!ptpFileTextOff(bad, &error) && error.rfind("not ", 0) == 0, "refused: " << bad << " (" << error << ")");
+    }
+}
+
+// #591: --ptp-grandmaster and --no-ptp-grandmaster change one setting
+void testPtpFileGrandmaster() {
+    std::cout << "Turning the grandmaster on or off keeps the other fields of ptp.json" << std::endl;
+    std::string error;
+    const auto fresh = ptpFileTextGrandmaster(std::nullopt, "en9", std::nullopt, false, true, &error);
+    CHECK(fresh.has_value(), "text for a new file (" << error << ")");
+    if (!fresh) return;
+    auto settings = Ptp::Settings::parse(*fresh, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 0 && !settings.unicastDelayRequests,
+          "PTP on en9, domain 0, with the grandmaster on (" << error << ")");
+
+    const std::string before = R"({"enabled": false, "interface": "en0", "domain": 5, "hybrid": true, "dscp": 10,
+        "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"], "later": 7, "servo": {"windowSeconds": 40.50}})";
+    const auto on = ptpFileTextGrandmaster(before, "en9", std::nullopt, false, true, &error);
+    CHECK(on.has_value(), "text for a file with settings (" << error << ")");
+    if (!on) return;
+    settings = Ptp::Settings::parse(*on, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 5 && settings.unicastDelayRequests && settings.dscp == 10 &&
+              settings.expectedGrandmasters.size() == 1 && settings.servo.windowSeconds == 40.5,
+          "the driver reads the same settings, with the grandmaster on (" << error << ")");
+    CHECK(on->find("\"later\": 7") != std::string::npos, "a field this version doesn't know stays: " << *on);
+
+    // A later setup without the option
+    const auto later = ptpFileText(on, "en9", 5, true, &error);
+    CHECK(later && Ptp::Settings::parse(*later).grandmaster, "a later setup leaves it on (" << error << ")");
+
+    const auto off = ptpFileTextGrandmaster(on, "en9", 3, false, false, &error);
+    CHECK(off.has_value(), "text to turn it off (" << error << ")");
+    if (!off) return;
+    settings = Ptp::Settings::parse(*off, &error);
+    CHECK(error.empty() && settings.enabled && !settings.grandmaster && settings.domain == 3 &&
+              settings.unicastDelayRequests && settings.dscp == 10,
+          "off again, on the domain that was given (" << error << ")");
+    CHECK(off->find("\"grandmaster\"") == off->rfind("\"grandmaster\""), "and named once: " << *off);
+
+    for (const char* bad : {"", "[]", R"({"dscp": 64})", R"({"peerDelay": true, "hybrid": true})"}) {
+        error.clear();
+        CHECK(!ptpFileTextGrandmaster(bad, "en9", std::nullopt, false, true, &error) && !error.empty(),
+              "refused: " << bad << " (" << error << ")");
+    }
+}
+
+// #590: setup --receive on the group of a stream added as announced made it silent
+void testReplacedReceiveFormat() {
+    std::cout << "A receive stream with another format is noticed before it is replaced" << std::endl;
+    const PersistedStreamConfig wanted = build(receiveRequest());
+    const auto replaced = [&wanted](const PersistedStreamConfig& saved) {
+        const std::vector<SavedStreamEntry> existing{SavedStreamEntry{saved, {}}};
+        return replacedReceiveFormat(existing, wanted);
+    };
+    CHECK(replacedReceiveFormat({}, wanted).empty(), "nothing is saved");
+    PersistedStreamConfig saved = build(receiveRequest());
+    saved.sdp.sessionName = "Desk";
+    saved.sdp.sourceAddress = "192.0.2.5";
+    CHECK(replaced(saved).empty(), "the same format: " << replaced(saved));
+
+    PersistedStreamConfig announced = saved;
+    announced.sdp.numChannels = 8;
+    announced.sdp.payloadType = 98;
+    const std::string text = replaced(announced);
+    CHECK(text == "239.69.1.1:5004 has the receive stream Desk (8 ch, L24, 48 kHz, 1 ms packets, payload type 98), "
+                  "and the new one is 2 ch, L24, 48 kHz, 1 ms packets, payload type 97",
+          "both formats are named: " << text);
+
+    PersistedStreamConfig other = saved;
+    other.sdp.payloadType = 98;
+    CHECK(!replaced(other).empty(), "another payload type");
+    other = saved;
+    other.sdp.encoding = "L16";
+    CHECK(!replaced(other).empty(), "another encoding");
+    other = saved;
+    other.sdp.sampleRate = 96000;
+    CHECK(!replaced(other).empty(), "another rate");
+    other = saved;
+    other.sdp.ptime = 0.125;
+    CHECK(!replaced(other).empty(), "another packet time");
+    other = announced;
+    other.enabled = false;
+    CHECK(!replaced(other).empty(), "a disabled stream counts too");
+
+    other = announced;
+    other.sdp.port = 5006;
+    CHECK(replaced(other).empty(), "another port isn't replaced");
+    other = announced;
+    other.sdp.connectionAddress = "239.69.1.9";
+    CHECK(replaced(other).empty(), "nor another group");
+    other = announced;
+    other.sdp.direction = "sendonly";
+    CHECK(replaced(other).empty(), "nor a send stream");
 }
 
 }  // namespace
@@ -927,6 +1126,7 @@ int main() {
     testNameMustFitTheAnnouncement();
     testEachStreamGetsItsOwnIDs();
     testReceiveStream();
+    testReceiveFormat();
     testInvalidRequests();
     testAddReplacesTheSameStream();
     testReplacingKeepsTheTrim();
@@ -935,6 +1135,7 @@ int main() {
     testStreamAlreadyOnDisabledChannelsStays();
     testFirstFreeChannel();
     testAddingAtAnotherRateSilencesSavedStreams();
+    testRateClash();
     testClockSourceOf();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
@@ -942,6 +1143,9 @@ int main() {
     testRemoveSplitFoundFromAnyPart();
     testPtpFile();
     testPtpFileKeepsTheOptionalSettings();
+    testPtpFileOff();
+    testPtpFileGrandmaster();
+    testReplacedReceiveFormat();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();
     testSplitPastTheAddressRangeIsRefused();

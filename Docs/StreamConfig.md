@@ -93,6 +93,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. A receive stream plays only packets sent to its group. If the sender sends straight to the Mac, put the Mac's own IPv4 address here, and a port that no other receive stream uses. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
 | `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so with 1 ms packets of L24 it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. Shorter packets carry more: 8 channels fit at up to 192 kHz with a `ptime` of 0.25, and at up to 384 kHz with 0.125. The receiver must take that packet time too. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
+| `sdp.payloadType` | The number, 96 to 127, that marks the stream's packets. The driver drops a receive stream's packets that have another number, so it must be the sender's: the last number on the `m=audio` line of its SDP. `aes67ctl add receive --session` takes it from there. Added by its group, a stream gets 97 unless `--payload-type` is given. `aes67ctl status` says if the sender uses another. |
 | `sdp.encoding` | `L24` or `L16`. |
 | `sdp.sampleRate` | 44100, 48000, 88200, 96000, 176400, 192000, 352800 or 384000. The device runs at one rate, and only streams at that rate load. It starts at 48 kHz, or, if no stream loads at 48 kHz, at the rate of the first enabled stream at another rate. While streams run, the device offers only their rate. With none running, changing the rate in Audio MIDI Setup loads the streams saved at the new rate. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). At 44.1 kHz, AES67's "1 millisecond" packet also holds 48 samples, so it lasts 1.088 ms and its `ptime` is 1.09. A receive stream at 44.1 kHz with `ptime` 1 takes packets of 44, 45 or 48 samples. The other AES67 packet times also have as many samples as at 48 kHz, so a receive stream takes 6 for `ptime` 0.125, 12 for 0.25, 16 for 0.333 and 192 for 4, besides the calculated number. A send stream with `ptime` 1.09 sends 48. One saved with `ptime` 1 keeps sending 44, and a device that takes only 48 can't play it. Set `ptime` to 1.09 and `framecount` to 48 to change that. |
@@ -283,6 +284,8 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "grandmaster": true }
 ```
 
+`sudo aes67ctl setup --interface en0 --ptp-grandmaster` turns it on, and `--no-ptp-grandmaster` in its place turns it off.
+
 - It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
 - It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req: up to 2000 a second, and up to 160 from one address. That is enough for 2000 devices that ask once a second, or 250 that ask 8 times. When it leaves some unanswered, the log says how many and which limit they were over, at most once a minute. The Mac's own streams use its time and name it as their grandmaster.
 - Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
@@ -388,7 +391,7 @@ sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND compose
 
 ### Path delay messages
 
-The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date. It stops showing it when a later line says that the driver's domain has no master, or that PTP has locked to another master.
+The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date. It stops showing it when a later line says that the driver's domain has no master, that PTP has locked to another master, or that PTP has started again.
 
 | The line says | What it means | What to check |
 |---|---|---|
@@ -420,7 +423,7 @@ The driver follows masters on its own `domain` only. When that domain has had no
 PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
 ```
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)`, `PTP: not locked since` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
 
 Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 
@@ -462,13 +465,19 @@ Time the Mac spends asleep doesn't count. If another program on the Mac is in th
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` and `servo`, and drops any other field. Without `--send` and `--receive` it changes only this file, not the streams.
+
+With `--ptp-grandmaster` or `--no-ptp-grandmaster` it sets `enabled` to `true`, `interface` and `grandmaster`, and keeps every other field. `domain` and `hybrid` change only if you give `--ptp-domain` or `--ptp-hybrid`.
+
+With `--no-ptp` and a stream to set up, it leaves the file alone, and says so if PTP is on in it. With `--no-ptp` alone, as in `sudo aes67ctl setup --interface en0 --no-ptp`, it sets `enabled` to `false` and keeps every other field. It then doesn't check the interface or read `streams.json`. If PTP is already off there, or there is no file, it writes nothing and doesn't restart Core Audio. `--ptp-domain` and `--ptp-hybrid` do nothing with `--no-ptp`: `setup` says so, and without a stream it refuses them.
+
+When it writes the file, it stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
 - is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has, when PTP is turned on, a `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 - has `peerDelay` set to `true` and you pass `--ptp-hybrid`
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

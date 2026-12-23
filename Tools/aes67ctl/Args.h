@@ -44,5 +44,9 @@ std::optional<CommandOptions> optionsOf(const std::string& command);
 /// value, also when another of the command's options is in the value's place.
 std::optional<Args> parseArgs(const CommandOptions& allowed, const std::vector<std::string>& words, std::string* error);
 
+/// "0.125" as a number: digits with at most one point. nullopt for anything
+/// else, such as a sign, an exponent or more than 10 characters.
+std::optional<double> decimalNumber(const std::string& text);
+
 }  // namespace Ctl
 }  // namespace AES67
