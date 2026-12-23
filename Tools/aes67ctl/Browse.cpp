@@ -151,7 +151,8 @@ bool isNewerVersion(const DiscoveredSession& a, const DiscoveredSession& b) {
 /// The error when a limit was passed, so the real description may be missing
 std::string tooMany(const std::string& what) {
     return "more than " + std::to_string(SAPSessionTable::kMaxSessions) + " " + what +
-           ", too many to be sure of the right one; add it by its group, with its port and format";
+           ", too many to be sure of the right one; add it by its group, with its port and format, and remove it first "
+           "if it is already set up";
 }
 
 /// What the driver would do differently for the two descriptions, or empty
@@ -425,7 +426,7 @@ std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::stri
     });
     *error = oneGroup ? "more than one description of " + quoted + " on " + forLog(group, kMaxNameLength) +
                             (differ.empty() ? "" : ", with another " + differ) +
-                            "; add it by its group, with its port and format:"
+                            "; add it by its group, with its port and format, and remove it first if it is already set up:"
                       : "more than one stream is named " + quoted + "; give its group as well:";
     for (const Offer& offer : found) {
         *error += "\n  " + sessionLine(offer.session) + "  payload type " +

@@ -2313,6 +2313,8 @@ void testPickOffer() {
     CHECK(same && same->over == Over::Sap, "the same o= line or the same sender is one stream: " << error);
     refused({}, "no stream named \"Stage\"");
     refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "more than one description of \"Stage\" on 239.69.1.1; ");
+    // Without that, the new stream would keep the old one's source address (#629)
+    refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "remove it first if it is already set up:\n");
     refused({sap, offer(Over::Rtsp, "7", 1, "10.46.70.50", "239.69.1.2")}, "give its group as well");
 
     const auto differs = [&](const std::string& what, const std::function<void(SDPSession&)>& change,

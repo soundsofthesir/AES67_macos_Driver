@@ -208,7 +208,7 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 `aes67ctl setup` and `add` replace the stream on the same address, port and direction. The new one keeps these, and the command prints them:
 
 - `trimDb`.
-- A send stream's `sdp.sessionID`. Its `sdp.sessionVersion` goes up, so receivers notice a changed format. The parts of a [split stream](#wide-send-streams) count on from the ID of the stream on the first address. If another send stream already has one of those IDs, all parts get new ones, and the command prints them.
+- A send stream's `sdp.sessionID`. Its `sdp.sessionVersion` goes up, so receivers notice a changed format. The parts of a [split stream](#wide-send-streams) count on from the ID of the stream on the first address. If another send stream already has one of those IDs, all parts get new ones, and the command prints the new ID of each part that replaces a stream.
 - A receive stream's `sdp.sourceAddress`, unless the sender's announcement gives another, comes from another sender, or the stream was on another interface. For a stream without an interface, or with an IPv4 address as its `networkInterface`, that is the interface the driver uses for it now. If there is none, the address is kept. If the address isn't kept, the stream plays any sender, and the command says so. To clear it yourself, run `sudo aes67ctl remove` with the stream's group before you add it. That removes every stream on the group, and the trim goes too.
 
 Everything else is new. A `dscp`, a `description` and fields you added by hand are gone.
