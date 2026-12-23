@@ -92,6 +92,11 @@ inline OutputStep outputStep(const Args& args) {
     return args.has("--no-restart") ? OutputStep::ChooseAfterRestart : OutputStep::Set;
 }
 
+/// What this Mac as the grandmaster means for the network (#602).
+inline const char* const kGrandmasterLimits =
+    "No other device has been tried with it yet. The network's clock is interrupted by each restart of Core Audio, "
+    "which most aes67ctl changes cause, and stops while this Mac sleeps";
+
 /// What setup says of "grandmaster" in the ptp.json it wrote, or "" if it is off.
 inline std::string grandmasterText(const Ptp::Settings& written, const Args& args,
                                    const ClockSourceSetting& clockSource) {
@@ -100,17 +105,22 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
         std::string("\"grandmaster\" is ") + (args.has("--ptp-grandmaster") ? "on" : "still on") + " in ptp.json";
     if (const std::string off = ptpOffText(clockSource); !off.empty()) return isOn + ", but PTP is " + off;
     return isOn + ": this Mac becomes the PTP grandmaster if domain " + std::to_string(written.domain) +
-           " has none. This isn't tested on a real network. To turn it off: sudo aes67ctl setup --interface " +
+           " has none. " + kGrandmasterLimits + ". To turn it off: sudo aes67ctl setup --interface " +
            written.networkInterface + " --no-ptp-grandmaster";
 }
 
-/// What to do when setup's wait ended without a PTP lock, a line each. None if
-/// the rows of status say all that is known. `settings` is what setup wrote to
-/// `ptpFile`. It doesn't repeat those rows, and says only what the log shows.
+/// What to do when setup's wait ended without a lock to another PTP master, a
+/// line each. None if the rows of status say all that is known. `settings` is
+/// what setup wrote to `ptpFile`. It doesn't repeat those rows, and says only
+/// what the log shows. This Mac as the grandmaster is a lock too, but a master
+/// on another domain is still named then (#602).
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile) {
     const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
-    if (!log.readable || startsWith("locked") || startsWith("not locked (interface not usable)")) return {};
+    const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
+    if (!log.readable || (startsWith("locked") && !hasOtherDomain) || startsWith("not locked (interface not usable)")) {
+        return {};
+    }
     // Then the driver may never have listened, so the log says nothing about a master
     if (!log.cannotStart.empty()) return {"the start of PTP " + log.cannotStart};
     // The driver measures the path delay only to a master it hears
@@ -148,8 +158,10 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
         return {none + "This Mac becomes the grandmaster after at least 20 s without one. Run aes67ctl status again in a "
                        "minute. If there is still no lock, check the network for a master"};
     }
-    return {none + "Streams run without PTP, but most AES67 devices need it to play them. If none of your devices can be "
-                   "the master, this Mac can, which isn't tested on a real network: " + setup + " --ptp-grandmaster"};
+    return {none + "Streams run without PTP, but most AES67 devices need it to play them. Turn on a PTP master in one of "
+                   "your devices, such as a mixing desk",
+            std::string("only if none of them can be the master, try this Mac. ") + kGrandmasterLimits + ": " + setup +
+                " --ptp-grandmaster"};
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the

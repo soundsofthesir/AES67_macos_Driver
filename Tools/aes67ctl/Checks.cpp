@@ -186,6 +186,16 @@ std::vector<Finding> diagnose(const Facts& facts) {
 }
 
 static const std::string kCannotStart = "cannot start on ";
+static const std::string kViaThisMac = " via this Mac";
+
+/// "no master on domain 0; Announces ..." as "no master on domain 0 but this Mac; Announces ...",
+/// for a line logged before this Mac became the grandmaster.
+static std::string butThisMac(const std::string& otherDomain) {
+    static const std::string kButThisMac = " but this Mac";
+    const size_t at = otherDomain.find(';');
+    if (at == std::string::npos || otherDomain.find(kButThisMac) < at) return otherDomain;
+    return otherDomain.substr(0, at) + kButThisMac + otherDomain.substr(at);
+}
 
 /// "cannot start on 'en9', retrying: reason" as "last failed on 'en9': reason",
 /// because the driver may have started since.
@@ -196,11 +206,16 @@ static std::string failedStartText(const std::string& message) {
     return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
 }
 
+bool isOwnGrandmaster(const std::string& lock) {
+    return lock.rfind("locked", 0) == 0 && lock.find(kViaThisMac) != std::string::npos;
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
     static const std::string kIgnoring = "ignoring ";
+    static const std::string kSending = "sending ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
     PtpLog log;
     size_t from = 0;
@@ -224,12 +239,19 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             log.pathDelay.clear();
         } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
             log.ignored = message.substr(kIgnoring.size()) + logged;
+        } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {
+            const bool fails = message.rfind(kSending + "as the grandmaster fails", 0) == 0;
+            log.sendFailure = fails ? message.substr(kSending.size()) + logged : "";
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
+            const bool isGrandmaster = isOwnGrandmaster(message);
+            if (!isGrandmaster) log.sendFailure.clear();
             const bool noMaster = message.rfind("not locked (no master)", 0) == 0;
             // Without its interface the driver hears no master on any domain (#563)
             if (noMaster || message.rfind("not locked (interface not usable)", 0) == 0) log.pathDelay.clear();
-            if (!noMaster) {
+            if (isGrandmaster) {
+                log.otherDomain = butThisMac(log.otherDomain);  // still true: the Mac is on its own domain (#602)
+            } else if (!noMaster) {
                 log.otherDomain.clear();
             }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date

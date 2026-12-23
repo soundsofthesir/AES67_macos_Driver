@@ -99,7 +99,9 @@ unless --ptp-domain and --ptp-hybrid are given again or an option for the
 grandmaster is used. Only --send makes the device the default output.
 
 --ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
-none. This isn't tested on a real network. It stays on in later runs of
+none. Use it only if no other device can be the grandmaster: none has been
+tried with it yet. The network's clock is interrupted by each restart of
+Core Audio, and stops while this Mac sleeps. It stays on in later runs of
 setup until --no-ptp-grandmaster. Both turn PTP on, and keep the domain and
 the other PTP settings that ptp.json has, unless you give new ones.
 
@@ -330,6 +332,7 @@ int status() {
     if (!problem.empty()) std::cout << "driver   " << problem << std::endl;
     std::cout << "ptp      " << lockText(ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor)) << std::endl;
     if (!ptp.cannotStart.empty()) std::cout << "start    " << ptp.cannotStart << std::endl;
+    if (!ptp.sendFailure.empty()) std::cout << "sending  " << ptp.sendFailure << std::endl;
     if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
     if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
     if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
@@ -384,19 +387,17 @@ int status() {
 /// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
 /// setup wrote, or empty if the driver doesn't run PTP with it.
 int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
-    bool isLocked = false;
     if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
         while (std::chrono::steady_clock::now() < deadline) {
-            isLocked = lastPtpLog(started).lock.rfind("locked", 0) == 0;
-            if (isLocked) break;
+            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
     const int code = status();
-    if (ptp && !isLocked) {
+    if (ptp) {
         // Without coreaudiod there is no log to judge by
         const std::string started = coreAudioStartTime();
         if (started.empty()) return code;

@@ -1,6 +1,7 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../NetworkEngine/PTP/PtpOwnSends.h"
 #include "../Tools/aes67ctl/Args.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
@@ -508,6 +509,18 @@ void testPtpLog() {
     CHECK(!parsePtpLog(hint + lost).otherDomain.empty(), "kept when the lock is lost for want of a master");
     CHECK(parsePtpLog(hint + locked).otherDomain.empty(), "gone once locked");
     CHECK(parsePtpLog(hint + gone).otherDomain.empty(), "gone with the interface");
+    // #602: but not when this Mac becomes the grandmaster, which is on its own domain
+    const std::string butThisMac = "no master on domain 0 but this Mac; Announces on domain 1 from grandmaster G, "
+                                   "logged 2026-12-15 14:00:00";
+    log = parsePtpLog(hint + ours);
+    CHECK(log.otherDomain == butThisMac, "a line from before the Mac took over (" << log.otherDomain << ")");
+    const std::string hintAsOurs = "2026-12-15 14:00:00.123" + prefix +
+                                   "no master on domain 0 but this Mac; Announces on domain 1 from grandmaster G\n";
+    CHECK(parsePtpLog(ours + hintAsOurs).otherDomain == butThisMac && parsePtpLog(hintAsOurs + ours).otherDomain == butThisMac,
+          "and one from after it");
+    CHECK(parsePtpLog(hint + ours + acquiring).otherDomain.empty() && parsePtpLog(hint + ours + locked).otherDomain.empty(),
+          "gone once the Mac follows another master");
+    CHECK(parsePtpLog(ours).otherDomain.empty(), "nothing if no other domain was heard");
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
@@ -580,6 +593,30 @@ void testLockText() {
           "until a later line shows that it started");
 }
 
+void testFailedSends() {
+    std::cout << "#602: this Mac is the grandmaster and can't send" << std::endl;
+    using Change = Ptp::SendFailures::Change;
+    const std::string prefix = "2026-12-15 12:00:00.123 Df coreaudiod[123:4567] [com.aes67driver:driver] PTP: ";
+    const std::string ours = prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
+    const std::string fails = prefix + describe(Change::Fails, "en9", "No route to host") + "\n";
+    const std::string works = prefix + describe(Change::WorksAgain, "en9", "") + "\n";
+    const PtpLog log = parsePtpLog(ours + fails);
+    CHECK(log.sendFailure == "as the grandmaster fails on 'en9' (No route to host), still trying, logged 2026-12-15 12:00:00",
+          "the reason and the time (" << log.sendFailure << ")");
+    CHECK(isOwnGrandmaster(log.lock), "beside the lock line");
+    CHECK(!parsePtpLog(fails + ours).sendFailure.empty(), "in either order");
+    CHECK(parsePtpLog(ours + fails + works).sendFailure.empty(), "gone when it is over");
+    CHECK(!parsePtpLog(ours + fails + works + fails).sendFailure.empty(), "and back with the next failure");
+    for (const std::string other : {"locked to grandmaster H via M, path delay 62.0 us", "not locked (acquiring)",
+                                    "not locked (interface not usable); PTP lets go of the clock"}) {
+        CHECK(parsePtpLog(ours + fails + prefix + other + "\n").sendFailure.empty(), "gone with the role: " << other);
+    }
+    // An older driver never logged the end, so its line says nothing about now
+    CHECK(parsePtpLog(ours + prefix + "cannot send as the grandmaster on 'en9' (No route to host), still trying\n")
+              .sendFailure.empty(),
+          "not from an older driver's line");
+}
+
 void testGrandmasterText() {
     std::cout << "#591: setup says when this Mac may become the grandmaster, and how to stop that" << std::endl;
     Ptp::Settings settings;
@@ -592,7 +629,8 @@ void testGrandmasterText() {
     settings.grandmaster = true;
     const std::string on = grandmasterText(settings, given, {});
     CHECK(on.rfind("\"grandmaster\" is on in ptp.json", 0) == 0 && on.find("if domain 5 has none") != std::string::npos &&
-              on.find("isn't tested on a real network") != std::string::npos &&
+              on.find("No other device has been tried") != std::string::npos &&
+              on.find("restart of Core Audio") != std::string::npos && on.find("while this Mac sleeps") != std::string::npos &&
               on.find("sudo aes67ctl setup --interface en9 --no-ptp-grandmaster") != std::string::npos,
           "got: " << on);
     CHECK(grandmasterText(settings, {}, {}).rfind("\"grandmaster\" is still on", 0) == 0,
@@ -621,8 +659,10 @@ void testNoLockAdvice() {
 
     std::string text = advice("");
     CHECK(has(text, noMaster) && has(text, takeOver) && has(text, "Streams run without PTP") &&
-              has(text, "isn't tested on a real network"),
+              has(text, "No other device has been tried") && has(text, "restart of Core Audio") &&
+              has(text, "while this Mac sleeps"),
           "no master, or one whose Syncs don't arrive, as that leaves no line either: " << text);
+    CHECK(text.find("in one of your devices") < text.find("try this Mac"), "a device comes first, this Mac last: " << text);
     CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
 
     const std::string delay = prefix + "path delay: M has not answered any of 4 Delay_Req\n";
@@ -670,8 +710,10 @@ void testNoLockAdvice() {
     text = advice("");
     CHECK(has(text, noMaster) && has(text, "after at least 20 s without one") && !has(text, takeOver),
           "the option is on already, and a master may still be there: " << text);
-    CHECK(advice(prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n").empty(),
-          "nothing once this Mac is the grandmaster: status shows it");
+    const std::string ours = prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
+    CHECK(advice(ours).empty(), "nothing once this Mac is the grandmaster: status shows it");
+    CHECK(advice(other + ours) == "to use the master on domain 12: sudo aes67ctl setup --interface en9 --ptp-domain 12",
+          "but the master on another domain is still named (#602): " << advice(other + ours));
     settings.grandmaster = false;
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
     CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
@@ -1795,6 +1837,7 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testLockText();
+    testFailedSends();
     testGrandmasterText();
     testNoLockAdvice();
     testBrowseLines();

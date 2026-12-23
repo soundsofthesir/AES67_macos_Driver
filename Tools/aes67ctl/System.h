@@ -80,7 +80,7 @@ bool setDefaultOutput(std::string* error);
 std::string coreAudioStartTime();
 
 /// The driver's last PTP lock change, path delay message, and messages about
-/// another domain, an ignored grandmaster and a failed start since `start` (see coreAudioStartTime).
+/// another domain, an ignored grandmaster, a failed start and failed sends since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
 
 /// This Mac's short host name, for stream names.

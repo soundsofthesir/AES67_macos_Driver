@@ -98,12 +98,15 @@ struct PtpLog {
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
     std::string ignored;  ///< while not locked: the last "ignoring grandmaster" message, without "ignoring ", and when
     std::string cannotStart;  ///< the last failed start and when, if no other message came after it
+    std::string sendFailure;  ///< while this Mac is the grandmaster and can't send: that message, without "sending ", and when
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.
 /// Left out, as it says nothing about now: a path delay message from before
 /// the log says there is no master or no usable interface, or from before a
-/// lock to another master, and a "no master on domain" message from before the log shows there is one.
+/// lock to another master, and a "no master on domain" message from before the
+/// log shows there is one. This Mac as the grandmaster is not one: the message
+/// stays, and says "but this Mac".
 PtpLog parsePtpLog(const std::string& logShowOutput);
 
 /// parsePtpLog() of what `log show` printed, unless it failed: it exits with
@@ -130,6 +133,9 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 /// `clockSource`: the driver hasn't read a file changed since it started.
 /// `fileProblem` (from ptpFileProblem()) follows what the log says.
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
+
+/// Whether PtpLog::lock says that this Mac is the grandmaster.
+bool isOwnGrandmaster(const std::string& lock);
 
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
 std::string lockedGrandmaster(const std::string& lock);
