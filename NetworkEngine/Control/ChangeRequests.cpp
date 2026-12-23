@@ -24,6 +24,12 @@ constexpr size_t kMaxAddressBytes = 15;  // "239.255.255.255"
 /// Of a field's name in a reason. Shorter than the key, should an asker put that there
 constexpr size_t kMaxQuotedName = 32;
 
+/// The ID in `value`, null if it has none.
+StreamID idIn(const JsonValue* value) {
+    const std::string* const text = value ? value->asString() : nullptr;
+    return text && text->size() == kIDCharacters ? StreamID(*text) : StreamID::null();
+}
+
 /// Whether a user can read all of `text`: no control characters, and not only spaces.
 bool isPlainText(const std::string& text) {
     return text.find_first_not_of(' ') != std::string::npos && forLog(text, text.size()) == text;
@@ -105,6 +111,16 @@ public:
         return 1.0;
     }
 
+    StreamID streamID(const char* name) {
+        const StreamID id = idIn(json_.find(name));
+        if (id.isNull()) refuse(quote(name) + " must be the ID of a stream");
+        return id;
+    }
+
+    uint16_t deviceChannel(const char* name) {
+        return static_cast<uint16_t>(number(name, 0, StreamChannelMapper::kMaxDeviceChannels - 1));
+    }
+
     const JsonValue::Array& list(const char* name, size_t max) {
         static const JsonValue::Array kNone;
         const JsonValue* const value = json_.find(name);
@@ -182,6 +198,14 @@ JsonValue toJSON(const RemoveRequest& request) {
         .add("streamIDs", std::move(ids));
 }
 
+JsonValue toJSON(const RemapRequest& request) {
+    return JsonValue::object()
+        .add("command", JsonValue::string(kRemapCommand))
+        .add("revision", JsonValue::number(request.revision))
+        .add("streamID", JsonValue::string(request.stream.toString()))
+        .add("deviceChannelStart", JsonValue::number(int{request.firstDeviceChannel}));
+}
+
 std::variant<AddRequest, Refusal> parseAdd(std::string_view json) {
     Fields fields(json);
     AddRequest request;
@@ -201,8 +225,7 @@ std::variant<AddRequest, Refusal> parseAdd(std::string_view json) {
         fields.refuse("\"networkInterface\" must be the name of an interface, such as \"en0\", or \"auto\"");
     }
     if (fields.has("deviceChannelStart")) {
-        request.firstDeviceChannel = static_cast<uint16_t>(
-            fields.number("deviceChannelStart", 0, StreamChannelMapper::kMaxDeviceChannels - 1));
+        request.firstDeviceChannel = fields.deviceChannel("deviceChannelStart");
     }
     if (fields.problem()) return *fields.problem();
     return request;
@@ -214,14 +237,24 @@ std::variant<RemoveRequest, Refusal> parseRemove(std::string_view json) {
     RemoveRequest request;
     request.revision = fields.number("revision", 0, UINT64_MAX);
     for (const auto& item : fields.list("streamIDs", kMaxRemovedStreams)) {
-        const std::string* const text = item.asString();
-        const StreamID id = text && text->size() == kIDCharacters ? StreamID(*text) : StreamID::null();
+        const StreamID id = idIn(&item);
         if (id.isNull()) fields.refuse("\"streamIDs\" has something that isn't the ID of a stream");
         if (std::find(request.streams.begin(), request.streams.end(), id) != request.streams.end()) {
             fields.refuse("\"streamIDs\" has the same ID twice");
         }
         request.streams.push_back(id);
     }
+    if (fields.problem()) return *fields.problem();
+    return request;
+}
+
+std::variant<RemapRequest, Refusal> parseRemap(std::string_view json) {
+    Fields fields(json);
+    fields.allowOnly({"command", "revision", "streamID", "deviceChannelStart"});
+    RemapRequest request;
+    request.revision = fields.number("revision", 0, UINT64_MAX);
+    request.stream = fields.streamID("streamID");
+    request.firstDeviceChannel = fields.deviceChannel("deviceChannelStart");
     if (fields.problem()) return *fields.problem();
     return request;
 }

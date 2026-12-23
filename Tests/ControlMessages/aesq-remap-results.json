@@ -1,0 +1,62 @@
+{"results":[{
+"id": "moved",
+"applied": true,
+"saved": true,
+"streams": {
+"kept": 4,
+"stopped": 0,
+"started": 0,
+"notLoaded": 1,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "moved-not-saved",
+"applied": true,
+"saved": false,
+"saveProblem": "Failed to replace streams.json: No space left on device",
+"streams": {
+"kept": 4,
+"stopped": 0,
+"started": 0,
+"notLoaded": 1,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "moved-and-started",
+"applied": true,
+"saved": true,
+"streams": {
+"kept": 4,
+"stopped": 0,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "channels-in-use",
+"applied": false,
+"code": "channels",
+"reason": "Inputs 17 to 24 are in use by \"Stage box\"",
+"needsRestart": []
+},{
+"id": "past-the-last",
+"applied": false,
+"code": "channels",
+"reason": "Inputs 128 to 129 aren't all there: the device has 128 inputs",
+"needsRestart": []
+},{
+"id": "not-found",
+"applied": false,
+"code": "notFound",
+"reason": "There is no stream with the ID 11111111-2222-3333-4444-555555555555",
+"needsRestart": []
+},{
+"id": "not-readable",
+"applied": false,
+"code": "stream",
+"reason": "\"Stage box\" can't be moved: its entry in streams.json can't be read",
+"needsRestart": []
+}]}

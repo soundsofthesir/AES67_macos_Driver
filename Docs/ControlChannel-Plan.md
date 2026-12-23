@@ -120,7 +120,7 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesd` | read | The SDP of each send stream that is announced, by stream ID, for an app that offers to copy it |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
 
-`NetworkEngine/Control/ControlMessages.h` has the fields of all but `aesv` and `aesq`, and `Tests/ControlMessages` a sample of each. [Add and remove](#add-and-remove) has those of `aesq`.
+`NetworkEngine/Control/ControlMessages.h` has the fields of all but `aesv` and `aesq`, and `Tests/ControlMessages` a sample of each. [Add, remove and remap](#add-remove-and-remap) has those of `aesq`.
 
 Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
@@ -155,15 +155,16 @@ A request with the right key is refused, with a reason a user can read, if:
 - the list has changed since the revision it names, so two apps can't overwrite each other,
 - the stream runs at another rate than the device. The app offers the rate change, as it does now. The driver doesn't change the rate on its own.
 
-#### Add and remove
+#### Add, remove and remap
 
-`NetworkEngine/Control/ChangeRequests.h` has the fields of the requests. `Tests/ControlMessages` has a sample of each, `aesq-add-receive`, `aesq-add-send` and `aesq-remove`, and `aesq-results` with each kind of result. The names and numbers are those of `aesl`, so channels count from 0.
+`NetworkEngine/Control/ChangeRequests.h` has the fields of the requests. `Tests/ControlMessages` has a sample of each, `aesq-add-receive`, `aesq-add-send`, `aesq-remove` and `aesq-remap`, and `aesq-results` and `aesq-remap-results` with each kind of result. The names and numbers are those of `aesl`, so channels count from 0.
 
 | Request | Fields |
 |---|---|
 | `add`, receive | `revision`, `direction` `"receive"`, `networkInterface`, `sdp`. Can have `deviceChannelStart` |
 | `add`, send | `revision`, `direction` `"send"`, `networkInterface`, `sessionName`, `numChannels` (1 to 128). Can have `deviceChannelStart`, `connectionAddress`, `port` (5004 without it), `ptime` in ms, `sampleRate` and `ttl` (32) |
 | `remove` | `revision`, `streamIDs` with 1 to 256 IDs from `aesl`. All of them go, or none |
+| `remap` | `revision`, `streamID`, and `deviceChannelStart`: its new first channel, 0 to 127. It keeps its number of channels |
 
 - **The SDP.** The driver's `SDPParser` decides, so only one parser counts. The app's own parser is then only for showing a preview. The stream can be unicast.
 - **Interface.** `networkInterface` is a name such as `en0`, or `auto` if the user chose none. `auto` means the same as in `streams.json`: the interface that the routing table gives for the stream's address, and the stream moves when that route does. The driver saves it as `auto`. An address as the name is refused.
@@ -175,6 +176,13 @@ A request with the right key is refused, with a reason a user can read, if:
 - **A stream that isn't loaded** (off, failed, or with an entry that can't be read) keeps its channels, address and port. `remove` takes it out of `streams.json` and frees them. An entry without an ID that can be read can only be removed by hand.
 - **A new stream that doesn't start** is refused and leaves nothing, so the user hears of it at once. A saved one is tried again, as before.
 
+For `remap`:
+
+- **The new channels** can overlap the stream's own old ones. If another stream has one of them, or they go past the last one, the driver refuses with `channels`, and the stream plays on where it was. The reason names the other stream and all its channels. A stream that isn't loaded keeps its channels here too.
+- **A part of a wide send stream moves alone.** The list has each part as a stream of its own, and `aes67ctl add send` with the address of a later part changes only that part too. To move a whole one, move its parts one by one, and to a higher channel the last one first if they would overlap.
+- **A stream that isn't loaded** can move too. If it is turned off, only its entry changes. If it is turned on, the driver then tries to load it, as its old channels can be why it wasn't. A send stream that starts this way counts as [adding one](#no-work-on-audio-threads): the app warns first if its packets are longer than the output latency. If it can't be loaded, it stays on the new channels, and `aesl` says why. An entry that can't be read is refused with `stream`.
+- **The counts.** `kept` has every stream that plays on, with the one that moved. `started` is 1 if the driver could load the stream, else 0.
+
 The driver refuses a request with a field that it doesn't know, or that is there twice. Ignoring one could add another stream than the user asked for. The other limits: a name of 64 bytes, an SDP of 8 KB, an interface name of 15 letters and digits, and valid UTF-8 in all of it. The name of a send stream must not have control characters, line separators (U+2028, U+2029) or marks for the text direction (U+202A to U+202E, U+2066 to U+2069). A receive stream's name comes from its SDP, and the driver keeps it as the sender wrote it. So an app must make names from `aesl` safe before it shows them.
 
 A result has these fields:
@@ -183,7 +191,7 @@ A result has these fields:
 |---|---|
 | `id`, `applied` | The request's ID, and whether the driver did it |
 | `code`, `reason` | Why not. `reason` is for the user. `code` is for the app and stays the same when the words change. Without a `code`, the driver could not take the request at all, for example because of a full queue |
-| `saved`, `saveProblem` | After `add` and `remove`: whether `streams.json` has the change, and why not |
+| `saved`, `saveProblem` | After `add`, `remove` and `remap`: whether `streams.json` has the change, and why not |
 | `added` | The new streams, with `streamID`, `sessionName`, `connectionAddress`, `port`, `deviceChannelStart` and `numChannels` |
 | `streams`, `needsRestart` | As after a `reload`: how many streams were kept, stopped, started and not loaded, and the settings that wait for a restart |
 
@@ -196,9 +204,9 @@ A result has these fields:
 | `fileNotReplaceable` | `streams.json` is damaged, from a newer version, or can't be read |
 | `interface` | The interface isn't there or has no IPv4 address |
 | `rate` | The stream has another sample rate than the device |
-| `channels` | The channels are in use, or too few are free in a row |
+| `channels` | The channels are in use, go past the last one, or too few are free in a row |
 | `exists` | A stream has the address and port already |
-| `stream` | The driver can't send or receive such a stream |
+| `stream` | The driver can't send or receive such a stream, or can't read the entry of the one to move |
 | `notStarted` | The stream didn't start |
 | `notFound` | No stream has the ID |
 
@@ -262,7 +270,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 ### Different versions of app and driver
 
 - An update replaces the driver's files, but the old driver runs until Core Audio restarts. The app must go by what the running driver says.
-- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know in a message or a result. The driver refuses an `add` or a `remove` with one. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived. Minor number 2 added `aesd`, and these fields in `aess`: the network interface that each stream and PTP use now, whether `ptp.json` names PTP's, how long a stream has run, when a failed one is tried again, the format of the last packet refused for it, and the number of the other PTP domain that has a clock. It also has `add` and `remove`, and `outputLatencySamples` in `aess`. No release has minor number 2 yet, so step 8a didn't raise it.
+- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know in a message or a result. The driver refuses an `add`, a `remove` or a `remap` with one. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived. Minor number 2 added `aesd`, and these fields in `aess`: the network interface that each stream and PTP use now, whether `ptp.json` names PTP's, how long a stream has run, when a failed one is tried again, the format of the last packet refused for it, and the number of the other PTP domain that has a clock. It also has `add`, `remove` and `remap`, and `outputLatencySamples` in `aess`. No release has minor number 2 yet, so steps 8a and 8b didn't raise it.
 - The app offers only the commands in the driver's list. The driver refuses a command it doesn't know.
 - With another major number, the app shows both versions and what to update, and nothing else.
 - A driver without `aesi` is older than this plan. The app shows its `aesv` version and asks for an update. `aes67ctl` uses the log and a restart, as now.

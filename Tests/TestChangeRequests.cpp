@@ -1,7 +1,7 @@
 //
 // TestChangeRequests.cpp
 // AES67 macOS Driver
-// The text of the requests "add" and "remove" (#27) and of their results. The
+// The text of the requests "add", "remove" and "remap" (#27) and of their results. The
 // samples in Tests/ControlMessages are for the Manager app's tests too, so
 // both sides are held to the same text.
 //
@@ -109,6 +109,12 @@ void testSamples() {
     CHECK(remove && remove->revision == 8 && remove->streams == (std::vector<StreamID>{kFirst, kThird}),
           "aesq-remove can't be read: " << reasonOf(removed));
 
+    checkSample("aesq-remap", toJSON(RemapRequest{9, kFirst, 16}).dump(0));
+    const auto moved = parseRemap(sample("aesq-remap"));
+    const auto* const remap = std::get_if<RemapRequest>(&moved);
+    CHECK(remap && remap->revision == 9 && remap->stream == kFirst && remap->firstDeviceChannel == 16,
+          "aesq-remap can't be read: " << reasonOf(moved));
+
     // One result of each kind, as "aesq" has them together
     RequestQueue queue;
     CommandResult result;
@@ -142,6 +148,35 @@ void testSamples() {
                                                            "The streams have changed meanwhile. Look at them again first"}));
     queue.finish("no-code", CommandResult::refused("Too many requests are waiting. Try again"));
     checkSample("aesq-results", queue.resultsText());
+}
+
+void testRemapResults() {
+    std::cout << "The results of \"remap\" have exactly the text of their sample" << std::endl;
+    RequestQueue queue;
+    CommandResult result;
+    result.applied = true;
+    result.saved = true;
+    result.streams = CommandResult::Streams{4, 0, 0, 1, 0};
+    queue.finish("moved", result);
+    result.saved = false;
+    result.saveProblem = "Failed to replace streams.json: No space left on device";
+    queue.finish("moved-not-saved", result);
+    // One that couldn't be loaded, and now it is
+    result.saved = true;
+    result.saveProblem.clear();
+    result.streams = CommandResult::Streams{4, 0, 1, 0, 0};
+    queue.finish("moved-and-started", result);
+    const auto refused = [&queue](const char* id, const char* code, const char* reason) {
+        queue.finish(id, CommandResult::refused(Refusal{code, reason}));
+    };
+    refused("channels-in-use", RefusalCode::kChannels, "Inputs 17 to 24 are in use by \"Stage box\"");
+    refused("past-the-last", RefusalCode::kChannels,
+            "Inputs 128 to 129 aren't all there: the device has 128 inputs");
+    refused("not-found", RefusalCode::kNotFound,
+            "There is no stream with the ID 11111111-2222-3333-4444-555555555555");
+    refused("not-readable", RefusalCode::kStream,
+            "\"Stage box\" can't be moved: its entry in streams.json can't be read");
+    checkSample("aesq-remap-results", queue.resultsText());
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +327,31 @@ void testRemove() {
           "an unknown field is refused");
 }
 
+void testRemap() {
+    std::cout << "\"remap\" takes one ID and a first channel from 0 to 127" << std::endl;
+    const auto text = [](const std::string& value) { return JsonValue::string(value); };
+    const auto number = [](auto value) { return JsonValue::number(value); };
+    const std::string id = kFirst.toString();
+    for (const Change& change : std::vector<Change>{
+             {"streamID", text("")}, {"streamID", text("no ID")}, {"streamID", text(id + "0")}, {"streamID", text(kKey)},
+             {"streamID", text("00000000-0000-0000-0000-000000000000")}, {"streamID", number(1)},
+             {"streamID", JsonValue::array().push(text(id))},
+             {"deviceChannelStart", number(-1)}, {"deviceChannelStart", number(128)}, {"deviceChannelStart", number(65536)},
+             {"deviceChannelStart", number(1.5)}, {"deviceChannelStart", text("1")},
+             {"revision", number(-1)}, {"revision", text("9")},
+             {"numChannels", number(2)}, {"streamIDs", JsonValue::array().push(text(id))}}) {
+        const auto reason = reasonOf(parseRemap(with("aesq-remap", change)));
+        CHECK(has(reason, std::string("\"") + change.first + "\""),
+              change.first << " " << change.second.dump(0) << " should be refused by name, got: '" << reason << "'");
+    }
+    for (const char* field : {"revision", "streamID", "deviceChannelStart"}) {
+        CHECK(has(reasonOf(parseRemap(without("aesq-remap", field))), field), "it needs " << field);
+    }
+    for (const int first : {0, 127}) {
+        CHECK(reasonOf(parseRemap(with("aesq-remap", {"deviceChannelStart", number(first)}))).empty(), first << " is taken");
+    }
+}
+
 void testNoKeyInReasons() {
     std::cout << "A reason has no key in it, wherever an asker put one" << std::endl;
     const JsonValue key = JsonValue::string(kKey);
@@ -310,7 +370,9 @@ int main() {
     testSamples();
     testFieldsOfAdd();
     testTextThatIsNoRequest();
+    testRemapResults();
     testRemove();
+    testRemap();
     testNoKeyInReasons();
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
