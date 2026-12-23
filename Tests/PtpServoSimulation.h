@@ -27,6 +27,13 @@ using AES67::Ptp::Servo;
 constexpr uint64_t kTaiEpochNs = 1790000000ULL * 1000000000ULL;  // PTP time in 2026
 constexpr uint64_t kWingEpochNs = 261432ULL * 1000000000ULL;     // a console's power-on time
 
+// A travel time to add to a send time. With a short path and timestamp noise it
+// can be below zero. Converting that straight to unsigned is undefined, and gives
+// another number on Apple silicon than on x86, so it goes through a signed one
+inline uint64_t wholeNs(double ns) {
+    return static_cast<uint64_t>(static_cast<int64_t>(ns));
+}
+
 // A master clock: masterNs(host) = epoch + (1 + skew) * host
 struct Master {
     uint64_t epochNs{kTaiEpochNs};
@@ -171,13 +178,13 @@ public:
                 } else if (!out(nextSync) && !lost()) {
                     const uint64_t t1 = master_.at(nextSync);
                     const double held = network_.delayNs + network_.asymmetryNs + queueing(nextSync, true);
-                    const auto t2 = nextSync + static_cast<uint64_t>(held + noise());
+                    const auto t2 = nextSync + wholeNs(held + noise());
                     const auto earlyNs = static_cast<uint64_t>(early(nextSync));
                     deliverSync(t2 - earlyNs, t1);
                     std::uniform_real_distribution<double> either(-network_.timestampNoiseNs, network_.timestampNoiseNs);
                     for (uint64_t copy = 1; copy < network_.copies; ++copy) {
                         const uint64_t after = copy * 20000;
-                        deliverSync(nextSync + after + static_cast<uint64_t>(held + either(copyRng_)) - earlyNs,
+                        deliverSync(nextSync + after + wholeNs(held + either(copyRng_)) - earlyNs,
                                     network_.sameSendTime ? t1 : t1 + after);
                     }
                 }
@@ -187,7 +194,7 @@ public:
                 if (!out(nextDelay) && !lost()) {
                     const uint64_t t3 = nextDelay;
                     uint64_t t4 =
-                        master_.at(t3 + static_cast<uint64_t>(network_.delayNs + queueing(t3, false) + noise()));
+                        master_.at(t3 + wholeNs(network_.delayNs + queueing(t3, false) + noise()));
                     // Drawn as above either way, so forging changes no other packet
                     if (forged(t3)) t4 = master_.at(t3) - static_cast<uint64_t>(network_.delayNs) +
                                          static_cast<uint64_t>(std::llround(2.0 * claimedNs_));
@@ -258,7 +265,7 @@ private:
             const uint64_t leaves = burstEndNs_ + static_cast<uint64_t>(static_cast<double>(i) * b.gapNs);
             const bool late = b.cause == SyncBursts::Cause::HeldByNetwork && i < due.size();
             const uint64_t t1 = master_.at(late ? due[i] : leaves);
-            deliverSync(leaves + static_cast<uint64_t>(network_.delayNs + network_.asymmetryNs + held + noise()), t1);
+            deliverSync(leaves + wholeNs(network_.delayNs + network_.asymmetryNs + held + noise()), t1);
         }
     }
 
