@@ -8,6 +8,7 @@
 #pragma once
 
 #include "ClientRoutes.h"
+#include "HalNotifier.h"
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -200,6 +201,8 @@ protected:
                                void* ioSecondaryBuffer) override;
 
 private:
+    friend struct AES67DeviceTestAccess;  // Tests/TestCriticalPathRegressions.cpp
+
     static bool IsSupportedSampleRate(Float64 sampleRate);
 
     // Host clock source: start a new timeline at device time 0, running at the
@@ -224,7 +227,7 @@ private:
     // Whether `address` is the name of one of this device's channels
     bool IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
 
-    // Take the channel names from the streams and tell the HAL which changed.
+    // Take the channel names from the streams and have the HAL told which changed.
     // Runs on the thread that edited the streams, never the IO thread.
     void UpdateChannelNames();
 
@@ -287,6 +290,20 @@ private:
     // Frames between one timeline's positions and the next's (about 22 s at
     // 48 kHz): beyond any buffer and any output written ahead
     static constexpr int64_t kTimelineGapFrames = int64_t{1} << 20;
+
+    // What the HAL is told of on the notifier's thread (#529). Everything the
+    // driver itself reports goes this way: receive threads report the clock,
+    // PTP's thread too, and a rate change loads streams with libASPL's lock held.
+    enum Notice : size_t {
+        kNoticeClockIsStable,
+        kNoticeClockDomain,
+        kNoticeAvailableRates,
+        kNoticeInputNames,  // one for each channel
+        kNoticeOutputNames = kNoticeInputNames + kNumChannels,
+        kNoticeCount = kNoticeOutputNames + kNumChannels
+    };
+    void SendNotice(size_t notice);
+    HalNotifier halNotifier_{kNoticeCount, [this](size_t notice) { SendNotice(notice); }};
 
     // Stream-recovered clock (step 2 phase 3): steers mediaClock_'s rate to
     // the reference receive stream. Takes clockWriteMutex_ inside its own lock,

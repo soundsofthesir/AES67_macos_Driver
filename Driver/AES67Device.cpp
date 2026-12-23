@@ -95,8 +95,8 @@ aspl::DeviceParameters MakeDeviceParameters(const std::string& configuredName) {
 AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     : aspl::Device(context, MakeDeviceParameters(ConfiguredDeviceName()))
     , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
-                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); },
-                     [this] { NotifyPropertyChanged(kAudioDevicePropertyClockDomain); })
+                     HostTimebase::current(), [this] { halNotifier_.post(kNoticeClockIsStable); },
+                     [this] { halNotifier_.post(kNoticeClockDomain); })
 {
     AES67_LOGF("AES67Device constructor: Starting initialization, version %s", kVersionString);
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
@@ -166,12 +166,7 @@ void AES67Device::Initialize() {
     LogClockSource();
 
     // GetAvailableSampleRates() depends on the streams (#105)
-    streamManager_->setCompatibleRatesChangedCallback([this] {
-        RunHalCallback("available sample rates changed", [this]() -> OSStatus {
-            NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
-            return kAudioHardwareNoError;
-        });
-    });
+    streamManager_->setCompatibleRatesChangedCallback([this] { halNotifier_.post(kNoticeAvailableRates); });
 
     UpdateChannelNames();
     streamManager_->setStreamsEditedCallback([this] {
@@ -197,7 +192,7 @@ AES67Device::~AES67Device() {
         return kAudioHardwareNoError;
     });
 
-    // Before the rest: its thread writes the media clock and notifies the HAL. Stopped
+    // Before the rest: its thread writes the media clock and posts notices. Stopped
     // before ptpClock_ is cleared, as its listener (OnPtpChanged) reads
     // ptpClock_ (#58); cleared under clockWriteMutex_, as receive threads
     // read it in ApplyRecoveredRate.
@@ -213,6 +208,10 @@ AES67Device::~AES67Device() {
     // Receivers reference mediaClock_, networkTime_ and rxRouting_, which are
     // declared after streamManager_ and so would be destroyed first
     streamManager_.reset();
+
+    // Nothing posts any more. Waits for a call being made, which reads this
+    // device; the HAL needs no more news of it
+    halNotifier_.stop();
 
     // Stream activity (kAudioStreamPropertyIsActive) belongs to the HAL, so it
     // is not touched here: setting it would notify the HAL during teardown.
@@ -549,8 +548,8 @@ void AES67Device::ApplyPtpOffset(uint32_t clockGeneration, int64_t offset) {
 }
 
 void AES67Device::OnPtpChanged() {
-    NotifyPropertyChanged(kAudioDevicePropertyClockIsStable);
-    NotifyPropertyChanged(kAudioDevicePropertyClockDomain);
+    halNotifier_.post(kNoticeClockIsStable);
+    halNotifier_.post(kNoticeClockDomain);
 
     // TX timestamps are now the followed grandmaster's time: announce it. On
     // losing lock the last one stays announced until another is followed.
@@ -561,6 +560,23 @@ void AES67Device::OnPtpChanged() {
     if (status.receiver.master && streamManager_) {
         streamManager_->setPtpGrandmaster(StreamManager::PtpGrandmaster{
             status.receiver.master->announce.grandmasterIdentity.toString(), ptpClock_->domain()});
+    }
+}
+
+void AES67Device::SendNotice(size_t notice) {
+    // On the notifier's thread, without a lock: the HAL may read the property
+    // from inside the call
+    if (notice >= kNoticeInputNames) {
+        const bool input = notice < kNoticeOutputNames;
+        const size_t channel = notice - (input ? kNoticeInputNames : kNoticeOutputNames);
+        NotifyPropertyChanged(kAudioObjectPropertyElementName,
+                              input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput,
+                              static_cast<AudioObjectPropertyElement>(channel + 1));
+    } else if (notice == kNoticeAvailableRates) {
+        NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+    } else {
+        NotifyPropertyChanged(notice == kNoticeClockIsStable ? kAudioDevicePropertyClockIsStable
+                                                             : kAudioDevicePropertyClockDomain);
     }
 }
 
@@ -757,19 +773,15 @@ void AES67Device::UpdateChannelNames() {
         std::swap(before, channelNames_);
     }
 
-    // Without the locks: the HAL may read the names from inside the call.
     // `before` is empty the first time, when the HAL hasn't read any
-    const auto notifyChanged = [this](const std::vector<std::string>& from, const std::vector<std::string>& to,
-                                      AudioObjectPropertyScope scope) {
-        for (size_t i = 0; i < from.size() && i < to.size(); ++i) {
-            if (from[i] != to[i]) {
-                NotifyPropertyChanged(kAudioObjectPropertyElementName, scope,
-                                      static_cast<AudioObjectPropertyElement>(i + 1));
-            }
+    const auto postChanged = [this](const std::vector<std::string>& from, const std::vector<std::string>& to,
+                                    size_t firstNotice) {
+        for (size_t i = 0; i < from.size() && i < to.size() && i < kNumChannels; ++i) {
+            if (from[i] != to[i]) halNotifier_.post(firstNotice + i);
         }
     };
-    notifyChanged(before.input, now.input, kAudioObjectPropertyScopeInput);
-    notifyChanged(before.output, now.output, kAudioObjectPropertyScopeOutput);
+    postChanged(before.input, now.input, kNoticeInputNames);
+    postChanged(before.output, now.output, kNoticeOutputNames);
 }
 
 std::vector<AudioChannelDescription> AES67Device::GetPreferredChannels() const {

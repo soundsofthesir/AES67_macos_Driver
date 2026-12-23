@@ -98,6 +98,10 @@ struct PtpClockSourceTestAccess {
         return Ptp::TimeReceiverTestAccess::expectedGrandmasters(s.receiver_);
     }
 };
+struct AES67DeviceTestAccess {
+    /// Core Audio has been told of everything this thread changed
+    static bool noticesSent(const AES67Device& d) { return d.halNotifier_.idle(); }
+};
 }  // namespace AES67
 
 using namespace AES67;
@@ -4531,6 +4535,12 @@ void testSavedStreamsAtAnotherRateLoad() {
                                             << manager.getStreamsNotLoaded().size() << " not loaded)");
 }
 
+// The device tells Core Audio on a thread of its own (#529)
+void waitForNotices(const AES67Device& device) {
+    CHECK(TestWait::waitUntil([&] { return AES67DeviceTestAccess::noticesSent(device); }),
+          "Core Audio should be told of the changes");
+}
+
 // Stands in for the HAL: reads the device's rates each time it is told they
 // changed, from inside the notification. That deadlocks if the stream
 // manager still holds its lock.
@@ -4574,7 +4584,8 @@ void testAvailableRatesChangeIsNotified() {
     StreamManager& manager = *device->GetStreamManager();
     const size_t all = AES67Device::kSupportedSampleRates.size();
     using Offered = std::vector<size_t>;
-    const auto expect = [](const Offered& expected, const char* what) {
+    const auto expect = [&device](const Offered& expected, const char* what) {
+        if (device) waitForNotices(*device);
         CHECK(RatesHost::ratesOffered == expected, what << " (" << RatesHost::ratesOffered.size() << " notifications)");
         RatesHost::ratesOffered.clear();
     };
@@ -4743,7 +4754,8 @@ void testChannelNames() {
               size == sizeof(CFStringRef),
           "a channel name is a CFString");
 
-    const auto expect = [](const std::vector<std::string>& expected, const char* what) {
+    const auto expect = [&device](const std::vector<std::string>& expected, const char* what) {
+        if (device) waitForNotices(*device);
         std::string got;
         for (const auto& name : NamesHost::told) got += "<" + name + ">";
         CHECK(NamesHost::told == expected, what << " (told " << got << ")");
@@ -4769,6 +4781,7 @@ void testChannelNames() {
           "a stream with a Latin-1 name is added");
     CHECK(channelName(*device, kIn, 8) == "8", "a name that isn't UTF-8 leaves the number");
 
+    waitForNotices(*device);
     NamesHost::told.clear();
     device.reset();
     expect({}, "nothing is told while the device is destroyed");
@@ -5998,12 +6011,13 @@ void testRealTimePriorityReportsSuccess() {
 
 // A test host for the device's notifications: the first lock notification
 // waits until the device's destruction has started, then a little longer,
-// so the PTP thread is inside OnPtpChanged during teardown (#58)
+// so the call is still being made during teardown (#58, #529)
 namespace teardown {
 std::mutex mutex;
 std::condition_variable changed;
 bool holding = false;
 bool tearingDown = false;
+std::atomic<bool> returned{false};
 
 OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
                            const AudioObjectPropertyAddress* addresses) {
@@ -6018,6 +6032,7 @@ OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count
         lock.unlock();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the destructor goes on meanwhile
     }
+    returned = true;
     return kAudioHardwareNoError;
 }
 OSStatus copyFromStorage(AudioServerPlugInHostRef, CFStringRef, CFPropertyListRef* data) {
@@ -6051,10 +6066,67 @@ void testPtpLockChangeDuringTeardown() {
         teardown::tearingDown = true;
     }
     teardown::changed.notify_all();
-    // Before the fix, ptpClock_ was null by the time OnPtpChanged read it
     device.reset();
-    CHECK(true, "the device is destroyed with its listener running");
+    CHECK(teardown::returned, "the device waits for the call before it is gone");
     noPtpSettings();
+}
+
+// #529: Core Audio may make a notice wait until StopIO returns. StopIO waits
+// for the receive threads, so none of them may be the one that waits.
+namespace stopio {
+std::mutex mutex;
+std::condition_variable changed;
+bool held = false;            // a clock notice is waiting
+bool stopReturned = false;
+bool released = false;        // the wait is over
+bool releasedByStop = false;  // because StopIO returned, not by the time limit
+
+OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
+                           const AudioObjectPropertyAddress* addresses) {
+    const bool clockChange = std::any_of(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
+        return a.mSelector == kAudioDevicePropertyClockIsStable;
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    if (!clockChange || held) return kAudioHardwareNoError;
+    held = true;
+    releasedByStop = changed.wait_for(lock, std::chrono::seconds(10), [] { return stopReturned; });
+    released = true;
+    changed.notify_all();
+    return kAudioHardwareNoError;
+}
+const AudioServerPlugInHostInterface host = {propertiesChanged, teardown::copyFromStorage, teardown::writeToStorage,
+                                             teardown::deleteFromStorage, teardown::requestConfigurationChange};
+} // namespace stopio
+
+void testStopIODoesNotWaitForAClockNotice() {
+    std::cout << "#529: StopIO returns while Core Audio holds a clock notice" << std::endl;
+    useDeviceRxConfig("stopio-notice");
+    auto context = std::make_shared<aspl::Context>();
+    context->Host = &stopio::host;
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+
+    // The first packet makes the stream the clock's reference: not stable
+    LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
+    uint32_t packet = 0;
+    const bool told = TestWait::waitUntil([&] {
+        sender.sendL24(static_cast<uint16_t>(packet), packet * kFramesPerPacket, 8, 0.5f);
+        ++packet;
+        std::lock_guard<std::mutex> lock(stopio::mutex);
+        return stopio::held;
+    });
+    CHECK(told, "Core Audio is told that the clock isn't stable");
+
+    CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+    {
+        std::unique_lock<std::mutex> lock(stopio::mutex);
+        stopio::stopReturned = true;
+        stopio::changed.notify_all();
+        if (told) stopio::changed.wait(lock, [] { return stopio::released; });
+        CHECK(stopio::releasedByStop, "StopIO returned while the notice was held");
+    }
+    device.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -6145,6 +6217,7 @@ int main() {
     testTxLagIsJudgedOverRuns();
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
+    testStopIODoesNotWaitForAClockNotice();
     testTxOptionsAreSaved();
     testInterfaceSettingSurvivesReloadAndSave();
     testFractionalPtimeSurvivesReload();

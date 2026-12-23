@@ -34,6 +34,8 @@ public:
     using RateWriter = std::function<void(uint64_t hostTime, double ratio)>;
     /// stable() changed (the device tells Core Audio). Called from the
     /// reporting receive thread, outside this object's lock.
+    /// StopIO waits for that thread, and a caller of streamStopped() may hold
+    /// locks, so it must not call Core Audio itself (#529).
     using StabilityListener = std::function<void()>;
 
     /// clockDomain() changed. Called as StabilityListener is.
