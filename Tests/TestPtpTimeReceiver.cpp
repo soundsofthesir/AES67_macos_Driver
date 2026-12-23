@@ -1786,6 +1786,30 @@ TimeReceiver::Config grandmasterConfig(uint8_t identityByte) {
     return c;
 }
 
+void testNamesAnotherDomainAsGrandmaster() {
+    std::cout << "#602: a master on domain 1 is named while this Mac is the grandmaster of domain 0" << std::endl;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.otherDomainAfterSeconds = 0.5;
+    ScriptedMaster::Settings other;
+    other.identityByte = 0x05;
+    other.domain = 1;
+    ScriptedMaster elsewhere(other);
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    TimeReceiver::Status status;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  status = ours.status();
+                  return status.isGrandmaster && status.otherDomain.has_value();
+              },
+              kStateTimeout),
+          "the grandmaster, and the status names another domain");
+    CHECK(status.otherDomain && status.otherDomain->domain == 1 &&
+              status.otherDomain->grandmaster == elsewhere.identity().clock,
+          "domain 1 and its grandmaster");
+    ours.stop();
+}
+
 /// Another device in the PTP group on lo0, to see what a clock sends
 struct Listener {
     Socket event, general;
@@ -1959,7 +1983,7 @@ void testWireFieldsAsGrandmaster() {
     checkHeaders("Delay_Resp to the group", groupAnswers, 54, 0, 3, 0);
     checkHeaders("unicast Delay_Resp", unicastAnswers, 54, 0x0400, 3, kNoInterval);
 
-    for (const auto* messages : {&announces, &syncs, &followUps}) {
+    for (const auto* messages : {&announces, &syncs}) {
         for (size_t i = 1; i < messages->size(); ++i) {
             const uint16_t next = static_cast<uint16_t>((*messages)[i - 1].header.sequenceId + 1);
             CHECK((*messages)[i].header.sequenceId == next, "each kind is numbered in order");
@@ -1980,8 +2004,13 @@ void testWireFieldsAsGrandmaster() {
         const uint64_t time = m.timestamp.totalNanoseconds();
         CHECK(status.estimate && time >= status.estimate->masterAnchorNs && time <= latest, "Follow_Up: when its Sync went");
     }
-    CHECK(!syncs.empty() && !followUps.empty() && syncs[0].header.sequenceId == followUps[0].header.sequenceId,
-          "Follow_Up: the number of its Sync");
+    // A Sync that took too long to send has none (#602), but never three in a row
+    int expected = syncs.empty() ? 0 : syncs[0].header.sequenceId;
+    for (const Message& m : followUps) {
+        const int skipped = m.header.sequenceId - expected;
+        CHECK(skipped >= 0 && skipped <= SyncSendTime::kMostSkipped, "Follow_Up: the number of its Sync");
+        expected = m.header.sequenceId + 1;
+    }
     for (const auto* answers : {&groupAnswers, &unicastAnswers}) {
         const uint16_t sequence = answers == &unicastAnswers ? 2 : 1;
         for (const Message& m : *answers) {
@@ -2713,6 +2742,7 @@ int main(int argc, char** argv) {
         {"rejoinNoInterface", testNoRejoinWithoutAnInterface},
         {"otherDomainAnnounces", testAnnouncesFromOtherDomains},
         {"otherDomainNamed", testNamesAnotherDomain},
+        {"otherDomainAsGrandmaster", testNamesAnotherDomainAsGrandmaster},
         {"grandmasterOff", testNoGrandmasterUnlessAsked},
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
         {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},

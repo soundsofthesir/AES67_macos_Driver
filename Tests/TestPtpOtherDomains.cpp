@@ -266,11 +266,24 @@ void testBeginAgain() {
     CHECK(r.lines == 2, "logged once it is (" << r.lines << " lines)");
 }
 
+void testOwnClockElsewhere() {
+    std::cout << "#602: this Mac's own clock on another domain is no other master" << std::endl;
+    Run r;
+    r.others.begin(r.nowNs, clockOf(7));
+    r.master(1, 7, 60);
+    CHECK(!r.others.hint() && r.lines == 0, "a device that passes our time on there gives no hint");
+    r.master(1, 8, 20);
+    CHECK(r.shows(1, 8) && r.lines == 1, "another clock there does");
+}
+
 void testText() {
     std::cout << "The log line" << std::endl;
     OtherDomain other{1, ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0xD1, 0x7B, 0xF3}}, 0};
     const std::string one = "no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3";
     CHECK(describe(other, 0) == one, describe(other, 0));
+    const std::string ours = describe(other, 0, true);
+    CHECK(ours == "no master on domain 0 but this Mac; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3",
+          "while this Mac is the grandmaster: " << ours);
     other.moreDomains = 1;
     CHECK(describe(other, 0) == one + ", and on 1 more domain", describe(other, 0));
     other.moreDomains = 3;
@@ -290,6 +303,7 @@ int main() {
     testSeveralDomains();
     testFloods();
     testBeginAgain();
+    testOwnClockElsewhere();
     testText();
 
     std::cout << "\nPTP other domains: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

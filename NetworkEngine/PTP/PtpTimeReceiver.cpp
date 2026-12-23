@@ -116,7 +116,7 @@ bool TimeReceiver::openSockets() {
     leftGroup_ = false;
     rejoinFailureLogged_ = false;
     silence_.begin(nowNanos());
-    otherDomains_.begin(nowNanos());
+    otherDomains_.begin(nowNanos(), self_.clock);
     lastAnnounceNs_ = nowNanos();
     if (const std::string& markFailure = !event_.markFailure().empty() ? event_.markFailure() : general_.markFailure();
         !markFailure.empty()) {
@@ -466,8 +466,9 @@ void TimeReceiver::logRejoinFailure(const std::string& failure) {
 }
 
 void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
-    if (otherDomains_.update(nowNs, master_.has_value() || ownMaster_.active())) {
-        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain).c_str());
+    // Also while this Mac is the grandmaster: devices on the other domain don't follow it (#602)
+    if (otherDomains_.update(nowNs, master_.has_value())) {
+        AES67_NOTICEF("PTP: %s", describe(*otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
     }
 }
 
@@ -1005,7 +1006,7 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
     }
     newTimeline();
     grandmasterWatch_.forget();
-    groupSendFailureLogged_ = false;
+    groupSendFailures_.begin();
     ownMaster_.begin(nowNs, systemClockNanos(), hostTimeAsleepNanos());
 }
 
@@ -1032,7 +1033,9 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
         const auto sync =
             buildSync(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval, true, Timestamp{});
         const uint64_t t1 = nowNanos();
-        if (!sendToGroup(event_, config_.eventPort, sync)) return;
+        const bool isSent = sendToGroup(event_, config_.eventPort, sync);
+        const uint64_t afterNs = nowNanos();
+        if (!isSent || !syncSendTime_.isGoodEnough(t1, afterNs)) return;
         sendToGroup(general_, config_.generalPort,
                     buildFollowUp(self_, config_.domain, sequence, OwnMaster::kLogSyncInterval,
                                   ownMaster_.timeAt(t1)));
@@ -1040,14 +1043,12 @@ void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {
 }
 
 bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes) {
-    if (socket.sendTo(config_.group, port, bytes.data(), bytes.size())) return true;
-    const int error = errno;
-    if (!groupSendFailureLogged_) {
-        groupSendFailureLogged_ = true;
-        AES67_NOTICEF("PTP: cannot send as the grandmaster on '%s' (%s), still trying", interfaceName_.c_str(),
-                      std::strerror(error));
+    const bool isSent = socket.sendTo(config_.group, port, bytes.data(), bytes.size());
+    const int error = isSent ? 0 : errno;
+    if (const auto change = groupSendFailures_.sent(isSent, nowNanos())) {
+        AES67_NOTICEF("PTP: %s", describe(*change, interfaceName_, std::strerror(error)).c_str());
     }
-    return false;
+    return isSent;
 }
 
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
