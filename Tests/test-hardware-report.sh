@@ -48,7 +48,8 @@ case "$1" in
     sdp) printf "a=ts-refclk:localmac=02-00-00-00-00-01\\r\\na=recvonly\\r\\n"
         [ -z "${SLOW:-}" ] || sleep 60
         exit 3 ;;
-    status) [ -z "${SLOW:-}" ] || sleep 60 ;;
+    status) [ -z "${STUBBORN:-}" ] || { trap "" TERM; sleep 60; }
+        [ -z "${SLOW:-}" ] || sleep 60 ;;
     browse) exit "${BROWSE_FAILS:-0}" ;;
 esac'
     fake sudo 'echo "sudo $1" >>"$CALLS"; [ "$1" = -v ] && exit "${SUDO_FAILS:-0}"; exec "$@"'
@@ -141,6 +142,12 @@ SLOW=1 run --interface en7
 check "slow commands are stopped, and the rest is still saved" '[ $status -eq 0 ] && [ $SECONDS -lt 45 ] && grep -q "keepalive line 60" "$folder/report.txt" && [ -s "$folder/driver.log" ]'
 check "the report says so for status and sdp" '[ "$(grep -c "^stopped, because it took too long" "$folder/report.txt")" = 2 ] && grep -q "^left out, because" "$folder/report.txt"'
 check "and for both searches of the log" '[ "$(grep -c "^driver.log can lack .* stopped after 3 s$" "$folder/report.txt")" = 2 ] && ! grep -q "could not be read" "$WORK/err"'
+check "without \"only\" where lines are missing" '! grep -q "^driver.log can lack only" "$folder/report.txt" && grep -q "^driver.log can lack the driver.s notices" "$folder/report.txt"'
+check "a smaller --minutes is suggested when the last search was stopped" 'grep -q "smaller --minutes than 60" "$WORK/err"'
+SECONDS=0
+STUBBORN=1 run --interface en7
+check "a command that ignores the first signal is killed" '[ $status -eq 0 ] && [ $SECONDS -lt 45 ] && [ "$(grep -c "^stopped, because it took too long" "$folder/report.txt")" = 1 ] && [ -s "$folder/driver.log" ]'
+check "without a stopped search no smaller --minutes is suggested" '! grep -q "smaller --minutes" "$WORK/err"'
 cp "$WORK/driver/streams.json" "$WORK/short.json"
 seq 1 12000 >>"$WORK/driver/streams.json"
 run --interface en7

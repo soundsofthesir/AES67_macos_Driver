@@ -105,11 +105,22 @@ status_seconds=120
 sdp_seconds=60
 log_seconds=300
 
+# How long a command that is stopped has to end by itself
+kill_seconds=3
+
 # stop_command PID: ends the command and what it runs
 stop_command() {
-    local children
+    local children ticks=$((kill_seconds * 5))
     children=$(pgrep -P "$1")
     kill "$1" $children 2>/dev/null
+    while kill -0 "$1" $children 2>/dev/null; do
+        if [ "$ticks" -le 0 ]; then
+            kill -KILL "$1" $children 2>/dev/null
+            return
+        fi
+        sleep 0.2
+        ticks=$((ticks - 1))
+    done
 }
 
 # limited SECONDS COMMAND...: stops the command after that time, and returns 124
@@ -268,17 +279,21 @@ stamp() { date -r "$1" '+%Y-%m-%d %H:%M:%S'; }
 # read_log WHAT FROM TO OPTIONS...: adds the driver's lines since FROM to
 # driver.log, and says so
 log_failed=""
+log_stopped=""
 read_log() {
     local what="$1" from to
+    log_stopped=""
     from=$(stamp "$2") to=$(stamp "$3")
     shift 3
     limited "$log_seconds" /usr/bin/log show --start "$from" "$@" --style compact \
         --predicate 'subsystem == "com.aes67driver"' >>"$folder/driver.log" 2>&1
     case $? in
         0) echo "driver.log has $what from $from to $to" ;;
-        124) echo "driver.log can lack $what from $from to $to: the search was stopped after $log_seconds s" ;;
+        124)
+            echo "driver.log can lack ${what#only } from $from to $to: the search was stopped after $log_seconds s"
+            log_stopped=1 ;;
         *)
-            echo "driver.log lacks $what from $from to $to: the log could not be read"
+            echo "driver.log lacks ${what#only } from $from to $to: the log could not be read"
             log_failed=1 ;;
     esac
 }
@@ -306,6 +321,9 @@ oldest=$((now - 24 * 60 * 60))
     read_log "all lines that macOS kept" "$recent" "$(date +%s)" --info
 } >>"$folder/report.txt"
 [ -z "$log_failed" ] || echo "The driver's log could not be read. Use an administrator account." >&2
+# The search goes from old to new, so the newest lines are the ones that are lost
+[ -z "$log_stopped" ] ||
+    echo "driver.log can lack the newest lines. Run this again with a smaller --minutes than $minutes." >&2
 
 echo
 echo "Saved in $folder"
