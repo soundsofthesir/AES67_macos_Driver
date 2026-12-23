@@ -188,7 +188,8 @@ bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting,
         return false;
     }
     index = state->index;
-    description = state->name + (state->ipv4.empty() ? "" : " " + state->ipv4);
+    const std::string ipv4 = sendAddress(setting).s_addr != 0 ? setting : state->ipv4;
+    description = state->name + (ipv4.empty() ? "" : " " + ipv4);
     return true;
 }
 
@@ -226,7 +227,16 @@ std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetecti
 std::string NetworkInterfaceDetection::resolveIPv4Address(const std::string& interfaceSetting,
                                                           const std::string& destination) {
     const auto state = currentState(interfaceSetting, destination);
-    return state ? state.value().ipv4 : std::string{};
+    if (!state) {
+        return {};
+    }
+    // The interface may have others, and currentState() gives its first
+    return sendAddress(interfaceSetting).s_addr != 0 ? interfaceSetting : state->ipv4;
+}
+
+in_addr NetworkInterfaceDetection::sendAddress(const std::string& interfaceSetting) {
+    in_addr address{};
+    return inet_pton(AF_INET, interfaceSetting.c_str(), &address) == 1 ? address : in_addr{};
 }
 
 } // namespace AES67

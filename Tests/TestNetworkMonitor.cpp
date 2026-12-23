@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/NetworkMonitor.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
+#include "FakeInterfaces.h"
 #include "TestSkip.h"
 #include "TestWait.h"
 #include <atomic>
@@ -61,6 +62,29 @@ void testCurrentStateOfRealInterfaces() {
     const auto autoWord = NetworkInterfaceDetection::currentState("auto");
     CHECK(automatic.has_value() == autoWord.has_value() && (!automatic || automatic->name == autoWord->name),
           "\"\" and \"auto\" both mean the same interface");
+}
+
+// #603: a stream set to an interface's second address was announced with the first
+void testASecondAddressIsKept() {
+    std::cout << "#603: an interface named by its second address keeps that address" << std::endl;
+    using Detection = NetworkInterfaceDetection;
+    const TestSupport::FakeAddresses fake({"192.168.1.5", "10.0.0.5"});
+    const std::string& name = fake.interfaceName();
+    CHECK(Detection::resolveIPv4Address("10.0.0.5") == "10.0.0.5", "the second address is the one announced");
+    CHECK(Detection::resolveIPv4Address("192.168.1.5") == "192.168.1.5", "the first one still is too");
+    CHECK(Detection::resolveIPv4Address(name) == "192.168.1.5", "a name gives the first address, as before");
+    CHECK(Detection::resolveIPv4Address("10.0.0.6").empty(), "an address the Mac doesn't have gives none");
+
+    unsigned index = 0;
+    std::string description;
+    CHECK(Detection::socketInterfaceIndex("10.0.0.5", "239.69.99.1", index, description) &&
+              index == if_nametoindex(name.c_str()) && description == name + " 10.0.0.5",
+          "the log names the address given (" << description << ")");
+
+    CHECK(Detection::sendAddress("10.0.0.5").s_addr == inet_addr("10.0.0.5"), "packets are sent from that address");
+    for (const std::string& setting : {name, std::string("auto"), std::string()}) {
+        CHECK(Detection::sendAddress(setting).s_addr == 0, "with '" << setting << "' the kernel picks the address");
+    }
 }
 
 // #119: joins and sends went by the routing table while announcements and the
@@ -337,6 +361,7 @@ void testMonitorStopsPromptly() {
 
 int main() {
     testCurrentStateOfRealInterfaces();
+    testASecondAddressIsKept();
     testAutoFollowsTheRoute();
     testCurrentStateIsThreadSafe();
     testMonitorReportsChanges();

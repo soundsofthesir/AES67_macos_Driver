@@ -77,10 +77,19 @@ bool setSendOptions(int fd, bool multicast, unsigned interfaceIndex, uint8_t ttl
     return ok;
 }
 
-/// A socket that sends to `to`, or -1 with the reason in errno.
-int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl) {
+/// A socket that sends to `to`, or -1 with the reason in errno. From `source`,
+/// as the stream's audio, unless that is 0.0.0.0.
+int openSending(const sockaddr_in& to, unsigned interfaceIndex, uint8_t ttl, in_addr source) {
     const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0 || setSendOptions(fd, isMulticast(to.sin_addr), interfaceIndex, ttl)) return fd;
+    if (fd < 0) return -1;
+    sockaddr_in from{};
+    from.sin_len = sizeof(from);
+    from.sin_family = AF_INET;
+    from.sin_addr = source;
+    if (setSendOptions(fd, isMulticast(to.sin_addr), interfaceIndex, ttl) &&
+        (source.s_addr == 0 || ::bind(fd, reinterpret_cast<const sockaddr*>(&from), sizeof(from)) == 0)) {
+        return fd;
+    }
     const int error = errno;
     ::close(fd);
     errno = error;
@@ -245,7 +254,8 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
                       static_cast<unsigned>(ntohs(address.sin_port)), std::strerror(errno));
         return false;
     }
-    entry.sending.reset(openSending(address, interfaceIndex, entry.stream.ttl));
+    entry.sending.reset(openSending(address, interfaceIndex, entry.stream.ttl,
+                                    NetworkInterfaceDetection::sendAddress(entry.stream.networkInterface)));
     if (entry.sending.fd() < 0) {
         AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't open a socket (%s)", name.c_str(),
                       std::strerror(errno));

@@ -4,7 +4,8 @@
 // Streams whose socket the system has cut off from the network without a
 // change that NetworkMonitor can see (#562): a receive socket that is no
 // longer in its group, and a send socket whose every send fails. Also the DSCP
-// mark on the sockets that send RTCP reports.
+// mark on the sockets that send RTCP reports, and the address that audio and
+// reports are sent from.
 //
 
 #include "../NetworkEngine/Clock/HostTime.h"
@@ -36,7 +37,7 @@
 namespace {
 
 std::atomic<int> lastJoined{-1};  // the last socket that joined a group
-std::atomic<int> lastWithTtl{-1};  // the last socket given a TTL, as only those that send reports are
+std::atomic<int> lastWithTtl{-1};  // the last socket given a TTL, as only those that send are
 std::atomic<bool> refusesDscp{false};
 
 // What the transmitter tried to send. Every send fails
@@ -283,6 +284,63 @@ void testRtcpReportsCarryTheStreamsDscp() {
     }
 }
 
+/// The address a socket is bound to, 0.0.0.0 if none
+in_addr boundAddress(int fd) {
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    CHECK(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) == 0, "a send socket should be open");
+    return address.sin_addr;
+}
+
+// #603: a stream set to an address sends its audio and its reports from that
+// address. With an interface's name the kernel picks one, as before.
+void testAChosenAddressIsSentFrom() {
+    std::cout << "Audio and RTCP reports are sent from a chosen address" << std::endl;
+    MediaClock clock;
+    TxRouting routing;
+    const struct {
+        std::string setting;
+        in_addr expected;
+    } cases[] = {{"127.0.0.1", addressOf("127.0.0.1")}, {loopbackName(), in_addr{}}};
+    for (const auto& c : cases) {
+        for (const char* destination : {"239.69.94.6", "127.0.0.1"}) {
+            const std::string what = c.setting + " to " + destination;
+            SDPSession sdp;
+            sdp.sessionName = "Chosen address";
+            sdp.connectionAddress = destination;
+            sdp.port = testPort(17014);
+            sdp.numChannels = 2;
+            sdp.ttl = 0;
+            ChannelMapping mapping;
+            mapping.streamID = StreamID::generate();
+            mapping.streamChannelCount = mapping.deviceChannelCount = 2;
+            RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing}, c.setting);
+            lastWithTtl = -1;
+            CHECK(transmitter.start(), what << ": the stream should start (" << transmitter.startFailure() << ")");
+            CHECK(boundAddress(lastWithTtl).s_addr == c.expected.s_addr, what << ": the audio's address");
+            transmitter.stop();
+
+            RtcpReporter reporter;
+            RtcpReporter::Stream stream;
+            stream.name = sdp.sessionName;
+            stream.address = destination;
+            stream.port = sdp.port;
+            stream.networkInterface = c.setting;
+            stream.rtpBytesPerSecond = 1000.0;
+            stream.counters = [](uint64_t) { return RtcpReporter::Counters{}; };
+            lastWithTtl = -1;
+            reporter.start(mapping.streamID, stream);
+            CHECK(boundAddress(lastWithTtl).s_addr == c.expected.s_addr, what << ": the reports' address");
+        }
+    }
+
+    RTP::RTPSocket socket;
+    CHECK(!socket.openTransmitter("127.0.0.1", 9, 0, 0, addressOf("192.0.2.1")) && !socket.isOpen(),
+          "an address this machine doesn't have can't be sent from");
+    CHECK(socket.openFailure().find("the address to send from can't be used") == 0,
+          "and the reason says so (" << socket.openFailure() << ")");
+}
+
 void testWhenASendSocketIsOpenedAgain() {
     std::cout << "A send socket is opened again when every send fails, with a pause between tries" << std::endl;
     using std::chrono::seconds;
@@ -380,6 +438,7 @@ int main() {
     testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.2", testPort(17002), any);
     testRtcpSocketJoinsAgainAfterALostMembership("239.69.94.4", testPort(17008), loopback);
     testRtcpReportsCarryTheStreamsDscp();
+    testAChosenAddressIsSentFrom();
     testWhenASendSocketIsOpenedAgain();
     testANewSendSocketCarriesTheStreamOn();
 

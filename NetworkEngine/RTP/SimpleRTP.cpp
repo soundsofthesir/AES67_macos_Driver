@@ -250,7 +250,8 @@ bool RTPSocket::dropMembership() const {
     }
 }
 
-bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl) {
+bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl,
+                                in_addr source) {
     // Create UDP socket
     sockfd_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd_ < 0) {
@@ -284,6 +285,17 @@ bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned
             fprintf(stderr, "AES67 RTP openTransmitter: binding to interface %u failed for %s:%u (errno=%d: %s)\n",
                     interfaceIndex, multicastIP, port, errno, strerror(errno));
             return failOpen("the network interface can't be used", error);
+        }
+    }
+
+    // Only for an address that was asked for: bound to it, a socket can't send
+    // once the interface has another
+    if (source.s_addr != 0) {
+        struct sockaddr_in from {};
+        from.sin_family = AF_INET;
+        from.sin_addr = source;
+        if (bind(sockfd_, reinterpret_cast<const struct sockaddr*>(&from), sizeof(from)) < 0) {
+            return failOpen("the address to send from can't be used", errno);
         }
     }
 

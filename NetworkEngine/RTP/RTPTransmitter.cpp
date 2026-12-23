@@ -115,7 +115,8 @@ bool RTPTransmitter::start() {
                    startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
-    if (!rtpSocket_.openTransmitter(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sdp_.ttl)) {
+    if (!rtpSocket_.openTransmitter(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sdp_.ttl,
+                                    NetworkInterfaceDetection::sendAddress(networkInterface_))) {
         startFailure_ = "Can't send to " + sdp_.connectionAddress + ":" + std::to_string(sdp_.port) + " (" +
                         interfaceDescription + "): " + rtpSocket_.openFailure();
         AES67_LOGF("RTPTransmitter::start: socket open failed for %s:%u on %s: %s (stream=%s)",

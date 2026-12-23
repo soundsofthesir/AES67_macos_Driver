@@ -146,7 +146,9 @@ public:
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
     /// @param ttl Multicast TTL. 0 keeps packets on this host (loopback only).
-    bool openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, uint8_t ttl = 32);
+    /// @param source This Mac's address to send from; 0.0.0.0 lets the kernel choose.
+    bool openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex = 0, uint8_t ttl = 32,
+                         in_addr source = {});
 
     /// Why the last open that failed did, for the user, with the system's
     /// error: "the port can't be opened (Permission denied)".
@@ -227,9 +229,9 @@ private:
     struct sockaddr_in multicastAddr_;
     bool isReceiver_;
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
+    std::atomic<bool> onlyItsAddress_{false};
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
     bool inGroup_{false};
-    std::atomic<bool> onlyItsAddress_{false};
     bool lostMembership_{false};
     std::string openFailure_;
 };

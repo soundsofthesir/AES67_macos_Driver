@@ -1,6 +1,7 @@
 #ifndef NETWORK_INTERFACE_DETECTION_H
 #define NETWORK_INTERFACE_DETECTION_H
 
+#include <netinet/in.h>
 #include <optional>
 #include <string>
 #include <vector>
@@ -96,11 +97,19 @@ public:
 
     /**
      * IPv4 address for an interface setting as streams store it: an
-     * interface name ("en0"), an IPv4 address, or auto (see currentState)
+     * interface name ("en0"), an IPv4 address, or auto (see currentState).
+     * An IPv4 address gives itself, also if it isn't its interface's first
      * @return IPv4 address, or empty string if it cannot be resolved
      */
     static std::string resolveIPv4Address(const std::string& interfaceSetting,
                                           const std::string& destination = {});
+
+    /**
+     * The address a stream's packets must be sent from: the setting itself if
+     * it is an IPv4 address (#603). 0.0.0.0 for a name or auto, where the
+     * kernel picks one
+     */
+    static in_addr sendAddress(const std::string& interfaceSetting);
 };
 
 } // namespace AES67

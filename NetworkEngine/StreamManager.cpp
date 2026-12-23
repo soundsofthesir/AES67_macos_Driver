@@ -1220,7 +1220,8 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
     const std::string description = SDPParser::generate(sdp);
-    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged)) {
+    const bool fromAddress = NetworkInterfaceDetection::sendAddress(managed.networkInterface).s_addr != 0;
+    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
                       forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
@@ -1606,7 +1607,6 @@ void StreamManager::rejoinSilentGroups() {
     groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()), rtcp_.get());
 }
 
-void StreamManager::retryFailedStarts() {
 void StreamManager::checkReceiveAddresses() {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     for (auto& [id, managed] : streams_) {
@@ -1614,6 +1614,7 @@ void StreamManager::checkReceiveAddresses() {
     }
 }
 
+void StreamManager::retryFailedStarts() {
     UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
