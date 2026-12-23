@@ -184,7 +184,7 @@ if #available(macOS 14, *) {
     drawWindow("18-wrong-format", model(.connected(faulty), selected: "Comms Program"))
     drawWindow("19-older-driver", model(.connected(driverData(Situation.faulty)), selected: "Comms Program",
                                         isAdvanced: true))
-    drawWindow("26-send-no-network", model(.connected(now(Situation.restarting)), selected: "Playback", isAdvanced: true))
+    drawWindow("26-send-no-network", model(.connected(now(Situation.sendingNowhere)), selected: "Playback", isAdvanced: true))
     draw("20-menu", MenuPanel(model: model(.connected(running))) {})
     draw("21-menu-fault", MenuPanel(model: history(Situation.faultyNow)) {})
     draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})

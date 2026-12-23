@@ -4,8 +4,10 @@ struct MainWindow: View {
     @ObservedObject var model: ManagerModel
     @ObservedObject var device: DeviceControl
 
-    /// As wide as the toolbar needs in the advanced view
+    /// Wide enough for a stream and for the tables of Stats
     static let smallestSize = CGSize(width: 760, height: 400)
+
+    @State private var width = Self.smallestSize.width
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,7 +16,9 @@ struct MainWindow: View {
         }
         .frame(minWidth: Self.smallestSize.width, minHeight: Self.smallestSize.height)
         .background(WindowVisibility(changed: model.setVisible))
-        .toolbar { MainToolbar(model: model) }
+        .background(GeometryReader { Color.clear.preference(key: WindowWidth.self, value: $0.size.width) })
+        .onPreferenceChange(WindowWidth.self) { width = $0 }
+        .toolbar { MainToolbar(model: model, windowWidth: width) }
         .navigationTitle("AES67 Manager")
     }
 
@@ -30,6 +34,11 @@ struct MainWindow: View {
             }
         }
     }
+}
+
+private struct WindowWidth: PreferenceKey {
+    static let defaultValue = MainWindow.smallestSize.width
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 private struct StreamsView: View {
@@ -56,6 +65,11 @@ private struct StreamsView: View {
 
 private struct MainToolbar: ToolbarContent {
     @ObservedObject var model: ManagerModel
+    let windowWidth: CGFloat
+
+    /// The window's buttons, the tabs and the settings button. If the facts are
+    /// wider than the rest, macOS moves them and the button into a menu.
+    private static let widthOfOthers: CGFloat = 410
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -75,11 +89,14 @@ private struct MainToolbar: ToolbarContent {
     @ToolbarContentBuilder private var facts: some ToolbarContent {
         let item = ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 16) {
-                if !network.isEmpty { ToolbarFact(label: localized("Network"), value: network) }
-                if let clock { ToolbarFact(label: localized("Clock"), value: clock.text, detail: domain,
-                    isBad: clock.isBad) }
+                if !network.isEmpty { ToolbarFact(label: localized("Network"), value: network).help(network) }
+                if let clock {
+                    ToolbarFact(label: localized("Clock"), value: clock.text, detail: domain, isBad: clock.isBad)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 8)
+            .frame(maxWidth: windowWidth - Self.widthOfOthers)
         }
         // Not in a capsule, as a button is
         #if compiler(>=6.2)
@@ -123,7 +140,7 @@ private struct ToolbarFact: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(label).foregroundColor(.secondary)
+            Text(label).foregroundColor(.secondary).fixedSize()
             HStack(spacing: 0) {
                 if isBad { FaultText(text: value) } else { Text(value) }
                 Text(detail)

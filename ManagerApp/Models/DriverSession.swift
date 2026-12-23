@@ -114,7 +114,6 @@ final class DriverSession {
     private var descriptions: [UUID: String] = [:]
     private var wantsUsers = false
     private var users: [DeviceUser]?
-    private var restarts = StreamRestarts()
     private var ptpInterface: String?
 
     init(source: DriverSource, now: @escaping () -> Date = Date.init) {
@@ -287,7 +286,6 @@ final class DriverSession {
             earlierStatus = status
         }
         status = new
-        restarts.add(new)
         ptpInterface = new.ptp?.fixedInterface == true ? new.ptp?.networkInterface ?? ptpInterface : nil
         return true
     }
@@ -311,8 +309,8 @@ final class DriverSession {
         source.read(property, of: device).text.flatMap { try? DriverMessage.decode(Message.self, from: $0) }
     }
 
-    private var readings: [StreamReading] { 
-        streamReadings(list: list, status: status, earlier: earlierStatus, restarting: restarts.streams)
+    private var readings: [StreamReading] {
+        streamReadings(list: list, status: status, earlier: earlierStatus)
     }
 
     private func update() {
@@ -330,7 +328,6 @@ final class DriverSession {
         earlierStatus = nil
         descriptions = [:]
         users = nil
-        restarts = StreamRestarts()
         oldReads = 0
     }
 }

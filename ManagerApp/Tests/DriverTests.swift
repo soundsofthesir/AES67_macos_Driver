@@ -91,7 +91,7 @@ func testDriver(messagesFolder: String) {
         testPtpInterface(samples)
         testUsers(samples)
         testProcessList()
-        testRestarts(samples)
+        testFailingSends(samples)
         testMonitor(samples)
     } catch {
         expectTrue(false, "driver messages: \(error)")
@@ -601,7 +601,11 @@ private struct FakeProcesses: AudioProcessSource {
     }
     var list: [AudioObjectID]?
     var known: [AudioObjectID: Process] = [:]
+    static let microphone: AudioObjectID = 3, speakers: AudioObjectID = 4, headset: AudioObjectID = 5
 
+    func canUse(_ device: AudioObjectID, _ direction: StreamDirection) -> Bool {
+        device != (direction == .receive ? Self.speakers : Self.microphone)
+    }
     func processes() -> [AudioObjectID]? { list }
     func processID(of process: AudioObjectID) -> Int32? { known[process]?.id }
     func devices(of process: AudioObjectID, _ direction: StreamDirection) -> [AudioObjectID] {
@@ -616,8 +620,9 @@ private func testProcessList() {
     func users(_ list: [AudioObjectID]?, _ known: [AudioObjectID: FakeProcesses.Process] = [:]) -> [DeviceUser]? {
         deviceUsers(of: 7, from: FakeProcesses(list: list, known: known))
     }
-    let both = FakeProcesses.Process(id: 501, input: [7], output: [3, 7], isRunningInput: true, isRunningOutput: true)
-    let player = FakeProcesses.Process(id: 7332, output: [7], isRunningOutput: true)
+    // Core Audio has the device in both lists, also of a process that only plays
+    let both = FakeProcesses.Process(id: 501, input: [7], output: [7], isRunningInput: true, isRunningOutput: true)
+    let player = FakeProcesses.Process(id: 7332, input: [7], output: [7], isRunningOutput: true)
     expectTrue(users(nil) == nil, "a macOS without the list")
     expectTrue(users([]) == [], "no process")
     expectTrue(users([90, 91], [90: both, 91: player]) == [reaper, browser], "two at once, one of both directions")
@@ -628,8 +633,22 @@ private func testProcessList() {
     var stopped = player
     stopped.isRunningOutput = false
     expectTrue(users([91], [91: stopped]) == [], "open, but not running")
-    let other = FakeProcesses.Process(id: 5, input: [3], output: [7], isRunningInput: true)
-    expectTrue(users([90], [90: other]) == [], "records from another device")
+    let elsewhere = FakeProcesses.Process(id: 5, input: [3], output: [], isRunningInput: true)
+    expectTrue(users([90], [90: elsewhere]) == [], "records from another device")
+
+    // With other devices too: what Core Audio says can be about those
+    func directions(_ others: [AudioObjectID], input: Bool = true, output: Bool = true) -> String {
+        let used = [7] + others
+        let user = users([90], [90: .init(id: 5, input: used, output: used, isRunningInput: input, isRunningOutput: output)])
+        return [user?.first?.isRecording == true ? "records" : nil, user?.first?.isPlaying == true ? "plays" : nil]
+            .compactMap { $0 }.joined(separator: " ")
+    }
+    expectEqual(directions([FakeProcesses.microphone]), "plays", "a microphone of another device")
+    expectEqual(directions([FakeProcesses.speakers]), "records", "speakers of another device")
+    expectEqual(directions([FakeProcesses.headset]), "records plays", "another device of both directions")
+    expectEqual(directions([FakeProcesses.microphone, FakeProcesses.speakers]), "records plays", "two other devices")
+    expectEqual(directions([FakeProcesses.headset], input: false), "plays", "only plays")
+    expectEqual(directions([FakeProcesses.headset], output: false), "records", "only records")
 
     // This Mac's own list, which has no such device
     if let list = CoreAudioProcesses().processes() {
@@ -637,44 +656,48 @@ private func testProcessList() {
     }
 }
 
-/// While a network is off, the driver starts its send streams about once a second
-private func testRestarts(_ samples: Samples) {
+/// While a network is off, the driver says that its send streams run. It starts
+/// them again after longer and longer pauses.
+private func testFailingSends(_ samples: Samples) {
     let driver = samples.driver()
     let id = "66666666-7777-8888-9999-AAAAAAAAAAAA"
-    driver.texts[.streams] = """
-        {"revision": 1, "streams": [{"entry": {"sdp": {"direction": "sendonly"}, "mapping": {"streamID": "\(id)"}},
-         "readable": true}]}
-        """
+    func useAddress(_ address: String) {
+        driver.texts[.streams] = """
+            {"revision": 1, "streams": [{"entry": {"sdp": {"direction": "sendonly", "connectionAddress": "\(address)"},
+             "mapping": {"streamID": "\(id)"}}, "readable": true}]}
+            """
+    }
+    useAddress("239.69.1.2")
     var time = sampleTime
     let session = DriverSession(source: driver, now: { date(time) })
-    func expectActivity(_ running: String?, _ expected: StreamActivity?, _ name: String, after ms: UInt64 = 1000) {
-        time += ms
+    func expectActivity(sent: Int, failed: Int, runningFor running: Int, _ expected: StreamActivity?, _ name: String) {
+        time += 1000
         driver.texts[.status] = """
             {"madeAtMs": \(time), "clock": {"source": "internal", "sampleRate": 48000, "stable": false, "domain": 0},
              "streams": [{"id": "\(id)", "direction": "send", "state": "running", "connected": true,
-             \(running.map { "\"runningForMs\": \($0)," } ?? "")
-             "counters": {"packetsSent": 1, "sendErrors": 0, "bytesSent": 1, "packetsSkipped": 0}}]}
+             "runningForMs": \(running),
+             "counters": {"packetsSent": \(sent), "sendErrors": \(failed), "bytesSent": 1, "packetsSkipped": 0}}]}
             """
         session.readAgain()
         let stream = data(session.connection)?.streams.first
         expectTrue(stream?.activity == expected, "\(name): \(String(describing: stream?.activity))")
-        expectTrue((stream?.runningSince == nil) == (expected == .noNetwork || running == nil), "\(name): since")
+        expectTrue((stream?.runningSince == nil) == (expected == .noNetwork), "\(name): since")
     }
     session.start()
     session.setWatched(true)
-    expectActivity("3600000", .playing, "runs for an hour")
-    expectActivity("300", .playing, "one restart, as after a change")
-    expectActivity("1300", .playing, "and it goes on")
-    expectActivity("200", .noNetwork, "a second restart soon after")
-    expectActivity("1200", .noNetwork, "a reading without a restart in between")
-    expectActivity("150", .noNetwork, "again")
-    expectActivity("1150", .noNetwork, "the network is back")
-    expectActivity("2150", .noNetwork, "not known yet")
-    expectActivity("3150", .playing, "it keeps running")
-    expectActivity("100", .playing, "one restart later on")
-    expectActivity("5100", .playing, "nothing left of before", after: 5000)
-    expectActivity(nil, .playing, "an older driver")
-    expectActivity(nil, .playing, "the same")
+    expectActivity(sent: 9000, failed: 500, runningFor: 3_600_000, .playing, "old failures")
+    expectActivity(sent: 10_000, failed: 500, runningFor: 3_601_000, .playing, "runs")
+    expectActivity(sent: 10_300, failed: 1200, runningFor: 3_602_000, .playing, "some still went out")
+    expectActivity(sent: 10_300, failed: 2200, runningFor: 200, .noNetwork, "the driver started it again")
+    expectActivity(sent: 10_300, failed: 3200, runningFor: 1200, .noNetwork, "every packet fails")
+    expectActivity(sent: 10_300, failed: 9200, runningFor: 7200, .noNetwork, "long after the driver's last try")
+    expectActivity(sent: 10_900, failed: 9600, runningFor: 600, .playing, "the network is back")
+    expectActivity(sent: 10_900, failed: 9605, runningFor: 1600, .playing, "a few failures")
+    expectActivity(sent: 0, failed: 1000, runningFor: 1000, .noNetwork, "counts from 0 again")
+
+    useAddress("10.46.70.20")
+    session.handle(.streamListChanged)
+    expectActivity(sent: 0, failed: 2000, runningFor: 2000, .playing, "to one receiver, which can be off")
 }
 
 // MARK: - Monitor

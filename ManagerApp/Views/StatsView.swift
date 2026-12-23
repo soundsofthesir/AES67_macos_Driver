@@ -7,6 +7,12 @@ struct StatsView: View {
     @ScaledMetric private var smallestWidth: CGFloat = 620
     private static let margin: CGFloat = 24
 
+    /// Scroll bars that always show, as with a mouse, take room from the content
+    private var scrollBarWidth: CGFloat {
+        NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+
     var body: some View {
         let groups = model.groups
         GeometryReader { space in
@@ -21,8 +27,8 @@ struct StatsView: View {
                 }
                 .padding(.horizontal, Self.margin)
                 .padding(.vertical, 16)
-                .frame(width: max(space.size.width, smallestWidth))
-                .frame(minHeight: space.size.height, alignment: .top)
+                .frame(width: max(space.size.width - scrollBarWidth, smallestWidth))
+                .frame(minHeight: space.size.height - scrollBarWidth, alignment: .top)
             }
         }
     }

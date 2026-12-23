@@ -15,8 +15,11 @@ protocol AudioProcessSource {
     /// Nil if this macOS has no such list
     func processes() -> [AudioObjectID]?
     func processID(of process: AudioObjectID) -> Int32?
-    /// The devices it uses for input or for output, also through an aggregate device
+    /// The devices it uses, also through an aggregate device. Core Audio has a
+    /// device that can do both in both lists, also if the process only plays.
     func devices(of process: AudioObjectID, _ direction: StreamDirection) -> [AudioObjectID]
+    /// Whether the device can be recorded from or played to
+    func canUse(_ device: AudioObjectID, _ direction: StreamDirection) -> Bool
     func isRunning(_ process: AudioObjectID, _ direction: StreamDirection) -> Bool
 }
 
@@ -24,10 +27,17 @@ protocol AudioProcessSource {
 /// tell: Core Audio reports only the first start and the last stop to it.
 func deviceUsers(of device: AudioObjectID, from source: AudioProcessSource) -> [DeviceUser]? {
     source.processes()?.compactMap { process in
-        func uses(_ direction: StreamDirection) -> Bool {
-            source.devices(of: process, direction).contains(device) && source.isRunning(process, direction)
+        let input = source.devices(of: process, .receive), output = source.devices(of: process, .send)
+        var isRecording = input.contains(device) && source.isRunning(process, .receive)
+        var isPlaying = output.contains(device) && source.isRunning(process, .send)
+        if isRecording && isPlaying {
+            // Whether it does both on this device isn't said. With a microphone
+            // of another device it may only play here.
+            let others = Set(input + output).subtracting([device])
+            let recordsElsewhere = others.contains { source.canUse($0, .receive) }
+            let playsElsewhere = others.contains { source.canUse($0, .send) }
+            if recordsElsewhere != playsElsewhere { (isRecording, isPlaying) = (!recordsElsewhere, !playsElsewhere) }
         }
-        let (isRecording, isPlaying) = (uses(.receive), uses(.send))
         guard isRecording || isPlaying, let processID = source.processID(of: process) else { return nil }
         return DeviceUser(object: process, processID: processID, isRecording: isRecording, isPlaying: isPlaying)
     }
@@ -46,12 +56,20 @@ struct CoreAudioProcesses: AudioProcessSource {
     func processID(of process: AudioObjectID) -> Int32? { readNumber(kAudioProcessPropertyPID, of: process) }
 
     func devices(of process: AudioObjectID, _ direction: StreamDirection) -> [AudioObjectID] {
-        readObjects(kAudioProcessPropertyDevices, of: process,
-                    scope: direction == .receive ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput) ?? []
+        readObjects(kAudioProcessPropertyDevices, of: process, scope: scope(direction)) ?? []
+    }
+
+    func canUse(_ device: AudioObjectID, _ direction: StreamDirection) -> Bool {
+        readObjects(kAudioDevicePropertyStreams, of: device, scope: scope(direction))?.isEmpty == false
     }
 
     func isRunning(_ process: AudioObjectID, _ direction: StreamDirection) -> Bool {
-        let selector = direction == .receive ? kAudioProcessPropertyIsRunningInput : kAudioProcessPropertyIsRunningOutput
+        let selector = direction == .receive
+            ? kAudioProcessPropertyIsRunningInput : kAudioProcessPropertyIsRunningOutput
         return readNumber(selector, of: process).map { $0 != 0 } ?? false
+    }
+
+    private func scope(_ direction: StreamDirection) -> AudioObjectPropertyScope {
+        direction == .receive ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput
     }
 }

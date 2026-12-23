@@ -220,6 +220,12 @@ enum DriverMessage {
 }
 
 extension DriverMessage.Entry {
+    var isMulticast: Bool {
+        var parsed = in_addr()
+        guard let address, inet_pton(AF_INET, address, &parsed) == 1 else { return false }
+        return UInt32(bigEndian: parsed.s_addr) >> 28 == 0xE
+    }
+
     private enum CodingKeys: CodingKey { case enabled, networkInterface, sdp, mapping }
     private enum SDPKeys: CodingKey {
         case sessionName, direction, connectionAddress, port, sourceAddress, originAddress, payloadType, encoding

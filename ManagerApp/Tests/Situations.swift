@@ -132,7 +132,7 @@ enum Situation {
     ]
 
     /// The network of the send streams is off
-    static let restarting = [
+    static let sendingNowhere = [
         faulty[0].with(interface: "en0", runningFor: 10_560),
         reading("Playback", .send, first: 1, count: 2, .noNetwork, address: "239.69.1.2").with(interface: "en0")
     ]
