@@ -804,7 +804,7 @@ void testOneOfSeveralEqualSendersWins() {
     for (const Format& format : kFormats) {
         const int runPackets = format.runPackets();
         for (const Contest contest : kContests) {
-            for (const int senders : {2, 4, 5, 20}) {
+            for (const int senders : {2, RtpPlacement::kSenderRuns, RtpPlacement::kSenderRuns + 1, 20}) {
                 NetworkTimeMapping mapping;
                 RtpPlacement stream(format.config(), mapping);
                 int64_t now = 30000;
