@@ -46,12 +46,12 @@ setup() {
     mkdir -p "$WORK/bin" "$WORK/driver.driver" "$WORK/LaunchDaemons" "$WORK/log"
     printf '#!/bin/sh\necho 0\n' > "$WORK/bin/id"
     # chown records its operands, so a case can see which paths it was given.
-    # It fails for the path in $CHOWN_FAILS.
+    # It fails for the path in $CHOWN_FAILS, which can be a pattern.
     cat > "$WORK/bin/chown" <<EOF
 #!/bin/sh
 echo "\$*" >> "$WORK/chown.log"
 for path; do :; done
-[ "\$path" != "\${CHOWN_FAILS:-}" ]
+case "\$path" in \${CHOWN_FAILS:-}) exit 1 ;; esac
 EOF
     cat > "$WORK/bin/stat" <<'EOF'
 #!/bin/sh
@@ -65,7 +65,7 @@ EOF
 #!/bin/sh
 echo "\$*" >> "$WORK/chmod.log"
 [ "\$(uname)" != Darwin ] || exec /bin/chmod "\$@"
-[ "\$1 \$2" != "-h -N" ] || exit 0
+[ "\$1" != -N ] || exit 0
 [ "\$1" != -h ] || shift
 exec /bin/chmod "\$@"
 EOF
@@ -134,6 +134,10 @@ STAT_RESULT="_coreaudiod:wheel 700" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory mode 700" "$OUT"
 rm -rf "$WORK"
 
+check_nothing_left() {
+    [ -z "$(find "$WORK" -maxdepth 1 -name '.aes67-control*')" ] || fail "$1: the new directory is left where it was made"
+}
+
 # The directory is there, new, only for its owner and without a list
 check_control() {
     local listing
@@ -146,8 +150,11 @@ check_control() {
     [ "$(echo "$listing" | wc -l)" -eq 1 ] || fail "$1: an access control list is left" "$listing"
     [ "$(echo "$listing" | cut -c1-10)" = "drwx------" ] || fail "$1: the wrong mode" "$listing"
     [ -z "$(/bin/ls -A "$WORK/cfg/control")" ] || fail "$1: an old file is left in it"
-    grep -Fqx -- "-h _coreaudiod:wheel $WORK/cfg/control" "$WORK/chown.log" || fail "$1: owner and group not set"
-    grep -Fqx -- "-h -N $WORK/cfg/control" "$WORK/chmod.log" || fail "$1: chmod -N not run"
+    grep -Eqx -- "_coreaudiod:wheel $WORK/\.aes67-control\.[A-Za-z0-9]{6}" "$WORK/chown.log" || fail "$1: owner and group not set"
+    grep -Eqx -- "-N $WORK/\.aes67-control\.[A-Za-z0-9]{6}" "$WORK/chmod.log" || fail "$1: chmod -N not run"
+    # The driver's user could swap what these are given
+    grep -F -q "$WORK/cfg/" "$WORK/chown.log" "$WORK/chmod.log" && fail "$1: changed inside the driver's own folder"
+    check_nothing_left "$1"
 }
 
 echo "Each install makes the control directory new"
@@ -203,8 +210,9 @@ ACL_STAYS=1 run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with an access control list" "$OUT"
 rm -rf "$WORK"
 setup
-CHOWN_FAILS="$WORK/cfg/control" run_script
+CHOWN_FAILS="$WORK/.aes67-control.*" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for the control directory" "$OUT"
+check_nothing_left "a failed chown"
 rm -rf "$WORK"
 
 echo "The install fails when an owner can't be set or the keepalive service can't be written"
