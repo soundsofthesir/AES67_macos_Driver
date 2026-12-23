@@ -63,6 +63,13 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// spare at both ends, whether or not its own anchor still holds them. The
 /// spare keeps a stream whose packets come near an edge of the window from
 /// going back and forth (#315).
+///
+/// Without PTP, one stream placed again moves the shared mapping under all
+/// others (#543). A stream with its own anchor corrects it by the move and
+/// stays where it is. A stream that follows the mapping goes along with a move
+/// of up to two link offsets, as drift makes. A larger move is another stream's
+/// restart: this one goes along if its next packet fits there, and else keeps
+/// its place with an anchor of its own. See isRestart().
 class RtpPlacement {
 public:
     static constexpr int kSourceSwitchPackets = 4;
@@ -123,6 +130,10 @@ public:
     /// `ssrc` is not the stream's confirmed sender.
     bool isForeign(uint32_t ssrc) const noexcept { return confirmed_ && ssrc != ssrc_; }
 
+    /// The stream has its own anchor: moves of an arrival anchor that streams
+    /// share don't move it, and so leave its margins as they were.
+    bool hasOwnAnchor() const noexcept { return !followsShared_; }
+
     uint64_t lateDrops() const noexcept { return lateDrops_; }
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
     uint64_t foreignDrops() const noexcept { return foreignDrops_; }
@@ -151,6 +162,18 @@ private:
     int64_t positionOf(uint32_t networkTimestamp, int64_t localArrival, int64_t shared) const noexcept;
     int64_t marginOf(int64_t position, uint32_t frames, int64_t localArrival) const noexcept;
     bool inWindow(int64_t margin) const noexcept;
+    // A step of the timeline too large to be drift. Drift is noticed as soon as
+    // it takes the packets out of the window, and a re-anchor puts them a link
+    // offset inside. The run that confirms it lets margins differ by a quarter
+    // of a link offset twice (of its first packet from the edge, and of its
+    // last from the first), so drift makes steps of 1 to 1.5 link offsets, at
+    // any rate and latency. The limit is the window's width: beyond it no
+    // packet fits both before and after, so one packet tells which it is on
+    bool isRestart(int64_t step) const noexcept;
+    // `shared` differs from the offset the stream was placed by: go along, or
+    // keep the stream where it is. `ssrc` and the rest are the packet's
+    void followSharedMove(uint32_t networkTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival,
+                          int64_t shared) noexcept;
     // Frames from the start of a run's first packet to the end of this one, by
     // their timestamps. Below zero if this one is from well before the first
     static int64_t coveredFrames(uint32_t firstTimestamp, uint32_t timestamp, uint32_t frames) noexcept;
@@ -183,6 +206,9 @@ private:
     // shared mapping, but a private anchor can also land on zero.
     bool followsShared_{true};
     int64_t privateAdjust_{0};
+    // The shared offset the stream was last placed by. privateAdjust_ is
+    // relative to it.
+    int64_t placedShared_{NetworkTimeMapping::kUnset};
 
     int candidateCount_{0};
     uint32_t candidateSsrc_{0};
