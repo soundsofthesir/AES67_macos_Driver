@@ -20,24 +20,38 @@ event="$1"
 may_report="$2"
 
 # Whether a file, or a file of the project that it includes, uses threads. The
-# includes count because some test helpers start a thread in their header.
+# includes count because some test helpers start a thread in their header. When
+# it can't follow an include, the answer is yes. A <...> name that the project
+# doesn't have is a system or library header.
 uses_threads() {
-    local files=("$1") i=0 file name dir header
+    local files=("$1") i=0 file line name dir header
+    local include='^[[:space:]]*#[[:space:]]*(include|import)'
     while [ "$i" -lt "${#files[@]}" ]; do
         file="${files[$i]}"
         i=$((i + 1))
+        [ -r "$file" ] || return 0
         if grep -qE '<(thread|future|pthread\.h)>|std::(jthread|thread|async)|pthread_create|dispatch_|fork\(' "$file"; then
             return 0
         fi
-        while IFS= read -r name; do
+        # Each line is " or < and the name, or ? for an include in another form
+        while IFS= read -r line; do
+            name="${line:1}"
+            header=""
             for dir in "$(dirname "$file")" .; do
                 [ -f "$dir/$name" ] || continue
-                # Each file once: headers can include each other
                 header="$(cd "$(dirname "$dir/$name")" && pwd -P)/$(basename "$name")"
-                printf '%s\n' "${files[@]}" | grep -xF -- "$header" >/dev/null || files+=("$header")
                 break
             done
-        done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*"([^"]+)".*/\2/p' "$file")
+            if [ -z "$header" ]; then
+                [ "${line:0:1}" = "<" ] || return 0
+                continue
+            fi
+            # Each file once: headers can include each other
+            printf '%s\n' "${files[@]}" | grep -xF -- "$header" >/dev/null || files+=("$header")
+        done < <(sed -nE -e "/$include/!d" \
+            -e "s/${include}[[:space:]]*\"([^\"]+)\".*/\"\\2/p" -e t \
+            -e "s/${include}[[:space:]]*<([^>]+)>.*/<\\2/p" -e t \
+            -e 's/.*/?/p' "$file")
     done
     return 1
 }
@@ -65,7 +79,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
 
     case "$path" in
         # The jobs themselves
-        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh)
+        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh | .github/scripts/last-tested-commit.sh)
             release=true; sanitizers=true; threads=true; tidy=true ;;
 
         # Nothing in a macOS job reads these. The Linux jobs run Tests/Linux
