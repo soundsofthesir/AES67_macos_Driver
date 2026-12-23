@@ -17,6 +17,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -60,8 +61,11 @@ public:
     /// @param newSocket Send from a new socket: the interface changed. One
     ///        that went and came back with the same address leaves the open
     ///        socket on the interface as it was.
+    /// @param fromAddress interfaceAddress was asked for, and the packets must
+    ///        come from it. Without this it only picks the interface, and the
+    ///        kernel picks one of the interface's addresses.
     bool announce(const StreamID& id, const std::string& sdp, const std::string& interfaceAddress, uint8_t ttl,
-                  bool newSocket = false);
+                  bool newSocket = false, bool fromAddress = false);
 
     /// Send a deletion for `id` and stop announcing it.
     void withdraw(const StreamID& id);
@@ -76,17 +80,29 @@ public:
     static std::vector<uint8_t> buildPacket(const std::string& sdp, uint32_t originNetworkOrder, bool deletion);
 
 private:
-    struct Session {
-        std::string sdp;
+    /// What a socket is opened for. Sessions with the same share one.
+    struct Route {
         std::string interfaceAddress;
         uint8_t ttl;
+        bool fromAddress;
+
+        bool operator<(const Route& other) const {
+            return std::tie(interfaceAddress, ttl, fromAddress) <
+                   std::tie(other.interfaceAddress, other.ttl, other.fromAddress);
+        }
+        bool operator==(const Route& other) const { return !(*this < other) && !(other < *this); }
+    };
+
+    struct Session {
+        std::string sdp;
+        Route route;
         std::chrono::steady_clock::time_point nextDue;
     };
 
     void run();
     void send(const Session& session, bool deletion);  // caller holds mutex_
-    int socketFor(const std::string& interfaceAddress, uint8_t ttl);  // caller holds mutex_
-    void closeSocket(const std::string& interfaceAddress, uint8_t ttl);  // caller holds mutex_
+    int socketFor(const Route& route);  // caller holds mutex_
+    void closeSocket(const Route& route);  // caller holds mutex_
     void closeUnusedSockets();  // caller holds mutex_
     std::chrono::steady_clock::duration jitteredInterval();  // caller holds mutex_
 
@@ -96,7 +112,7 @@ private:
     std::condition_variable wake_;
     bool stopping_{false};
     std::map<StreamID, Session> sessions_;
-    std::map<std::pair<std::string, uint8_t>, int> sockets_;
+    std::map<Route, int> sockets_;
     std::mt19937 random_{std::random_device{}()};
     std::thread thread_;
 };

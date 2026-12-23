@@ -14,6 +14,7 @@
 #include "TestPorts.h"
 #include "TestWait.h"
 #include "../Driver/AudioThreadPriority.h"
+#include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
@@ -1141,6 +1142,29 @@ bool testReceiverAppliesTheSourceFilter() {
         TEST_ASSERT(accepted == (from.s_addr == htonl(INADDR_LOOPBACK)),
                     "A packet from 127.0.0.1 with source address " << source << (accepted ? " was" : " wasn't")
                                                                     << " accepted");
+    }
+
+    // #603: real packets to two addresses of this Mac, of which one is the stream's
+    const std::string otherAddress = NetworkInterfaceDetection::resolveIPv4Address("auto");
+    if (otherAddress.empty() || otherAddress == "127.0.0.1") {
+        std::cout << "(no second address to send to) ";
+    } else {
+        RTPSocket socket;
+        const uint16_t unicastPort = testPort(15036);
+        TEST_ASSERT(socket.openReceiver("127.0.0.1", unicastPort), "A unicast socket should open");
+        const auto takes = [&](const char* address) {
+            TestSupport::LoopbackSender unicast(address, unicastPort);
+            unicast.sendL24(0, 0, 2, 0.25f);
+            pollfd waiting{socket.getFd(), POLLIN, 0};
+            if (::poll(&waiting, 1, 5000) != 1) return -1;  // it never came
+            RTPPacket packet;
+            uint8_t buffer[2048];
+            return socket.receive(packet, buffer, sizeof(buffer)) > 0 ? 1 : 0;
+        };
+        TEST_ASSERT(takes(otherAddress.c_str()) == 1, "Without the check a packet to " << otherAddress << " is taken");
+        socket.setOnlyItsAddress(true);
+        TEST_ASSERT(takes(otherAddress.c_str()) == 0, "With it a packet to " << otherAddress << " is not");
+        TEST_ASSERT(takes("127.0.0.1") == 1, "And one to the stream's address is");
     }
 
     std::cout << "PASS" << std::endl;
