@@ -56,7 +56,8 @@ inline bool parseNumber(const char* text, double min, double max, double& out) {
 /// 44.1 kHz is 44.1) the count alternates between the whole numbers either
 /// side, so the frames sent always total sampleRate per second (nine packets
 /// of 44 then one of 45 at 44.1 kHz).
-/// AES67 devices more often send 48 frames per 1.088 ms at 44.1 kHz.
+/// AES67's own packet at 44.1 kHz is 48 frames, 1.088 ms: the driver takes
+/// both (acceptsPacketFrames()), and this sender keeps to the exact 1 ms.
 inline uint32_t framesInPacket(uint32_t sampleRate, uint32_t packetTimeUs, uint64_t index) {
     // Frames per million packets is a whole number, so the pattern repeats
     // every million packets; reducing the index keeps the products small

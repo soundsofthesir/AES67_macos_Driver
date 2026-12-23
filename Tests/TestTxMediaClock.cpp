@@ -16,6 +16,7 @@
 #include "../NetworkEngine/RTP/SimpleRTP.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
+#include "TestSkip.h"
 #include "TestWait.h"
 #include <algorithm>
 #include <atomic>
@@ -1382,7 +1383,7 @@ void testFramesPerPacketFollowsPtime() {
     TxHarness h;
     struct Case { double ptime; uint32_t rate; uint32_t frames; };
     const Case cases[] = {{0.125, 48000, 6}, {0.25, 48000, 12}, {0.333, 48000, 16}, {1.0, 48000, 48},
-                          {4.0, 48000, 192}, {0.25, 96000, 24}, {1.0, 44100, 44}};
+                          {4.0, 48000, 192}, {0.25, 96000, 24}, {1.0, 44100, 44}, {1.09, 44100, 48}};
     for (const auto& c : cases) {
         SDPSession sdp = txSdp("239.69.98.47", testPort(24084));
         sdp.ptime = c.ptime;
@@ -1492,7 +1493,8 @@ void testReportsSendLateness() {
 
 } // namespace
 
-int main() {
+// Everything that sends or receives, in real time
+static void testOnSockets() {
     testReportsSendLateness();
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
@@ -1503,12 +1505,6 @@ int main() {
     testPtpTimelineRestartStaysOnPtpTime();
     testTimestampStepsAreMarkedAndFollowed();
     testARestartedTransmitterDoesNotMarkItsFirstPacket();
-    testTimelineKeepsTheOutageAcrossAThreadRestart();
-    testTimelineDerivesANewOffsetOnANewClockGeneration();
-    testTimelineKeepsTheOutageAcrossAClockRestart(false);
-    testTimelineKeepsTheOutageAcrossAClockRestart(true);
-    testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
-    testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testStopAndStartKeepsTheOutageInTheRtpTimeline();
     testFirstSequenceNumberIsRandom();
     testPacketsCarryTheirMediaPositions();
@@ -1519,8 +1515,27 @@ int main() {
     testMulticastTtlFollowsTheSdp();
     testMarksPacketsWithDscp();
     testStreamsBindByInterfaceName();
+}
+
+int main() {
+#ifdef __APPLE__
+    constexpr bool kHasMacSockets = true;
+#else
+    constexpr bool kHasMacSockets = false;
+#endif
+    if (kHasMacSockets) {
+        testOnSockets();
+    } else {
+        TestSkip::skip("the tests that send or receive need macOS's sockets and real-time threads");
+    }
+    testTimelineKeepsTheOutageAcrossAThreadRestart();
+    testTimelineDerivesANewOffsetOnANewClockGeneration();
+    testTimelineKeepsTheOutageAcrossAClockRestart(false);
+    testTimelineKeepsTheOutageAcrossAClockRestart(true);
+    testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
+    testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testFramesPerPacketFollowsPtime();
 
     std::cout << "\nTX media clock: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return TestSkip::exitCode(checksFailed);
 }

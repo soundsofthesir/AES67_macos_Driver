@@ -169,6 +169,7 @@ set(DRIVER_SOURCES
 set(NETWORK_SOURCES
     NetworkEngine/StreamChannelMapper.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/StreamsFile.cpp
     NetworkEngine/StreamConfig.cpp
     NetworkEngine/Json.cpp
     NetworkEngine/RTP/SimpleRTP.cpp

@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "StreamsFile.h"
 #include "Control/ControlMessages.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
@@ -66,7 +67,9 @@ public:
     /// time): TX streams announce it (ts-refclk:ptp) instead of this Mac's own
     /// clock. A change re-announces them with a new session version.
     /// A change also checks every RX stream's ts-refclk against it.
-    void setPtpGrandmaster(const PtpGrandmaster& grandmaster);
+    /// nullopt: PTP let go of the clock. TX streams announce this Mac's own
+    /// again, and RX streams are no longer checked.
+    void setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster);
     std::optional<PtpGrandmaster> ptpGrandmaster() const;
 
     /// An RX stream's clock references against the grandmaster followed: see
@@ -315,6 +318,16 @@ public:
     /// Persist all current streams to disk.
     bool saveAllStreams();
 
+    /// How the last save ended, and why if it failed. With auto-save on, a
+    /// call that changed streams has been saved or has failed to be once it
+    /// returns, so this then says whether the file has that change. (Another
+    /// thread's later save, which writes that change too, may have replaced
+    /// the result.) Waits for a save that is being written.
+    StreamsFile::SaveResult lastSave() const {
+        std::lock_guard<std::mutex> file(fileMutex_);
+        return streamsFile_.lastSave();
+    }
+
     // Enable/disable auto-save (automatically save after add/remove/update).
     // Those calls return once the save is done, but other threads can use the
     // manager while the disk is written
@@ -496,8 +509,9 @@ private:
     void notifyStreamStatusChanged(const StreamInfo& info);
 
     // Announce a running TX stream over SAP, or withdraw it when it isn't
-    // running or has no address (caller holds streamsMutex_)
-    void announceTx(const StreamID& id, ManagedStream& managed);
+    // running or has no address (caller holds streamsMutex_). After a change
+    // of its interface, from a new socket
+    void announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged = false);
 
     // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
     // reads the transmitter or receiver: call stopRtcp() before deleting it
@@ -571,19 +585,12 @@ private:
     // hold up threads that need streamsMutex_ (#120). Lock it before
     // streamsMutex_, never while holding that. A save copies the streams only
     // once it has this lock, so the last of several saves writes the newest.
-    std::mutex fileMutex_;
-    std::unique_ptr<StreamConfigManager> configManager_;  // guarded by fileMutex_
+    mutable std::mutex fileMutex_;
+    StreamsFile streamsFile_;              // guarded by fileMutex_
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
     bool savePending_{false};             // an edit no save has copied yet; guarded by streamsMutex_
-    // The last load found a file it couldn't use, so we don't hold what is in
-    // it: no save may replace it, even once it is repaired (#157). Guarded by
-    // fileMutex_
-    bool savedFileNotLoaded_{false};
-    // We loaded or wrote the file, so we hold every stream in it. False until
-    // the first load or save. Guarded by fileMutex_
-    bool savedFileIsOurs_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};

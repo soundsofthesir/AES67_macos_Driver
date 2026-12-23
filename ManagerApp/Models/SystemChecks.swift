@@ -62,7 +62,7 @@ func restartOutcome(_ result: CommandResult) -> RestartOutcome {
     let text = result.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasSuffix("(-128)") { return .cancelled }
     let message = text.components(separatedBy: "execution error: ").last ?? ""
-    return .failed(message.isEmpty ? "Exit code \(result.status)" : message)
+    return .failed(message.isEmpty ? localized("Exit code %@", "\(result.status)") : message)
 }
 
 /// Asks for an administrator password and stops coreaudiod; launchd starts it
@@ -99,9 +99,9 @@ enum PortState: Equatable {
 
     var text: String {
         switch self {
-        case .free: return "Free"
-        case .inUse: return "In use"
-        case .noPermission: return "No permission"
+        case .free: return localized("Free")
+        case .inUse: return localized("In use")
+        case .noPermission: return localized("No permission")
         case .failed(let code): return String(cString: strerror(code))
         }
     }
@@ -137,7 +137,7 @@ struct CheckResult: Equatable {
     let status: CheckStatus
     let text: String
 
-    static let checking = CheckResult(status: .checking, text: "Checking...")
+    static let checking = CheckResult(status: .checking, text: localized("Checking..."))
 }
 
 /// Whether an interface with these flags is up and can carry multicast on a
@@ -179,24 +179,24 @@ func localNetworkInterfaces(hasLink: (String) -> Bool = interfaceHasLink) -> [St
 
 func interfaceCheck(_ interfaces: [String]) -> CheckResult {
     interfaces.isEmpty
-        ? CheckResult(status: .warning, text: "No active interface")
-        : CheckResult(status: .ok, text: "Found active interface")
+        ? CheckResult(status: .warning, text: localized("No active interface"))
+        : CheckResult(status: .ok, text: localized("Found active interface"))
 }
 
 /// Reads the output of `route -n get` for a multicast group. This is where
 /// macOS sends the group, not proof that the network carries it. Without a
 /// route, the command succeeds and prints nothing to standard output.
 func multicastRouteCheck(_ routeOutput: String?, interfaces: [String]) -> CheckResult {
-    guard let routeOutput else { return CheckResult(status: .warning, text: "Unknown") }
+    guard let routeOutput else { return CheckResult(status: .warning, text: localized("Unknown")) }
     let prefix = "interface:"
     let line = routeOutput.components(separatedBy: .newlines)
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .first { $0.hasPrefix(prefix) }
-    guard let line else { return CheckResult(status: .warning, text: "No route") }
+    guard let line else { return CheckResult(status: .warning, text: localized("No route")) }
     let name = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
     return interfaces.contains(name)
         ? CheckResult(status: .ok, text: name)
-        : CheckResult(status: .warning, text: "\(name), not an active local network")
+        : CheckResult(status: .warning, text: localized("%@, not an active local network", name))
 }
 
 /// Reads the output of `socketfilterfw --getglobalstate`, which ends in
@@ -204,12 +204,12 @@ func multicastRouteCheck(_ routeOutput: String?, interfaces: [String]) -> CheckR
 /// driver's packets in, so only "off" is OK.
 func firewallCheck(_ stateOutput: String?) -> CheckResult {
     let text = (stateOutput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if text.hasSuffix("(State = 0)") { return CheckResult(status: .ok, text: "Off") }
-    if text.hasSuffix("(State = 1)") { return CheckResult(status: .warning, text: "On") }
+    if text.hasSuffix("(State = 0)") { return CheckResult(status: .ok, text: localized("Off")) }
+    if text.hasSuffix("(State = 1)") { return CheckResult(status: .warning, text: localized("On")) }
     if text.hasSuffix("(State = 2)") {
-        return CheckResult(status: .warning, text: "On, blocks all incoming connections")
+        return CheckResult(status: .warning, text: localized("On, blocks all incoming connections"))
     }
-    return CheckResult(status: .warning, text: "Unknown")
+    return CheckResult(status: .warning, text: localized("Unknown"))
 }
 
 struct NetworkChecks {

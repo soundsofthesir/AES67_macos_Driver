@@ -286,7 +286,9 @@ public:
         uint64_t hostTime{0};  // 0 if the kernel gave no timestamp
     };
 
-    ArrivalLog(const char* group, uint16_t port) {
+    /// Joins on the default interface, or on the one with `interfaceAddress`
+    /// (INADDR_LOOPBACK for a sender on "lo0").
+    ArrivalLog(const char* group, uint16_t port, uint32_t interfaceAddress = INADDR_ANY) {
         fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         int on = 1;
         setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
@@ -301,7 +303,7 @@ public:
         bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
         ip_mreq mreq{};
         mreq.imr_multiaddr.s_addr = inet_addr(group);
-        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        mreq.imr_interface.s_addr = htonl(interfaceAddress);
         setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
     }
     ~ArrivalLog() { if (fd_ >= 0) close(fd_); }

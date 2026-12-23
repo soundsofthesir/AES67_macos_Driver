@@ -103,6 +103,60 @@ void testOrphanSyncDoesNotWaitForTheWrap() {
     CHECK(pairsTo(p.onSync(5, hostAt(n), 0.0), n), "and pairs with it");
 }
 
+void testWaitingSyncsAllPair(uint16_t first) {
+    std::cout << "Syncs read together before their Follow_Ups all pair, from sequenceId " << first << std::endl;
+    SyncPairer p;
+    const auto seq = [first](int i) { return static_cast<uint16_t>(first + i); };
+    for (int i = 0; i < SyncPairer::kHeld; ++i) p.onSync(seq(i), hostAt(i), 0.0);
+    int paired = 0;
+    for (int i = 0; i < SyncPairer::kHeld; ++i) paired += pairsTo(p.onFollowUp(seq(i), masterAt(i), 0.0), i) ? 1 : 0;
+    CHECK(paired == SyncPairer::kHeld, "each with its own Follow_Up (" << paired << " of " << SyncPairer::kHeld << ")");
+}
+
+void testTheNewestOfManyWaitingSyncsPair() {
+    std::cout << "With more Syncs waiting than are held, the newest pair" << std::endl;
+    SyncPairer p;
+    const int waiting = 100;
+    for (int n = 0; n < waiting; ++n) p.onSync(static_cast<uint16_t>(n), hostAt(n), 0.0);
+    int wrong = 0;
+    for (int n = 0; n < waiting; ++n) {
+        const auto s = p.onFollowUp(static_cast<uint16_t>(n), masterAt(n), 0.0);
+        const bool held = n >= waiting - SyncPairer::kHeld;
+        if (held ? !pairsTo(s, n) : s.has_value()) ++wrong;
+    }
+    CHECK(wrong == 0, "the last " << SyncPairer::kHeld << " and no others (" << wrong << " wrong)");
+}
+
+void testAnOrphanIsDroppedWithoutItsOwnKind() {
+    std::cout << "An orphan goes after a few messages, even if only the other kind still comes" << std::endl;
+    SyncPairer p;
+    p.onSync(5, hostAt(5), 0.0);
+    oneWrap(5, [&](uint16_t seq, uint64_t n) { p.onFollowUp(seq, masterAt(n), 0.0); });
+    CHECK(!p.onFollowUp(5, masterAt(5 + 65536), 0.0), "Sync 5 is not paired after the wrap");
+    SyncPairer q;
+    q.onFollowUp(5, masterAt(5), 0.0);
+    oneWrap(5, [&](uint16_t seq, uint64_t n) { q.onSync(seq, hostAt(n), 0.0); });
+    CHECK(!q.onSync(5, hostAt(5 + 65536), 0.0), "Follow_Up 5 is not paired after the wrap");
+}
+
+void testAMasterThatCountsAgainDropsWhatWaited() {
+    std::cout << "A master that starts its count again: what waited from before is dropped" << std::endl;
+    SyncPairer p;
+    p.onSync(1000, hostAt(1000), 0.0);
+    p.onSync(1, hostAt(2001), 0.0);
+    CHECK(pairsTo(p.onFollowUp(1, masterAt(2001), 0.0), 2001), "the new count pairs at once");
+    CHECK(!p.onFollowUp(1000, masterAt(3000), 0.0), "Sync 1000 from the old count is gone");
+}
+
+void testSamplesComeInOrder() {
+    std::cout << "Follow_Ups out of order never give a sample older than the last" << std::endl;
+    SyncPairer p;
+    p.onSync(1, hostAt(1), 0.0);
+    p.onSync(2, hostAt(2), 0.0);
+    CHECK(pairsTo(p.onFollowUp(2, masterAt(2), 0.0), 2), "Follow_Up 2 first");
+    CHECK(!p.onFollowUp(1, masterAt(1), 0.0), "then Follow_Up 1 pairs with nothing");
+}
+
 void testReset() {
     std::cout << "Reset forgets anything waiting" << std::endl;
     SyncPairer p;
@@ -121,6 +175,12 @@ int main() {
     testDifferentSequencesNeverPair();
     testOrphanFollowUpDoesNotWaitForTheWrap();
     testOrphanSyncDoesNotWaitForTheWrap();
+    testWaitingSyncsAllPair(1);
+    testWaitingSyncsAllPair(65533);
+    testTheNewestOfManyWaitingSyncsPair();
+    testAnOrphanIsDroppedWithoutItsOwnKind();
+    testAMasterThatCountsAgainDropsWhatWaited();
+    testSamplesComeInOrder();
     testReset();
 
     std::cout << "\nPTP sync pairer: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

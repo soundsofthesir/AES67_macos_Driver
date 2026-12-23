@@ -75,6 +75,8 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
+This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
+
 ## Building
 
 ```bash
@@ -112,7 +114,7 @@ jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 
 ## Setting up a stream
 
-`aes67ctl` sets up streams without editing JSON. To send the Mac's audio to an AES67 receiver:
+`aes67ctl` sets up streams without editing JSON. `en0` in these examples is often Wi-Fi on a MacBook: run `networksetup -listallhardwareports` and use the `Device:` name under your AES67 network's port instead. To send the Mac's audio to an AES67 receiver:
 
 ```bash
 aes67ctl doctor --interface en0
@@ -123,7 +125,7 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 
 `setup` does these steps in order:
 
-1. Runs the same checks, and stops on a failure.
+1. Checks the driver and the interface you give it, as `doctor` does, and stops on a failure. It doesn't check the other interfaces that `ptp.json` and `streams.json` use.
 2. Writes a 2-channel send stream carrying the Mac's stereo output, and turns PTP on for that interface.
 3. Restarts Core Audio once.
 4. Makes "AES67 Device" the default output.
@@ -139,7 +141,7 @@ Options:
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
-Running `setup` again with the same group replaces that stream; other streams stay. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
+Running `setup` again with the same group replaces that stream; other streams stay. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
@@ -223,7 +225,7 @@ send     239.69.1.2:5004  4 ch  outputs 1-4  en0  Studio-Mac out
 receive  239.69.1.1:5004  4 ch  inputs 1-4  en0  Studio-Mac in
 ```
 
-`aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio.
+`aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio. It doesn't listen to a unicast stream, because that could take the driver's packets.
 
 A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. `--session` hears only streams announced with SAP, so add any other by its group, with `--port` to keep its port, which accepts any sender but loses the saved format. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
@@ -231,7 +233,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
+| `aes67ctl status` | PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
@@ -240,13 +242,17 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
 | `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
 
+The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
+
+An option or argument that a command doesn't have is an error: `aes67ctl` names it, changes nothing and exits with 2.
+
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
 While a send stream is configured, a background service (`com.aes67driver.keepalive`, which runs `aes67ctl keepalive`) keeps the device running and plays silence to it. Without a running client, macOS throttles the driver and send streams skip packets ([#201](https://github.com/soundsofthesir/AES67_macos_Driver/issues/201)). While it runs, the Mac doesn't go to sleep on its own, and receive streams stay joined. Its log is `/var/log/aes67driver-keepalive.log`.
 
 Receive streams join their multicast group only while an app is using the device. A switch with IGMP snooping won't forward the stream until then. Send streams start when the driver loads and send silence when nothing is playing.
 
-`status`, `browse` and the tests need the terminal app to have Local Network permission (System Settings > Privacy & Security > Local Network).
+On macOS 15 or later, `status`, `browse` and the tests need Local Network permission when you run them from a terminal app other than Terminal. If the app is listed in System Settings > Privacy & Security > Local Network, turn it on there. macOS allows Terminal without asking.
 
 ## Configuration
 
@@ -258,13 +264,14 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 
 - CI (`.github/workflows/ci.yml`) builds and runs `ctest` on macOS in Release (universal), with AddressSanitizer + UndefinedBehaviorSanitizer (`-DAES67_SANITIZE=ON`) and with ThreadSanitizer (`-DAES67_SANITIZE_THREAD=ON`). On Linux it runs the tests that need no Apple frameworks with both sanitizers (`Tests/Linux/run-portable-tests.sh`) under both g++ and clang++.
 - CI also checks that the driver bundle is universal with a macOS 13 minimum and that its version matches `VERSION.txt`, installs it into a temporary `DESTDIR` to check the layout, builds the unsigned `.pkg` and inspects its payload, and measures coverage of the portable suite. A lint job runs shellcheck, actionlint, whitespace checks and SwiftLint, and a separate job runs `clang-tidy` on changed lines; CodeQL and OpenSSF Scorecard run separately.
+- A PR starts only the macOS jobs that can test its changes (`.github/scripts/ci-jobs.sh` has the rules, and a path without a rule runs everything), and a draft PR starts none until it is marked ready for review. CodeQL analyses the C++ code after a merge and weekly.
 - CI sets `AES67_TEST_RELAXED_TIMING=1`, which widens the tests' limits on timing accuracy (PTP phase, packet departure times, and how many packets a sender gets out in a set time) for shared runners. Ordering and continuity checks don't change. Receive tests excuse only packets their own sender sent late, or that the driver counted as written after playout.
 - `Tests/Fuzz/run-fuzzers.sh` fuzzes the parsers that read network packets and config files (RTP, PTP, SAP, SDP, RTSP, `streams.json`, `ptp.json`), and what a receive stream does with a series of packets, with libFuzzer on Linux. CI replays `Tests/Fuzz/corpus` on every PR, and fuzzes each target for 5 minutes on every core nightly (`.github/workflows/fuzz.yml`). The nightly run keeps the corpus it grows and opens an issue when it finds a crash.
 - `ctest` runs the tests, one of which checks the driver bundle's signature. A test that can't make all its checks on this Mac prints `SKIPPED:` with the reason, and `ctest` lists it as skipped. Network tests take a resource lock, so `ctest -j` runs the rest of the suite in parallel. Tests that send audio, SAP or PTP packets stay on your machine and never reach the network. Multicast tests fail if the 224.0.0.0/4 route goes through a VPN interface (check `netstat -rn -f inet | grep 224`), or if the terminal app running them lacks Local Network permission (System Settings > Privacy & Security > Local Network).
 - `LoadTest` runs up to 16 send and 16 receive streams of 8 channels (128 channels each way) on this Mac and reports CPU, packet loss, IO underruns and thread wake times. `.github/workflows/load-test.yml` runs it nightly; [Docs/LoadTest.md](Docs/LoadTest.md) says how to run it yourself.
 - `AES67TestSender` sends a test tone **onto your network** (default 239.1.1.1:5004).
 - `AES67ClockProbeClient` measures the device's clock and checks the audio is continuous. Build it with `-DBUILD_SPIKES=ON`.
-- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `log stream` with the same predicate to watch live. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
+- Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `/usr/bin/log stream --info` with the same predicate to watch live. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
 
 ## Project layout
 
@@ -277,7 +284,7 @@ Tests/           Test suites
 Docs/            Design plan and investigation write-ups
 Installer/       Installer package scripts
 Examples/        Channel mapper and SDP parser examples
-ManagerApp/      SwiftUI app (not yet connected)
+ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how to translate it
 ```
 
 ## Contributing

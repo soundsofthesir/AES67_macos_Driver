@@ -60,7 +60,7 @@ struct ContentView: View {
                     Circle()
                         .fill(driverManager.isDriverLoaded ? Color.green : Color.red)
                         .frame(width: 8, height: 8)
-                    Text(driverManager.isDriverLoaded ? "Driver Active" : "Driver Not Loaded")
+                    Text(driverManager.isDriverLoaded ? localized("Driver Active") : localized("Driver Not Loaded"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -78,6 +78,18 @@ struct ContentView: View {
             ChannelMapDiagnosticView()
                 .environmentObject(driverManager)
         }
+    }
+}
+
+/// Closes the sheet it is in. A sheet has no close button of its own.
+struct DoneButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button("Done") {
+            dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
     }
 }
 

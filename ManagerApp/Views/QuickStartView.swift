@@ -35,7 +35,7 @@ struct QuickStartView: View {
                 ProgressView(value: Double(currentStep), total: 4)
                     .progressViewStyle(.linear)
                     .accessibilityLabel("Setup progress")
-                    .accessibilityValue("Step \(currentStep) of 4, \(stepLabel(for: currentStep))")
+                    .accessibilityValue(localized("Step %1$lld of 4, %2$@", currentStep, stepLabel(for: currentStep)))
 
                 // Step labels
                 HStack {
@@ -89,10 +89,10 @@ struct QuickStartView: View {
 
     private func stepLabel(for step: Int) -> String {
         switch step {
-        case 1: return "Welcome"
-        case 2: return "Network"
-        case 3: return "Add Stream"
-        case 4: return "Finish"
+        case 1: return localized("Welcome")
+        case 2: return localized("Network")
+        case 3: return localized("Add Stream")
+        case 4: return localized("Finish")
         default: return ""
         }
     }
@@ -149,9 +149,8 @@ struct WelcomeStep: View {
 
             // Features list
             VStack(alignment: .leading, spacing: 8) {
-                FeatureRow(icon: "antenna.radiowaves.left.and.right", text: "Discover streams automatically via SAP")
-                FeatureRow(icon: "clock.badge.checkmark", text: "PTP synchronization for sample accuracy")
-                FeatureRow(icon: "slider.horizontal.3", text: "Route up to 128 channels to any app")
+                FeatureRow(icon: "clock.badge.checkmark", text: localized("PTP synchronization for sample accuracy"))
+                FeatureRow(icon: "slider.horizontal.3", text: localized("Route up to 128 channels to any app"))
             }
             .padding(.horizontal, 60)
             .padding(.top, 8)
@@ -225,28 +224,28 @@ struct NetworkCheckStep: View {
             // Network status checks
             VStack(spacing: 0) {
                 StatusCheckRow(
-                    title: "Network Interface",
+                    title: localized("Network Interface"),
                     check: interfaceCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Multicast Route",
+                    title: localized("Multicast Route"),
                     check: multicastCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "Audio Driver",
+                    title: localized("Audio Driver"),
                     check: driverCheck
                 )
 
                 Divider().padding(.leading, 44)
 
                 StatusCheckRow(
-                    title: "macOS Firewall",
+                    title: localized("macOS Firewall"),
                     check: firewallCheck
                 )
             }
@@ -261,8 +260,8 @@ struct NetworkCheckStep: View {
                         .foregroundColor(.orange)
                         .accessibilityHidden(true)
                     Text(driverManager.isDriverInstalled
-                         ? "Restart Core Audio in Settings to load the driver."
-                         : "Install the AES67 driver package to continue.")
+                         ? localized("Restart Core Audio in Settings to load the driver.")
+                         : localized("Install the AES67 driver package to continue."))
                         .font(.callout)
                         .foregroundColor(.secondary)
                 }
@@ -314,8 +313,8 @@ struct NetworkCheckStep: View {
                 interfaceCheck = checks.interface
                 multicastCheck = checks.multicastRoute
                 driverCheck = driverManager.isDriverLoaded
-                    ? CheckResult(status: .ok, text: "AES67 driver loaded")
-                    : CheckResult(status: .error, text: "Driver not loaded")
+                    ? CheckResult(status: .ok, text: localized("AES67 driver loaded"))
+                    : CheckResult(status: .error, text: localized("Driver not loaded"))
                 firewallCheck = checks.firewall
             }
         }
@@ -372,20 +371,22 @@ struct AddStreamStep: View {
 
     @EnvironmentObject var driverManager: DriverManager
 
-    @State private var addMethod: AddMethod = .discover
+    @State private var addMethod: AddMethod = .manual
     @State private var streamName = ""
     @State private var multicastIP = "239.69.0.1"
     @State private var port = String(AppSettings().defaultPort)
     @State private var numChannels = 8
     @State private var addError: String?
-    @State private var isDiscovering = false
-    @State private var discoveredStreams: [DiscoveredStream] = []
-    @State private var selectedDiscoveredStream: DiscoveredStream?
 
-    enum AddMethod: String, CaseIterable {
-        case discover = "Discover"
-        case manual = "Manual"
-        case sdp = "Import SDP"
+    enum AddMethod: CaseIterable {
+        case manual, sdp
+
+        var label: String {
+            switch self {
+            case .manual: return localized("Manual")
+            case .sdp: return localized("Import SDP")
+            }
+        }
     }
 
     var body: some View {
@@ -409,7 +410,7 @@ struct AddStreamStep: View {
             // Method selector
             Picker("Add Method", selection: $addMethod) {
                 ForEach(AddMethod.allCases, id: \.self) { method in
-                    Text(method.rawValue).tag(method)
+                    Text(method.label).tag(method)
                 }
             }
             .pickerStyle(.segmented)
@@ -419,13 +420,6 @@ struct AddStreamStep: View {
             // Content based on method
             Group {
                 switch addMethod {
-                case .discover:
-                    DiscoverContent(
-                        isDiscovering: $isDiscovering,
-                        discoveredStreams: $discoveredStreams,
-                        selectedStream: $selectedDiscoveredStream
-                    )
-
                 case .manual:
                     ManualEntryContent(
                         streamName: $streamName,
@@ -465,12 +459,8 @@ struct AddStreamStep: View {
                     .disabled(!isManualEntryValid)
                 }
 
-                Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
-                    if addMethod == .discover, let stream = selectedDiscoveredStream {
-                        addDiscoveredStream(stream)
-                    } else {
-                        onNext()
-                    }
+                Button("Skip & Continue") {
+                    onNext()
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -478,20 +468,25 @@ struct AddStreamStep: View {
         }
     }
 
+    /// The typed address, without the spaces that a paste can add
+    private var address: String {
+        multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var isManualEntryValid: Bool {
-        !streamName.isEmpty && !multicastIP.isEmpty && !port.isEmpty
+        !streamName.isEmpty && !address.isEmpty && !port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func addManualStream() {
-        guard let portNum = UInt16(port), portNum > 0 else {
-            addError = "Invalid port"
+        guard let portNum = portNumber(port) else {
+            addError = streamPortProblem(nil, direction: .send)
             return
         }
 
         let stream = StreamInfo(
             id: UUID(),
             name: streamName,
-            multicastIP: multicastIP,
+            multicastIP: address,
             port: portNum,
             ttl: AppSettings().defaultTTL,
             encoding: "L24",
@@ -513,125 +508,6 @@ struct AddStreamStep: View {
         case .notSaved:
             addError = nil  // DriverManager has shown an alert
         }
-    }
-
-    private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        let newStream = StreamInfo(
-            id: UUID(),
-            name: stream.name,
-            multicastIP: stream.multicastIP,
-            port: stream.port,
-            encoding: "L24",
-            sampleRate: stream.sampleRate,
-            numChannels: stream.channels
-        )
-        continueIfAdded(driverManager.addStream(newStream, direction: .receive))
-    }
-}
-
-struct DiscoveredStream: Identifiable, Hashable {
-    let id = UUID()
-    let name: String
-    let multicastIP: String
-    let port: UInt16
-    let channels: UInt16
-    let sampleRate: UInt32
-}
-
-struct DiscoverContent: View {
-    @Binding var isDiscovering: Bool
-    @Binding var discoveredStreams: [DiscoveredStream]
-    @Binding var selectedStream: DiscoveredStream?
-
-    var body: some View {
-        VStack(spacing: 12) {
-            if isDiscovering {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text("Scanning network for AES67 streams...")
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                }
-                .frame(height: 150)
-            } else if discoveredStreams.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 32))
-                        .foregroundColor(.secondary)
-                        .accessibilityHidden(true)
-
-                    Text("No streams discovered")
-                        .foregroundColor(.secondary)
-
-                    Button("Scan Again") {
-                        startDiscovery()
-                    }
-                }
-                .frame(height: 150)
-            } else {
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(discoveredStreams) { stream in
-                            DiscoveredStreamRow(
-                                stream: stream,
-                                isSelected: selectedStream?.id == stream.id
-                            )
-                            .selectable(isSelected: selectedStream?.id == stream.id) {
-                                selectedStream = stream
-                            }
-                        }
-                    }
-                }
-                .frame(height: 150)
-                .background(Color(nsColor: .textBackgroundColor))
-                .cornerRadius(8)
-            }
-        }
-        .onAppear {
-            startDiscovery()
-        }
-    }
-
-    private func startDiscovery() {
-        isDiscovering = true
-        discoveredStreams = []
-
-        // Simulate SAP discovery with a delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            // In production, this would use the actual SAP listener
-            // For demo purposes, we'll show the empty state
-            isDiscovering = false
-        }
-    }
-}
-
-struct DiscoveredStreamRow: View {
-    let stream: DiscoveredStream
-    let isSelected: Bool
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stream.name)
-                    .fontWeight(.medium)
-                Text("\(stream.multicastIP):\(stream.port) - \(stream.channels)ch @ \(stream.sampleRate/1000)kHz")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            if isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(.accentColor)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
-        .cornerRadius(6)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -751,12 +627,13 @@ struct FinishStep: View {
             .accessibilityHidden(true)
 
             // Title
-            Text(hasStreams ? "You're All Set!" : "No Streams Added")
+            Text(hasStreams ? localized("You're All Set!") : localized("No Streams Added"))
                 .font(.title)
                 .fontWeight(.semibold)
 
             if hasStreams {
-                Text("\(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s"), \(driverManager.totalChannelsUsed) channels")
+                Text(localized("%1$lld streams, %2$lld channels",
+                               driverManager.streams.count, driverManager.totalChannelsUsed))
                     .foregroundColor(.secondary)
             }
 
@@ -815,9 +692,9 @@ struct FinishStep: View {
                     .foregroundColor(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    TipRow(text: "Use Command+N to quickly add streams")
-                    TipRow(text: "Import SDP files with Command+O")
-                    TipRow(text: "Click the menu bar icon for quick status")
+                    TipRow(text: localized("Use Command+N to quickly add streams"))
+                    TipRow(text: localized("Import SDP files with Command+O"))
+                    TipRow(text: localized("Click the menu bar icon for quick status"))
                 }
             }
             .padding(.horizontal, 60)
@@ -848,7 +725,7 @@ struct FinishStep: View {
             onComplete()
         } catch {
             launchAtLogin = LaunchAtLogin.isEnabled
-            launchAtLoginError = "Launch at Login not changed: \(error.localizedDescription)"
+            launchAtLoginError = localized("Launch at Login not changed: %@", error.localizedDescription)
         }
     }
 }

@@ -19,20 +19,20 @@ enum SDPProblem: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .empty: return "The SDP is empty"
-        case .noAudio: return "The SDP has no audio (m=audio line)"
-        case .audioDisabled: return "The audio in the SDP is turned off (port 0)"
-        case .port(let text): return "Invalid port: \(text)"
-        case .payloadType(let text): return "Payload type must be 96-127: \(text)"
-        case .noFormat: return "The SDP has no audio format (a=rtpmap line)"
-        case .encoding(let text): return "Unsupported encoding: \(text)"
-        case .sampleRate(let text): return "Invalid sample rate: \(text)"
-        case .channelCount(let text): return "Invalid channel count: \(text)"
-        case .noAddress: return "The SDP has no address (c= line)"
-        case .address(let text): return "Invalid address: \(text)"
-        case .ttl(let text): return "Invalid TTL: \(text)"
-        case .packetTime(let text): return "Invalid packet time: \(text)"
-        case .ptpDomain(let text): return "Invalid PTP domain: \(text)"
+        case .empty: return localized("The SDP is empty")
+        case .noAudio: return localized("The SDP has no audio (m=audio line)")
+        case .audioDisabled: return localized("The audio in the SDP is turned off (port 0)")
+        case .port(let text): return localized("Invalid port: %@", text)
+        case .payloadType(let text): return localized("Payload type must be 96-127: %@", text)
+        case .noFormat: return localized("The SDP has no audio format (a=rtpmap line)")
+        case .encoding(let text): return localized("Unsupported encoding: %@", text)
+        case .sampleRate(let text): return localized("Invalid sample rate: %@", text)
+        case .channelCount(let text): return localized("Invalid channel count: %@", text)
+        case .noAddress: return localized("The SDP has no address (c= line)")
+        case .address(let text): return localized("Invalid address: %@", text)
+        case .ttl(let text): return localized("Invalid TTL: %@", text)
+        case .packetTime(let text): return localized("Invalid packet time: %@", text)
+        case .ptpDomain(let text): return localized("Invalid PTP domain: %@", text)
         }
     }
 }
@@ -136,9 +136,7 @@ private func parseConnection(_ line: String?) throws -> (address: String, ttl: U
     guard fields.count > 2, fields[1] == "IP4" else { throw SDPProblem.address(line) }
 
     let parts = fields[2].components(separatedBy: "/")
-    var address = in_addr()
-    guard inet_pton(AF_INET, parts[0], &address) == 1,
-          (1...239).contains(UInt32(bigEndian: address.s_addr) >> 24) else {
+    guard streamAddressProblem(parts[0], direction: .receive) == nil else {
         throw SDPProblem.address(parts[0])
     }
     guard parts.count > 1 else { return (parts[0], 32) }

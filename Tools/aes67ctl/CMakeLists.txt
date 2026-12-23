@@ -3,6 +3,7 @@
 
 add_executable(aes67ctl
     main.cpp
+    Args.cpp
     Browse.cpp
     Checks.cpp
     Dante.cpp

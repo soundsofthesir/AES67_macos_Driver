@@ -94,7 +94,8 @@ aspl::DeviceParameters MakeDeviceParameters(const std::string& configuredName) {
 
 AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     : aspl::Device(context, MakeDeviceParameters(ConfiguredDeviceName()))
-    , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
+    , clockRecovery_(ClockServo::Config{},
+                     [this](uint64_t, double from, double to) { return ApplyRecoveredRate(from, to); },
                      HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); },
                      [this] { NotifyPropertyChanged(kAudioDevicePropertyClockDomain); })
 {
@@ -422,15 +423,13 @@ void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
                     keepPtpTime);
 }
 
-void AES67Device::ApplyRecoveredRate(double ratio) {
+RateWrite AES67Device::ApplyRecoveredRate(double from, double to) {
     // From now on: rebasing at the packet's (earlier) arrival would move
     // positions the HAL has already been given
     std::lock_guard<std::mutex> lock(clockWriteMutex_);
-    if (ptpClock_ && ptpClock_->active()) {
-        return;  // PTP has the clock
-    }
-    mediaClock_.setRate(hostTimeNow(),
-                        MediaClock::samplesPerTick(currentSampleRate_.load(), ratio, HostTimebase::current()));
+    // Asked before the rate is read: PTP writes its last rate, then lets go
+    const bool ptpHasClock = ptpClock_ && ptpClock_->active();
+    return changeRate(mediaClock_, hostTimeNow(), currentSampleRate_.load(), from, to, !ptpHasClock);
 }
 
 void AES67Device::LogClockSource() const {
@@ -552,16 +551,16 @@ void AES67Device::OnPtpChanged() {
     NotifyPropertyChanged(kAudioDevicePropertyClockIsStable);
     NotifyPropertyChanged(kAudioDevicePropertyClockDomain);
 
-    // TX timestamps are now the followed grandmaster's time: announce it. On
-    // losing lock the last one stays announced until another is followed.
-    if (!ptpClock_->locked()) {
+    // TX timestamps are the followed grandmaster's time: announce it, until
+    // PTP lets go of the clock
+    if (!streamManager_) {
         return;
     }
-    const auto status = ptpClock_->status();
-    if (status.receiver.master && streamManager_) {
-        streamManager_->setPtpGrandmaster(StreamManager::PtpGrandmaster{
-            status.receiver.master->announce.grandmasterIdentity.toString(), ptpClock_->domain()});
+    std::optional<StreamManager::PtpGrandmaster> grandmaster;
+    if (const auto announced = ptpClock_->status().announcedGrandmaster) {
+        grandmaster = StreamManager::PtpGrandmaster{announced->toString(), ptpClock_->domain()};
     }
+    streamManager_->setPtpGrandmaster(grandmaster);
 }
 
 // HAL threads: ptpClock_ under clockWriteMutex_, as the destructor frees it

@@ -48,33 +48,33 @@ struct StreamDetailView: View {
 
                 // Network Information
                 GroupBox("Network") {
-                    InfoRow(label: "Multicast IP", value: stream.multicastIP)
-                    InfoRow(label: "Port", value: "\(stream.port)")
+                    InfoRow(label: localized("Multicast IP"), value: stream.multicastIP)
+                    InfoRow(label: localized("Port"), value: "\(stream.port)")
                     if let sourceIP = stream.sourceIP {
-                        InfoRow(label: "Source IP", value: sourceIP)
+                        InfoRow(label: localized("Source IP"), value: sourceIP)
                     }
-                    InfoRow(label: "TTL", value: "\(stream.ttl)")
+                    InfoRow(label: localized("TTL"), value: "\(stream.ttl)")
                 }
 
                 // Audio Format
                 GroupBox("Audio Format") {
-                    InfoRow(label: "Encoding", value: stream.encoding)
-                    InfoRow(label: "Sample Rate", value: "\(stream.sampleRate) Hz")
-                    InfoRow(label: "Channels", value: "\(stream.numChannels)")
-                    InfoRow(label: "Payload Type", value: "\(stream.payloadType)")
+                    InfoRow(label: localized("Encoding"), value: stream.encoding)
+                    InfoRow(label: localized("Sample Rate"), value: localized("%@ Hz", "\(stream.sampleRate)"))
+                    InfoRow(label: localized("Channels"), value: "\(stream.numChannels)")
+                    InfoRow(label: localized("Payload Type"), value: "\(stream.payloadType)")
                     if let bitrate = stream.bitrate {
-                        InfoRow(label: "Bitrate", value: formatBitrate(bitrate))
+                        InfoRow(label: localized("Bitrate"), value: formatBitrate(bitrate))
                     }
                 }
 
                 // Channel Mapping
                 if let mapping {
                     GroupBox("Channel Mapping") {
-                        InfoRow(label: "Device Channels",
+                        InfoRow(label: localized("Device Channels"),
                                value: channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount),
                                spokenValue: spokenChannelRange(start: mapping.deviceChannelStart,
                                                                count: mapping.deviceChannelCount))
-                        InfoRow(label: "Stream Channels", value: channelRangeText(start: 0, count: mapping.streamChannelCount),
+                        InfoRow(label: localized("Stream Channels"), value: channelRangeText(start: 0, count: mapping.streamChannelCount),
                                spokenValue: spokenChannelRange(start: 0, count: mapping.streamChannelCount))
 
                         // Visual channel map (controlled by Settings toggle)
@@ -89,17 +89,17 @@ struct StreamDetailView: View {
                 // Statistics (controlled by Settings toggle)
                 if showDetailedStats, let stats = stream.statistics {
                     GroupBox("Statistics") {
-                        InfoRow(label: "Packets Received", value: formatNumber(stats.packetsReceived))
-                        InfoRow(label: "Packets Lost", value: formatNumber(stats.packetsLost))
-                        InfoRow(label: "Loss Rate", value: String(format: "%.2f%%", stats.lossPercentage))
-                        InfoRow(label: "Bytes Received", value: formatBytes(stats.bytesReceived))
+                        InfoRow(label: localized("Packets Received"), value: formatNumber(stats.packetsReceived))
+                        InfoRow(label: localized("Packets Lost"), value: formatNumber(stats.packetsLost))
+                        InfoRow(label: localized("Loss Rate"), value: String(format: "%.2f%%", stats.lossPercentage))
+                        InfoRow(label: localized("Bytes Received"), value: formatBytes(stats.bytesReceived))
 
                         if stats.underruns > 0 {
-                            InfoRow(label: "Underruns", value: "\(stats.underruns)")
+                            InfoRow(label: localized("Underruns"), value: "\(stats.underruns)")
                                 .foregroundColor(.orange)
                         }
                         if stats.overruns > 0 {
-                            InfoRow(label: "Overruns", value: "\(stats.overruns)")
+                            InfoRow(label: localized("Overruns"), value: "\(stats.overruns)")
                                 .foregroundColor(.orange)
                         }
                     }
@@ -108,9 +108,7 @@ struct StreamDetailView: View {
                 // PTP Sync
                 if stream.ptpDomain >= 0 {
                     GroupBox("PTP Synchronization") {
-                        InfoRow(label: "Domain", value: "\(stream.ptpDomain)")
-                        InfoRow(label: "Status", value: "Enabled")
-                            .foregroundColor(.green)
+                        InfoRow(label: localized("Domain"), value: "\(stream.ptpDomain)")
                     }
                 }
 
@@ -123,9 +121,9 @@ struct StreamDetailView: View {
 
     private func formatBitrate(_ bitrate: UInt64) -> String {
         if bitrate >= 1_000_000 {
-            return String(format: "%.1f Mbps", Double(bitrate) / 1_000_000.0)
+            return localized("%@ Mbps", String(format: "%.1f", Double(bitrate) / 1_000_000.0))
         } else {
-            return String(format: "%.0f kbps", Double(bitrate) / 1_000.0)
+            return localized("%@ kbps", String(format: "%.0f", Double(bitrate) / 1_000.0))
         }
     }
 
@@ -150,7 +148,7 @@ struct StatusBadge: View {
             Circle()
                 .fill(isConnected ? Color.green : Color.orange)
                 .frame(width: 10, height: 10)
-            Text(isConnected ? "Connected" : "Waiting")
+            Text(isConnected ? localized("Connected") : localized("Waiting"))
                 .font(.callout)
                 .fontWeight(.medium)
         }
@@ -162,7 +160,7 @@ struct StatusBadge: View {
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Status")
-        .accessibilityValue(isConnected ? "Connected" : "Waiting")
+        .accessibilityValue(isConnected ? localized("Connected") : localized("Waiting"))
     }
 }
 
@@ -185,7 +183,7 @@ struct StreamSignalIndicator: View {
                 .frame(width: 8, height: 8)
                 .shadow(color: hasSignal ? Color.green.opacity(0.6) : .clear, radius: 3)
 
-            Text(hasSignal ? "Signal" : "No Signal")
+            Text(hasSignal ? localized("Signal") : localized("No Signal"))
                 .font(.caption2)
                 .foregroundColor(hasSignal ? .green : .secondary)
         }
@@ -197,7 +195,7 @@ struct StreamSignalIndicator: View {
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Signal")
-        .accessibilityValue(hasSignal ? "Present" : "None")
+        .accessibilityValue(hasSignal ? localized("Present") : localized("None"))
     }
 }
 

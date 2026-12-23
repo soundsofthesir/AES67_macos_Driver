@@ -89,13 +89,13 @@ class DriverManager: ObservableObject {
         refreshStatus()
 
         if !isDriverInstalled {
-            showAlert(title: "Driver Not Found",
-                     message: "Please install the AES67 driver package first.")
+            showAlert(title: localized("Driver Not Found"),
+                     message: localized("Please install the AES67 driver package first."))
         } else if isDriverLoaded {
-            showAlert(title: "Driver Installed",
-                     message: "AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/")
+            showAlert(title: localized("Driver Installed"),
+                     message: localized("AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/"))
         } else {
-            showAlert(title: "Driver Not Loaded", message: "Restart Core Audio to load it.")
+            showAlert(title: localized("Driver Not Loaded"), message: localized("Restart Core Audio to load it."))
         }
     }
 
@@ -111,7 +111,7 @@ class DriverManager: ObservableObject {
                 self.isRestartingCoreAudio = false
                 self.refreshStatus()
                 if case .failed(let message) = outcome {
-                    self.showAlert(title: "Core Audio Not Restarted", message: message)
+                    self.showAlert(title: localized("Core Audio Not Restarted"), message: message)
                 }
             }
         }
@@ -122,7 +122,7 @@ class DriverManager: ObservableObject {
     /// Maps `stream` to the first free block of device channels (#165), and
     /// adds and saves it. Returns why it was not added, or nil when it was.
     func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
-        if let problem = addStreamProblem(stream, direction: direction, mappings: mappings,
+        if let problem = addStreamProblem(stream, direction: direction, streams: streams,
                                           deviceRate: currentDeviceSampleRate) {
             return problem
         }
@@ -190,7 +190,7 @@ class DriverManager: ObservableObject {
             }
         }
         if !problems.isEmpty {
-            showAlert(title: "Mapping Not Applied", message: problems.joined(separator: "\n"))
+            showAlert(title: localized("Mapping Not Applied"), message: problems.joined(separator: "\n"))
         }
     }
 
@@ -201,7 +201,7 @@ class DriverManager: ObservableObject {
     private func warnAboutOverlappingMappings() {
         let overlaps = overlapsToShowAtLaunch(mappings)
         if !overlaps.isEmpty {
-            showAlert(title: "Overlapping Channel Mappings",
+            showAlert(title: localized("Overlapping Channel Mappings"),
                       message: overlaps.map(\.text).joined(separator: "\n") + "\n\n" + mappingOverlapFix)
         }
     }
@@ -218,7 +218,7 @@ class DriverManager: ObservableObject {
         )
 
         if let problem = mappingProblem(mapping) {
-            showAlert(title: "Mapping Not Applied", message: problem)
+            showAlert(title: localized("Mapping Not Applied"), message: problem)
             return
         }
 
@@ -240,7 +240,7 @@ class DriverManager: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.init(filenameExtension: "sdp")!]
         panel.allowsMultipleSelection = false
-        panel.message = "Select an SDP file to import"
+        panel.message = localized("Select an SDP file to import")
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
@@ -257,7 +257,7 @@ class DriverManager: ObservableObject {
                     if let url {
                         self.importSDP(from: url)
                     } else {
-                        self.showSDPProblem(error?.localizedDescription ?? "The file can't be read")
+                        self.showSDPProblem(error?.localizedDescription ?? localized("The file can't be read"))
                     }
                 }
             } else {
@@ -265,7 +265,7 @@ class DriverManager: ObservableObject {
                     if let text {
                         self.importSDP(text, fallbackName: "Imported Stream")
                     } else {
-                        self.showSDPProblem(error?.localizedDescription ?? "The text can't be read")
+                        self.showSDPProblem(error?.localizedDescription ?? localized("The text can't be read"))
                     }
                 }
             }
@@ -275,7 +275,7 @@ class DriverManager: ObservableObject {
 
     private func importSDP(from url: URL) {
         guard url.pathExtension.lowercased() == "sdp" else {
-            showSDPProblem("\(url.lastPathComponent) is not an SDP file")
+            showSDPProblem(localized("%@ is not an SDP file", url.lastPathComponent))
             return
         }
         do {
@@ -302,7 +302,7 @@ class DriverManager: ObservableObject {
            Self.supportedSampleRates.contains(Double(streamRate)) {
             guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
             guard setDeviceSampleRate(Double(streamRate)) else {
-                showSDPProblem("The device can't be changed to \(kilohertzText(streamRate)) kHz")
+                showSDPProblem(rateChangeProblem(streamRate))
                 return
             }
             problem = addStream(stream, direction: .receive)
@@ -310,7 +310,7 @@ class DriverManager: ObservableObject {
 
         switch problem {
         case nil:
-            showAlert(title: "Stream Imported", message: stream.name)
+            showAlert(title: localized("Stream Imported"), message: stream.name)
         case .refused(let text):
             showSDPProblem(text)
         case .sampleRateMismatch(let streamRate, let deviceRate):
@@ -324,22 +324,22 @@ class DriverManager: ObservableObject {
     /// main window is closed or Quick Start covers it
     private func confirmSampleRateChange(streamRate: UInt32, deviceRate: Double) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Sample Rate Mismatch"
+        alert.messageText = localized("Sample Rate Mismatch")
         alert.informativeText = sampleRateProblem(streamRate: streamRate, deviceRate: deviceRate)
-        alert.addButton(withTitle: "Change Device to \(kilohertzText(streamRate)) kHz")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: localized("Change Device to %@ kHz", kilohertzText(streamRate)))
+        alert.addButton(withTitle: localized("Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func showSDPProblem(_ message: String) {
-        showAlert(title: "SDP Not Imported", message: message)
+        showAlert(title: localized("SDP Not Imported"), message: message)
     }
 
     func exportSDP(for stream: StreamInfo) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.init(filenameExtension: "sdp")!]
         panel.nameFieldStringValue = "\(stream.name).sdp"
-        panel.message = "Export SDP file"
+        panel.message = localized("Export SDP file")
 
         panel.begin { response in
             if response == .OK, let url = panel.url {
@@ -352,7 +352,7 @@ class DriverManager: ObservableObject {
         do {
             try sdpText(for: stream).write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            showAlert(title: "SDP Not Exported", message: error.localizedDescription)
+            showAlert(title: localized("SDP Not Exported"), message: error.localizedDescription)
         }
     }
 
@@ -363,7 +363,7 @@ class DriverManager: ObservableObject {
             guard let saved = try configStore.load() else { return }
             let config = validateConfiguration(saved)
             if !config.problems.isEmpty {
-                showAlert(title: "Configuration Entries Skipped",
+                showAlert(title: localized("Configuration Entries Skipped"),
                           message: config.problems.joined(separator: "\n"))
             }
 
@@ -405,17 +405,19 @@ class DriverManager: ObservableObject {
             switch error {
             case ConfigurationProblem.unreadable:
                 canStartOver = true
-                alert.messageText = "Saved Streams Can't Be Read"
-                alert.informativeText = "Changes won't be saved. You can repair this file and reopen the app:\n" +
-                    "\(self.configStore.url.path)\n\n" +
-                    "Start Over renames the file and saves the streams now in the app to a new one."
-                alert.addButton(withTitle: "Keep File")
-                alert.addButton(withTitle: "Start Over")
+                alert.messageText = localized("Saved Streams Can't Be Read")
+                alert.informativeText = localized(
+                    "Changes won't be saved. You can repair this file and reopen the app:\n%@\n\n" +
+                    "Start Over renames the file and saves the streams now in the app to a new one.",
+                    self.configStore.url.path)
+                alert.addButton(withTitle: localized("Keep File"))
+                alert.addButton(withTitle: localized("Start Over"))
             case ConfigurationProblem.newerVersion:
-                alert.messageText = "Saved Streams Are From a Newer Version"
-                alert.informativeText = "Changes won't be saved. Install the latest AES67 Manager to use these streams."
+                alert.messageText = localized("Saved Streams Are From a Newer Version")
+                alert.informativeText = localized(
+                    "Changes won't be saved. Install the latest AES67 Manager to use these streams.")
             default:
-                alert.messageText = "Streams Not Saved"
+                alert.messageText = localized("Streams Not Saved")
                 alert.informativeText = error.localizedDescription
             }
 
@@ -458,7 +460,7 @@ class DriverManager: ObservableObject {
         startAutoRefresh()
     }
 
-    private func showAlert(title: String, message: String) {
+    func showAlert(title: String, message: String) {
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = title
@@ -482,11 +484,21 @@ class DriverManager: ObservableObject {
         return status == noErr && sampleRate > 0 ? sampleRate : nil
     }
 
+    /// Sets the device sample rate, and shows an alert when that fails: the
+    /// driver isn't loaded, or refuses because its streams run at another rate
+    @discardableResult
+    func changeDeviceSampleRate(to rate: Double) -> Bool {
+        guard setDeviceSampleRate(rate) else {
+            showAlert(title: rateChangeProblem(UInt32(rate)), message: "")
+            return false
+        }
+        return true
+    }
+
     /// Sets the device sample rate
     /// - Parameter rate: The target sample rate in Hz
     /// - Returns: true if successful, false otherwise
-    @discardableResult
-    func setDeviceSampleRate(_ rate: Double) -> Bool {
+    private func setDeviceSampleRate(_ rate: Double) -> Bool {
         guard Self.supportedSampleRates.contains(rate) else {
             print("Unsupported sample rate: \(rate)")
             return false
@@ -594,12 +606,12 @@ class DriverManager: ObservableObject {
         if rate >= 1000 {
             let khz = rate / 1000.0
             if khz.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(khz)) kHz"
+                return localized("%@ kHz", "\(Int(khz))")
             } else {
-                return String(format: "%.1f kHz", khz)
+                return localized("%@ kHz", String(format: "%.1f", khz))
             }
         }
-        return "\(Int(rate)) Hz"
+        return localized("%@ Hz", "\(Int(rate))")
     }
 
     deinit {

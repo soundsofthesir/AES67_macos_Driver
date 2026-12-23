@@ -225,7 +225,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
 - **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `StreamManager` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded. Part 3 later moves that along with the rest.
-- **Reload (step 6): part 1 and part 3.** Part 1 gives one place that knows what the file held and whether a save worked. Today a save's result is lost in `StreamsEditLock`. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
+- **Reload (step 6): part 1 and part 3.** Part 1 is `NetworkEngine/StreamsFile.h`, the one place that knows what the file held and whether a save worked. `StreamManager::lastSave()` returns the result of a change's save, once the change has returned. `StreamsFile::changedSinceUse()` says whether someone has edited the file since. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
 - **Changes (steps 8a and 8b): also part 2.** It lets a request be checked against free channels before anything is touched, and undone as a whole.
 - **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).
 

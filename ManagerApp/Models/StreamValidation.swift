@@ -6,17 +6,87 @@ let deviceChannelLimit = 128
 
 /// Why a stream was not added when its rate is not the device's.
 func sampleRateProblem(streamRate: UInt32, deviceRate: Double) -> String {
-    "The stream is \(kilohertzText(streamRate)) kHz and the device is \(kilohertzText(UInt32(deviceRate))) kHz"
+    localized("The stream is %1$@ kHz and the device is %2$@ kHz",
+              kilohertzText(streamRate), kilohertzText(UInt32(deviceRate)))
+}
+
+/// Why the device keeps its rate, when it can't be changed to `rate`.
+func rateChangeProblem(_ rate: UInt32) -> String {
+    localized("The device can't be changed to %@ kHz", kilohertzText(rate))
 }
 
 /// Why a stream with `count` channels cannot be added, or nil when it can.
 /// The driver rejects 0-channel streams, so the app must too (#277).
 func streamChannelCountProblem(_ count: UInt16) -> String? {
-    guard count > 0 else { return "Stream has 0 channels" }
+    guard count > 0 else { return localized("Stream has 0 channels") }
     guard Int(count) <= deviceChannelLimit else {
-        return "Stream has \(count) channels, more than the device's \(deviceChannelLimit)"
+        return localized("Stream has %1$@ channels, more than the device's %2$lld", "\(count)", deviceChannelLimit)
     }
     return nil
+}
+
+/// The IPv4 address in `text`, or nil when it isn't one.
+func ipv4Address(_ text: String) -> UInt32? {
+    var address = in_addr()
+    guard inet_pton(AF_INET, text, &address) == 1 else { return nil }
+    return UInt32(bigEndian: address.s_addr)
+}
+
+func isMulticast(_ address: UInt32) -> Bool {
+    (224...239).contains(address >> 24)
+}
+
+/// Why a stream can't use `address`, or nil when it can. The app only sends
+/// to multicast groups. The driver also receives unicast streams.
+func streamAddressProblem(_ address: String, direction: StreamDirection) -> String? {
+    guard let number = ipv4Address(address) else { return localized("Invalid address: %@", address) }
+    switch direction {
+    case .send:
+        return isMulticast(number) ? nil : localized("Multicast range is 224.0.0.0 - 239.255.255.255")
+    case .receive:
+        return (1...239).contains(number >> 24) ? nil : localized("Invalid address: %@", address)
+    }
+}
+
+/// The port typed in a text field, or nil when it isn't one.
+func portNumber(_ text: String) -> UInt16? {
+    UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+/// Why a stream can't use `port`, or nil when it can. A received stream has
+/// the port that its sender chose, so only 0 is refused, as in the driver.
+func streamPortProblem(_ port: UInt16?, direction: StreamDirection) -> String? {
+    switch direction {
+    case .send:
+        if let port, AppSettings.portRange.contains(Int(port)) { return nil }
+        return localized("Port must be 1024-65535")
+    case .receive:
+        return port == nil || port == 0 ? localized("Invalid port: %@", "\(port ?? 0)") : nil
+    }
+}
+
+/// Why the driver would refuse a stream next to `streams`, or nil when it
+/// wouldn't: the rule of validateUniqueGroup in NetworkEngine/StreamManager.cpp
+/// (#176). Saved streams with an unknown direction are not compared.
+func duplicateStreamProblem(address: String, port: UInt16, direction: StreamDirection,
+                            streams: [StreamInfo]) -> String? {
+    for other in streams where other.direction == direction && other.port == port {
+        // Older versions could save an address with a space after it
+        let otherAddress = other.multicastIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if otherAddress == address {
+            return localized("\"%1$@\" already uses %2$@", other.name, "\(address):\(port)")
+        }
+        // Only one receiver on a port gets its unicast packets (#106)
+        if direction == .receive && (isUnicast(address) || isUnicast(otherAddress)) {
+            return localized("\"%1$@\" already uses port %2$@", other.name, "\(port)")
+        }
+    }
+    return nil
+}
+
+private func isUnicast(_ address: String) -> Bool {
+    guard let number = ipv4Address(address) else { return false }
+    return !isMulticast(number)
 }
 
 /// Why a stream was not added.
@@ -26,16 +96,21 @@ enum AddStreamProblem: Equatable {
     case notSaved  // DriverManager has shown an alert
 }
 
-/// Why `stream` cannot be added next to `mappings`, or nil when it can. The
+/// Why `stream` cannot be added next to `streams`, or nil when it can. The
 /// rate comes last: a mismatch means that a new device rate is all it takes,
 /// so the app doesn't change the rate for a stream that fails anyway (#451).
 func addStreamProblem(_ stream: StreamInfo, direction: StreamDirection,
-                      mappings: [ChannelMappingInfo], deviceRate: Double) -> AddStreamProblem? {
+                      streams: [StreamInfo], deviceRate: Double) -> AddStreamProblem? {
+    let networkProblem = streamAddressProblem(stream.multicastIP, direction: direction)
+        ?? streamPortProblem(stream.port, direction: direction)
+        ?? duplicateStreamProblem(address: stream.multicastIP, port: stream.port, direction: direction,
+                                  streams: streams)
     // The driver refuses a stream whose packets don't fit in one network packet (#100)
-    if let problem = streamChannelCountProblem(stream.numChannels)
+    if let problem = networkProblem
+        ?? streamChannelCountProblem(stream.numChannels)
         ?? packetSizeProblem(channels: stream.numChannels, sampleRate: stream.sampleRate, encoding: stream.encoding,
                              packetTimeMs: stream.packetTimeMs, direction: direction)
-        ?? noFreeBlockProblem(count: stream.numChannels, mappings: mappings) {
+        ?? noFreeBlockProblem(count: stream.numChannels, mappings: streams.compactMap(\.mapping)) {
         return .refused(problem)
     }
     guard stream.sampleRate == UInt32(deviceRate) else {
@@ -56,6 +131,13 @@ let maxReceivePayloadBytes = 1500
 enum StreamDirection: String {
     case send
     case receive
+}
+
+/// The packet time, in ms, of a new send stream, as the driver's own default
+/// (standardPacketTimeMs in Driver/SDPParser.h). AES67's packet at 44.1 kHz is
+/// 48 frames, which is 1.09: 1 would mean 44 (#522).
+func standardPacketTimeMs(sampleRate: UInt32) -> Double {
+    sampleRate == 44100 ? 1.09 : 1.0
 }
 
 /// Frames in one packet: sample rate x packet time, rounded, as the driver
@@ -104,22 +186,24 @@ func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
     let bytes = bytesPerChannel * Int(channels)
     guard bytes > limit else { return nil }
     let most = limit / bytesPerChannel
-    var text = channels == 1 ? "1 channel doesn't" : "\(channels) channels don't"
-    text += " fit in one packet at \(kilohertzText(sampleRate)) kHz. "
+    var sentences = [localized("%1$lld channels don't fit in one packet at %2$@ kHz.",
+                               Int(channels), kilohertzText(sampleRate))]
     if direction == .receive {
-        text += "Its packets carry \(bytes) bytes of audio and the driver receives at most \(limit). "
+        sentences.append(localized(
+            "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.", "\(bytes)", "\(limit)"))
     }
     if most == 0 {
-        return text + "Not even 1 channel fits at this packet time."
+        sentences.append(localized("Not even 1 channel fits at this packet time."))
+        return sentences.joined(separator: " ")
     }
-    text += "The most is \(most)."
+    sentences.append(localized("The most is %lld.", most))
     if direction == .send {
-        text += " Use two or more send streams."
+        sentences.append(localized("Use two or more send streams."))
         if most >= 8 {
-            text += " Streams of 8 channels work with every AES67 receiver."
+            sentences.append(localized("Streams of 8 channels work with every AES67 receiver."))
         }
     }
-    return text
+    return sentences.joined(separator: " ")
 }
 
 /// The most frames a packet may carry (kMaxFramesPerPacket in Driver/SDPParser.h).
@@ -145,12 +229,12 @@ func parsePacketTime(_ line: String, sampleRate: UInt32) -> Double? {
 /// Why a channel mapping cannot be used, or nil when it can.
 func mappingProblem(_ mapping: ChannelMappingInfo) -> String? {
     if mapping.streamChannelCount == 0 || mapping.deviceChannelCount == 0 {
-        return "Mapping for \"\(mapping.streamName)\" has 0 channels"
+        return localized("Mapping for \"%@\" has 0 channels", mapping.streamName)
     }
     let end = channelRangeEnd(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
     if end > deviceChannelLimit {
-        return "Mapping for \"\(mapping.streamName)\" ends at device channel \(end - 1), " +
-            "past the last channel \(deviceChannelLimit - 1)"
+        return localized("Mapping for \"%1$@\" ends at device channel %2$@, past the last channel %3$@",
+                         mapping.streamName, "\(end - 1)", "\(deviceChannelLimit - 1)")
     }
     return nil
 }
@@ -172,7 +256,7 @@ func firstFreeChannelBlock(count: UInt16, mappings: [ChannelMappingInfo]) -> UIn
 /// Why `count` channels cannot be mapped, or nil when a free block is left.
 func noFreeBlockProblem(count: UInt16, mappings: [ChannelMappingInfo]) -> String? {
     guard firstFreeChannelBlock(count: count, mappings: mappings) == nil else { return nil }
-    return count == 1 ? "No free device channel is left" : "No \(count) free device channels in a row are left"
+    return localized("No %lld free device channels in a row are left", Int(count))
 }
 
 /// Device channels in use. A channel that two mappings share counts once.
@@ -193,7 +277,7 @@ struct MappingOverlap {
 }
 
 /// How to remove an overlap, shown below the list of them.
-let mappingOverlapFix = "Clear these mappings and map them again."
+let mappingOverlapFix = localized("Clear these mappings and map them again.")
 
 /// One entry for each pair of mappings that share device channels. Versions
 /// before #165 was fixed could save such mappings.
@@ -208,7 +292,8 @@ func mappingOverlaps(_ mappings: [ChannelMappingInfo]) -> [MappingOverlap] {
             let range = channelRangeText(start: start, count: UInt16(end - Int(start)))
             let streamIDs = [first.streamID.uuidString, second.streamID.uuidString].sorted()
             overlaps.append(MappingOverlap(
-                text: "\"\(first.streamName)\" and \"\(second.streamName)\" both use device channels \(range)",
+                text: localized("\"%1$@\" and \"%2$@\" both use device channels %3$@",
+                                first.streamName, second.streamName, range),
                 key: (streamIDs + [range]).joined(separator: " ")
             ))
         }
@@ -238,13 +323,13 @@ func validateConfiguration(_ config: DriverConfiguration) -> ValidatedConfigurat
 
     let streams = config.streams.filter { stream in
         guard let problem = streamChannelCountProblem(stream.numChannels) else { return true }
-        problems.append("Skipped stream \"\(stream.name)\": \(problem)")
+        problems.append(localized("Skipped stream \"%1$@\": %2$@", stream.name, problem))
         return false
     }
 
     let mappings = config.mappings.filter { mapping in
         guard let problem = mappingProblem(mapping) else { return true }
-        problems.append("Skipped mapping: \(problem)")
+        problems.append(localized("Skipped mapping: %@", problem))
         return false
     }
 
