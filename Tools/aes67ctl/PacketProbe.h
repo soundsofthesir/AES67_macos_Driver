@@ -34,7 +34,8 @@ ProbeResult probe(const std::string& group, uint16_t port, const std::string& in
                   std::chrono::milliseconds duration, const PacketFilter& filter = {});
 
 /// Adds one RTP packet from `sender`, with `payloadSize` bytes of audio, to
-/// `result`. False if `filter` doesn't let it through. Exposed for tests.
+/// `result`. False if `filter` doesn't let it through, or it is RTCP, which
+/// leaves `result` as it was. Exposed for tests.
 bool countPacket(ProbeResult& result, const std::string& sender, uint8_t payloadType, size_t payloadSize,
                  const PacketFilter& filter);
 
@@ -45,7 +46,7 @@ bool countPacket(ProbeResult& result, const std::string& sender, uint8_t payload
 std::string refusedText(const SDPSession& session, uint8_t payloadType, size_t payloadSize);
 
 /// The RTP payload of `packet` (after the header, CSRCs and any extension),
-/// or an empty range if it isn't RTP version 2. Exposed for tests.
+/// or an empty range if it isn't RTP version 2 or can't be read. Exposed for tests.
 std::pair<size_t, size_t> rtpPayload(const std::vector<uint8_t>& packet);
 
 /// The largest absolute L24 sample in `payload` (big-endian 24-bit), 0..8388608.

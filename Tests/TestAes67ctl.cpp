@@ -294,6 +294,8 @@ void testPacketParsing() {
     CHECK(rtpPayload(withCsrc).first == 16, "CSRCs are skipped");
     CHECK(rtpPayload(rtp({}, 0x40)).second == 0, "not version 2: not RTP");
     CHECK(rtpPayload(std::vector<uint8_t>(5, 0x80)).second == 0, "too short: not RTP");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 3}, 0xA0)) == std::make_pair(size_t{12}, size_t{15}), "padding is left out");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 0}, 0xA0)).second == 0, "a padding count of 0 is refused, as in the driver");
 }
 
 }  // namespace
@@ -664,6 +666,15 @@ void testUnplayablePackets() {
     check(hear(97, 0), "0 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
     check(hear(97, 1501), "more than 1500 bytes of audio in a packet");
 
+    for (const uint8_t rtcp : {72, 73, 74, 75, 76}) {  // sender report to APP, with the marker bit taken off
+        const ProbeResult reports = hear(rtcp, 20);
+        CHECK(reports.packets == 0 && reports.refused.empty() && !isFailing(stream, reports) &&
+                  describeProbe(stream, reports, duration).rfind("no packets in 1 s", 0) == 0,
+              "RTCP alone is no packets: " << describeProbe(stream, reports, duration));
+    }
+    check(hear(71, 288), "payload type 71, the stream expects 97");
+    check(hear(77, 288), "payload type 77, the stream expects 97");
+
     ProbeResult both = hear(98, 288);
     countPacket(both, "10.0.0.5", 97, 288, filterFor(stream, {}));
     CHECK(both.packets == 1 && !isFailing(stream, both) && describeProbe(stream, both, duration) == "1 packets/s, silent",
@@ -704,6 +715,10 @@ void testSendFromThisMac() {
     CHECK(countPacket(result, "10.0.0.3", 97, 288, filter), "any address of this Mac is its own");
     got = describeProbe(send, result, duration);
     CHECK(got == "1 packets/s, silent, but 10.0.0.9 sends to this group too" && !isFailing(send, result), "got: " << got);
+
+    ProbeResult reports{true, 0, std::nullopt, ""};
+    CHECK(!countPacket(reports, "10.0.0.3", 72, 20, filter) && !countPacket(reports, "10.0.0.9", 73, 20, filter) &&
+              reports.packets == 0 && reports.otherSender.empty(), "RTCP doesn't show that anyone sends audio");
 
     ProbeResult unknown{true, 0, std::nullopt, ""};
     countPacket(unknown, "10.0.0.9", 97, 288, filterFor(send, {}));

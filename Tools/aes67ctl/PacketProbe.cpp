@@ -16,6 +16,9 @@ namespace {
 
 constexpr size_t kRtpHeader = 12;
 constexpr double kFullScale = 8388608.0;  // 2^23
+// RTCP packet types 200 to 204, as an RTP header's payload type (RFC 5761)
+constexpr uint8_t kFirstRtcpType = 72;
+constexpr uint8_t kLastRtcpType = 76;
 
 /// "48", "44-45" or, with a packet time that is a name, "44-45 or 48": the
 /// frames of a packet of `session`, each times `unit`
@@ -38,7 +41,10 @@ std::pair<size_t, size_t> rtpPayload(const std::vector<uint8_t>& packet) {
         start += 4 + 4u * ((packet[start + 2] << 8) | packet[start + 3]);
     }
     size_t end = packet.size();
-    if (packet[0] & 0x20) end -= packet.back();  // padding
+    if (packet[0] & 0x20) {  // padding, whose count includes itself, so the driver refuses 0
+        if (packet.back() == 0) return {0, 0};
+        end -= packet.back();
+    }
     if (start > end || end > packet.size()) return {0, 0};
     return {start, end};
 }
@@ -59,7 +65,7 @@ std::string refusedText(const SDPSession& session, uint8_t payloadType, size_t p
         return "payload type " + std::to_string(payloadType) + ", the stream expects " +
                std::to_string(session.payloadType);
     }
-    if (acceptsPayloadSize(session, payloadSize)) return "";
+    if (acceptedPayloadFrames(session, payloadSize) > 0) return "";
     if (payloadSize > kMaxReceivePayloadBytes) {  // probe() may not have read all of it
         return "more than " + std::to_string(kMaxReceivePayloadBytes) + " bytes of audio in a packet";
     }
@@ -71,6 +77,7 @@ std::string refusedText(const SDPSession& session, uint8_t payloadType, size_t p
 
 bool countPacket(ProbeResult& result, const std::string& sender, uint8_t payloadType, size_t payloadSize,
                  const PacketFilter& filter) {
+    if (payloadType >= kFirstRtcpType && payloadType <= kLastRtcpType) return false;  // reports, not audio
     const auto& senders = filter.senders;
     if (!senders.empty() && std::find(senders.begin(), senders.end(), sender) == senders.end()) {
         result.otherSender = sender;

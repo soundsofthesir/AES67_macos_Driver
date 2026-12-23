@@ -289,6 +289,7 @@ int status() {
     for (const auto& entry : *entries) {
         if (entry.config) streams.push_back(&*entry.config);
     }
+    const size_t unreadable = entries->size() - streams.size();
     const std::vector<std::string> macAddresses = localIPv4Addresses();
     std::vector<ProbeResult> results(streams.size());
     std::vector<std::thread> probes;
@@ -315,6 +316,10 @@ int status() {
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << statusText(s, results[i], kProbeTime) << std::endl;
+    }
+    if (unreadable > 0) {
+        std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
+                  << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
     }
     if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     std::cout << "output   " << (isDefaultOutput() ? "AES67 Device is the default output" : "AES67 Device is not the default output")

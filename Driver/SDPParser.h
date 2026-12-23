@@ -173,14 +173,15 @@ inline bool acceptsPacketFrames(const SDPSession& session, size_t frames) {
     return (frames >= fewest && frames <= most) || namedPacketFrames(session) == frames;
 }
 
-/// Whether a received packet of `session` may hold `bytes` bytes of audio:
-/// whole frames of all its channels, as many as acceptsPacketFrames() takes.
-/// aes67ctl judges the packets it hears by it too (#575).
-inline bool acceptsPayloadSize(const SDPSession& session, size_t bytes) {
+/// The frames in a received packet of `session` with `bytes` bytes of audio,
+/// or 0 if the driver refuses that size: it takes whole frames of all the
+/// channels, as many as acceptsPacketFrames() allows. aes67ctl judges the
+/// packets it hears by it too (#575).
+inline size_t acceptedPayloadFrames(const SDPSession& session, size_t bytes) {
     const size_t bytesPerFrame = static_cast<size_t>(session.encoding == "L16" ? 2 : 3) * session.numChannels;
-    if (bytesPerFrame == 0 || bytes % bytesPerFrame != 0 || bytes > kMaxReceivePayloadBytes) return false;
+    if (bytesPerFrame == 0 || bytes % bytesPerFrame != 0 || bytes > kMaxReceivePayloadBytes) return 0;
     const size_t frames = bytes / bytesPerFrame;
-    return frames > 0 && frames <= kMaxFramesPerPacket && acceptsPacketFrames(session, frames);
+    return frames <= kMaxFramesPerPacket && acceptsPacketFrames(session, frames) ? frames : 0;
 }
 
 /// Why packets of `session` don't fit in one network packet, or empty if
