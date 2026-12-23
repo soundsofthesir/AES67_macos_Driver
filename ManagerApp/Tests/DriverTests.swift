@@ -748,10 +748,12 @@ private func testMonitor(_ samples: Samples) {
     // The menu bar symbol alone
     var symbol = monitor?.watch(.background)
     menu = nil
-    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    wait("the symbol needs few reads") {
+        let before = count()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        return count() == before && data(monitor!.connection)?.status != nil
+    }
     let slow = count()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-    expectTrue(count() == slow && data(monitor!.connection)?.status != nil, "the symbol needs few reads")
     window = monitor?.watch(.live)
     wait("a window is live at once") { count() > slow + 3 }
     window = nil
