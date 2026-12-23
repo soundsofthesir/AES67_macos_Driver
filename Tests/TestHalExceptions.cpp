@@ -36,6 +36,7 @@
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <syslog.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -787,19 +788,32 @@ void testIOCallbacksAllocateNothing() {
     constexpr UInt32 kBlock = 512;
     std::vector<float> frames(kBlock * kChannels, 0.25f);
     const auto bytes = static_cast<UInt32>(frames.size() * sizeof(float));
-    const long before = allocations;
+    long made = 0;
+    bool hasRamped = true;
     for (int cycle = 0; cycle < 1000; ++cycle) {
+        // Every block has a new gain, so every block ramps. Setting it isn't
+        // done on the IO thread, so it may allocate
+        const Float32 decibels = cycle % 2 == 0 ? -20.0f : -6.0f;
+        CHECK(device->GetInputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError &&
+                  device->GetOutputVolumeControl()->SetDecibelValue(decibels) == kAudioHardwareNoError,
+              "the volumes should be set");
+        const long before = allocations;
         const Float64 at = cycle * static_cast<Float64>(kBlock);
         io.OnReadClientInput(client, in, at, at, frames.data(), bytes);
         io.OnProcessClientInput(client, in, at, at, frames.data(), kBlock, kChannels);
         io.OnProcessClientOutput(client, out, at, at, frames.data(), kBlock, kChannels);
+        std::fill(frames.begin(), frames.end(), 0.25f);
         io.OnProcessMixedOutput(out, at, at, frames.data(), kBlock, kChannels);
+        // The first block starts at its gain
+        hasRamped = hasRamped && (cycle == 0 || frames.front() != frames.back());
         io.OnWriteMixedOutput(out, at, at, frames.data(), bytes);
+        made += allocations - before;
     }
-    const long made = allocations - before;
+    CHECK(hasRamped, "every change of the volume should ramp");
     CHECK(made == 0, "1000 IO cycles should allocate nothing (" << made << " allocations)");
+    const long before = allocations;
     ::operator delete(::operator new(1));
-    CHECK(allocations - before == made + 1, "the count should see an allocation");
+    CHECK(allocations - before == 1, "the count should see an allocation");
     device->StopIOImpl(kClient, 0);
 }
 

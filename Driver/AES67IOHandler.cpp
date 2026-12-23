@@ -194,8 +194,9 @@ void AES67IOHandler::processInput(float* outputData, UInt32 frameCount, UInt32 c
 void AES67IOHandler::applyLevel(const LevelControls& controls, LevelRamp& ramp, Float32* frames, UInt32 frameCount,
                                 UInt32 channelCount, Float64 sampleTime) const {
     // By media position, not device time: device time starts at 0 again at
-    // every start of IO, but no media position is used twice. So the first
-    // block after a start never follows on from the last one before it.
+    // every start of IO, but a new timeline starts far beyond the last one. So
+    // the first block after a start or a rate change never follows on from the
+    // last one before it, although the ramp lets a block be one frame off.
     const MediaClock::Snapshot clock = rtInterface_.mediaClock().snapshot();
     const int64_t position = clock.origin + static_cast<int64_t>(std::floor(sampleTime));
     const auto rampFrames = static_cast<uint32_t>(std::lround(clock.samplesPerTick * ticksPerRamp_));

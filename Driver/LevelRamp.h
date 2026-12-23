@@ -36,7 +36,8 @@ inline void applyGain(float* samples, size_t count, float gain) noexcept {
 //
 // Each block has the position of its first frame. A block that doesn't follow
 // on from the last one starts at its gain at once: there is no earlier audio
-// to join up with, and the last gain can be from long ago.
+// to join up with, and the last gain can be from long ago. One frame off still
+// follows on, because sample times that aren't whole can round either way.
 //
 // One LevelRamp is for one run of audio, and for one thread at a time.
 //
@@ -49,7 +50,7 @@ public:
     // RT-SAFE: no allocation, no locks
     void apply(float* samples, uint32_t frameCount, uint32_t channelCount, int64_t position, float gain,
                uint32_t rampFrames) noexcept {
-        if (position != nextPosition_) {
+        if (position + 1 < nextPosition_ || position - 1 > nextPosition_) {
             to_ = gain;
             framesLeft_ = 0;
         } else if (gain != to_) {

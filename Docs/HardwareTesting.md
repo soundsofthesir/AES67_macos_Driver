@@ -117,6 +117,7 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
 
 1. Mute the output of "AES67 Device" in Audio MIDI Setup. `aes67ctl status` should say `output   muted`.
 2. Run `sudo aes67ctl restart`. "AES67 Device" should not be muted any more, and `status` should not say so. Play audio again and check that the device plays it.
+3. Play a steady tone, such as a sine at 440 Hz. Mute and unmute the output a few times, then move its volume up and down. The tone should fade within a moment each time. Note any click you hear from the device.
 
 ## Replug and sleep tests
 

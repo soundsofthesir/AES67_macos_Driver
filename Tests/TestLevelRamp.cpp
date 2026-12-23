@@ -171,6 +171,25 @@ void testNewAudioStartsAtItsGain() {
     CHECK(play(stopped, in, {{0, 0.0f}}, {64}, 1 << 20) == silence, "a ramp should not go on after a stop");
 }
 
+void testOneFrameOffFollowsOn() {
+    std::cout << "A block that is one frame off still follows on" << std::endl;
+    for (const int64_t off : {-1, 1}) {
+        LevelRamp ramp;
+        play(ramp, ones(256), {{0, 1.0f}}, {64});
+        const Samples first = play(ramp, ones(64), {{0, 0.0f}}, {64}, 256 + off);
+        CHECK(first[0] > 0.9f && first[0] < 1.0f, "a change should ramp, " << off << " off (got " << first[0] << ")");
+        // Off by one again, in the middle of the ramp
+        const Samples second = play(ramp, ones(64), {{0, 0.0f}}, {64}, 320);
+        CHECK(std::abs(first.back() - second[0] - 1.0f / kRamp) < 1e-6f, "the ramp should go on, " << off << " off");
+    }
+    for (const int64_t off : {-2, 2}) {
+        LevelRamp ramp;
+        play(ramp, ones(256), {{0, 1.0f}}, {64});
+        CHECK(play(ramp, ones(64), {{0, 0.0f}}, {64}, 256 + off) == Samples(64 * kChannels, 0.0f),
+              "a jump of " << off << " should take the new gain at once");
+    }
+}
+
 void testRampsAreSeparate() {
     std::cout << "Two apps each have their own ramp" << std::endl;
     LevelRamp first;
@@ -192,6 +211,7 @@ int main() {
     testBlockSizes();
     testChangeDuringRamp();
     testNewAudioStartsAtItsGain();
+    testOneFrameOffFollowsOn();
     testRampsAreSeparate();
 
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
