@@ -3,6 +3,7 @@
 
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
@@ -298,6 +299,15 @@ bool isDefaultOutput() {
            current == *device;
 }
 
+/// As `log show --start` takes it, "2026-11-18 15:08:16".
+static std::string localTimeText(time_t time) {
+    tm local{};
+    localtime_r(&time, &local);
+    char text[32];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local);
+    return text;
+}
+
 std::string coreAudioStartTime() {
     std::string pidText;
     if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText) != 0) return "";
@@ -306,20 +316,19 @@ std::string coreAudioStartTime() {
     kinfo_proc info{};
     size_t size = sizeof(info);
     if (pid <= 0 || sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0) return "";
-    const time_t started = info.kp_proc.p_starttime.tv_sec;
-    tm local{};
-    localtime_r(&started, &local);
-    char text[32];
-    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local);
-    return text;
+    return localTimeText(info.kp_proc.p_starttime.tv_sec);
+}
+
+/// As AES67_DRIVER_PATH: tests can't choose what is in the log, or who may read it
+static std::string logTool() {
+    const char* path = usingSystemPaths() ? nullptr : env("AES67_LOG_TOOL_PATH");
+    return path ? path : "/usr/bin/log";
 }
 
 PtpLog lastPtpLog(const std::string& start) {
     if (start.empty()) return {};
     std::string output;
-    // As AES67_DRIVER_PATH: tests can't choose what is in the log, or who may read it
-    const char* logPath = usingSystemPaths() ? nullptr : env("AES67_LOG_TOOL_PATH");
-    const std::string tool = logPath ? logPath : "/usr/bin/log";
+    const std::string tool = logTool();
     const int status = run(
         {tool, "show", "--start", start, "--style", "compact", "--predicate",
          "subsystem == \"com.aes67driver\" AND "
@@ -329,6 +338,40 @@ PtpLog lastPtpLog(const std::string& start) {
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return ptpLogFrom(status, output);
+}
+
+static DriverNow driverNow() {
+    DriverNow driver;
+    const auto device = findDevice();
+    if (!device) return driver;
+    driver.isLoaded = true;
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    Float64 rate = 0;
+    UInt32 size = sizeof(rate);
+    if (AudioObjectGetPropertyData(*device, &address, 0, nullptr, &size, &rate) == noErr) driver.sampleRate = rate;
+
+    const std::string start = coreAudioStartTime();
+    if (start.empty()) return driver;
+    struct stat file {};
+    driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) > start;
+    std::string output;
+    const int status = run({logTool(), "show", "--start", start, "--style", "compact", "--predicate",
+                            "subsystem == \"com.aes67driver\" AND "
+                            "(composedMessage BEGINSWITH \"StreamManager: PTP \" OR "
+                            "composedMessage BEGINSWITH \"PTP: locked\" OR "
+                            "composedMessage BEGINSWITH \"PTP: not locked\")"},
+                           &output);
+    driver.isLogReadable = status == 0;  // 77 for an account that isn't an administrator
+    if (driver.isLogReadable) readClockLog(output, driver);
+    return driver;
+}
+
+SdpSources sdpSources() {
+    return {driverNow, NetworkInterfaceDetection::resolveIPv4Address, [](const std::string& address) {
+                return NetworkInterfaceDetection::getInterfaceMACAddress(
+                    NetworkInterfaceDetection::getInterfaceForIPAddress(address));
+            }};
 }
 
 std::string shortHostName() {

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
 #include <chrono>
 #include <optional>
@@ -72,6 +73,9 @@ std::string coreAudioStartTime();
 /// The driver's last PTP lock change, path delay message, and messages about
 /// another domain and an ignored grandmaster since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
+
+/// This Mac and its running driver, for `sdp`.
+SdpSources sdpSources();
 
 /// This Mac's short host name, for stream names.
 std::string shortHostName();

@@ -1,0 +1,51 @@
+/// @file SendSdp.h
+/// @brief `aes67ctl sdp`: prints the description (SDP) of a send stream, to
+/// paste into equipment that asks for one (#581).
+
+#pragma once
+
+#include "Args.h"
+#include "../../NetworkEngine/SendDescription.h"
+#include "../../NetworkEngine/StreamConfig.h"
+#include <functional>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <vector>
+
+namespace AES67 {
+namespace Ctl {
+
+/// The running driver, as far as its descriptions depend on it.
+struct DriverNow {
+    bool isLoaded{false};
+    std::optional<double> sampleRate;        ///< the device's, if it can be read
+    bool isFileNewer{false};                 ///< streams.json changed after coreaudiod started
+    bool isLogReadable{false};               ///< false: nothing below is known
+    std::optional<SdpPtpClock> grandmaster;  ///< the one its descriptions name now
+    bool isLocked{false};                    ///< its last "PTP: locked" or "PTP: not locked" line
+};
+
+/// Sets `grandmaster` and `isLocked` from the driver's lines in `log show` output.
+void readClockLog(const std::string& logShowOutput, DriverNow& driver);
+
+/// What the command asks this Mac. Tests pass their own.
+struct SdpSources {
+    std::function<DriverNow()> driver;
+    /// The IPv4 address that an interface setting sends to `destination` from, or ""
+    std::function<std::string(const std::string& setting, const std::string& destination)> address;
+    /// The MAC address of the interface with an IPv4 address, or ""
+    std::function<std::string(const std::string& address)> mac;
+};
+
+/// Prints to `out` the description of the one send stream of `streams` that
+/// the argument names by its name, address or address:port. It is the text
+/// that the driver announces, but for the o= version, which is the time now.
+/// If the driver doesn't send the stream, or what it says isn't known, there
+/// is only a reason on `err`. Remarks go to `err` too, so `out` can be pasted.
+/// @return the exit status
+int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, const SdpSources& mac, std::ostream& out,
+             std::ostream& err);
+
+}  // namespace Ctl
+}  // namespace AES67

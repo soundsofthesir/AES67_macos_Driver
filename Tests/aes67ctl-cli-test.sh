@@ -259,6 +259,17 @@ check "list shows a receive stream's source address" '"$CTL" list | grep -q "  f
 "$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
 check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
+# sdp (#581): a reason goes to stderr, so that stdout can be pasted
+"$CTL" sdp >/dev/null 2>"$DIR/err"
+check "sdp needs a stream" '[ $? -eq 2 ] && grep -q "usage: aes67ctl sdp" "$DIR/err"'
+"$CTL" sdp 239.69.252.1 >"$DIR/out" 2>"$DIR/err"
+check "sdp has no description of a receive stream" '[ $? -eq 1 ] && [ ! -s "$DIR/out" ] && grep -q "no send stream" "$DIR/err"'
+if "$CTL" version | grep -q "^running    not loaded"; then
+    "$CTL" add send 239.69.252.7 --interface lo0 --name "Desk" --no-restart >/dev/null
+    "$CTL" sdp Desk >"$DIR/out" 2>"$DIR/err"
+    check "sdp prints nothing while the driver isn't loaded" '[ $? -eq 1 ] && [ ! -s "$DIR/out" ] && grep -q "driver .*t loaded" "$DIR/err"'
+fi
+
 # A trim is set by hand. list shows it, and a replacement that keeps it says so (#172)
 rm -f "$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"

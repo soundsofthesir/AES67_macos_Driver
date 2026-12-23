@@ -11,6 +11,7 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/SendSdp.h"
 #include "RtspTestServer.h"
 #include <algorithm>
 #include <atomic>
@@ -1169,6 +1170,172 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+const char* const kGrandmaster = "00-1D-C1-FF-FE-12-34-56";
+
+SavedStreamEntry savedSend(const std::string& name, const std::string& address, const std::string& networkInterface) {
+    PersistedStreamConfig config;
+    config.networkInterface = networkInterface;
+    config.sdp.sessionName = name;
+    config.sdp.sessionID = 4242;
+    config.sdp.connectionAddress = address;
+    config.sdp.payloadType = 97;
+    config.sdp.direction = "sendonly";
+    config.sdp.framecount = 1;  // the driver goes by the packet time
+    // Out of date, as after a change of address or grandmaster
+    config.sdp.originAddress = "192.0.2.77";
+    config.sdp.sourceAddress = "192.0.2.77";
+    config.sdp.ptpMasterMAC = "AC-DE-48-FF-FE-00-11-22";
+    config.sdp.otherRefClocks = {"ptp=IEEE1588-2008:AC-DE-48-FF-FE-00-11-33:0"};
+    config.sdp.customAttributes["ts-refclk"] = "ptp=IEEE1588-2008:AC-DE-48-FF-FE-00-11-44:0";
+    return {config, {}};
+}
+
+// The driver announces this text, and `aes67ctl sdp` prints it
+void testDescribeSend() {
+    std::cout << "#581: the description of a send stream, byte for byte" << std::endl;
+    const SDPSession saved = savedSend("Desk", "239.69.1.2", "en9").config->sdp;
+    const std::string start =
+        "v=0\r\no=- 4242 0 IN IP4 192.0.2.10\r\ns=Desk\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\n"
+        "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\na=framecount:48\r\na=recvonly\r\n";
+    const std::string filter = "a=source-filter: incl IN IP4 239.69.1.2 192.0.2.10\r\n";
+    const SdpPtpClock clock{"IEEE1588-2008", kGrandmaster, 3};
+
+    std::string text = SDPParser::generate(describeSend(saved, "en9", "192.0.2.10", clock, ""));
+    CHECK(text == start + filter + "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:3\r\na=mediaclk:direct=0\r\n",
+          "with a grandmaster, got: " << text);
+    text = SDPParser::generate(describeSend(saved, "en9", "192.0.2.10", std::nullopt, "00-11-22-33-44-55"));
+    CHECK(text == start + filter + "a=ts-refclk:localmac=00-11-22-33-44-55\r\n", "without one, got: " << text);
+    text = SDPParser::generate(describeSend(saved, "auto", "192.0.2.10", std::nullopt, ""));
+    CHECK(text == start, "auto has no source filter, got: " << text);
+}
+
+void testClockLog() {
+    std::cout << "#581: the grandmaster in the driver's descriptions is read from its log" << std::endl;
+    const std::string prefix = "2026-12-23 15:08:16.123 Df coreaudiod[1:2] [com.aes67driver:general] ";
+    const std::string follows = prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}) + "\n";
+    const std::string locked = prefix + "PTP: locked to grandmaster AC-DE-48-FF-FE-00-11-22 via X, path delay 1.0 us\n";
+    const std::string notLocked = prefix + "PTP: not locked (no master); PTP lets go of the clock\n";
+    const auto read = [](const std::string& log) {
+        DriverNow driver;
+        readClockLog(log, driver);
+        return driver;
+    };
+    CHECK(!read("").grandmaster && !read("").isLocked, "nothing logged");
+    // The grandmaster can change without a new "PTP: locked" line
+    DriverNow driver = read(locked + follows);
+    CHECK(driver.isLocked && driver.grandmaster && driver.grandmaster->identity == kGrandmaster &&
+              driver.grandmaster->domain == 3,
+          "the announced one counts, not the one in the lock line");
+    driver = read(locked + follows + notLocked);
+    CHECK(!driver.isLocked && driver.grandmaster, "a short loss of lock keeps it");
+    CHECK(!read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n").grandmaster,
+          "gone once PTP lets go of the clock");
+    CHECK(!read(prefix + "StreamManager: PTP grandmaster nonsense, domain 0: x\n").grandmaster, "not a clock identity");
+}
+
+struct SdpRun {
+    int status;
+    std::string out;
+    std::string err;
+};
+
+SdpRun runSdp(const std::string& wanted, const std::vector<SavedStreamEntry>& streams, const DriverNow& driver,
+              const std::string& address = "192.0.2.10") {
+    Args args;
+    args.positional = {wanted};
+    const SdpSources mac{[&] { return driver; }, [&](const std::string&, const std::string&) { return address; },
+                         [](const std::string&) { return std::string("00-11-22-33-44-55"); }};
+    std::ostringstream out;
+    std::ostringstream err;
+    const int status = printSdp(args, streams, mac, out, err);
+    return {status, out.str(), err.str()};
+}
+
+DriverNow lockedDriver() {
+    DriverNow driver;
+    driver.isLoaded = true;
+    driver.sampleRate = 48000;
+    driver.isLogReadable = true;
+    driver.isLocked = true;
+    driver.grandmaster = SdpPtpClock{"IEEE1588-2008", kGrandmaster, 0};
+    return driver;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+void testPrintSdp() {
+    std::cout << "#581: sdp prints a send stream's description, and only that on stdout" << std::endl;
+    const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9"),
+                                                   savedSend("Booth", "192.0.2.50", "en9")};
+    for (const char* wanted : {"Desk", "239.69.1.2", "239.69.1.2:5004"}) {
+        const SdpRun run = runSdp(wanted, streams, lockedDriver());
+        CHECK(run.status == 0 && run.err.empty() && run.out.rfind("v=0\r\n", 0) == 0 && has(run.out, "s=Desk\r\n") &&
+                  has(run.out, std::string("a=ts-refclk:ptp=IEEE1588-2008:") + kGrandmaster + ":0\r\n"),
+              "by " << wanted << ", got: " << run.out << run.err);
+        const auto read = SDPParser::parseString(run.out);
+        CHECK(read && read->sessionID == 4242 && read->sessionVersion > 3900000000u, "with the time as its version");
+    }
+    const SdpRun unicast = runSdp("Booth", streams, lockedDriver());
+    CHECK(unicast.status == 0 && has(unicast.out, "c=IN IP4 192.0.2.50\r\n") &&
+              has(unicast.out, "a=source-filter: incl IN IP4 192.0.2.50 192.0.2.10\r\n"),
+          "a unicast stream too, got: " << unicast.out << unicast.err);
+
+    DriverNow driver = lockedDriver();
+    driver.isLocked = false;
+    SdpRun run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP isn't locked now"), "got: " << run.err);
+    driver.grandmaster.reset();
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && !has(run.out, "refclk:ptp") && !has(run.out, "mediaclk") &&
+              has(run.out, "a=ts-refclk:localmac=00-11-22-33-44-55\r\n") && has(run.err, "names no grandmaster"),
+          "without PTP it names the Mac's clock and warns, got: " << run.out << run.err);
+    driver = lockedDriver();
+    driver.isFileNewer = true;
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && !run.out.empty() && has(run.err, "changed after Core Audio started"), "got: " << run.err);
+
+    auto odd = streams;
+    odd[0].config->sdp.sessionName = "De\x1b[2Jsk";
+    run = runSdp("239.69.1.2", odd, lockedDriver());
+    CHECK(run.status == 0 && has(run.out, "s=De?[2Jsk\r\n") && !has(run.out, "\x1b") && has(run.err, "control characters"),
+          "a control character in the name, got: " << run.err);
+}
+
+void testSdpRefusals() {
+    std::cout << "#581: sdp prints no description that may be wrong" << std::endl;
+    const auto refused = [](const SdpRun& run, const std::string& reason) {
+        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason), "expected <" << reason << ">, got: " << run.err);
+    };
+    const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9")};
+    refused(runSdp("Dask", streams, lockedDriver()), "no send stream has the name or address Dask");
+    auto changed = streams;
+    changed[0].config->sdp.direction = "recvonly";
+    refused(runSdp("Desk", changed, lockedDriver()), "no send stream");
+    changed = streams;
+    changed[0].config->enabled = false;
+    refused(runSdp("Desk", changed, lockedDriver()), "disabled");
+    changed[0].config->sdp.sessionName = "Old";
+    changed.push_back(streams[0]);
+    CHECK(has(runSdp("239.69.1.2", changed, lockedDriver()).out, "s=Desk\r\n"), "a disabled one is no second match");
+    changed = {savedSend("Desk", "239.69.1.2", "en9"), savedSend("Desk", "239.69.1.3", "en9")};
+    refused(runSdp("Desk", changed, lockedDriver()), "  239.69.1.3:5004  Desk\n");
+    changed = streams;
+    changed[0].config->sdp.numChannels = 9;
+    refused(runSdp("Desk", changed, lockedDriver()), "at most 8 channels");
+
+    refused(runSdp("Desk", streams, lockedDriver(), ""), "en9 has no IPv4 address");
+    refused(runSdp("Desk", streams, DriverNow{}), "the driver isn't loaded");
+    DriverNow driver = lockedDriver();
+    driver.sampleRate = 96000;
+    refused(runSdp("Desk", streams, driver), "the stream is 48 kHz and the device runs at 96 kHz");
+    driver = lockedDriver();
+    driver.isLogReadable = false;
+    refused(runSdp("Desk", streams, driver), "can't read the driver's log");
+    driver = lockedDriver();
+    driver.grandmaster.reset();
+    refused(runSdp("Desk", streams, driver), "doesn't say which grandmaster");
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
@@ -1195,6 +1362,10 @@ int main() {
     testNmosDevices();
     testBrowseNmos();
     testListedOnce();
+    testDescribeSend();
+    testClockLog();
+    testPrintSdp();
+    testSdpRefusals();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

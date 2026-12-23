@@ -15,6 +15,8 @@ add_executable(aes67ctl
     PacketProbe.cpp
     PlayCheck.cpp
     KeepAlive.cpp
+    SendSdp.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/RTSPClient.cpp
