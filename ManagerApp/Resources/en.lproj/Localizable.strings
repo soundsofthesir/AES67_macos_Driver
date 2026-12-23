@@ -35,6 +35,10 @@
 "Core Audio Not Restarted" = "Core Audio Not Restarted";
 "The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 
+// DriverChanger.swift
+"Only administrators can change streams" = "Only administrators can change streams";
+"The driver gave no reason" = "The driver gave no reason";
+
 // DriverProblem.swift
 "Version" = "Version";
 "Driver not loaded" = "Driver not loaded";
@@ -55,6 +59,11 @@
 "could not start" = "could not start";
 "%1$@, %2$@" = "%1$@, %2$@";
 "Clock" = "Clock";
+
+// FoundStream.swift
+"Announces no AES67 streams" = "Announces no AES67 streams";
+"%1$@ kHz, this Mac runs at %2$@ kHz" = "%1$@ kHz, this Mac runs at %2$@ kHz";
+"Not enough free inputs" = "Not enough free inputs";
 
 // Stats.swift
 "%1$@ (+%2$@)" = "%1$@ (+%2$@)";
@@ -142,6 +151,7 @@
 "Settings" = "Settings";
 "Restart Core Audio" = "Restart Core Audio";
 "Sound stops for a moment" = "Sound stops for a moment";
+"Not saved" = "Not saved";
 
 // ManagerCommands.swift
 "Sample Rate" = "Sample Rate";
@@ -154,6 +164,22 @@
 "Recording" = "Recording";
 "Playing" = "Playing";
 
+// NetworkPane.swift
+"On the network" = "On the network";
+"Searching, up to 40 s" = "Searching, up to 40 s";
+"Other stream" = "Other stream";
+"No access to the local network" = "No access to the local network";
+"Open System Settings" = "Open System Settings";
+"The search failed" = "The search failed";
+"Add" = "Add";
+"Add %@" = "Add %@";
+
+// OtherStreamPane.swift
+"Add by" = "Add by";
+"No audio stream in this file" = "No audio stream in this file";
+"No audio stream in this text" = "No audio stream in this text";
+"Choose file" = "Choose file";
+
 // SettingsView.swift
 "Advanced view" = "Advanced view";
 "Show in menu bar" = "Show in menu bar";
@@ -165,6 +191,7 @@
 "Other" = "Other";
 "Recording: %@" = "Recording: %@";
 "Playing: %@" = "Playing: %@";
+"Add a receive stream" = "Add a receive stream";
 
 // StatsTables.swift
 "How long before its playout time the latest packet of the last second arrived" = "How long before its playout time the latest packet of the last second arrived";
@@ -188,6 +215,12 @@
 "Output" = "Output";
 "Channels %@" = "Channels %@";
 "Channel %@" = "Channel %@";
+"Use %lld ch" = "Use %lld ch";
+"Still announced" = "Still announced";
+"Yes" = "Yes";
+"Remove %@?" = "Remove %@?";
+"Keep" = "Keep";
+"Remove" = "Remove";
 
 // SystemChecksView.swift
 "PTP event" = "PTP event";

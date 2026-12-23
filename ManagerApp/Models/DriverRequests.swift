@@ -1,0 +1,71 @@
+import Foundation
+
+/// A change that the driver makes on request, as "aesq" takes it. The fields
+/// are in NetworkEngine/Control/ChangeRequests.h.
+enum StreamChange: Equatable {
+    /// The driver takes the first free inputs without `firstInput`, which counts from 1
+    case receive(sdp: String, interface: String, firstInput: Int?)
+    case remove([UUID])
+
+    var command: String {
+        switch self {
+        case .receive: return "add"
+        case .remove: return "remove"
+        }
+    }
+
+    /// The request's JSON. `revision` is the one of the list that the user saw.
+    func json(revision: UInt64) -> String {
+        var fields = [("command", jsonText(command)), ("revision", "\(revision)")]
+        switch self {
+        case .receive(let sdp, let interface, let firstInput):
+            fields += [("direction", jsonText("receive")), ("networkInterface", jsonText(interface))]
+            if let firstInput { fields.append(("deviceChannelStart", "\(firstInput - 1)")) }
+            fields.append(("sdp", jsonText(sdp)))
+        case .remove(let ids):
+            fields.append(("streamIDs", "[" + ids.map { jsonText($0.uuidString.lowercased()) }.joined(separator: ", ") + "]"))
+        }
+        return "{\n" + fields.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ",\n") + "\n}"
+    }
+}
+
+/// `text` as JSON has it, in quotes
+private func jsonText(_ text: String) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    // A String can always be encoded
+    return (try? encoder.encode(text)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+}
+
+/// What is written to "aesq"
+func driverRequest(key: String, id: String, json: String) -> String { "\(key)\n\(id)\n\(json)" }
+
+/// Whether `text` has the form of the driver's key. Nothing else that is in
+/// the key file must go to Core Audio.
+func isDriverKey(_ text: String) -> Bool {
+    text.utf8.count == driverKeyLength && text.utf8.allSatisfy { "0123456789abcdef".utf8.contains($0) }
+}
+
+let driverKeyLength = 64
+
+extension DriverMessage {
+    /// "aesq", when it is read
+    struct Results: Decodable, Equatable {
+        let results: [ChangeResult]
+    }
+
+    struct ChangeResult: Decodable, Equatable {
+        let id: String
+        let applied: Bool
+        /// Why not, in words for the user
+        var reason: String?
+        /// False if the change is lost at the next restart of Core Audio
+        var saved: Bool?
+        var saveProblem: String?
+        var added: [AddedStream]?
+    }
+
+    struct AddedStream: Decodable, Equatable {
+        let streamID: UUID
+    }
+}

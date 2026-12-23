@@ -119,6 +119,8 @@ final class CoreAudioDriverSource: DriverSource {
         FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
     }
 
+    func canReadKey() -> Bool { canReadDriverKey() }
+
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
 
     func users(of device: AudioObjectID) -> [DeviceUser]? { deviceUsers(of: device, from: CoreAudioProcesses()) }

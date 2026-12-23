@@ -64,14 +64,16 @@ let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: ni
 func driverData(_ streams: [StreamReading], ptp: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
                 source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true,
                 loadSeenAt: Date? = nil, protocolMinor: Int = 1, users: [DeviceUser]? = nil,
-                ptpInterface: String? = nil) -> DriverData {
+                ptpInterface: String? = nil, commands: [String] = []) -> DriverData {
     let clock = DriverMessage.Clock(source: source, sampleRate: 48000, stable: isStable, domain: 0)
     let status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
                                       streams: streams.compactMap(\.status))
-    let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: protocolMinor, commands: [], loadID: "1")
+    let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: protocolMinor, commands: commands, loadID: "1")
     var data = DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
                           loadSeenAt: loadSeenAt, ptpInterface: ptpInterface)
     data.users = users
+    data.revision = 7
+    data.hasKey = true
     return data
 }
 
@@ -146,4 +148,10 @@ enum Situation {
         reading(channel == 3 ? "Monitor desk, stage left, wedge 3 and side fill, spare feed from the splitter rack"
                     : "Artist port \(channel)", first: channel, count: 1)
     }
+}
+
+/// With an ID that a request can name, as the driver's own streams have
+func listed(_ stream: StreamReading, _ id: UUID = UUID()) -> StreamReading {
+    StreamReading(id: id.uuidString, entry: stream.entry, isReadable: true, status: stream.status,
+                  activity: stream.activity, change: stream.change, runningSince: stream.runningSince)
 }

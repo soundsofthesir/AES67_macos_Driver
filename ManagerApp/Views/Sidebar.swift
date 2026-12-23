@@ -4,13 +4,17 @@ struct Sidebar: View {
     let groups: StreamGroups
     let apps: AppsInUse
     @Binding var selection: String?
+    /// To add a receive stream. Nil if this user or the driver can't.
+    let add: (() -> Void)?
+    let needsAdministrator: Bool
 
     var body: some View {
         List(selection: $selection) {
-            section(localized("Receive"), groups.receive, note: receiveNote)
+            section(localized("Receive"), groups.receive, note: receiveNote, add: add)
             section(localized("Send"), groups.send,
                     note: apps.playing.isEmpty ? nil : localized("Playing: %@", apps.playing.joined(separator: ", ")))
             section(localized("Other"), groups.other)
+            if needsAdministrator { AdministratorsLine().padding(.top, 12) }
         }
         .listStyle(.sidebar)
     }
@@ -23,10 +27,11 @@ struct Sidebar: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ streams: [StreamReading], note: String? = nil) -> some View {
-        if !streams.isEmpty {
+    private func section(_ title: String, _ streams: [StreamReading], note: String? = nil,
+                         add: (() -> Void)? = nil) -> some View {
+        if !streams.isEmpty || add != nil {
             Section {
-                if let note {
+                if let note, !streams.isEmpty {
                     Text(note)
                         .font(.callout)
                         .foregroundColor(.secondary)
@@ -35,9 +40,28 @@ struct Sidebar: View {
                 }
                 ForEach(streams) { StreamRow(stream: $0).tag($0.id) }
             } header: {
-                Text(title).font(.headline).foregroundColor(.primary)
+                HStack {
+                    Text(title).font(.headline).foregroundColor(.primary)
+                    if let add {
+                        Spacer()
+                        Button("Add", action: add)
+                            .foregroundColor(.primary)
+                            .accessibilityLabel("Add a receive stream")
+                            .padding(.trailing, 8)
+                    }
+                }
             }
         }
+    }
+}
+
+struct AdministratorsLine: View {
+    var body: some View {
+        Text("Only administrators can change streams")
+            .font(.callout)
+            .foregroundColor(.secondary)
+            .lineLimit(nil)  // a sidebar has one line
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

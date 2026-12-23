@@ -9,18 +9,25 @@ enum WindowID {
 struct AES67ManagerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @StateObject private var model = ManagerModel(
-        monitor: DriverMonitor(),
-        settings: AppSettings(defaults: .standard),
-        interfaceNames: networkInterfaceNames,
-        appNames: namesOfApps,
-        appVersion: appVersion)
+    @StateObject private var model: ManagerModel
+    @StateObject private var changes: StreamChanges
     @StateObject private var device = DeviceControl()
+
+    init() {
+        let model = ManagerModel(
+            monitor: DriverMonitor(),
+            settings: AppSettings(defaults: .standard),
+            interfaceNames: networkInterfaceNames,
+            appNames: namesOfApps,
+            appVersion: appVersion)
+        _model = StateObject(wrappedValue: model)
+        _changes = StateObject(wrappedValue: StreamChanges(model: model))
+    }
 
     var body: some Scene {
         // One window, which openWindow shows again after it was closed
         Window("AES67 Manager", id: WindowID.main) {
-            MainWindow(model: model, device: device)
+            MainWindow(model: model, device: device, changes: changes)
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 900, height: 560)

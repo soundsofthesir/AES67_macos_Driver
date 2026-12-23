@@ -76,6 +76,12 @@ final class DriverMonitor: ObservableObject {
         perform { $0.setWantsUsers(wanted) }
     }
 
+    /// Reads the stream list. `done` runs on the main thread once `connection` has it.
+    func readStreamList(then done: @escaping () -> Void) {
+        perform { $0.handle(.streamListChanged) }
+        queue.async { DispatchQueue.main.async(execute: done) }
+    }
+
     private func changeWatches(_ changed: DriverReadingPace, by change: Int) {
         queue.async { [weak self] in
             guard let self else { return }

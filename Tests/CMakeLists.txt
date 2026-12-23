@@ -1367,11 +1367,19 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Models/AppNames.swift
         ${MANAGER_APP_DIR}/Models/ManagerModel.swift
         ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+        ${MANAGER_APP_DIR}/Models/DriverRequests.swift
+        ${MANAGER_APP_DIR}/Models/DriverChanger.swift
+        ${MANAGER_APP_DIR}/Models/ReceiveChoices.swift
+        ${MANAGER_APP_DIR}/Models/FoundStream.swift
+        ${MANAGER_APP_DIR}/Models/NetworkSearch.swift
+        ${MANAGER_APP_DIR}/Models/StreamChanges.swift
         ${MANAGER_APP_DIR}/Tests/Situations.swift
         ${MANAGER_APP_DIR}/Tests/WindowTests.swift
         ${MANAGER_APP_DIR}/Tests/HistoryTests.swift
         ${MANAGER_APP_DIR}/Tests/ModelTests.swift
         ${MANAGER_APP_DIR}/Tests/DriverTests.swift
+        ${MANAGER_APP_DIR}/Tests/ChangeTests.swift
+        ${MANAGER_APP_DIR}/Tests/SearchTests.swift
         ${MANAGER_APP_DIR}/Tests/main.swift)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers

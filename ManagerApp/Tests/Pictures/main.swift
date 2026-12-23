@@ -34,7 +34,8 @@ func now(_ streams: [StreamReading], ptp clock: DriverMessage.Ptp? = ptp(), at t
          users: [DeviceUser] = [reaper, browser]) -> DriverData {
     var clock = clock
     if clock?.receiving == true { clock?.networkInterface = "en0" }
-    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0")
+    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0",
+                          commands: ["add", "remove"])
     data.descriptions = Dictionary(uniqueKeysWithValues: streams
         .filter { $0.entry.direction == .send && $0.activity == .playing }
         .compactMap { stream in stream.status.map { ($0.id, "v=0") } })
@@ -155,8 +156,117 @@ func draw(_ name: String, _ view: some View, size: CGSize? = nil, hasToolbar: Bo
 }
 
 @available(macOS 14, *)
-func drawWindow(_ name: String, _ model: ManagerModel, size: CGSize = CGSize(width: 900, height: 560)) {
-    draw(name, MainWindow(model: model, device: DeviceControl()), size: size, hasToolbar: true)
+func drawWindow(_ name: String, _ model: ManagerModel, _ changes: StreamChanges? = nil,
+                size: CGSize = CGSize(width: 900, height: 560)) {
+    draw(name, MainWindow(model: model, device: DeviceControl(), changes: changes ?? changing(model)), size: size,
+         hasToolbar: true)
+}
+
+/// Gives every change the same result, without a driver
+final class PictureTarget: ChangeTarget {
+    let result: String
+    private var id = ""
+    init(result: String) { self.result = result }
+    func readKey() -> String? { String(repeating: "0", count: driverKeyLength) }
+    func write(_ request: String) -> RequestAnswer {
+        id = String(request.split(separator: "\n")[1])
+        return .taken
+    }
+    func readResults() -> String? { "{\"results\": [{\"id\": \"\(id)\", \(result)}]}" }
+    func localInterfaces() -> [String] { ["en0"] }
+}
+
+/// The window's steps, with a search that has found `lines`
+func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd? = nil,
+              result: String = "\"applied\": false", steps: (StreamChanges) -> Void = { _ in }) -> StreamChanges {
+    let search = NetworkSearch(start: { _, line, ended in
+        lines.forEach { line(Data($0.utf8)) }
+        if let ends { DispatchQueue.main.async { ended(ends) } }
+        return {}
+    }, pause: 1000, retryPause: 1000)
+    let changes = StreamChanges(model: model, changer: DriverChanger(target: PictureTarget(result: result)),
+                                search: search, localInterfaces: { ["en0"] })
+    model.setVisible(UUID(), true)
+    settle()
+    steps(changes)
+    settle()
+    return changes
+}
+
+func foundLine(_ name: String, _ address: String, _ channels: Int, _ sender: String, rate: Int = 48000) -> String {
+    "{\"stream\": {\"name\": \"\(name)\", \"address\": \"\(address)\", \"port\": 5004, \"channels\": \(channels), "
+        + "\"sampleRate\": \(rate), \"sender\": \"\(sender)\", \"sdp\": \"v=0\"}}"
+}
+
+/// As in the design, with one that is received already
+let onTheNetwork = [
+    foundLine("FOH Mix", "239.69.12.9", 2, "10.46.70.31"),
+    foundLine("Stage Box 9-16", "239.69.12.17", 8, "10.46.70.20"),
+    foundLine("Broadcast Return", "239.69.14.2", 2, "10.46.70.44"),
+    foundLine("Video Wall", "239.69.15.1", 2, "10.46.70.52", rate: 96000),
+    "{\"silent\": {\"name\": \"FOH-Console\", \"addresses\": [\"10.46.70.60\"]}}",
+    "{\"unreadable\": {\"name\": \"Monitor desk, stage left, wedge 3 and side fill\", \"sender\": \"10.46.70.61\", "
+        + "\"problem\": \"its description can't be read: its line a=ptime:fast\"}}"
+]
+
+let artistSDP = "v=0\no=- 18446744073709551999 1 IN IP4 10.46.70.60\ns=Artist 1-8\nc=IN IP4 239.69.20.1/32\nt=0 0\n"
+    + "m=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/8\na=ptime:1"
+
+/// The panes that add and remove streams, each at its usual size and at the smallest one
+@available(macOS 14, *)
+func drawChanges() {
+    let streams = Situation.runningNow.map { listed($0) }
+    let faulty = Situation.faultyNow.map { listed($0) }
+    for (suffix, isAdvanced, size) in [("", false, CGSize(width: 900, height: 560)),
+                                       ("-advanced", true, CGSize(width: 900, height: 560)),
+                                       ("-smallest", true, MainWindow.smallestSize)] {
+        func new(_ streams: [StreamReading], selected: StreamReading? = nil) -> ManagerModel {
+            model(.connected(now(streams)), selected: selected?.id, isAdvanced: isAdvanced)
+        }
+        func window(_ name: String, _ model: ManagerModel, _ changes: StreamChanges) {
+            drawWindow(name + suffix, model, changes, size: size)
+        }
+        var shown = new(streams)
+        window("30-network", shown, changing(shown, finds: onTheNetwork, ends: .complete) { $0.show(.network) })
+        shown = new([])
+        window("31-network-searching", shown, changing(shown, finds: [onTheNetwork[1]]))
+        shown = new(streams)
+        window("32-network-denied", shown,
+               changing(shown, finds: ["{\"denied\": true}"], ends: .failed("")) { $0.show(.network) })
+        shown = new(streams)
+        let refused = "\"applied\": false, \"reason\": \"The streams have changed meanwhile. Look at them again first\""
+        window("33-network-refused", shown, changing(shown, finds: onTheNetwork, ends: .complete, result: refused) {
+            $0.show(.network)
+            settle()
+            $0.add($0.foundStreams[2])
+        })
+        shown = new(streams)
+        window("34-other-stream", shown, changing(shown) { $0.show(.other) })
+        shown = new(streams, selected: streams[1])
+        window("35-remove", shown, changing(shown) { $0.ask(aboutRemoving: streams[1]) })
+        shown = new(faulty, selected: faulty[2])
+        window("36-use-2-channels", shown, changing(shown, finds: [foundLine("Comms Program", "239.69.13.1", 2, "10.46.70.35")]))
+        shown = new(faulty, selected: faulty[1])
+        window("37-still-announced", shown, changing(shown, finds: [onTheNetwork[0]]))
+        shown = new(streams)
+        let unsaved = "\"applied\": true, \"saved\": false, "
+            + "\"saveProblem\": \"Failed to replace streams.json: No space left on device\""
+        window("38-not-saved", shown, changing(shown, finds: onTheNetwork, result: unsaved) {
+            $0.show(.network)
+            settle()
+            $0.add($0.foundStreams[1])
+        })
+    }
+    var data = now(streams)
+    data.hasKey = false
+    drawWindow("39-standard-user", model(.connected(data)))
+    data.streams = []
+    drawWindow("40-standard-user-no-streams", model(.connected(data)))
+    let size = CGSize(width: 640, height: 400)
+    let changes = changing(model(.connected(now(streams))))
+    draw("41-other-stream-sdp", OtherStreamPane(changes: changes, sdp: artistSDP), size: size)
+    draw("42-other-stream-wrong-sdp", OtherStreamPane(changes: changes, sdp: "v=0"), size: size)
+    draw("43-other-stream-address", OtherStreamPane(changes: changes, way: .address), size: size)
 }
 
 // Tests/pictures.sh starts the tool a second time for this one, as AppKit reads
@@ -168,6 +278,11 @@ if #available(macOS 14, *), NSScroller.preferredScrollerStyle == .legacy, UserDe
 }
 
 if #available(macOS 14, *) {
+    // Only these, if asked for
+    if CommandLine.arguments.contains("changes") {
+        drawChanges()
+        exit(0)
+    }
     let faulty = now(Situation.faultyNow)
     let running = now(Situation.runningNow)
     let long = Situation.many[2].name
@@ -202,4 +317,5 @@ if #available(macOS 14, *) {
     draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(now(Situation.runningNow, ptp: noNetwork)))) {})
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
     draw("24-settings", SettingsView(model: model(.connected(running))))
+    drawChanges()
 }

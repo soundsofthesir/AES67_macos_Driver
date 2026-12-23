@@ -154,7 +154,8 @@ extension StreamReading {
             // A port has no thousands separator
             facts.append(Fact(label: localized("Address"), value: entry.port.map { "\(address):\($0)" } ?? address))
         }
-        if entry.direction == .receive, let sender = entry.sourceAddress ?? entry.originAddress {
+        if entry.direction == .receive, let sender = entry.sourceAddress ?? entry.originAddress,
+           sender != unknownSender {
             facts.append(Fact(label: localized("Sender"), value: sender))
         }
         let format = [entry.encoding, entry.sampleRate.map { localized("%@ kHz", kilohertzText($0)) },

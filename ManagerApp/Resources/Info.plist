@@ -14,6 +14,15 @@
     <string>AES67 Manager</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Finds the streams on your network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_netaudio-arc._udp</string>
+        <string>_nmos-node._tcp</string>
+        <string>_nmos-query._tcp</string>
+        <string>_rtsp._tcp</string>
+    </array>
     <key>LSUIElement</key>
     <false/>
     <key>LSMinimumSystemVersionByArchitecture</key>

@@ -5,6 +5,15 @@ enum ManagerTab: CaseIterable {
     case streams, channels, stats
 }
 
+/// What the main part of the Streams tab shows
+enum StreamsPane {
+    case stream
+    /// The streams on the network, to add
+    case network
+    /// An SDP or an address, to add a stream that isn't announced
+    case other
+}
+
 /// What the window and the menu bar item show. It collects the driver's
 /// readings, as DriverMonitor has only the last two. Used on the main thread.
 final class ManagerModel: ObservableObject {
@@ -18,6 +27,9 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var apps = AppsInUse()
 
     @Published var tab = ManagerTab.streams {
+        didSet { updateDescriptionReads() }
+    }
+    @Published var pane = StreamsPane.stream {
         didSet { updateDescriptionReads() }
     }
     @Published private var chosenStream: String? {
@@ -164,7 +176,7 @@ final class ManagerModel: ObservableObject {
 
     /// Reads the SDPs only while the window can offer one to copy
     private func updateDescriptionReads() {
-        let isWanted = isAdvanced && tab == .streams && !visibleViews.isEmpty
+        let isWanted = isAdvanced && tab == .streams && pane == .stream && !visibleViews.isEmpty
             && selectedStream?.entry.direction == .send
         guard isWanted != readsDescriptions else { return }
         readsDescriptions = isWanted
@@ -232,11 +244,29 @@ final class ManagerModel: ObservableObject {
         return streams.first { $0.id == chosenStream } ?? streams.first
     }
 
+    /// Without a stream to show, the window has the ones to add
+    var shownPane: StreamsPane { pane == .stream && selectedStream == nil ? .network : pane }
+    /// Whether the window can add and remove streams
+    var canChange: Bool { data?.canChange ?? false }
+    /// Whether another user could
+    var needsAdministrator: Bool { data.map { $0.takesChanges && !$0.hasKey } ?? false }
+    var isWindowVisible: Bool { !visibleViews.isEmpty }
+
+    /// Reads the streams after a change. `done` runs once `data` has it.
+    func readStreams(then done: @escaping () -> Void) {
+        guard let monitor else {
+            done()
+            return
+        }
+        monitor.readStreamList(then: done)
+    }
+
     /// A view can write the same choice again while it is updated. That is no
     /// change, as with isInMenuBar.
     func select(_ streamID: String?) {
-        guard let streamID, streamID != chosenStream || tab != .streams else { return }
+        guard let streamID, streamID != chosenStream || tab != .streams || pane != .stream else { return }
         chosenStream = streamID
+        pane = .stream
         tab = .streams
     }
 

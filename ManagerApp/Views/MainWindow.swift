@@ -3,6 +3,7 @@ import SwiftUI
 struct MainWindow: View {
     @ObservedObject var model: ManagerModel
     @ObservedObject var device: DeviceControl
+    @ObservedObject var changes: StreamChanges
 
     /// Wide enough for a stream and for the tables of Stats
     static let smallestSize = CGSize(width: 760, height: 400)
@@ -11,7 +12,10 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let fault = model.networkFault { NetworkFaultBar(fault: fault) }
+            if let fault = model.networkFault { FaultBar(text: fault.text, detail: fault.detail) }
+            if let problem = changes.saveProblem {
+                FaultBar(text: localized("Not saved"), detail: problem)
+            }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: Self.smallestSize.width, minHeight: Self.smallestSize.height)
@@ -27,11 +31,18 @@ struct MainWindow: View {
             ProblemView(problem: problem, device: device)
         } else if let data = model.data {
             switch model.tab {
-            case .streams where data.streams.isEmpty: Text("No streams").font(.title2)
-            case .streams: StreamsView(model: model)
+            case .streams where data.streams.isEmpty && !data.canChange: noStreams
+            case .streams: StreamsView(model: model, changes: changes)
             case .channels: ChannelsView(streams: data.streams) { model.select($0) }
             case .stats: StatsView(model: model, data: data)
             }
+        }
+    }
+
+    private var noStreams: some View {
+        VStack(spacing: 12) {
+            Text("No streams").font(.title2)
+            if model.needsAdministrator { AdministratorsLine() }
         }
     }
 }
@@ -43,21 +54,41 @@ private struct WindowWidth: PreferenceKey {
 
 private struct StreamsView: View {
     @ObservedObject var model: ManagerModel
+    @ObservedObject var changes: StreamChanges
 
     var body: some View {
         // Under the toolbar, as the switch in it must stay in its place in every
         // tab. A NavigationSplitView moves it to the right of the sidebar.
         HSplitView {
-            Sidebar(groups: model.groups, apps: model.apps,
-                    selection: Binding(get: { model.selectedStream?.id }, set: { model.select($0) }))
+            Sidebar(groups: model.groups, apps: model.apps, selection: selection,
+                    add: model.canChange ? { changes.show(.network) } : nil,
+                    needsAdministrator: model.needsAdministrator)
                 .frame(minWidth: 216, maxWidth: 360, maxHeight: .infinity)
-            if let stream = model.selectedStream {
+            pane
+                .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+        }
+    }
+
+    private var selection: Binding<String?> {
+        Binding(get: { model.shownPane == .stream ? model.selectedStream?.id : nil }, set: { id in
+            guard let id, id != model.selectedStream?.id || model.shownPane != .stream else { return }
+            changes.forgetQuestions()
+            model.select(id)
+        })
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch changes.replacedStream == nil ? model.shownPane : .stream {
+        case .network: NetworkPane(changes: changes, search: changes.search, isAdvanced: model.isAdvanced)
+        case .other: OtherStreamPane(changes: changes)
+        case .stream:
+            if let stream = changes.shownStream {
                 StreamPane(stream: stream, streams: model.data?.streams ?? [],
                            lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced,
-                           sdp: model.selectedSDP)
+                           sdp: model.selectedSDP, canChange: model.canChange, changes: changes,
+                           search: changes.search)
                     .id(stream.id)  // another stream starts at the top
-                    .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
-                    .layoutPriority(1)
             }
         }
     }
@@ -166,14 +197,16 @@ private struct SettingsButton: View {
     private var label: some View { Label("Settings", systemImage: "slider.horizontal.3") }
 }
 
-private struct NetworkFaultBar: View {
-    let fault: NetworkFault
+/// A fault that isn't one stream's, over the whole window
+private struct FaultBar: View {
+    let text: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                FaultText(text: fault.text).fontWeight(.semibold)
-                if let detail = fault.detail { Text(detail) }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                FaultText(text: text).fontWeight(.semibold).fixedSize()
+                if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
@@ -181,15 +214,7 @@ private struct NetworkFaultBar: View {
             .accessibilityElement(children: .combine)
             Divider()
         }
-        .onAppear(perform: announce)
-    }
-
-    private func announce() {
-        guard let window = NSApp.mainWindow else { return }
-        NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-            .announcement: [fault.text, fault.detail].compactMap { $0 }.joined(separator: " "),
-            .priority: NSAccessibilityPriorityLevel.high.rawValue
-        ])
+        .onAppear { announce([text, detail].compactMap { $0 }.joined(separator: " ")) }
     }
 }
 
