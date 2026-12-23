@@ -44,7 +44,7 @@ expect "Markdown, with a space and an accent" pull_request true "$text" A "Docs/
 expect "text in a draft reports no check" pull_request false "macos_jobs=[];clang_tidy=false" M LICENSE
 expect "code in a draft reports no check" pull_request false 'macos_jobs=["release"];clang_tidy=false' M ManagerApp/build.sh
 expect "text pushed to main" push true "$text" M README.md
-expect "code pushed to main runs everything" push true "" M ManagerApp/Views/ContentView.swift
+expect "code pushed to main runs everything" push true "" M ManagerApp/Views/MainWindow.swift
 expect "an empty diff runs everything" pull_request true ""
 
 # A list that stops in the middle of an entry runs everything
@@ -82,7 +82,7 @@ pr "the check of the test lists" "" false M .github/scripts/check-test-lists.sh
 pr "the libASPL clone" "$all" true M .github/scripts/clone-libaspl.sh
 pr "a script that all three jobs run" "$all" true M .github/scripts/test-summary.py
 
-pr "the Manager app" "release" false M ManagerApp/Views/ContentView.swift M ManagerApp/build.sh M README.md
+pr "the Manager app" "release" false M ManagerApp/Views/MainWindow.swift M ManagerApp/build.sh M README.md
 pr "the Manager app and the test list" "$all" false M ManagerApp/build.sh M Tests/CMakeLists.txt
 pr "the installer" "release" false M Installer/uninstall.sh M Tests/Installer/test-uninstall.sh
 pr "an example SDP file" "release" false M Docs/Examples/riedel_artist_8ch.sdp

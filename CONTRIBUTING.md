@@ -63,7 +63,7 @@ A new `Tests/TestName.cpp` runs only if it is in two lists:
 
 The Lint job fails if one is missing. A test that uses multicast groups or fixed ports also needs a row in the table in `Tests/CMakeLists.txt`, its name in `AES67_NETWORK_TESTS` there, and a row for its ports in `kPortRows` in `Tests/TestPorts.h`.
 
-Checks for the Manager app's models go in `ManagerApp/Tests`, which `ctest` runs as `ManagerAppHelpers`.
+Checks for the Manager app's models go in `ManagerApp/Tests`, which `ctest` runs as `ManagerAppHelpers`. After a change to a view, run `ManagerApp/Tests/pictures.sh <folder>` and look at the pictures: it draws the window in each situation, in light and dark, without opening the app.
 
 ## The audio thread
 
@@ -94,7 +94,7 @@ Tests/           Test suites
 Docs/            Design plan and investigation write-ups
 Installer/       Installer package scripts
 Examples/        Channel mapper and SDP parser examples
-ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how to translate it
+ManagerApp/      SwiftUI app (shows the driver's status, read only); Docs/Translation.md says how to translate it
 ```
 
 ## Testing tools

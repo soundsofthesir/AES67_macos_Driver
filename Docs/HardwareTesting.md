@@ -227,9 +227,11 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 
 The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
 
-1. Click Open Firewall Settings in the PTP panel. Report which pane opens, and your macOS version.
-2. Without the mouse, choose channels and streams in the Advanced view of Channel Mapping and in Diagnostic.
-3. In System Settings > Displays, choose the largest text, and open Channel Mapping. Report whether you can reach its Done button.
+1. Record from AES67 Device with a receive stream, then unplug the stream's sender. Report how long the window takes to say "No packets for", and whether the symbol in the menu bar gets its warning sign with the window closed. That can take 30 seconds.
+2. Without the mouse, choose each stream, then the Channels view, and open a stream from there.
+3. Turn on VoiceOver and go through the window. Report what it leaves out or says twice.
+4. In System Settings > Displays, choose the largest text. Report any text in the window that is cut off.
+5. Choose Driver > System Checks and click Firewall Settings. Report which pane opens, and your macOS version.
 
 ## PTP tests
 
