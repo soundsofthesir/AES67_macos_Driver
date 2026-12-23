@@ -35,6 +35,10 @@ done
 [ -x "$stage/usr/local/bin/aes67ctl" ] || fail "aes67ctl did not install executable"
 [ -x "$stage/usr/local/bin/aes67driver-uninstall" ] || fail "the uninstaller did not install executable"
 
+# CI builds the spikes in Tools/ too, and they must never be installed
+probes="$(find "$stage" -name '*Probe*')"
+[ -z "$probes" ] || fail "a spike was installed: $probes"
+
 shopt -s nullglob
 examples=("$stage/usr/local/share/doc/AES67Driver/examples/"*.sdp)
 shopt -u nullglob

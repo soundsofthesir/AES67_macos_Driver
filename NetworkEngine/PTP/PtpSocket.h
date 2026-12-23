@@ -32,6 +32,8 @@ public:
         // Join the group on this interface, 0 for interfaceIndex. Sending
         // still goes by interfaceIndex
         unsigned groupInterfaceIndex{0};
+        // Ask the kernel which address each packet was sent to (destination())
+        bool receiveDestination{false};
     };
 
     Socket() = default;
@@ -78,6 +80,10 @@ public:
     /// @param sourceAddress Sender's IPv4 address in network byte order.
     long receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t& sourceAddress);
 
+    /// Where the packet last received was sent to, in network byte order: a
+    /// group, or our own address. 0 if unknown, as without Options::receiveDestination
+    uint32_t destination() const { return destination_; }
+
     /// @param address IPv4 address in network byte order.
     /// @return false, with errno set, if it could not be sent.
     bool sendTo(uint32_t address, uint16_t port, const uint8_t* data, size_t size);
@@ -92,6 +98,7 @@ private:
     int fd_{-1};
     Options options_;  // of the last open()
     bool inGroup_{false};
+    uint32_t destination_{0};
     std::string markFailure_;
     std::string timestampFailure_;
     std::string optionFailures_;

@@ -297,126 +297,6 @@ void checkHeardRun(const std::vector<float>& region, size_t tonePackets, size_t 
                << silentPackets * kFramesPerPacket << "; " << why << ")");
 }
 
-// Records when each packet sent to a group reached this host, by the kernel
-// timestamp the receiver judges lateness by (SO_TIMESTAMP_MONOTONIC). The
-// kernel stamps a packet as it queues it, so the log is read after the run.
-class ArrivalLog {
-public:
-    struct Arrival {
-        uint32_t ssrc{0};
-        uint16_t sequence{0};
-        uint32_t timestamp{0};
-        uint64_t hostTime{0};  // 0 if the kernel gave no timestamp
-    };
-
-    ArrivalLog(const char* group, uint16_t port) {
-        fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-        int on = 1;
-        setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-        setsockopt(fd_, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
-        setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, sizeof(on));
-        int bufferBytes = 4 * 1024 * 1024;  // holds a whole run
-        setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &bufferBytes, sizeof(bufferBytes));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-        ip_mreq mreq{};
-        mreq.imr_multiaddr.s_addr = inet_addr(group);
-        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
-    }
-    ~ArrivalLog() { if (fd_ >= 0) close(fd_); }
-    ArrivalLog(const ArrivalLog&) = delete;
-    ArrivalLog& operator=(const ArrivalLog&) = delete;
-
-    /// Every packet queued so far, in the order it arrived.
-    std::vector<Arrival> read() {
-        std::vector<Arrival> arrivals;
-        uint8_t packet[2048];
-        char control[CMSG_SPACE(sizeof(uint64_t)) + 64];
-        for (;;) {
-            iovec iov{packet, sizeof(packet)};
-            msghdr msg{};
-            msg.msg_iov = &iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = control;
-            msg.msg_controllen = sizeof(control);
-            const ssize_t size = recvmsg(fd_, &msg, MSG_DONTWAIT);
-            if (size < 0) break;
-            if (size < 12) continue;
-            Arrival arrival;
-            for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-                if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP_MONOTONIC) {
-                    uint64_t ticks = 0;
-                    std::memcpy(&ticks, CMSG_DATA(c), sizeof(ticks));
-                    arrival.hostTime = hostTimeFromKernelTimestamp(ticks);
-                }
-            }
-            const auto word = [&packet](size_t at) {
-                return uint32_t{packet[at]} << 24 | uint32_t{packet[at + 1]} << 16 | uint32_t{packet[at + 2]} << 8 |
-                       uint32_t{packet[at + 3]};
-            };
-            arrival.sequence = static_cast<uint16_t>(packet[2] << 8 | packet[3]);
-            arrival.timestamp = word(4);
-            arrival.ssrc = word(8);
-            arrivals.push_back(arrival);
-        }
-        return arrivals;
-    }
-
-private:
-    int fd_{-1};
-};
-
-struct ArrivalCheck {
-    size_t seen{0};       // of the stream's packets, with a kernel timestamp
-    size_t late{0};       // of those, too late to be heard in full
-    double worstMs{0.0};  // furthest behind the schedule
-};
-
-// Judges the packets numbered firstSeq to firstSeq + count - 1 from `ssrc` by
-// when they reached this host, as the receiver does. The first of them to
-// arrive sets the schedule: the receiver places it to end at its arrival, a
-// link offset ahead of the read point. A later packet more than a link offset
-// less one packet time behind that schedule arrives after the read point has
-// passed its first frame, so it may be dropped as late or heard only in part.
-//
-// The sender's pacer can't see all of that (#327). The loopback delivery can
-// be held back on a loaded machine. So can the sender between its first send
-// and the pacer's first look at the clock, which moves the whole schedule the
-// pacer judges by later than the receiver's.
-ArrivalCheck checkArrivals(const std::vector<ArrivalLog::Arrival>& arrivals, uint32_t ssrc, uint16_t firstSeq,
-                           uint16_t count) {
-    constexpr double kLateFrames = kTestLinkOffset - kFramesPerPacket;
-    constexpr double kSampleRate = 48000.0;
-    const HostTimebase timebase = HostTimebase::current();
-    const double nanosPerTick = static_cast<double>(timebase.numer) / timebase.denom;
-    ArrivalCheck check;
-    const ArrivalLog::Arrival* first = nullptr;
-    for (const auto& arrival : arrivals) {
-        if (arrival.ssrc != ssrc || arrival.hostTime == 0 ||
-            static_cast<uint16_t>(arrival.sequence - firstSeq) >= count) {
-            continue;
-        }
-        if (first == nullptr) first = &arrival;
-        ++check.seen;
-        const auto ticks = static_cast<int64_t>(arrival.hostTime - first->hostTime);
-        const double arrivedFrames = static_cast<double>(ticks) * nanosPerTick * kSampleRate / 1e9;
-        const double behindFrames = arrivedFrames - static_cast<int32_t>(arrival.timestamp - first->timestamp);
-        check.worstMs = std::max(check.worstMs, behindFrames * 1000.0 / kSampleRate);
-        if (behindFrames > kLateFrames) ++check.late;
-    }
-    return check;
-}
-
-std::string arrivalSummary(const ArrivalCheck& check) {
-    std::ostringstream out;
-    out << check.late << " arrived late, worst " << check.worstMs << " ms behind on arrival";
-    return out.str();
-}
-
 // A receiver follows a restarted sender after a run of packets covering
 // kSourceSwitchSeconds whose arrival margins agree within a quarter of the
 // link offset. A sender stall longer than that breaks the run, which starts
@@ -1773,6 +1653,106 @@ void testManagerRejoinsRtcpSockets() {
     manager.setIOActive(false);
 }
 
+// #489: a group that isn't heard after its interface changed is left and joined
+// again soon. Simulated time.
+void testGroupIsJoinedAgainAfterAnInterfaceChange() {
+    std::cout << "#489: a group silent after an interface change is joined again without the long wait" << std::endl;
+    RTP::RTPSocket rx;
+    CHECK(rx.openReceiver("239.69.99.248", testPort(26938), if_nametoindex("lo0")), "the receiver should open");
+    GroupRejoin rejoin;  // the default 10 s, 30 s, 1 s and 2 s
+    const auto at = [&](uint64_t seconds, uint64_t received) {
+        rejoin.poll({{&rx, received, 0}}, (1000 + seconds) * 1'000'000'000);
+    };
+    at(0, 5);
+    rejoin.interfaceChanged(rx);
+    at(1, 0);  // the restart set the counter back
+    at(2, 3);
+    at(3, 3);
+    at(4, 3);
+    CHECK(rx.inGroup(), "a stream that hears its sender after the change stays");
+
+    rejoin.interfaceChanged(rx);
+    at(5, 0);
+    at(6, 0);
+    CHECK(rx.inGroup(), "a silent one waits 2 s");
+    at(7, 0);
+    CHECK(!rx.inGroup(), "then leaves");
+    at(8, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 1, "and joins again");
+    // The switch may have missed that report: the usual 10 s run on
+    at(14, 0);
+    CHECK(rx.inGroup(), "it stays until 10 s after the change");
+    at(15, 0);
+    CHECK(!rx.inGroup(), "then leaves as in any silence");
+    at(16, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 2, "and joins again");
+    at(45, 0);
+    CHECK(rx.inGroup(), "from then on 30 s after each join");
+    at(46, 0);
+    CHECK(!rx.inGroup(), "it leaves again");
+    at(47, 0);
+    at(76, 0);
+    CHECK(rx.inGroup() && rejoin.rejoins() == 3, "every 31 s");
+    at(77, 0);
+    CHECK(!rx.inGroup(), "while the sender is off");
+}
+
+// #489: the manager does that when an interface changes but keeps its index,
+// and its RTCP sockets take part. The long wait never ends in this test.
+void testManagerRejoinsRtcpSocketsAfterAnInterfaceChange() {
+    std::cout << "#489: after an interface change the RTCP sockets leave the group with the streams" << std::endl;
+    std::ofstream(useEmptyConfig("rtcpchange")) << R"({"version": "1.0", "rtcp": true, "streams": []})";
+    constexpr const char* kGroup = "239.69.99.247";
+    const uint16_t txPort = testPort(26954);
+    const uint16_t rxPort = testPort(26942);
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    GroupRejoin::Times times;
+    times.afterNs = 300'000'000'000;
+    times.everyNs = 300'000'000'000;
+    times.gapNs = 3'000'000'000;  // long enough to see that nothing is heard
+    times.afterChangeNs = 500'000'000;
+    manager.setRejoinTimesForTesting(times);
+
+    // The stream's SSRC, which a report has to name, is in its packets
+    RTP::RTPSocket capture;
+    CHECK(capture.openReceiver(kGroup, txPort, if_nametoindex("lo0")), "a capture socket should open");
+    const StreamID tx = manager.createTxStream("RTCP TX", kGroup, txPort, 2, makeMapping(2, 0),
+                                               StreamManager::TxOptions{"lo0", 0});
+    CHECK(!tx.isNull(), "a TX stream should be created");
+    uint8_t buffer[2048];
+    RTP::RTPPacket packet;
+    CHECK(TestWait::waitUntil([&] { return capture.receive(packet, buffer, sizeof(buffer)) > 0; }),
+          "the stream should send");
+    capture.close();  // or it would stay in the group
+
+    const auto hears = [&](std::chrono::milliseconds timeout) {
+        const auto lossReports = [&] {
+            const auto status = manager.getRtcpStatus(tx);
+            return status ? status->lossReports : 0;
+        };
+        const uint64_t before = lossReports();
+        sendLossReport(kGroup, static_cast<uint16_t>(txPort + 1), packet.header.ssrc);
+        return TestWait::waitUntil([&] { return lossReports() > before; }, timeout);
+    };
+    CHECK(!manager.addStream(makeRxSDP(kGroup, rxPort, 2), makeMapping(2, 0), "lo0").isNull(),
+          "an RX stream on the group should be added");
+    manager.setIOActive(true);
+    CHECK(hears(TestWait::kDefaultTimeout), "the send stream hears its receivers");
+    CHECK(manager.getGroupRejoinCount() == 0, "nothing is joined again before the change");
+
+    manager.interfaceChangedForTesting("lo0");
+    CHECK(TestWait::waitUntil([&] { return !hears(std::chrono::milliseconds(500)); }, std::chrono::seconds(20)),
+          "its RTCP socket leaves the group with the silent stream");
+    CHECK(TestWait::waitUntil([&] { return manager.getGroupRejoinCount() == 1; }, std::chrono::seconds(20)),
+          "the group is joined again");
+    CHECK(hears(TestWait::kDefaultTimeout), "and the send stream hears its receivers again");
+    manager.setIOActive(false);
+}
+
 // ---------------------------------------------------------------------------
 // Restarting the streams on a changed interface used to hold the streams lock
 // for every stream at once, so StartIO waited out all the thread joins (#71).
@@ -2348,7 +2328,7 @@ void testTxThatCannotMoveIsWithdrawn() {
 void testRtcpReportsOnSendStreams() {
     std::cout << "#174: send streams report over RTCP, only when it is turned on" << std::endl;
     const char* group = "239.69.110.206";
-    const uint16_t port = testPort(26920);
+    const uint16_t port = testPort(26940);
     const auto rtcpPort = static_cast<uint16_t>(port + 1);
     RxHarness harness;
     TxRouting txRouting;
@@ -3460,6 +3440,73 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     std::filesystem::remove(path + ".bak", ec);
 }
 
+// A FIFO in place of streams.json, as a slow disk: whoever reads the file
+// waits until release(). After that no reader of the FIFO waits, however late
+// it opens it, so a test that fails doesn't hang.
+//
+// Make it before the manager and the futures: their destructors may wait for
+// a reader. release() before leaving the test early.
+class SlowFile {
+public:
+    // The second name still reaches the FIFO once a save has replaced `path`
+    explicit SlowFile(const std::string& path) : fifo_(path + ".fifo") {
+        std::remove(fifo_.c_str());
+        CHECK(mkfifo(path.c_str(), 0644) == 0, "the FIFO should be made");
+        CHECK(link(path.c_str(), fifo_.c_str()) == 0, "the FIFO should get a second name");
+    }
+    ~SlowFile() {
+        release();
+        stop_ = true;
+        releaser_.join();
+        std::remove(fifo_.c_str());
+    }
+    SlowFile(const SlowFile&) = delete;
+    SlowFile& operator=(const SlowFile&) = delete;
+
+    /// Whether the manager reads the file in time. If not, the file is released.
+    bool waitForReader() {
+        if (TestWait::waitUntil([this] { return openForWriting(); })) return true;
+        release();
+        return false;
+    }
+
+    /// After waitForReader(): what the reader gets
+    bool write(const std::string& text) {
+        fcntl(fd_, F_SETFL, 0);  // wait for room
+        return ::write(fd_, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+    }
+
+    void release() {
+        if (releaser_.joinable()) return;
+        closeFile();
+        releaser_ = std::thread([this] {
+            const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+            while (!stop_) {
+                pause();
+                if (!openForWriting()) continue;
+                pause();
+                closeFile();  // the reader is at the end of the file
+            }
+        });
+    }
+
+private:
+    // A FIFO opens for writing without waiting only once a reader opens it
+    bool openForWriting() {
+        fd_ = open(fifo_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        return fd_ >= 0;
+    }
+    void closeFile() {
+        if (fd_ >= 0) close(fd_);
+        fd_ = -1;
+    }
+
+    const std::string fifo_;
+    int fd_{-1};  // the releaser's once it runs
+    std::atomic<bool> stop_{false};
+    std::thread releaser_;
+};
+
 // #120: a save used to flush the disk with the streams lock held, so the PTP
 // thread waited for the disk. A FIFO in place of the file is the slow disk
 // here: the save reads the old file first, and that read ends only when the
@@ -3467,7 +3514,7 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
 void testSlowSaveDoesNotHoldTheStreamsLock() {
     std::cout << "#120: a slow save doesn't hold the streams lock, and the newest streams end up saved" << std::endl;
     const std::string path = useNoConfig("slowsave");
-    CHECK(mkfifo(path.c_str(), 0644) == 0, "the FIFO should be made");
+    SlowFile disk(path);
 
     RxHarness harness;
     TxRouting txRouting;
@@ -3479,12 +3526,7 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     };
 
     auto first = std::async(std::launch::async, [&] { return add("Slow One", "239.69.99.246", 25434, 0); });
-    // A FIFO opens for writing without waiting only once a reader has it open
-    int disk = -1;
-    const bool saving = TestWait::waitUntil([&] {
-        disk = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-        return disk >= 0;
-    });
+    const bool saving = disk.waitForReader();
     CHECK(saving, "the add should be saving");
     if (!saving) return;
 
@@ -3495,7 +3537,7 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     const bool isFree = ptp.wait_for(TestWait::kDefaultTimeout) == std::future_status::ready;
     CHECK(isFree, "the PTP thread should not wait for the save");
     if (!isFree) {
-        close(disk);
+        disk.release();
         return;
     }
     const auto streams = ptp.get();
@@ -3506,7 +3548,8 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     // must not bring back the removed stream from the file
     auto removed = std::async(std::launch::async, [&] {
         const bool ok = manager.removeStream(firstID);
-        return ok && readText(path).find("Slow One") == std::string::npos;
+        const std::string text = readText(path);  // empty if it is still the FIFO
+        return ok && !text.empty() && text.find("Slow One") == std::string::npos;
     });
     CHECK(TestWait::waitUntil([&] { return !manager.hasStream(firstID); }), "the stream should be removed meanwhile");
     auto second = std::async(std::launch::async, [&] { return add("Slow Two", "239.69.99.247", 25435, 0); });
@@ -3514,7 +3557,7 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     auto loaded = std::async(std::launch::async, [&] { manager.loadSavedStreams(); });
     CHECK(std::filesystem::is_fifo(path), "nothing should be saved yet");
 
-    close(disk);
+    disk.release();
     CHECK(!first.get().isNull(), "the first add should succeed");
     CHECK(removed.get(), "a removal should be in the file when removeStream() returns");
     const StreamID secondID = second.get();
@@ -3523,6 +3566,95 @@ void testSlowSaveDoesNotHoldTheStreamsLock() {
     const auto saved = savedEntries(path);
     CHECK(saved.size() == 1 && saved[0].config && saved[0].config->mapping.streamID == secondID,
           "only the second stream should be in the file (" << saved.size() << " entries)");
+}
+
+// #447: a stream added while the first load read the file was saved before
+// the streams in the file were loaded, so that save dropped them all
+void testAddDuringTheFirstLoadKeepsTheSavedStreams() {
+    std::cout << "#447: a stream added while the saved ones are read doesn't replace them" << std::endl;
+    const std::string path = useNoConfig("addduringload");
+    const std::string regularFile = path + ".regular";
+    SDPSession enabled = makeRxSDP("239.69.110.213", testPort(26944), 2);
+    enabled.sessionName = "Saved Enabled";
+    SDPSession disabled = makeRxSDP("239.69.110.214", testPort(26946), 2);
+    disabled.sessionName = "Saved Disabled";
+    writeStreamsFile(regularFile, {savedEntry(enabled, makeMapping(2, 0), true),
+                                   savedEntry(disabled, makeMapping(2, 2), false)});
+    const std::string text = readText(regularFile);
+    SlowFile disk(path);
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    auto loaded = std::async(std::launch::async, [&] { return manager.loadSavedStreams(); });
+    const bool loading = disk.waitForReader();
+    CHECK(loading, "the load should be reading the file");
+    if (!loading) return;
+    CHECK(disk.write(text), "the file's text should be written");
+    // The load has the FIFO open. Whatever opens the path next gets the regular file
+    CHECK(std::rename(regularFile.c_str(), path.c_str()) == 0, "the regular file should take the FIFO's place");
+
+    auto added = std::async(std::launch::async, [&] {
+        SDPSession sdp = makeRxSDP("239.69.110.215", testPort(26948), 2);
+        sdp.sessionName = "Added Meanwhile";
+        return manager.addStream(sdp, makeMapping(2, 4));
+    });
+    CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 1; }), "a stream should be added during the read");
+    disk.release();
+
+    CHECK(loaded.get(), "the enabled stream should load");
+    const StreamID addedID = added.get();
+    CHECK(manager.getStreamCount() == 2 && manager.hasStream(addedID), "it should run next to the added one");
+    CHECK(manager.getStreamsNotLoaded().size() == 1, "the disabled stream should be listed");
+    const std::string saved = readText(path);
+    for (const char* name : {"Saved Enabled", "Saved Disabled", "Added Meanwhile"}) {
+        CHECK(saved.find(name) != std::string::npos, name << " should be in the file");
+    }
+    CHECK(savedEntries(path).size() == 3, "and nothing else");
+}
+
+// #447: removeAllStreams() while an earlier edit is being saved, or still
+// waits to be, leaves the file as the last change made it
+void testRemoveAllStreamsDuringASave() {
+    std::cout << "#447: removeAllStreams() during another edit's save ends up in the file" << std::endl;
+    for (const bool withWaitingEdit : {false, true}) {
+        const char* what = withWaitingEdit ? "with an edit waiting: " : "with one save: ";
+        const std::string path = useNoConfig("removeallduringsave");
+        SlowFile disk(path);
+        RxHarness harness;
+        TxRouting txRouting;
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        const auto add = [&manager](const char* group, int port, uint16_t deviceStart) {
+            return manager.addStream(makeRxSDP(group, testPort(port), 2), makeMapping(2, deviceStart));
+        };
+
+        // This save has copied the first stream when it reads the old file
+        auto first = std::async(std::launch::async, [&] { return add("239.69.110.216", 26950, 0); });
+        const bool saving = disk.waitForReader();
+        CHECK(saving, what << "the first add should be saving");
+        if (!saving) return;
+        std::future<StreamID> second;
+        if (withWaitingEdit) {
+            second = std::async(std::launch::async, [&] { return add("239.69.110.217", 26952, 2); });
+            CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 2; }), what << "another should be added");
+        }
+        auto removed = std::async(std::launch::async, [&] {
+            manager.removeAllStreams();
+            return readText(path);
+        });
+        CHECK(TestWait::waitUntil([&] { return manager.getStreamCount() == 0; }), what << "all should be removed");
+        disk.release();
+
+        CHECK(!first.get().isNull(), what << "the first add should succeed");
+        CHECK(!withWaitingEdit || !second.get().isNull(), what << "so should the second");
+        // Not so if it is still the FIFO, which reads as empty text
+        const auto holdsNoStream = [](const std::string& text) {
+            const auto entries = StreamConfigManager::fromJSON(text);
+            return entries && entries->empty();
+        };
+        CHECK(holdsNoStream(removed.get()), what << "no stream should be in the file when removeAllStreams() returns");
+        CHECK(holdsNoStream(readText(path)), what << "nor once every save is done");
+    }
 }
 
 void testStreamThatFailsToLoadIsKeptEnabled() {
@@ -6024,6 +6156,8 @@ int main() {
     testRtcpSocketRejoinsWithTheStreams();
     testRejoinWithASocketLeftBehindIsNotCounted();
     testManagerRejoinsRtcpSockets();
+    testGroupIsJoinedAgainAfterAnInterfaceChange();
+    testManagerRejoinsRtcpSocketsAfterAnInterfaceChange();
     testInterfaceRestartLetsOthersIn();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
@@ -6068,6 +6202,8 @@ int main() {
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
     testSlowSaveDoesNotHoldTheStreamsLock();
+    testAddDuringTheFirstLoadKeepsTheSavedStreams();
+    testRemoveAllStreamsDuringASave();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();

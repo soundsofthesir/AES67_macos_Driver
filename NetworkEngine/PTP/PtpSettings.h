@@ -26,7 +26,9 @@ namespace Ptp {
 /// 63) marks every PTP packet sent; "kernelSendTime" (optional, default
 /// false) takes t3 from our own looped-back Delay_Req's kernel stamp, which
 /// is not yet measured on hardware (#122, #143); "grandmaster" (optional,
-/// default false) lets the Mac be the grandmaster when its domain has none (#380).
+/// default false) lets the Mac be the grandmaster when its domain has none (#380);
+/// "peerDelay" (optional, default false) measures the delay peer to peer
+/// instead of end to end, and can't be on together with "hybrid" (#349).
 /// "expectedGrandmasters" (optional) names the only grandmasters to follow
 /// (#150). Left out, the driver follows any:
 ///   "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"]
@@ -44,6 +46,7 @@ struct Settings {
     uint8_t dscp{kDscpPtp};
     bool kernelSendTime{false};
     bool grandmaster{false};
+    bool peerDelay{false};
     std::vector<ClockIdentity> expectedGrandmasters;  // empty: any
     Servo::Config servo;
     /// Keys in the file that this version doesn't know, one in "servo" as

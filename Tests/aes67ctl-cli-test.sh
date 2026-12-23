@@ -47,7 +47,32 @@ check "doctor without a ptp.json says nothing about it" 'grep -q "driver install
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 doctorRun
 check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+printf '{"x\033[2J": [1]}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+# setup checks the file as it would rewrite it: without unknown keys, and with an
+# escape code written as \u001b. DEL stays as it is, so its error can quote one.
+# On the group that has output 1, or setup stops at the channels first
+printf '{"expectedGrandmasters": ["x\177[2J"]}' >"$AES67_PTP_CONFIG_PATH"
+"$CTL" setup --interface lo0 --send 239.69.250.2 --no-restart >/dev/null 2>"$DIR/err"
+check "and so does setup" '[ $? -eq 1 ] && grep -qF "x?[2J" "$DIR/err" && [ "$(LC_ALL=C tr -cd "\177" <"$DIR/err" | wc -c)" -eq 0 ]'
+
+# The interfaces in the files reach the bridge check (#448). A script stands
+# in for ifconfig, with lo0 in a bridge, then as a bridge
+echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
+export AES67_IFCONFIG_PATH="$DIR/ifconfig"
+printf '#!/bin/sh\nprintf "bridge100: flags=0\\n\\tmember: lo0 flags=3\\n"\n' >"$AES67_IFCONFIG_PATH"
+chmod +x "$AES67_IFCONFIG_PATH"
+doctorRun
+check "doctor fails for an interface in the files that is in a bridge" '[ $? -eq 1 ] && grep -qF "FAIL  lo0 (ptp.json, streams.json) is a member of bridge100" "$DIR/out"'
+printf '#!/bin/sh\nprintf "lo0: flags=0\\n\\tmember: en9 flags=3\\n"\n' >"$AES67_IFCONFIG_PATH"
+doctorRun
+check "doctor only warns for an interface in the files that is a bridge" '[ $? -eq 0 ] && grep -qF "warn  lo0 (ptp.json, streams.json) is a bridge;" "$DIR/out"'
+AES67_CONFIG_PATH="$DIR/bridge.json" "$CTL" setup --interface lo0 --send 239.69.250.9 --no-ptp --no-restart >"$DIR/out" 2>/dev/null
+check "setup accepts a bridge that has members" '[ $? -eq 0 ] && grep -qF "warn  lo0 is a bridge;" "$DIR/out" && grep -q "239.69.250.9" "$DIR/bridge.json"'
+unset AES67_IFCONFIG_PATH
 cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
 echo "not json" >"$AES67_CONFIG_PATH"
 doctorRun
 check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'

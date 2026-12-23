@@ -110,7 +110,7 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
 std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "");
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
-/// "kernelSendTime", "grandmaster", "expectedGrandmasters" and "servo" as
+/// "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters" and "servo" as
 /// `existing`, the file's text now (nullopt if there is no file), has
 /// them: the same values, and in "servo" the same order, but not the same
 /// spacing. nullopt with `error` set if `existing` isn't a JSON object, so

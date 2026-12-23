@@ -28,7 +28,12 @@ void add(std::vector<Finding>& findings, Finding::Level level, std::string text)
 /// `label` is the interface as the finding first shows it.
 void addBridge(std::vector<Finding>& findings, const std::string& name, const std::string& label,
                const std::string& bridge, bool internetSharing) {
-    if (!bridge.empty()) {
+    if (bridge == name) {
+        // Not a failure: two Macs joined over Thunderbolt Bridge have no other port to name
+        add(findings, Finding::Level::Warn,
+            label + " is a bridge; if a port in it goes to a switch with IGMP snooping, PTP and streams may stop "
+                "after a few minutes");
+    } else if (!bridge.empty()) {
         add(findings, Finding::Level::Fail,
             label + " is a member of " + bridge +
                 ": the Mac stops answering IGMP queries and the switch drops PTP and streams after a few minutes. "
@@ -63,7 +68,7 @@ std::string bridgeOf(const std::string& ifconfigOutput, const std::string& inter
         std::istringstream words(text.substr(8));
         std::string member;
         words >> member;
-        if (member == interfaceName) return current;
+        if (member == interfaceName || current == interfaceName) return current;
     }
     return "";
 }

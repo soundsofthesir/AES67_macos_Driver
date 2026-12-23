@@ -581,6 +581,9 @@ private:
     // it: no save may replace it, even once it is repaired (#157). Guarded by
     // fileMutex_
     bool savedFileNotLoaded_{false};
+    // We loaded or wrote the file, so we hold every stream in it. False until
+    // the first load or save. Guarded by fileMutex_
+    bool savedFileIsOurs_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};

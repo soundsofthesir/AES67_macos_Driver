@@ -208,6 +208,42 @@ void testBuildDelayReq() {
           "a unicast Delay_Req (hybrid mode) sets the domain and the unicast flag");
 }
 
+// #349: the layouts of 13.9 to 13.11 (IEEE 1588-2008), all 54 bytes long
+void testPeerDelayMessages() {
+    std::cout << "Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up" << std::endl;
+    const PortIdentity wing{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0xD1, 0x7B, 0xF3}}, 1};
+    const PortIdentity asker{ClockIdentity{{0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0xDD, 0xEE, 0xFF}}, 0x0102};
+    const std::vector<uint8_t> askerBytes = {0xAA, 0xBB, 0xCC, 0xFF, 0xFE, 0xDD, 0xEE, 0xFF, 0x01, 0x02};
+    const std::vector<uint8_t> minusHalf = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00};  // -0.5 ns
+    const Timestamp t{261432, 500000000};
+
+    const auto request = concat(header(0x02, 54, 0, 0, kZeroCorrection, 0x1234, 0x05, 0x7F), std::vector<uint8_t>(20, 0));
+    const auto response = concat(concat(header(0x03, 54, 0x02, 0, minusHalf, 0x1234, 0x05, 0x7F),
+                                        wingTimestamp(500000000)), askerBytes);
+    const auto followUp = concat(concat(header(0x0A, 54, 0, 0, minusHalf, 0x1234, 0x05, 0x7F),
+                                        wingTimestamp(500000000)), askerBytes);
+    CHECK(buildPdelayReq(wing, 0, 0x1234) == request, "a Pdelay_Req byte for byte");
+    CHECK(buildPdelayResp(wing, 0, 0x1234, true, t, asker, -32768) == response, "a Pdelay_Resp");
+    CHECK(buildPdelayRespFollowUp(wing, 0, 0x1234, t, asker, -32768) == followUp, "its Follow_Up");
+
+    const auto parsedRequest = parse(request.data(), request.size());
+    CHECK(parsedRequest && parsedRequest->header.type == MessageType::PdelayReq && !parsedRequest->requestingPort,
+          "the Pdelay_Req parses");
+    for (const auto& bytes : {response, followUp}) {
+        const auto m = parse(bytes.data(), bytes.size());
+        CHECK(m && m->requestingPort == asker && m->timestamp == t && m->header.correctionNanoseconds() == -0.5,
+              "an answer parses, with its port, time and correction");
+        CHECK(!parse(bytes.data(), bytes.size() - 1), "one byte short, it does not");
+        auto shorter = bytes;
+        shorter[3] = 44;  // messageLength without the port
+        CHECK(!parse(shorter.data(), shorter.size()), "nor with too small a messageLength");
+        auto badTime = bytes;
+        badTime[40] = 0x3B;  // over 999999999 ns
+        badTime[41] = badTime[42] = badTime[43] = 0xFF;
+        CHECK(!parse(badTime.data(), badTime.size()), "nor with too many nanoseconds");
+    }
+}
+
 void testRoundTrip() {
     std::cout << "Built messages parse back" << std::endl;
     PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0xD1, 0x7B, 0xF3}}, 1};
@@ -248,6 +284,7 @@ int main() {
     testAnnounce();
     testRejectsBadPackets();
     testBuildDelayReq();
+    testPeerDelayMessages();
     testRoundTrip();
 
     std::cout << "\nPTP messages: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
