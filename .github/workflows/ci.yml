@@ -238,8 +238,11 @@ jobs:
       # As root: since macOS 15, Local Network privacy blocks multicast for a
       # process nobody can grant it to, which is what the runner's agent
       # starts. Programs running as root are allowed it (Apple TN3179).
+      # The release job leaves out the four tests that "Two copies at once"
+      # runs (#641). ^$ is no test's name.
       - name: Test
         env:
+          LEAVE_OUT: ${{ matrix.name == 'release' && '^(CriticalPathRegressions|PtpTimeReceiver|PtpClockSource|SAPAnnouncer)$' || '^$' }}
           AES67_TEST_RELAXED_TIMING: "1"
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -247,14 +250,15 @@ jobs:
         run: >
           sudo --preserve-env=AES67_TEST_RELAXED_TIMING,ASAN_OPTIONS,UBSAN_OPTIONS,TSAN_OPTIONS,HOME
           "$(command -v ctest)" --test-dir build --output-on-failure --timeout 600
-          --parallel 4 --output-junit "$PWD/build/test-results.xml"
+          --exclude-regex "$LEAVE_OUT" --parallel 4 --output-junit "$PWD/build/test-results.xml"
 
       - name: Test summary
         if: always()
         run: python3 .github/scripts/test-summary.py --title "macOS (${{ matrix.name }})" build/test-results.xml
 
       # Two copies of one test binary at once, as when two checkouts run the
-      # suite side by side: each must keep to its own ports (#254). Runs even
+      # suite side by side: each must keep to its own ports (#254). A test here
+      # is left out of the step "Test" above, by its name in ctest. Runs even
       # when an earlier test step failed, so its result is still reported.
       # The two PTP tests, which mostly wait, run beside each other. The first
       # test stays alone: it paces audio packets, and a busy runner makes them late
