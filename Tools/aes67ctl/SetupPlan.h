@@ -106,13 +106,15 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 
 /// What to do when setup's wait ended without a PTP lock, a line each. None if
 /// the rows of status say all that is known. `settings` is what setup wrote to
-/// `ptpFile`. It doesn't repeat those rows, and says only what the log shows.
+/// `ptpFile`, and `fileProblem` is from ptpFileProblem(). It doesn't repeat
+/// those rows, and says only what the log shows.
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
-                                             const std::string& ptpFile) {
+                                             const std::string& ptpFile, const std::string& fileProblem) {
     const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
     if (!log.readable || startsWith("locked") || startsWith("not locked (interface not usable)")) return {};
-    // Then the driver may never have listened, so the log says nothing about a master
-    if (!log.cannotStart.empty()) return {"the start of PTP " + log.cannotStart};
+    // Then the driver may never have listened, so the log says nothing about a
+    // master. The ptp and start rows have the reason
+    if (!log.cannotStart.empty() || !fileProblem.empty()) return {};
     // The driver measures the path delay only to a master it hears
     if (!log.pathDelay.empty() || startsWith("not locked (acquiring)")) {
         return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};

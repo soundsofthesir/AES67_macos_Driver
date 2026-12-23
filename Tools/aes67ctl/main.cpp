@@ -415,7 +415,8 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
         // Without coreaudiod there is no log to judge by
         const std::string started = coreAudioStartTime();
         if (started.empty()) return code;
-        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath())) {
+        const std::string fileProblem = ptpFileProblem(readPtpFile(), interfaceFor);
+        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath(), fileProblem)) {
             std::cout << "next     " << line << std::endl;
         }
     }

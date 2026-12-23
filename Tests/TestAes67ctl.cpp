@@ -618,7 +618,9 @@ void testNoLockAdvice() {
     const std::string kFile = "/tmp/dir/ptp.json";
     const auto advice = [&](const std::string& lines) {
         std::string joined;
-        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile)) joined += (joined.empty() ? "" : "\n") + line;
+        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile, "")) {
+            joined += (joined.empty() ? "" : "\n") + line;
+        }
         return joined;
     };
     const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
@@ -660,9 +662,9 @@ void testNoLockAdvice() {
     const std::string failed = prefix + "cannot start on 'en9', retrying: port 319: Address already in use\n";
     for (const bool isGrandmaster : {false, true}) {
         settings.grandmaster = isGrandmaster;
-        text = advice(failed);
-        CHECK(has(text, "last failed on 'en9': port 319: Address already in use") && !has(text, "master"),
-              "PTP can't start: the reason, and nothing about a master: " << text);
+        CHECK(advice(failed).empty(), "PTP can't start: status shows the reason: " << advice(failed));
+        CHECK(noLockAdvice(parsePtpLog(""), settings, kFile, "interface en9 in ptp.json not found").empty(),
+              "nor when the interface isn't found, which status shows too");
         CHECK(has(advice(failed + delay), "has heard a PTP master"), "until a later line shows that it runs");
 
         settings.peerDelay = true;
@@ -683,7 +685,7 @@ void testNoLockAdvice() {
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
     CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
-    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile).empty(), "nor if the log can't be read");
+    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile, "").empty(), "nor if the log can't be read");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
