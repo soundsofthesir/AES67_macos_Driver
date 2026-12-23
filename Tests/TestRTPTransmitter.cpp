@@ -410,8 +410,12 @@ int32_t codeAt(int64_t position) { return 1 + static_cast<int32_t>(position % kC
 // its position, channel 1 the same below zero. A busy machine doesn't fail it: a
 // sample written too late may go out as silence, a held-up transmitter may skip
 // packets, and only one packet in 200 ms has to leave at its time.
-bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
-    std::cout << "Test: " << encoding << " at " << sampleRate << " Hz, " << ptime << " ms: the samples sent... ";
+// #172: with a trim the output is written that much louder or quieter, so the
+// packets must hold the same codes.
+bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime, double trimDb = 0.0,
+                     float outputLevel = 1.0f) {
+    std::cout << "Test: " << encoding << " at " << sampleRate << " Hz, " << ptime << " ms, trim " << trimDb
+              << " dB: the samples sent... ";
 
     LoopbackPort destination;
     TEST_ASSERT(destination.port() != 0, "A loopback port should be free");
@@ -431,7 +435,7 @@ bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
     mapping.streamChannelCount = 2;
     mapping.deviceChannelStart = 8;
     mapping.deviceChannelCount = 2;
-    RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing});
+    RTPTransmitter transmitter(sdp, mapping, TxContext{clock, routing}, "", kDscpRtp, trimDb);
     const int64_t frames = transmitter.framesPerPacket();
     const int bytes = std::string(encoding) == "L16" ? 2 : 3;
     TEST_ASSERT(transmitter.start(), "The transmitter should start");
@@ -464,7 +468,7 @@ bool testSentSamples(const char* encoding, uint32_t sampleRate, double ptime) {
     TestWait::waitUntil([&] {
         for (; written < now() + kAhead; written += kBlock) {
             for (int64_t f = 0; f < kBlock; ++f) {
-                const float value = static_cast<float>(codeAt(written + f)) / 32768.0f;
+                const float value = static_cast<float>(codeAt(written + f)) / 32768.0f * outputLevel;
                 mix[static_cast<size_t>(f) * kDeviceChannels + 8] = value;
                 mix[static_cast<size_t>(f) * kDeviceChannels + 9] = -value;
             }
@@ -643,6 +647,9 @@ int main() {
     testSentSamples("L24", 48000, 4.0);
     testSentSamples("L24", 44100, 1.0);
     testSentSamples("L24", 96000, 0.25);
+    // 6.02 dB is a factor of 2. Output at twice full scale isn't clipped before the trim
+    testSentSamples("L24", 48000, 1.0, -20.0 * std::log10(2.0), 2.0f);
+    testSentSamples("L16", 48000, 1.0, 20.0 * std::log10(2.0), 0.5f);
     testSocketsOpenWithoutOptionalOptions();
     testFailedOpensSayWhy();
     std::cout << std::endl;

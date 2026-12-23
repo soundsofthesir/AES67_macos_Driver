@@ -59,7 +59,8 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
 /// device channels overlap another entry of the same direction, disabled
 /// ones included. Only channels that an enabled entry it replaces already
-/// shares with a disabled one may stay shared.
+/// shares with a disabled one may stay shared. The new entry keeps the
+/// "trimDb" of the one it replaces.
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);

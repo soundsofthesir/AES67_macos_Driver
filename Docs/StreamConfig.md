@@ -87,6 +87,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
+| `trimDb` | Optional. A fixed level correction in dB, -20 to 20, for a device that is too quiet or too loud. See [Level trim](#level-trim). A stream with a value outside -20 to 20 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. A receive stream plays only packets sent to its group. If the sender sends straight to the Mac, put the Mac's own IPv4 address here, and a port that no other receive stream uses. |
@@ -119,6 +120,25 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - A packet that arrives later than this plays as silence. Lower it only on a wired network with short, even delays. Raise it if audio drops out on a busy network or Wi-Fi.
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
+
+### Level trim
+
+`trimDb` in a stream's entry, next to `networkInterface`, makes the stream louder (above 0) or quieter (below 0) by that many dB:
+
+```json
+"networkInterface": "en0",
+"trimDb": -6.5,
+```
+
+It works for receive and send streams, and on all channels of the stream. Other streams don't change. Without it, or with 0, the samples stay exactly as they are.
+
+- On a receive stream it comes before the device's input volume. Audio that a boost takes above full scale isn't clipped by the driver, so the input volume or the app can bring it down again.
+- On a send stream it comes after the device's output volume and mute, just before the samples are put into packets. Anything above full scale is clipped there, so leave room for a boost.
+- Level meters in the app that records or plays are outside the driver: a recording app shows the received level with the trim, and a playing app shows its own level without it.
+- The peak level in `aes67ctl status` is measured in the packets on the network. It includes the trim of a send stream, but not that of a receive stream.
+- The driver's saves keep the setting, and `aes67ctl list` shows it. The Manager doesn't write this file.
+- When `aes67ctl setup` or `add` replaces the stream on the same address, port and direction, the new one keeps the trim but not the `dscp`. The command prints the trim it kept. If the new stream comes from another sender, check that the trim still fits.
+- Each part of a [split send stream](#wide-send-streams) has its own `trimDb`. If you add an 8-channel stream again with 16 channels, only the first 8 keep the trim. Set it on the second part too.
 
 ### Clock source
 

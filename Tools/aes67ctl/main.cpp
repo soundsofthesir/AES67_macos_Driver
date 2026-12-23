@@ -433,12 +433,30 @@ bool readCommonOptions(const Args& args, Setup::StreamRequest& request) {
     return readNumber(args, "--port", 1, 65535, request.port) && readNumber(args, "--ttl", 0, 255, request.ttl);
 }
 
-void printAdded(const Setup::StreamRequest& request) {
+/// "trim -6.5 dB" after two spaces, or nothing for a stream without one (#172)
+std::string trimText(const PersistedStreamConfig& stream) {
+    if (stream.trimDb == 0.0) return "";
+    char text[48];
+    std::snprintf(text, sizeof(text), "  trim %g dB", stream.trimDb);
+    return text;
+}
+
+/// `entries` is the file with `request` in it. A new stream has no trim of its
+/// own, so one that is there came from the stream it replaced
+void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& entries) {
+    std::string kept;
+    for (const auto& entry : entries) {
+        if (entry.config && Setup::directionOf(entry) == request.direction &&
+            entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
+            kept = trimText(*entry.config);
+        }
+    }
+    if (!kept.empty()) kept += " kept from the stream it replaces";
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
               << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
-              << std::endl;
+              << kept << std::endl;
 }
 
 /// Add `request` to `entries` and to `added` (printed once everything is
@@ -556,7 +574,7 @@ int setup(const Args& args) {
         return kFailed;
     }
     lock.reset();
-    for (const auto& request : added) printAdded(request);
+    for (const auto& request : added) printAdded(request, *entries);
     if (ptpOn) std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
 
     if (args.has("--no-restart")) return kOk;
@@ -658,7 +676,7 @@ int addAnnounced(const Args& args) {
     }
     if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
     lock.reset();
-    printAdded(request);
+    printAdded(request, *result);
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -722,7 +740,7 @@ int add(const Args& args) {
                                                         : addTo(*entries, request, added);
     if (!ok || !keepsStreamsPlaying(*saved, *entries) || !saveStreams(*entries, *lock)) return kFailed;
     lock.reset();
-    for (const auto& part : added) printAdded(part);
+    for (const auto& part : added) printAdded(part, *entries);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 
@@ -764,7 +782,8 @@ int list() {
                   << "  " << s.sdp.numChannels << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << (s.networkInterface.empty() ? "default interface" : forLog(s.networkInterface, 64)) << "  "
-                  << forLog(s.sdp.sessionName, 128) << fromText(s) << (s.enabled ? "" : "  (disabled)") << std::endl;
+                  << forLog(s.sdp.sessionName, 128) << fromText(s) << trimText(s) << (s.enabled ? "" : "  (disabled)")
+                  << std::endl;
     }
     if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     return kOk;
