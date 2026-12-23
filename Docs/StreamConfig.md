@@ -266,6 +266,7 @@ PTP is off unless `ptp.json` turns it on:
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
 - The driver sends its multicast PTP packets with a TTL of 1, so they stay inside one subnet. This can't be changed. A PTP master in another subnet never gets them. Delay_Req sent unicast with `hybrid` isn't limited this way.
+- The master must send Announce, Sync and Follow_Up to the PTP group, also with `hybrid`. The driver ignores those sent to the Mac's own address, because they can come from another network that the Mac is on.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
@@ -453,7 +454,7 @@ Both lines start with `PTP:`. The first is logged once for a silence, however ma
 
 What counts as something from the network:
 
-- Any packet on UDP port 319 or 320 counts, in any PTP domain and even if it isn't PTP. A host that keeps sending to those ports hides a silence, and the driver then doesn't join again. Unless it poses as a PTP master it can't cause extra lines, and it can't make the driver join again sooner than 30 seconds after the last time.
+- Any packet on UDP port 319 or 320 counts, in any PTP domain and even if it isn't PTP, except an Announce, Sync or Follow_Up sent to the Mac's own address. A host that keeps sending to those ports hides a silence, and the driver then doesn't join again. Unless it poses as a PTP master it can't cause extra lines, and it can't make the driver join again sooner than 30 seconds after the last time.
 - The driver's own packets don't count, nor do those of other programs on this Mac unless they act as a PTP master. With `hybrid`, the master's answers to the driver's unicast Delay_Req don't count either, because the switch forwards those without the group.
 - If the shortest interval the Announces and Syncs carry is over 10/3 seconds, the driver waits for three of it instead of 10 seconds, at most 48 seconds. It learns the interval afresh after a start, a change of interface and each rejoin. If the first packet after a start or a change of interface takes more than 10 seconds to come, the driver can join again once before it, and log the line.
 
