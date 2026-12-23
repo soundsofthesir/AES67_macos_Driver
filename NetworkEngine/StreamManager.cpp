@@ -153,6 +153,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
             onInterfaceChanged(networkInterface, group);
         },
         [this] {
+            checkReceiveAddresses();
             retryFailedStarts();
             reopenFailingSenders();
             rejoinSilentGroups();
@@ -1606,6 +1607,13 @@ void StreamManager::rejoinSilentGroups() {
 }
 
 void StreamManager::retryFailedStarts() {
+void StreamManager::checkReceiveAddresses() {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (auto& [id, managed] : streams_) {
+        if (managed.receiver() && managed.receiver()->isRunning()) managed.receiver()->checkAddress();
+    }
+}
+
     UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();

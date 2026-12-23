@@ -99,6 +99,7 @@ bool RTPReceiver::start() {
                    startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
+    checkAddress();
     // The SDP's source filter names the one host this stream comes from
     in_addr sender{};
     if (!sdp_.sourceAddress.empty() && inet_pton(AF_INET, sdp_.sourceAddress.c_str(), &sender) != 1) {
@@ -136,6 +137,30 @@ bool RTPReceiver::start() {
     }
     cleanupFailedStart();
     return false;
+}
+
+void RTPReceiver::checkAddress() {
+    in_addr address{};
+    if (inet_pton(AF_INET, sdp_.connectionAddress.c_str(), &address) != 1 || address.s_addr == 0 ||
+        IN_MULTICAST(ntohl(address.s_addr))) {
+        return;
+    }
+    const bool isMissing = NetworkInterfaceDetection::getInterfaceForIPAddress(sdp_.connectionAddress).empty();
+    rtpSocket_.setOnlyItsAddress(!isMissing);
+    if (isMissing == addressMissing_) {
+        return;
+    }
+    addressMissing_ = isMissing;
+    const std::string name = forLog(sdp_.sessionName, kMaxLoggedName);
+    if (isMissing) {
+        AES67_NOTICEF("WARNING: RTP: this Mac doesn't have %s, the address of '%s', so the stream takes packets sent "
+                      "to port %u on any of the Mac's addresses. If the address has changed, set the new one in the "
+                      "stream and in the sender",
+                      sdp_.connectionAddress.c_str(), name.c_str(), static_cast<unsigned>(sdp_.port));
+    } else {
+        AES67_NOTICEF("RTP: this Mac has %s again, the address of '%s': the stream takes only packets sent to it",
+                      sdp_.connectionAddress.c_str(), name.c_str());
+    }
 }
 
 bool RTPReceiver::prepareStreaming() {
