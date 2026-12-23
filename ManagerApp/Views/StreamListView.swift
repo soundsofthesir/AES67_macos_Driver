@@ -42,19 +42,20 @@ struct StreamListView: View {
 
             Section("Statistics") {
                 HStack {
-                    Text("Total Channels")
+                    Text("Inputs")
                     Spacer()
-                    Text("\(driverManager.totalChannelsUsed)/\(deviceChannelLimit)")
+                    Text("\(driverManager.usedInputCount)/\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
-                .voiceOver(label: localized("Total Channels"), value: localized("%1$lld of %2$lld", driverManager.totalChannelsUsed, deviceChannelLimit))
+                .voiceOver(label: localized("Inputs"), value: localized("%1$lld of %2$lld", driverManager.usedInputCount, deviceChannelLimit))
 
                 HStack {
-                    Text("Available")
+                    Text("Outputs")
                     Spacer()
-                    Text("\(deviceChannelLimit - driverManager.totalChannelsUsed)")
+                    Text("\(driverManager.usedOutputCount)/\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
+                .voiceOver(label: localized("Outputs"), value: localized("%1$lld of %2$lld", driverManager.usedOutputCount, deviceChannelLimit))
             }
         }
         .listStyle(.sidebar)
@@ -146,8 +147,9 @@ struct StreamRowView: View {
             .foregroundColor(.secondary)
 
             if let mapping {
-                Text(localized("Channels %@", channelRangeText(start: mapping.deviceChannelStart,
-                                                               count: mapping.deviceChannelCount)))
+                Text(directedRangeText(mapping, direction: stream.direction)
+                     ?? localized("Channels %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                  count: mapping.deviceChannelCount)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

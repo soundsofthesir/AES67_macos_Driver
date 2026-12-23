@@ -14,3 +14,14 @@ func channelRangeText(start: UInt16, count: UInt16) -> String {
 func channelRangeEnd(start: UInt16, count: UInt16) -> Int {
     Int(start) + Int(count)
 }
+
+/// The device channels of `mapping` with their side, "In 0 - 7" or "Out 0 - 7",
+/// or nil when the direction isn't known.
+func directedRangeText(_ mapping: ChannelMappingInfo, direction: StreamDirection?) -> String? {
+    let range = channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
+    switch direction {
+    case .receive: return localized("In %@", range)
+    case .send: return localized("Out %@", range)
+    case nil: return nil
+    }
+}

@@ -40,15 +40,27 @@ func spokenChannelCount(_ count: Int) -> String {
     localized("%lld channels", count)
 }
 
+/// `directedRangeText` in whole words.
+func spokenDirectedRange(_ mapping: ChannelMappingInfo, direction: StreamDirection?) -> String? {
+    let range = spokenChannelRange(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount)
+    switch direction {
+    case .receive: return localized("Inputs %@", range)
+    case .send: return localized("Outputs %@", range)
+    case nil: return nil
+    }
+}
+
 /// The device channels that a stream is mapped to.
-func spokenMapping(_ mapping: ChannelMappingInfo) -> String {
-    localized("Device channels %@",
-              spokenChannelRange(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
+func spokenMapping(_ mapping: ChannelMappingInfo, direction: StreamDirection?) -> String {
+    spokenDirectedRange(mapping, direction: direction)
+        ?? localized("Device channels %@",
+                     spokenChannelRange(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))
 }
 
 /// The value of a stream's row on the Channel Mapping screen.
-func spokenMappingRow(channels: UInt16, mapping: ChannelMappingInfo?) -> String {
-    "\(spokenChannelCount(Int(channels))), \(mapping.map(spokenMapping) ?? localized("Not mapped"))"
+func spokenMappingRow(channels: UInt16, mapping: ChannelMappingInfo?, direction: StreamDirection?) -> String {
+    let mappingText = mapping.map { spokenMapping($0, direction: direction) } ?? localized("Not mapped")
+    return "\(spokenChannelCount(Int(channels))), \(mappingText)"
 }
 
 /// The value of a stream's row in the sidebar, where a symbol shows the
@@ -59,7 +71,7 @@ func spokenStreamStatus(_ stream: StreamInfo) -> String {
     parts.append(localized("%@ kilohertz", kilohertzText(stream.sampleRate)))
     parts.append(stream.encoding)
     if let mapping = stream.mapping {
-        parts.append(spokenMapping(mapping))
+        parts.append(spokenMapping(mapping, direction: stream.direction))
     }
     return parts.joined(separator: ", ")
 }

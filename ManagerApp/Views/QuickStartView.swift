@@ -632,8 +632,8 @@ struct FinishStep: View {
                 .fontWeight(.semibold)
 
             if hasStreams {
-                Text(localized("%1$lld streams, %2$lld channels",
-                               driverManager.streams.count, driverManager.totalChannelsUsed))
+                Text(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", driverManager.streams.count,
+                               driverManager.usedInputCount, driverManager.usedOutputCount))
                     .foregroundColor(.secondary)
             }
 
