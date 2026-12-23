@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -117,6 +118,11 @@ void testArgs() {
     refused("setup", {"en0"}, "unexpected argument: en0");
     refused("status", {"--no-restart"}, "unknown option: --no-restart");
     refused("list", {"-v"}, "unexpected argument: -v");
+    CHECK(decimalNumber("0.125") == 0.125 && decimalNumber("4") == 4.0 && decimalNumber(".25") == 0.25,
+          "packet times are read");
+    for (const char* bad : {"", ".", "1.0.0", "-1", "1e3", "1ms", "nan", "0,125", " 1", "0.33333333333"}) {
+        CHECK(!decimalNumber(bad), "not a packet time: " << bad);
+    }
     CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
 }
 
@@ -983,21 +989,26 @@ void testUnreadableSenders() {
           "a flood pushes out the sender not heard for longest: " << senders.size());
 }
 
-// Announces `sdp` from 127.0.0.1 ten times a second, to the listener on this
-// machine, while it exists
+// Announces each SDP from 127.0.0.1 up to ten times a second, to the listener
+// on this machine, while it exists
 class RepeatedAnnouncement {
 public:
-    explicit RepeatedAnnouncement(const std::string& sdp) {
-        // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
-        const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdp;
-        thread_ = std::thread([this, packet] {
+    explicit RepeatedAnnouncement(const std::string& sdp) : RepeatedAnnouncement(std::vector<std::string>{sdp}) {}
+    explicit RepeatedAnnouncement(const std::vector<std::string>& sdps) {
+        thread_ = std::thread([this, sdps] {
             const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
             sockaddr_in to{};
             to.sin_family = AF_INET;
             to.sin_port = htons(SAPListener::Config{}.port);
             to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             while (running_) {
-                ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                for (size_t i = 0; i < sdps.size(); ++i) {
+                    // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
+                    const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdps[i];
+                    ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                    // So that many don't overrun the listener's socket
+                    if (i % 32 == 31) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             ::close(fd);
@@ -1020,7 +1031,8 @@ void testFindUnreadableSession() {
     const RepeatedAnnouncement announcement(RtspTest::unreadableSdp("Odd"));
     const auto errorFor = [](const std::string& name, const std::string& group) {
         std::string error;
-        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), &error), "not found: " << name);
+        const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), none, {none, none}, &error), "not found: " << name);
         return error;
     };
     const std::string expected = "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast";
@@ -1029,9 +1041,9 @@ void testFindUnreadableSession() {
     error = errorFor("Odd", "239.69.1.1");
     CHECK(error == expected, "on its group too: " << error);
     error = errorFor("Odd", "239.69.1.9");
-    CHECK(error == "no stream named \"Odd\" on 239.69.1.9 announced in 1 s", "but not on another: " << error);
+    CHECK(error.find("no stream named \"Odd\" on 239.69.1.9 found in ") == 0, "but not on another: " << error);
     error = errorFor("Even", "");
-    CHECK(error == "no stream named \"Even\" announced in 1 s", "nor for another name: " << error);
+    CHECK(error.find("no stream named \"Even\" found in ") == 0, "nor for another name: " << error);
 }
 
 using RavennaClock = RavennaStreams::Clock;
@@ -1121,7 +1133,7 @@ void testRavennaStreams() {
         const auto found = streams.finish(std::chrono::seconds(0));
         CHECK(RavennaClock::now() - before < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
         CHECK(timesIn(found.failures, "    no stream description over RTSP\n") == 4 &&
-                  timesIn(found.failures, "    not read over RTSP before browse ended: browse for longer\n") == 36,
+                  timesIn(found.failures, "    not read over RTSP in time: try a longer --seconds\n") == 36,
               "each session is accounted for: " << found.failures);
     }
     {
@@ -1144,8 +1156,11 @@ void testRavennaStreams() {
         brief.take(start);
         const std::string failures = brief.finish(std::chrono::seconds(0)).failures;
         CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
-                          "    not read over RTSP before browse ended: browse for longer\n",
+                          "    not read over RTSP in time: try a longer --seconds\n",
               "without time for it, the device isn't said to have failed: " << failures);
+        const std::string stopped = brief.finish(std::chrono::seconds(0), true).failures;
+        CHECK(stopped == "RAVENNA stream  127.0.0.2  Stage\n    not read over RTSP before the search stopped\n",
+              "nor is a longer time advised when it wasn't used up: " << stopped);
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
@@ -1483,7 +1498,7 @@ void testNmosDevices() {
         failures += streams.finish(std::chrono::seconds(0)).failures;
         CHECK(NmosStreams::Clock::now() - ending < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
         CHECK(timesIn(failures, "more than 1024 found: the others are not read\n") == 1 &&
-                  timesIn(failures, " not read before browse ended: browse for longer\n") >= 1,
+                  timesIn(failures, " not read in time: try a longer --seconds\n") >= 1,
               "what was left out is said: " << failures.substr(0, 1000));
     }
 }
@@ -1588,6 +1603,176 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+// "Stage" with payload type 98, as another device might describe it
+std::string stage98() {
+    std::string sdp = RtspTest::sdpNamed("Stage");
+    sdp.replace(sdp.find("AVP 96"), 6, "AVP 98");
+    return sdp.replace(sdp.find("rtpmap:96"), 9, "rtpmap:98");
+}
+
+void testPickOffer() {
+    std::cout << "#580: one stream found in several ways" << std::endl;
+    using Over = ListedStreams::Over;
+    const auto offer = [](Over over, const std::string& id = "7", uint64_t version = 1,
+                          const std::string& sender = "10.46.70.50", const std::string& group = "239.69.1.1") {
+        DiscoveredSession session = discovered("Stage", group, 48000, 1);
+        session.sdp.sessionVersion = version;
+        session.sdpText = "v=0\r\no=- " + id + " " + std::to_string(version) + " IN IP4 10.46.70.50\r\n";
+        session.sourceAddress = sender;
+        return Offer{session, over};
+    };
+    const auto refused = [](const std::vector<Offer>& offers, const std::string& expected) {
+        std::string error;
+        CHECK(!pickOffer(offers, "Stage", &error) && error.find(expected) != std::string::npos,
+              "expected <" << expected << ">, got <" << error << ">");
+    };
+    std::string error;
+    const Offer sap = offer(Over::Sap);
+    const auto same = pickOffer({sap, offer(Over::Rtsp, "7", 1, "169.254.1.2"), offer(Over::Nmos, "8")}, "Stage", &error);
+    CHECK(same && same->over == Over::Sap, "the same o= line or the same sender is one stream: " << error);
+    refused({}, "no stream named \"Stage\"");
+    refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "more than one description of \"Stage\" on 239.69.1.1; ");
+    refused({sap, offer(Over::Rtsp, "7", 1, "10.46.70.50", "239.69.1.2")}, "give its group as well");
+
+    const auto differs = [&](const std::string& what, const std::function<void(SDPSession&)>& change,
+                             bool newerReplaces = true) {
+        Offer other = offer(Over::Rtsp);
+        change(other.session.sdp);
+        refused({sap, other}, "with another " + what + ";");
+        refused({other, sap}, "with another " + what + ";");
+        // A newer version from the same sender replaces the older one, whichever way it came
+        other.session = offer(Over::Rtsp, "7", 2).session;
+        change(other.session.sdp);
+        const auto newer = pickOffer({sap, other}, "Stage", nullptr);
+        CHECK(newerReplaces ? newer && newer->over == Over::Rtsp : !newer, "a newer version: " << what);
+        // Another host can copy the o= line and raise its version
+        for (const Over over : {Over::Sap, Over::Rtsp, Over::Nmos}) {
+            Offer copy = offer(over, "7", 9, "10.46.70.99");
+            change(copy.session.sdp);
+            refused({sap, copy}, "with another " + what + ";");
+            refused({copy, sap}, "10.46.70.99  Stage  payload type ");
+            refused({copy, sap}, "10.46.70.50  Stage  payload type ");
+        }
+    };
+    differs("payload type", [](SDPSession& sdp) { sdp.payloadType = 98; });
+    differs("format", [](SDPSession& sdp) { sdp.encoding = "L16"; });
+    differs("format", [](SDPSession& sdp) { sdp.sampleRate = 96000; });
+    differs("format", [](SDPSession& sdp) { sdp.numChannels = 2; });
+    differs("packet time", [](SDPSession& sdp) { sdp.ptime = 0.125; });
+    differs("source address", [](SDPSession& sdp) { sdp.sourceAddress = "10.46.70.50"; }, false);
+    differs("clock", [](SDPSession& sdp) { sdp.ptpDomain = 5; });
+    differs("clock", [](SDPSession& sdp) { sdp.mediaClockType = "direct=9"; });
+
+    Offer other = offer(Over::Rtsp);
+    other.session.sdp.payloadType = 98;
+    refused({sap, other}, "Stage  payload type 98, over RTSP");
+    Offer reworded = offer(Over::Rtsp, "8", 2);
+    reworded.session.sdp.payloadType = 98;
+    refused({sap, reworded}, "with another payload type");  // versions of different o= lines
+    Offer longOne = offer(Over::Rtsp);
+    longOne.session.sdpText.append(kMaxOfferBytes, 'a');
+    refused({longOne}, "is over 4096 bytes");
+    std::vector<Offer> many(SAPSessionTable::kMaxSessions, offer(Over::Rtsp));
+    many.push_back(sap);
+    CHECK(pickOffer(many, "Stage", &error), "as many as are kept: " << error);
+    many.push_back(offer(Over::Nmos));
+    refused(many, "more than 256 descriptions of \"Stage\" were found over RTSP and NMOS");
+    for (const auto& offers : {std::vector<Offer>{longOne, sap}, std::vector<Offer>{sap, longOne}}) {
+        const auto shortOne = pickOffer(offers, "Stage", &error);
+        CHECK(shortOne && shortOne->over == Over::Sap, "of two that are alike, the one that isn't too long: " << error);
+    }
+}
+
+void testFindSession() {
+    std::cout << "#580: add receive --session finds streams over RTSP and NMOS" << std::endl;
+    RtspTest::TestServer ravenna(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, stage98())}}; });
+    std::atomic<bool> differs{false};
+    RtspTest::TestServer device([&differs](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Stage", "\"" + serverOf(request) + "/stage.sdp\"") + "]");
+        }
+        return http(differs ? RtspTest::sdpNamed("Stage") : stage98());
+    });
+    const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+    const MdnsFinder rtsp = [&ravenna] {
+        return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()}};
+    };
+    const NmosFinders nmos = nmosFinders({}, {nmosService("Device", device.port())});
+    std::string error;
+    const auto find = [&error](const std::string& name, const std::string& group, const MdnsFinder& overRtsp,
+                               const NmosFinders& overNmos, int seconds = 1) {
+        error.clear();
+        return findSession(name, group, "127.0.0.1", std::chrono::seconds(seconds), overRtsp, overNmos, &error);
+    };
+    const auto isStage98 = [](const std::optional<Offer>& offer, ListedStreams::Over over) {
+        return offer && offer->over == over && offer->session.sdp.payloadType == 98 &&
+               offer->session.sdp.connectionAddress == "239.69.1.1";
+    };
+    CHECK(isStage98(find("Stage", "", rtsp, nmosFinders({})), ListedStreams::Over::Rtsp), "over RTSP: " << error);
+    CHECK(isStage98(find("Stage", "", none, nmos), ListedStreams::Over::Nmos), "over NMOS: " << error);
+    CHECK(isStage98(find("Stage", "", rtsp, nmos), ListedStreams::Over::Rtsp), "over both, alike: " << error);
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(isStage98(find("Stage", "239.69.1.1", rtsp, nmos, 60), ListedStreams::Over::Rtsp), "on its group: " << error);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30), "without the whole wait");
+    CHECK(!find("Desk", "", rtsp, nmos) && error.find("no stream named \"Desk\" found in ") == 0,
+          "another name: " << error);
+    CHECK(!find("Stage", "239.69.1.2", rtsp, nmos) && error.find("\"Stage\" on 239.69.1.2 found") != std::string::npos,
+          "another group: " << error);
+    RtspTest::TestServer odd(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
+    const MdnsFinder oddFinder = [&odd] { return std::vector<MdnsService>{{"Odd", {"127.0.0.1"}, odd.port()}}; };
+    CHECK(!find("Odd", "", oddFinder, nmosFinders({})) &&
+              error == "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast",
+          "one that can't be read over RTSP, with the reason: " << error);
+    {
+        // A device that has no such stream, beside one that has it
+        RtspTest::TestServer missing([](int cseq) {
+            return RtspTest::Reply{{}, {"RTSP/1.0 404 Not found\r\nCSeq: " + std::to_string(cseq) + "\r\n\r\n"}};
+        });
+        const MdnsFinder both = [&ravenna, &missing] {
+            return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()},
+                                            {"Mute", {"127.0.0.1"}, missing.port()}};
+        };
+        std::string notRead;
+        const auto found = findSession("Stage", "", "127.0.0.1", std::chrono::seconds(1), both, nmosFinders({}), &error,
+                                       &notRead);
+        CHECK(isStage98(found, ListedStreams::Over::Rtsp) &&
+                  notRead == "RAVENNA stream  127.0.0.1  Mute\n    no stream description over RTSP\n",
+              "a device without a description is named, though the stream is found: " << notRead);
+    }
+    {
+        // The stream as announced, and a newer version of it from another address
+        const RepeatedAnnouncement announcement(RtspTest::sdpNamed("Stage"));
+        RtspTest::TestServer copy([](int cseq) {
+            std::string sdp = stage98();
+            sdp.replace(sdp.find("o=- 1 1 "), 8, "o=- 1 9 ");
+            return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, sdp)}};
+        });
+        const MdnsFinder elsewhere = [&copy] {
+            return std::vector<MdnsService>{{"Stage", {"localhost"}, copy.port()}};
+        };
+        CHECK(!find("Stage", "", elsewhere, nmosFinders({})) &&
+                  error.find("with another payload type") != std::string::npos &&
+                  error.find("over SAP") != std::string::npos && error.find("over RTSP") != std::string::npos,
+              "both are listed: " << error);
+    }
+    {
+        // One more stream than the listener keeps
+        std::vector<std::string> sdps{RtspTest::sdpNamed("Stage")};
+        for (size_t i = 0; i < SAPSessionTable::kMaxSessions; ++i) {
+            std::string sdp = RtspTest::sdpNamed("Other");
+            sdps.push_back(sdp.replace(sdp.find("239.69.1.1/"), 11, "239.69.2." + std::to_string(i) + "/"));
+        }
+        const RepeatedAnnouncement flood(sdps);
+        CHECK(!find("Stage", "", rtsp, nmosFinders({})) && error.find("more than 256 streams are announced") == 0,
+              "nothing is taken when some were dropped: " << error);
+    }
+    differs = true;
+    CHECK(!find("Stage", "", rtsp, nmos) && error.find("with another payload type") != std::string::npos,
+          "descriptions that differ: " << error);
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
@@ -1624,6 +1809,8 @@ int main() {
     testBrowseNmos();
     testBrowseUnreadable();
     testListedOnce();
+    testPickOffer();
+    testFindSession();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

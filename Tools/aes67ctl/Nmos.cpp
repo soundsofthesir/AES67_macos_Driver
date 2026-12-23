@@ -92,7 +92,7 @@ NmosStreams::Found NmosStreams::take(Clock::time_point now) {
     return result;
 }
 
-NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking) {
+NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking, bool stoppedEarly) {
     const Services found = services();
     const auto end = Clock::now() + asking;
     Found result;
@@ -114,14 +114,14 @@ NmosStreams::Found NmosStreams::finish(std::chrono::milliseconds asking) {
             continue;
         }
         result.failures += apiLine(service, service.mdns.addresses.front(),
-                                   "not read before browse ended: browse for longer");
+                                   "not read " + outOfTime(stoppedEarly));
     }
     const auto unread = std::count_if(streams_.begin(), streams_.end(), [](const auto& item) {
         return item.second.state == Stream::State::Waiting;
     });
     if (unread > 0) {
         result.failures += "NMOS streams\n    " + std::to_string(unread) +
-                           " not read before browse ended: browse for longer\n";
+                           " not read " + outOfTime(stoppedEarly) + "\n";
     }
     return result;
 }

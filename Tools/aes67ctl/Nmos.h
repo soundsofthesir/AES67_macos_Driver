@@ -69,7 +69,7 @@ public:
     Found take(Clock::time_point now);
 
     /// The rest, before browse ends, as RavennaStreams::finish()
-    Found finish(std::chrono::milliseconds asking = kFinishAsking);
+    Found finish(std::chrono::milliseconds asking = kFinishAsking, bool stoppedEarly = false);
 
     /// Whether any answer is still to come
     bool waiting() const { return running() > 0; }
