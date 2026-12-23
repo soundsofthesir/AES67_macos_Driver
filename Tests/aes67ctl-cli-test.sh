@@ -561,8 +561,11 @@ fi
 
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
-check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'
+check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+(, v[0-9A-Za-z._+-]+)?\)$" <<<"$out"'
 check "version reports the installed and running driver" 'grep -q "^installed  " <<<"$out" && grep -q "^running    " <<<"$out"'
+# shellcheck disable=SC2034  # used through check's eval below
+receipt="$(/usr/sbin/pkgutil --pkg-info com.aes67.driver 2>/dev/null | sed -n "s/^version: //p")"
+check "version reports the installed package" 'grep -qxF "package    ${receipt:-none}" <<<"$out"'
 check "--version is the same command" '[ "$("$CTL" --version | head -1)" = "$(head -1 <<<"$out")" ]'
 
 if [ "$failures" -ne 0 ]; then

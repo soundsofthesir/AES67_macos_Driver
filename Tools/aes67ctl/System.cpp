@@ -37,6 +37,7 @@ constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.d
 constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
 constexpr auto kProcessLookupLimit = std::chrono::seconds(5);  // for pgrep and ps
+constexpr auto kReceiptLimit = std::chrono::seconds(5);
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
@@ -199,6 +200,12 @@ std::string installedDriverVersion() {
     CFRelease(info);
     if (version.empty()) return "";
     return build.empty() ? version : version + " build " + build;
+}
+
+std::string installedPackageVersion() {
+    std::string output;
+    const bool isFound = run({"/usr/sbin/pkgutil", "--pkg-info", "com.aes67.driver"}, &output, kReceiptLimit) == 0;
+    return isFound ? receiptVersion(output) : "";
 }
 
 std::optional<std::string> runningDriverVersion() {
