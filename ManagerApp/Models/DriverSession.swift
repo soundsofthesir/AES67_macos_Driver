@@ -37,13 +37,15 @@ protocol DriverSource: AnyObject {
     /// Asks for the notices of the stream list, in place of an earlier device's
     func listenToStreamList(of device: AudioObjectID)
     func findDevice() -> AudioObjectID?
+    /// Whether the driver's files are there, which Core Audio may not have loaded
+    func isInstalled() -> Bool
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
 }
 
 /// What the views can show
 enum DriverConnection: Equatable {
     case notReadYet
-    case noDriver
+    case noDriver(isInstalled: Bool)
     /// A driver from before "aesi", with its version if it tells one
     case tooOld(version: String?)
     /// A driver with another major protocol number
@@ -59,6 +61,8 @@ struct DriverData: Equatable {
     /// Nil while nobody looks, and until there is one that isn't old
     var status: DriverMessage.Status?
     var streams: [StreamReading]
+    /// When the app first read this load of the driver
+    var loadSeenAt: Date?
 }
 
 /// Reads the driver and keeps what it said. It waits for Core Audio, so use it
@@ -69,6 +73,13 @@ final class DriverSession {
     static let oldestStatus: TimeInterval = 2
     /// After so many old ones in a row the status counts as unknown
     static let mostOldReads = 5
+    /// The driver also makes a status when its list may have changed. Two that
+    /// are closer than this don't tell a silent stream from one that has just
+    /// started.
+    static let shortestChangeMs: UInt64 = 500
+    /// A device can be there before its properties answer. After so many tries
+    /// it counts as an old driver, until another one is loaded.
+    static let mostTooOldReads = 5
 
     private(set) var connection = DriverConnection.notReadYet
 
@@ -77,10 +88,12 @@ final class DriverSession {
     private var device: AudioObjectID?
     private var isWatched = false
     private var loadID: String?
+    private var loadSeenAt: Date?
     private var list = DriverMessage.StreamList(revision: 0, streams: [])
     private var status: DriverMessage.Status?
     private var earlierStatus: DriverMessage.Status?
     private var oldReads = 0
+    private var tooOldReads = 0
 
     init(source: DriverSource, now: @escaping () -> Date = Date.init) {
         self.source = source
@@ -123,6 +136,10 @@ final class DriverSession {
         switch connection {
         case .connected: readStatus()
         case .notReadYet, .noDriver, .noValidAnswer: readAll()
+        case .tooOld where tooOldReads < Self.mostTooOldReads:
+            let reads = tooOldReads + 1
+            readAll()
+            tooOldReads = reads
         case .tooOld, .otherProtocol: break  // until another driver is loaded
         }
     }
@@ -135,10 +152,11 @@ final class DriverSession {
     }
 
     private func readAll() {
+        tooOldReads = 0
         device = source.findDevice()
         guard let device else {
             forgetStatus()
-            connection = .noDriver
+            connection = .noDriver(isInstalled: source.isInstalled())
             return
         }
         let version = source.read(.version, of: device).text
@@ -155,7 +173,7 @@ final class DriverSession {
             // A device that has just gone has no properties either
             guard source.findDevice() == device else {
                 self.device = nil
-                return .noDriver
+                return .noDriver(isInstalled: source.isInstalled())
             }
             return .tooOld(version: version)
         }
@@ -171,6 +189,7 @@ final class DriverSession {
         if info.loadID != loadID {
             // Another load: its counters began at 0
             loadID = info.loadID
+            loadSeenAt = now()
             forgetStatus()
         }
 
@@ -179,7 +198,8 @@ final class DriverSession {
         guard let newList: DriverMessage.StreamList = message(.streams, of: device),
               !isWatched || takeStatus(from: device) else { return .noValidAnswer(version: version) }
         list = newList
-        return .connected(DriverData(version: version, info: info, status: status, streams: readings))
+        return .connected(DriverData(version: version, info: info, status: status, streams: readings,
+                                     loadSeenAt: loadSeenAt))
     }
 
     private func readStreamList() {
@@ -192,8 +212,10 @@ final class DriverSession {
     }
 
     private func readStatus() {
-        // It fails if the driver has gone or was replaced: find it again
-        guard let device, takeStatus(from: device) else {
+        // It fails if the driver has gone or was replaced: find it again. The
+        // load ID comes second, so that it is also the status's.
+        guard let device, takeStatus(from: device),
+              let info: DriverMessage.Info = message(.info, of: device), info.loadID == loadID else {
             readAll()
             return
         }
@@ -214,10 +236,11 @@ final class DriverSession {
         }
         oldReads = 0
         // The driver makes one a second, so a read can get the same one again
-        if new.madeAtMs != status?.madeAtMs {
+        if let status, new.madeAtMs != status.madeAtMs,
+           new.madeAtMs < status.madeAtMs || new.madeAtMs - status.madeAtMs >= Self.shortestChangeMs {
             earlierStatus = status
-            status = new
         }
+        status = new
         return true
     }
 

@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Steps 1 to 3 are among them: the driver publishes status and the stream list, and `aes67ctl status` shows them. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1 to 4 are among them: the driver publishes status and the stream list, and `aes67ctl status` and the Manager app show them. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on two machines on 23 December 2026, and all ten items passed on both ([results](Spikes/S5-Control-Channel.md#results)). The first was a GitHub runner with macOS 15.8.3 and System Integrity Protection (SIP) off. The second was a virtual machine with macOS 27.3.1 and SIP on. "Step 0 showed" below means both, unless a version is named. Nobody has run it on macOS 26, or on macOS 13 to 15 with SIP on.
 
@@ -26,7 +26,7 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 | Driver | Reads `streams.json` and `ptp.json` when Core Audio loads it (`AES67Device` constructor, `Initialize`, `StartPtp`). `StreamManager` can add, remove and move streams while it runs, but nothing outside the driver can call it. |
 | `aes67ctl status` | PTP: runs `log show` and looks for the driver's last "PTP: locked" and similar lines (`lastPtpLog`). Streams: reads `streams.json`, joins each multicast group itself for 2 seconds and counts packets (`probe`). Default output: asks Core Audio. |
 | `aes67ctl add`, `remove`, `setup` | Write the files as root, then stop `coreaudiod` so that launchd starts it again. |
-| Manager app | Keeps its own list in the user's `config.json`, which the driver never reads. From the driver it gets only the device and its sample rate. |
+| Manager app | Before step 4: kept its own list in the user's `config.json`, which the driver never reads. From the driver it got only the device and its sample rate. |
 
 That was before step 3. So `aes67ctl status` showed what is on the network and in the file, not what the driver does with it. It couldn't show lost or late packets, a stream that failed to start, or the PTP offset now.
 
@@ -204,7 +204,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
 - `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
-- Once the app can change streams, it no longer saves to its `config.json`. It reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
+- Since step 4 the app no longer reads or saves its `config.json`. Once it can change streams, it reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
 
 ### Different versions of app and driver
 
@@ -243,8 +243,8 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1, 2, 3, 5 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** the views of step 4, and step 6.
+- **Built:** steps 1 to 5, and step 7. Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. In step 4, `ManagerApp/Models/DriverMonitor.swift` reads the driver and `ManagerModel.swift` has what the window shows. With the window or the menu open, the app reads the status once a second. For the symbol in the menu bar alone it reads every 30 seconds, so the driver's control thread can sleep about two thirds of the time. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Can start now:** step 6.
 - **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 8a can start once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.

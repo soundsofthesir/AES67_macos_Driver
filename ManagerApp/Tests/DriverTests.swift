@@ -10,6 +10,7 @@ private let sampleTime: UInt64 = 1_766_400_000_123
 /// Stands in for the driver. Its device is number 7.
 private final class FakeDriver: DriverSource {
     var device: AudioObjectID? = 7
+    var installed = true
     var texts: [DriverProperty: String] = [:]
     var failing: Set<DriverProperty> = []
     var reads: [DriverProperty: Int] = [:]
@@ -24,6 +25,7 @@ private final class FakeDriver: DriverSource {
     func listenToCoreAudio() { coreAudioListens += 1 }
     func listenToStreamList(of device: AudioObjectID) { listDevices.append(device) }
     func findDevice() -> AudioObjectID? { device }
+    func isInstalled() -> Bool { installed }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         if Thread.isMainThread { readOnMainThread = true }
@@ -77,6 +79,7 @@ func testDriver(messagesFolder: String) {
         testCounterChanges()
         testDriverUIDs()
         testConnections(samples)
+        testLateProperties(samples)
         testStatusReads(samples)
         testDriverEvents(samples)
         testMonitor(samples)
@@ -296,13 +299,13 @@ private func testConnections(_ samples: Samples) {
     expectTrue(connected?.version == version && connected?.info.protocolMinor == 1 &&
                    connected?.status?.madeAtMs == sampleTime && connected?.streams.count == 4, "connected")
 
-    expectTrue(connection { $0.device = nil } == .noDriver, "no driver")
+    expectTrue(connection { $0.device = nil } == .noDriver(isInstalled: true), "no driver")
     expectTrue(connection { $0.texts[.info] = nil } == .tooOld(version: version), "driver without aesi")
     expectTrue(connection { $0.texts = [:] } == .tooOld(version: nil), "driver without a version")
     expectTrue(connection { driver in
         driver.texts[.info] = nil
         driver.onRead = { if $0 == .info { driver.device = nil } }
-    } == .noDriver, "device gone meanwhile")
+    } == .noDriver(isInstalled: true), "device gone meanwhile")
     expectTrue(connection { $0.texts[.info] = "{\"protocolMajor\": 2, \"new\": {}}" } ==
                    .otherProtocol(major: 2, minor: nil, version: version), "another major number")
     expectTrue(connection { $0.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 1", with: "Minor\": 9") }
@@ -321,6 +324,24 @@ private func testConnections(_ samples: Samples) {
     session.readAgain()
     expectTrue(driver.reads[.status] == nil && driver.reads[.streams] == nil && driver.reads[.info] == 1,
                "another protocol isn't read")
+}
+
+private func testLateProperties(_ samples: Samples) {
+    let driver = samples.driver()
+    driver.texts[.info] = nil
+    let session = DriverSession(source: driver, now: { date(sampleTime) })
+    session.setWatched(true)
+    session.start()
+    session.readAgain()
+    driver.texts[.info] = samples.info
+    session.readAgain()
+    expectTrue(data(session.connection) != nil, "a device whose properties answer late")
+
+    driver.texts[.info] = nil
+    session.handle(.coreAudioRestarted)
+    let reads = driver.reads[.info] ?? 0
+    for _ in 0..<20 { session.readAgain() }
+    expectTrue(driver.reads[.info] == reads + DriverSession.mostTooOldReads, "an old driver isn't asked for ever")
 }
 
 private func testStatusReads(_ samples: Samples) {
@@ -354,6 +375,15 @@ private func testStatusReads(_ samples: Samples) {
     session.readAgain()
     expectTrue(lost(session) == 2, "the same status again changes nothing")
 
+    // One that the driver made at once, because its list may have changed: the
+    // change goes on from the reading before
+    now += 200
+    driver.texts[.status] = samples.status(at: now)
+        .replacingOccurrences(of: "\"packetsLost\": 3", with: "\"packetsLost\": 6")
+    session.readAgain()
+    expectTrue(lost(session) == 3 && data(session.connection)?.streams.first?.change?.seconds == 3.1,
+               "no change within half a second")
+
     // The driver stops making new ones
     now += 5000
     session.readAgain()
@@ -369,11 +399,21 @@ private func testStatusReads(_ samples: Samples) {
     session.readAgain()
     expectTrue(driver.reads[.status] == reads && data(session.connection)?.status == nil, "nobody looks any more")
 
+    // Core Audio restarted, and no notice of it came yet
+    session.setWatched(true)
+    now += 1000
+    driver.texts[.info] = samples.info.replacingOccurrences(of: "0f8fad5b", with: "bbbbbbbb")
+    driver.texts[.status] = samples.status(at: now)
+    session.readAgain()
+    expectTrue(data(session.connection)?.info.loadID.hasPrefix("bbbbbbbb") == true &&
+                   data(session.connection)?.streams.first?.change == nil, "the status is from another load")
+    session.setWatched(false)
+
     // A read that fails while the driver is replaced
     session.setWatched(true)
     driver.device = nil
     session.readAgain()
-    expectTrue(session.connection == .noDriver, "driver gone")
+    expectTrue(session.connection == .noDriver(isInstalled: true), "driver gone")
     driver.device = 9
     session.readAgain()
     expectTrue(data(session.connection)?.status != nil && driver.listDevices.last == 9, "driver back")
@@ -398,7 +438,7 @@ private func testDriverEvents(_ samples: Samples) {
     // Core Audio restarts: the device is gone, and then there with a new load
     driver.device = nil
     session.handle(.coreAudioRestarted)
-    expectTrue(session.connection == .noDriver && driver.coreAudioListens == 2, "restart")
+    expectTrue(session.connection == .noDriver(isInstalled: true) && driver.coreAudioListens == 2, "restart")
     now += 1000
     driver.device = 7
     driver.texts[.streams] = samples.list
@@ -442,18 +482,30 @@ private func testMonitor(_ samples: Samples) {
     wait("monitor connects") { data(monitor!.connection) != nil }
     expectTrue(count() == 0, "monitor reads no status while nobody looks")
 
-    monitor?.addWatcher()
-    monitor?.addWatcher()
+    var window = monitor?.watch(.live)
+    var menu = monitor?.watch(.live)
     wait("monitor reads again and again") { count() > 5 && data(monitor!.connection)?.status != nil }
-    monitor?.removeWatcher()
+    window = nil
     let before = count()
     wait("one of two still looks") { count() > before + 3 }
 
-    monitor?.removeWatcher()
+    // The menu bar symbol alone
+    var symbol = monitor?.watch(.background)
+    menu = nil
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    let slow = count()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expectTrue(count() == slow && data(monitor!.connection)?.status != nil, "the symbol needs few reads")
+    window = monitor?.watch(.live)
+    wait("a window is live at once") { count() > slow + 3 }
+    window = nil
+
+    symbol = nil
     wait("monitor forgets the status") { data(monitor!.connection)?.status == nil }
     let after = count()
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     expectTrue(count() == after, "monitor stops when nobody looks")
+    expectTrue(window == nil && menu == nil && symbol == nil, "no watch is left")
 
     driver.handler(.streamListChanged)
     driver.handler(.coreAudioRestarted)

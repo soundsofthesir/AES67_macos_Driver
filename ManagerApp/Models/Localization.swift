@@ -8,6 +8,9 @@ var textBundle = Bundle.main
 /// locale; the tests set one of their own.
 var textLocale: Locale?
 
+/// Nil is the Mac's own time zone
+var textTimeZone: TimeZone?
+
 /// The text for `key` in the user's language. The key is the English text.
 /// Without a translation it is also the result, except that only
 /// Localizable.stringsdict has the singular forms.
@@ -24,4 +27,17 @@ var textLocale: Locale?
 func localized(_ key: String, _ arguments: CVarArg...) -> String {
     let text = textBundle.localizedString(forKey: key, value: nil, table: nil)
     return arguments.isEmpty ? text : String(format: text, locale: textLocale ?? .current, arguments: arguments)
+}
+
+/// A count with the user's thousands separators
+func countText(_ count: UInt64) -> String {
+    count.formatted(.number.locale(textLocale ?? .current))
+}
+
+/// A measured value with one decimal
+func decimalText(_ value: Double) -> String {
+    // Not "-0.0"
+    let rounded = (value * 10).rounded() / 10
+    return (rounded == 0 ? 0 : rounded)
+        .formatted(.number.precision(.fractionLength(1)).locale(textLocale ?? .current))
 }

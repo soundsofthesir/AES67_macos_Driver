@@ -20,6 +20,6 @@ Not translated: stream names, SDP, file names, log lines, messages from macOS, a
 
 ## Add or change a text in the code
 
-- `Text("Port")` and other SwiftUI views look up a plain literal themselves.
-- Everything else needs `localized("...")` from `ManagerApp/Models/Localization.swift`: a text with a value in it (`localized("%lld channels", count)`), and a `String` that goes to a view, an alert or a menu.
+- `Text("No streams")` and other SwiftUI views look up a plain literal themselves.
+- Everything else needs `localized("...")` from `ManagerApp/Models/Localization.swift`: a text with a value in it (`localized("%lld streams", count)`), and a `String` that goes to a view, an alert or a menu.
 - Add the text to `en.lproj`, with the key and the text the same. CI's Lint job fails if the code and `en.lproj` differ.

@@ -1218,8 +1218,7 @@ void testLineBreakInFieldInvalid() {
     std::cout << "PASSED\n";
 }
 
-// #472: what the Manager app exports, the same text as exportedSDP in
-// ManagerApp/Tests/main.swift
+// #472: what older versions of the Manager app exported
 void testManagerExport() {
     std::cout << "Test: an SDP exported by the Manager app... ";
 

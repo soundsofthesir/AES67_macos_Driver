@@ -127,7 +127,7 @@ func checkUDPPort(_ port: UInt16) -> PortState {
     return PortState(bindError: bindError)
 }
 
-// MARK: - Quick Start network checks
+// MARK: - Network checks
 
 enum CheckStatus {
     case checking, ok, warning, error
@@ -158,6 +158,20 @@ func hasLink(_ linkState: [String: Any]?) -> Bool {
 /// stay UP and RUNNING.
 func interfaceHasLink(_ name: String) -> Bool {
     hasLink(SCDynamicStoreCopyValue(nil, "State:/Network/Interface/\(name)/Link" as CFString) as? [String: Any])
+}
+
+/// The names that System Settings has for the network interfaces, as "Ethernet"
+/// for "en0". An interface's IPv4 addresses have its name too, because
+/// streams.json takes either.
+func networkInterfaceNames() -> [String: String] {
+    var names: [String: String] = [:]
+    for interface in SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? [] {
+        guard let device = SCNetworkInterfaceGetBSDName(interface),
+              let name = SCNetworkInterfaceGetLocalizedDisplayName(interface) else { continue }
+        names[device as String] = name as String
+    }
+    for (interface, address) in localNetworkAddresses() { names[address] = names[interface] }
+    return names
 }
 
 /// The names of the local network interfaces that have a link and an IPv4 address.

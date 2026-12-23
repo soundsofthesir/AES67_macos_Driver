@@ -98,6 +98,10 @@ final class CoreAudioDriverSource: DriverSource {
 
     func findDevice() -> AudioObjectID? { findDriverDevice() }
 
+    func isInstalled() -> Bool {
+        FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
+    }
+
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
 
     /// Removes the listener first, so that it is never there twice
