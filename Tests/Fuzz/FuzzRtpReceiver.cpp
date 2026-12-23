@@ -42,10 +42,9 @@ constexpr int64_t kStartPosition = 1000000;
 constexpr int kMaxPackets = 1000;    // from the input, so that every run is short
 constexpr float kUntouched = 2.0f;   // no PCM sample decodes to this
 
-// Whether a device that isn't the stream's sender sends a packet now and then
-// while the receiver decides to follow a new sender. Such a packet starts that
-// decision again until #552 is fixed: set this to true then.
-constexpr bool kStraysBeforeFollowed = false;
+// A device that isn't the stream's sender sends a packet now and then while the
+// receiver decides to follow a new sender. That must not make it take longer (#552)
+constexpr bool kStraysBeforeFollowed = true;
 constexpr int kStrayEvery = 8;  // packets of the sender to follow
 
 int64_t nowNs = 1;  // the receiver's clock

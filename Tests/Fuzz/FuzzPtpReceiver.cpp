@@ -40,6 +40,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -126,10 +127,9 @@ constexpr uint64_t kPathNs = 50000;  // from any master to us, and back
 constexpr int kMaxPasses = 400;      // from the input, so that every run is short
 constexpr int kMaxPackets = 4000;    // the same
 
-// Masters the input can use. With the new one at the end they are fewer than
-// the 16 that BestMaster tracks, so the list is never full. A full list can
-// hide a new master, which #553 fixes. Once it has, raise this to 24.
-constexpr size_t kInputMasters = 14;
+// Masters the input can use: more than the 16 that BestMaster tracks, so the
+// list can be full, which must not hide a new master (#553)
+constexpr size_t kInputMasters = 24;
 constexpr size_t kNewMaster = kInputMasters;  // sends nothing before the end
 
 constexpr const char* kGroup = "224.0.1.129";
@@ -179,6 +179,9 @@ struct Network {
     std::deque<Datagram> peerEvent;
     std::deque<Datagram> peerGeneral;
     bool sendFails{false};
+    // The last event message read, which the receiver's answers are to
+    uint32_t handledSource{0};
+    uint64_t handledArrivalNs{0};
     std::function<void(const std::vector<uint8_t>&, uint32_t destination)> sent;
 };
 Network* network = nullptr;
@@ -339,6 +342,8 @@ private:
                 deliver(AES67::Ptp::buildPdelayResp(m.id, 0, sequence, false, Timestamp{}, receiver_.identity()),
                         m.address, nowNs + 2 * kPathNs, destination);
             }
+        } else if (message->header.type == MessageType::DelayResp) {
+            checkAnswerLimit();
         }
     }
 
@@ -429,15 +434,12 @@ private:
         }
     }
 
-    /// False for a message that names a master the input can't use: the new
-    /// one, or so many others that the list is full (#553). True if it is no
-    /// PTP message.
-    bool isFromInputMaster(const std::vector<uint8_t>& bytes) const {
+    /// Whether a message names the new master, which the input can't use.
+    static bool namesNewMaster(const std::vector<uint8_t>& bytes) {
         const auto message = AES67::Ptp::parse(bytes.data(), bytes.size());
-        if (!message) return true;
-        if (message->announce && message->announce->grandmasterIdentity == identityOf(kNewMaster)) return false;
-        return std::any_of(masters_.begin(), masters_.begin() + kInputMasters,
-                           [&](const Master& m) { return m.id == message->header.source; });
+        if (!message) return false;
+        return message->header.source.clock == identityOf(kNewMaster) ||
+               (message->announce && message->announce->grandmasterIdentity == identityOf(kNewMaster));
     }
 
     void other(Input& input, const Master& m) {
@@ -449,11 +451,10 @@ private:
             case 1: {  // any bytes at all
                 std::vector<uint8_t> bytes(input.u8() % 100);
                 for (auto& byte : bytes) byte = input.u8();
-                if (isFromInputMaster(bytes)) deliver(std::move(bytes), addressOf(what >> 2), nowNs);
+                if (!namesNewMaster(bytes)) deliver(std::move(bytes), addressOf(what >> 2), nowNs);
                 break;
             }
             case 2: {  // another receiver asks, which matters if we are the grandmaster
-                // How many we answer is not checked: there is no limit until #553
                 const bool unicast = (what & 4) != 0;
                 deliver(AES67::Ptp::buildDelayReq(m.id, 0, input.u16(), unicast), m.address, nowNs,
                         unicast ? inet_addr(kOurAddress) : inet_addr(kGroup));
@@ -470,6 +471,17 @@ private:
     }
 
     // Checks
+
+    /// The receiver, as the grandmaster, answers a Delay_Req. Those that came
+    /// from one address at one moment get no more than its burst (#553). The
+    /// burst for all addresses together is more than one pass takes.
+    void checkAnswerLimit() {
+        const auto moment = std::make_pair(nowNs, network_.handledArrivalNs);
+        if (moment != answeredAt_) answered_.clear();
+        answeredAt_ = moment;
+        FUZZ_CHECK(++answered_[network_.handledSource] <= AES67::Ptp::DelayAnswerLimit::Share::kBurst,
+                   "more Delay_Req from one address answered than its share");
+    }
 
     void checkStatus() const {
         const auto s = receiver_.status();
@@ -545,6 +557,8 @@ private:
     size_t steady_{kNewMaster};
     Request delayReq_;   // the receiver's last ones
     Request pdelayReq_;
+    std::pair<uint64_t, uint64_t> answeredAt_{0, 0};  // the pass, and when the requests came
+    std::map<uint32_t, uint64_t> answered_;           // Delay_Req answered then, by address
     unsigned slots_{0};
     int passes_{0};
     int packets_{0};
@@ -597,6 +611,10 @@ long Socket::receive(uint8_t* buffer, size_t size, uint64_t& hostTicks, uint32_t
     if (!isOpen() || queue.empty()) return 0;
     const Datagram datagram = std::move(queue.front());
     queue.pop_front();
+    if (!general) {
+        network->handledSource = datagram.source;
+        network->handledArrivalNs = datagram.arrivalNs;
+    }
     const size_t bytes = std::min(size, datagram.bytes.size());
     std::copy_n(datagram.bytes.begin(), bytes, buffer);
     hostTicks = HostTimebase::current().nanosToTicks(datagram.arrivalNs);
