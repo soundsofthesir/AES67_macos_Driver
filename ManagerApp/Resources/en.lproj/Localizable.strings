@@ -18,7 +18,6 @@
 "Off" = "Off";
 "No clock on domain %@." = "No clock on domain %@.";
 "Domain %@ has one." = "Domain %@ has one.";
-"PTP can't use %@." = "PTP can't use %@.";
 "PTP can't use the network." = "PTP can't use the network.";
 "No network" = "No network";
 "No network for %@" = "No network for %@";

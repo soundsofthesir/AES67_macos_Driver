@@ -78,13 +78,12 @@ struct NetworkFault: Equatable {
     let text: String
     let detail: String?
 
-    /// `interfaces` are the names in the toolbar. The driver doesn't say which
-    /// one PTP uses, so only a single one is named.
-    init?(_ data: DriverData?, interfaces: [String]) {
+    /// It can't name the network that PTP uses: ptp.json has its own interface,
+    /// apart from the streams', and the driver doesn't say which one it is.
+    init?(_ data: DriverData?) {
         guard let state = data?.clockState, state.isBad, let ptp = data?.status?.ptp else { return nil }
         if state == .noNetwork {
-            text = interfaces.count == 1 ? localized("PTP can't use %@.", interfaces[0])
-                : localized("PTP can't use the network.")
+            text = localized("PTP can't use the network.")
             detail = nil
         } else {
             text = localized("No clock on domain %@.", "\(ptp.domain)")

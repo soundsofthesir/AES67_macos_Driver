@@ -17,6 +17,7 @@ func testModel() {
     testInstalledLater()
     testWatches()
     testMenuBarWrites()
+    testSelectionWrites()
 }
 
 private func testSelection() {
@@ -186,5 +187,21 @@ private func testMenuBarWrites() {
     model.isInMenuBar = false
     model.isInMenuBar = false
     expectTrue(updates == 1 && !model.isInMenuBar, "another value is one change")
+    watch.cancel()
+}
+
+/// A view that writes its choice back doesn't start another update
+private func testSelectionWrites() {
+    let model = model()
+    model.take(.connected(driverData(Situation.running)), at: situationTime)
+    model.select("Playback")
+    var updates = 0
+    let watch = model.objectWillChange.sink { updates += 1 }
+    model.select("Playback")
+    expectTrue(updates == 0, "the same stream again is no change")
+    model.tab = .channels
+    updates = 0
+    model.select("Playback")
+    expectTrue(updates > 0 && model.tab == .streams, "from another tab it shows the stream")
     watch.cancel()
 }

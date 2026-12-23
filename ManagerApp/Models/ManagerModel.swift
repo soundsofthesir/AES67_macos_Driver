@@ -134,7 +134,7 @@ final class ManagerModel: ObservableObject {
 
     var data: DriverData? { connection.data }
     var groups: StreamGroups { StreamGroups(data?.streams ?? []) }
-    var networkFault: NetworkFault? { NetworkFault(data, interfaces: interfaces) }
+    var networkFault: NetworkFault? { NetworkFault(data) }
     /// The networks that the streams use
     var interfaces: [String] {
         interfaceTexts(data?.streams ?? [], names: interfaceNames, isAdvanced: isAdvanced)
@@ -160,8 +160,10 @@ final class ManagerModel: ObservableObject {
         return streams.first { $0.id == chosenStream } ?? streams.first
     }
 
+    /// A view can write the same choice again while it is updated. That is no
+    /// change, as with isInMenuBar.
     func select(_ streamID: String?) {
-        guard let streamID else { return }
+        guard let streamID, streamID != chosenStream || tab != .streams else { return }
         chosenStream = streamID
         tab = .streams
     }
