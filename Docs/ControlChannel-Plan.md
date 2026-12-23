@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Steps 1 to 3 are among them: the driver publishes status and the stream list, and `aes67ctl status` shows them. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1 to 3 and 6 are among them: the driver publishes status and the stream list, `aes67ctl status` shows them, and `aes67ctl reload` has the driver read `streams.json` again. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on 23 December 2026 on a GitHub runner with macOS 15.8.3, and all ten items passed ([results](Spikes/S5-Control-Channel.md#results)). "Step 0 showed" below means that run. It says nothing about macOS 26. Items 6 and 10, and the sound part of item 7, still need a real Mac.
 
@@ -135,7 +135,7 @@ Status holds only what any user can read in `streams.json` today, plus counters 
 
 ### Changing streams
 
-1. The app writes a request to `aesq`: the [key](#who-may-change-streams) on the first line, then JSON with its own random ID, the command, the revision it saw and the data.
+1. The app writes a request to `aesq`: the [key](#who-may-change-streams) on the first line, its own random ID on the second, then JSON with the command, the revision it saw and the data. The ID has its own line so that the setter can answer a request for a full queue without reading JSON.
 2. The setter checks the size and then the key, before it reads anything else. Without the right key it returns an error and keeps nothing. So a program without the key can't fill the queue or push out anyone's results.
 3. With the right key, the setter puts the request in a queue of at most 16 and returns. If the queue is full, it adds a refused result.
 4. The control thread checks the request, applies it through `StreamManager`, waits for the save, stores the result and notifies.
