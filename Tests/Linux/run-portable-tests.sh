@@ -139,6 +139,12 @@ run TestAes67ctlStatus Tests/TestAes67ctlStatus.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp Driver/SDPParser.cpp \
                         Shared/Types.cpp
 EXTRA_DEFS=()
+run TestAes67ctlReload Tests/TestAes67ctlReload.cpp \
+                        Tools/aes67ctl/LiveStatus.cpp Tools/aes67ctl/Reload.cpp \
+                        NetworkEngine/Control/ControlMessages.cpp NetworkEngine/Control/ControlRequests.cpp \
+                        NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
+                        NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
+                        NetworkEngine/PTP/PtpSettings.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestToolChecks     Tests/TestToolChecks.cpp
 run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)

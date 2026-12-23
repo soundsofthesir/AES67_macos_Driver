@@ -231,12 +231,17 @@ void testStreamStates() {
     driver.status = status;
     streams[0].config.sdp.port = 5006;
     CHECK(has(streamRows(streams, driver.read().live), "8 timing restarts. This is with its settings from before "
-                                                      "streams.json changed\n"),
+                                                      "streams.json changed: run sudo aes67ctl reload\n"),
           "a changed entry: " << streamRows(streams, driver.read().live));
     streams[0].config.sdp.port = 5004;
     streams[0].config.mapping.streamID = StreamID::generate();
     const std::string added = streamRows(streams, driver.read().live);
-    CHECK(has(added, "dBFS\n         not loaded: run sudo aes67ctl restart"), "a new entry: " << added);
+    CHECK(has(added, "dBFS\n         not loaded: run sudo aes67ctl reload\n"), "a new entry: " << added);
+    const std::string info = driver.info;
+    driver.info = with(info, "[\"reload\", \"add\"]", "[]");
+    CHECK(has(streamRows(streams, driver.read().live), "not loaded: run sudo aes67ctl restart (it interrupts all sound)\n"),
+          "a driver that can't reload: " << streamRows(streams, driver.read().live));
+    driver.info = info;
     CHECK(has(added, "receive  239.69.1.1  2 ch  inputs 1-2  no longer in streams.json\n         running, 360000"),
           "a removed entry that still runs: " << added);
 
@@ -264,7 +269,7 @@ void testStreamStates() {
 
 void testChangedOnDisk() {
     std::cout << "Entries that changed since the driver loaded them" << std::endl;
-    constexpr const char* kNotice = ". This is with its settings from before streams.json changed\n";
+    constexpr const char* kNotice = ". This is with its settings from before streams.json changed";
     FakeDriver driver;
     const ProbedStream loaded = savedStreams()[0];
     CHECK(!has(streamRows({loaded}, driver.read().live), kNotice), "no notice for the same settings");
@@ -312,8 +317,8 @@ void testStreamsAlike() {
     streams = {savedStreams()[0], savedStreams()[0]};
     rows = streamRows(streams, driver.read().live);
     const size_t copy = rows.find("         not loaded: a stream above has the same streamID");
-    CHECK(copy != std::string::npos && rows.find("         running, 360000") < copy && !has(rows, "restart (it"),
-          "a restart wouldn't load the second, got: " << rows);
+    CHECK(copy != std::string::npos && rows.find("         running, 360000") < copy && !has(rows, "run sudo aes67ctl"),
+          "a reload wouldn't load the second, got: " << rows);
 }
 
 void testNoOrOtherVersion() {

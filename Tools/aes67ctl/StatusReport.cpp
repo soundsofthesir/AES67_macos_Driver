@@ -169,17 +169,18 @@ bool isSending(const DriverStream& stream) {
 
 /// What the driver says of a saved stream, or "" if the row above has it all.
 /// @param isCopy a row above has the driver's stream with the same ID
-std::string rowFor(const ProbedStream& saved, const DriverStream* stream, bool isCopy) {
+/// @param loadAdvice the command that has the driver read streams.json
+std::string rowFor(const ProbedStream& saved, const DriverStream* stream, bool isCopy, const std::string& loadAdvice) {
     const bool mayRun = stream && stream->status && stream->config->enabled;
     if (!saved.config.enabled && !mayRun) return "";
     if (!stream && isCopy) {
         return "not loaded: a stream above has the same streamID in streams.json. Remove one of the two entries, or give "
                "one another streamID";
     }
-    if (!stream) return "not loaded: run sudo aes67ctl restart (it interrupts all sound)";
+    if (!stream) return "not loaded: run " + loadAdvice;
     std::string text = driverText(*stream);
     if (!hasSameSettings(*stream->config, saved.config)) {
-        return text + ". This is with its settings from before streams.json changed";
+        return text + ". This is with its settings from before streams.json changed: run " + loadAdvice;
     }
     const bool isHeard = saved.result.packets > 0 || !saved.result.otherSender.empty();
     if (isSending(*stream) && saved.result.joined && !isHeard) {
@@ -252,6 +253,8 @@ void printStreamRows(std::ostream& out, const std::vector<ProbedStream>& streams
                      const std::optional<LiveStatus>& live, std::chrono::milliseconds probeTime, bool isDriverLoaded,
                      const LookUpInterface& lookUp) {
     std::vector<DriverStream> loaded = live ? driverStreams(*live) : std::vector<DriverStream>{};
+    const std::string loadAdvice = live && live->canReload ? "sudo aes67ctl reload"
+                                                           : "sudo aes67ctl restart (it interrupts all sound)";
     for (const auto& saved : streams) {
         std::string row;
         if (live) {
@@ -260,7 +263,7 @@ void printStreamRows(std::ostream& out, const std::vector<ProbedStream>& streams
             const bool isCopy = std::any_of(loaded.begin(), loaded.end(), [&saved](const DriverStream& other) {
                 return other.isShown && other.config && other.config->mapping.streamID == saved.config.mapping.streamID;
             });
-            row = rowFor(saved, stream, isCopy);
+            row = rowFor(saved, stream, isCopy, loadAdvice);
         }
         // With a row of its own below, "driver not loaded, or ..." would be a guess against what is known
         out << startOfRow(saved.config)

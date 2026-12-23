@@ -511,7 +511,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         }
         // There but unreadable (permissions, sandbox): still the user's
         // config, which must not be saved over
-        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
+        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Fix it, then run \"sudo aes67ctl reload\"",
                       configPath_.c_str(), whyNotRead(errno).c_str());
         result.text.reset();
         result.status = LoadedStreamConfig::Status::Corrupt;
@@ -542,8 +542,8 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
     // Corrupt. The file stays as it is, and saveConfig() refuses to replace it
     // (#157), so it needs no copy (#629)
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Restart Core Audio after "
-                  "fixing it", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Fix it, then run "
+                  "\"sudo aes67ctl reload\"", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
     return result;
 }
 

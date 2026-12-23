@@ -336,6 +336,29 @@ target_compile_features(TestAes67ctlStatus PRIVATE cxx_std_17)
 target_compile_definitions(TestAes67ctlStatus PRIVATE
     "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
 
+# Test: how aes67ctl asks the driver for a reload (#27)
+add_executable(TestAes67ctlReload
+    TestAes67ctlReload.cpp
+    ../Tools/aes67ctl/LiveStatus.cpp
+    ../Tools/aes67ctl/Reload.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Control/ControlRequests.cpp
+    ../NetworkEngine/StreamSetup.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpSettings.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAes67ctlReload PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAes67ctlReload PRIVATE cxx_std_17)
+
 # Test: the test tools' option checks, packet sizing and pacing (#134, #168)
 add_executable(TestToolChecks
     TestToolChecks.cpp
@@ -1097,6 +1120,7 @@ add_test(NAME StreamAnnouncer COMMAND TestStreamAnnouncer)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
+add_test(NAME Aes67ctlReload COMMAND TestAes67ctlReload)
 add_test(NAME Aes67ctlStatus COMMAND TestAes67ctlStatus)
 add_test(NAME ToolChecks COMMAND TestToolChecks)
 if(TARGET aes67ctl)

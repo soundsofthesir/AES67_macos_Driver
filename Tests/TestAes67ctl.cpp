@@ -231,9 +231,9 @@ void testSetupPlan() {
         return SavedStreamEntry{config, {}};
     };
     const std::string now = silentOutputText({}, true, true);
-    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the reload") == std::string::npos,
           "no stream left: " << now);
-    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+    CHECK(silentOutputText({}, true, false).find("after the reload no send stream") != std::string::npos,
           "with --no-restart the driver still sends");
     CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
           "a receive stream and a disabled send stream don't carry the output");

@@ -54,6 +54,12 @@ check "list takes no arguments" '[ $? -eq 2 ]'
 "$CTL" lsit >/dev/null 2>"$DIR/err"
 check "an unknown command is a usage error" '[ $? -eq 2 ] && grep -q "unknown command: lsit" "$DIR/err"'
 
+# With redirected files there is no driver to ask, so reload says why and fails
+"$CTL" reload >"$DIR/out" 2>"$DIR/err"
+check "reload without a driver fails and names the restart" '[ $? -eq 1 ] && grep -q "^not reloaded: .*sudo aes67ctl restart$" "$DIR/err"'
+"$CTL" reload now >/dev/null 2>&1
+check "reload takes no arguments" '[ $? -eq 2 ]'
+
 # doctor reads both files, and one it can't use doesn't stop the rest (#354),
 # but makes it exit with 1 (#567)
 doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }

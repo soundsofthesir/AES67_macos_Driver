@@ -5,6 +5,7 @@
 
 #include "Checks.h"
 #include "LiveStatus.h"
+#include "Reload.h"
 #include "RunCommand.h"
 #include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
@@ -44,7 +45,7 @@ bool prepareConfigDirectory(std::string* error);
 /// Write `contents` to `path` atomically.
 bool writeFile(const std::string& path, const std::string& contents, std::string* error);
 
-/// Restart coreaudiod so the driver reads its files again.
+/// Restart coreaudiod so the driver loads again and reads its files.
 bool restartCoreAudio(std::string* error);
 
 /// The driver's device, by UID and whatever its name, if Core Audio has it.
@@ -61,10 +62,18 @@ DriverState driverState();
 /// or while coreAudioHangs() there is none, as with an older driver.
 LiveAnswer liveStatus();
 
+/// Has the running driver read streams.json again (see Reload.h). Needs root.
+/// Unavailable with redirected files, and while coreAudioHangs().
+ReloadAnswer reloadDriver();
+
+/// What the device tells apps about its output now. nullopt with redirected
+/// files, or if Core Audio doesn't say.
+std::optional<OutputLatency> outputLatency();
+
 /// The installed keepalive service, for `doctor`. Works without root.
 KeepAliveState keepAliveState();
 
-/// Whether driverState() or liveStatus() left a thread waiting for Core Audio. The process
+/// Whether driverState(), liveStatus(), reloadDriver() or outputLatency() left a thread waiting for Core Audio. The process
 /// must then end with _exit(), as exit() would run beside that thread.
 bool coreAudioHangs();
 

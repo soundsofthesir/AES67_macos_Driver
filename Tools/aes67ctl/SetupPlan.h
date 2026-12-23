@@ -175,7 +175,7 @@ inline OutputStep outputStep(const Args& args) {
 /// What this Mac as the grandmaster means for the network (#602).
 inline const char* const kGrandmasterLimits =
     "No other device has been tried with it yet. The network's clock is interrupted by each restart of Core Audio, "
-    "which most aes67ctl changes cause, but its time doesn't jump. It stops while this Mac sleeps";
+    "which a change to PTP needs, but its time doesn't jump. It stops while this Mac sleeps";
 
 /// What setup says of "grandmaster" in the ptp.json it wrote, or "" if it is off.
 inline std::string grandmasterText(const Ptp::Settings& written, const Args& args,
@@ -249,10 +249,10 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the
-/// streams `left` sends it, or "". Until Core Audio restarts, the driver still sends.
-inline std::string silentOutputText(const std::vector<SavedStreamEntry>& left, bool isDefaultOutput, bool isRestarted) {
+/// streams `left` sends it, or "". Until the driver has read the change (`isApplied`), it still sends.
+inline std::string silentOutputText(const std::vector<SavedStreamEntry>& left, bool isDefaultOutput, bool isApplied) {
     if (!isDefaultOutput || Setup::hasEnabledSend(left)) return "";
-    return std::string("AES67 Device is still the default output, and ") + (isRestarted ? "" : "after the restart ") +
+    return std::string("AES67 Device is still the default output, and ") + (isApplied ? "" : "after the reload ") +
            "no send stream carries it. To hear the Mac again, choose another output in System Settings > Sound";
 }
 

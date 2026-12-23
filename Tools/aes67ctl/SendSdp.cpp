@@ -228,8 +228,8 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
 
     err << "warning: this doesn't check whether the driver could start the stream" << std::endl;
     if (driver.isFileNewer) {
-        err << "warning: streams.json changed as or after Core Audio started. If this stream was changed, the driver "
-               "sends it as above only after sudo aes67ctl restart" << std::endl;
+        err << "warning: streams.json changed as or after Core Audio started. If this stream was changed and the "
+               "driver hasn't reloaded the file since, it sends it as above only after sudo aes67ctl reload" << std::endl;
     }
     if (!driver.grandmaster) {
         err << "warning: the driver doesn't follow PTP now, so this description names no grandmaster. Equipment that "

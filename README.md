@@ -43,7 +43,7 @@ You set up streams with `aes67ctl` in Terminal. Connect the Mac to the AES67 net
    ```
 
 3. Turn on a PTP master in a mixing desk or another audio device. Most AES67 devices play a stream only if they share a PTP clock with its sender.
-4. Send or receive, as below. Both restart Core Audio.
+4. Send or receive, as below. Turning PTP on restarts Core Audio.
 5. Run `aes67ctl status`. It shows whether PTP is locked, and the packets and level of each stream.
 
 **To send the Mac's sound,** pick a multicast address that nothing else uses. For Dante it has to start with 239.69 by default.
@@ -105,7 +105,7 @@ The Mac can be the master with `--ptp-grandmaster`. Don't use this if one of you
 - With more than 8 streams each way, packets can arrive late and play as silence.
 - All streams run at one sample rate. Without PTP, senders on different clocks drift apart and the sound can jump.
 - PTP can say that it is locked while the Mac's time is more than 0.1 ms off, mostly for seconds and sometimes for minutes.
-- Each change to the streams restarts Core Audio, which stops all sound on the Mac for a moment. Restart as rarely as you can.
+- Each change to PTP restarts Core Audio, which stops all sound on the Mac for a moment. So does each change to the streams in releases up to 0.1.0-alpha.6. Restart as rarely as you can.
 - The Mac doesn't go to sleep on its own while a send stream is set up.
 - There is no app to control the driver yet, only `aes67ctl`.
 - Some apps can't open a device with 128 channels.

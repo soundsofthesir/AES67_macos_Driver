@@ -9,14 +9,17 @@
 ///   aes67ctl browse  --interface IF [--seconds N]
 ///   aes67ctl list
 ///   aes67ctl sdp     NAME|G[:P]
+///   aes67ctl reload
 ///   aes67ctl restart
 ///   aes67ctl status
 ///   aes67ctl keepalive   (run by a LaunchDaemon, see KeepAlive.h)
 ///   aes67ctl version
 ///
-/// The driver reads streams.json and ptp.json only when coreaudiod loads it,
-/// so commands that change them restart coreaudiod once at the end
-/// (--no-restart batches several changes).
+/// The driver reads streams.json when coreaudiod loads it and at a reload, and
+/// ptp.json only when it loads. So commands that change the streams have the
+/// driver reload them at the end, and those that change ptp.json restart
+/// coreaudiod. With a driver that can't reload they all restart it.
+/// --no-restart does neither, to batch several changes.
 
 #include "Args.h"
 #include "Browse.h"
@@ -80,6 +83,7 @@ const char* kUsageText = R"(usage:
   aes67ctl browse  --interface IF [--seconds N]
   aes67ctl list
   aes67ctl sdp     NAME|G[:P]
+  aes67ctl reload
   aes67ctl restart
   aes67ctl status
   aes67ctl keepalive
@@ -136,6 +140,14 @@ it listens at least 3 s and stops at the first description it finds on G. One
 that differs and comes later isn't seen; leave out G to compare all it hears.
 If it finds descriptions that differ, it lists them and adds nothing.
 It then makes the same check as browse.
+
+After a change to the streams, add, remove and setup have the driver reload
+streams.json. Streams that didn't change play on. They restart Core Audio,
+which interrupts all sound, only if that isn't enough: after a change to PTP,
+or with a driver that can't reload. With --no-restart they do neither. Run
+reload after the last change, or restart if you changed PTP. reload also
+applies streams you edited in the file, and names changed settings that need
+a restart.
 
 sdp prints the description (SDP) of a send stream, to paste into equipment
 that asks for one. The stream is given by its name or its address.
@@ -253,7 +265,7 @@ std::optional<std::vector<SavedStreamEntry>> loadStreamsToChange() {
 
 /// Keeps other commands and the driver from changing streams.json (#515). Take
 /// it before loadStreams(), hold it until saveStreams() is done, and let go
-/// before Core Audio restarts. nullptr, with a message, if someone else keeps it.
+/// before the driver reads it. nullptr, with a message, if someone else keeps it.
 std::unique_ptr<ConfigLock> lockStreams() {
     std::string error;
     if (!prepareConfigDirectory(&error)) {
@@ -312,6 +324,37 @@ bool restartAndWait() {
                   << " s; see: /usr/bin/log show --last 2m --info --predicate 'subsystem == \"com.aes67driver\"'" << std::endl;
         return false;
     }
+    return true;
+}
+
+/// Says, before the driver reloads `entries`, if that can stop the device's sound for a moment.
+void warnOfLongerPackets(const std::vector<SavedStreamEntry>& entries) {
+    const std::string longer = longerPacketsText(entries, outputLatency());
+    if (!longer.empty()) std::cout << "warning  " << longer << std::endl;
+}
+
+void printReload(const Control::CommandResult& result) {
+    for (const auto& line : reloadLines(result)) std::cout << "reload   " << line << std::endl;
+}
+
+enum class PtpStep {
+    None,
+    Kept,     ///< the command sets up PTP, and ptp.json had it like that already
+    Changed,  ///< the command wrote another ptp.json, which needs a restart
+};
+
+/// Has the driver use the files a command saved: with a reload, or with a
+/// restart if that isn't enough. False with a message on failure.
+bool applyChange(const std::vector<SavedStreamEntry>& entries, PtpStep ptp = PtpStep::None) {
+    if (ptp == PtpStep::Changed) return restartAndWait();
+    warnOfLongerPackets(entries);
+    const ReloadAnswer answer = reloadDriver();
+    if (answer.state != ReloadAnswer::State::Applied) {
+        std::cout << "reload   not possible: " << answer.problem << std::endl;
+        return restartAndWait();
+    }
+    if (stillNeedsRestart(answer.result, ptp == PtpStep::Kept)) return restartAndWait();
+    printReload(answer.result);
     return true;
 }
 
@@ -762,6 +805,7 @@ int setup(const Args& args) {
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
     std::optional<Ptp::Settings> ptp;  // as written, if it turns PTP on
+    PtpStep ptpStep = PtpStep::None;
     if (ptpOn) {
         std::optional<std::string> existing;
         if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
@@ -780,6 +824,7 @@ int setup(const Args& args) {
             return kFailed;
         }
         ptp = Ptp::Settings::parse(*text);
+        ptpStep = existing == text ? PtpStep::Kept : PtpStep::Changed;
     }
     if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
@@ -811,7 +856,7 @@ int setup(const Args& args) {
                   << std::endl;
     }
     if (args.has("--no-restart")) return kOk;
-    if (!restartAndWait()) return kFailed;
+    if (!applyChange(*entries, ptpStep)) return kFailed;
     if (output == OutputStep::Set) {
         if (!setDefaultOutput(&error)) {
             std::cerr << error << std::endl;
@@ -923,7 +968,7 @@ int addAnnounced(const Args& args) {
     printAdded(request, *entries, *result);
     printOwnSound(*result, {request});
     std::cout << playText(problems) << std::flush;
-    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+    return args.has("--no-restart") || applyChange(*result) ? kOk : kFailed;
 }
 
 int browseCommand(const Args& args) {
@@ -998,7 +1043,7 @@ int add(const Args& args) {
     lock.reset();
     for (const auto& part : added) printAdded(part, *saved, *entries);
     printOwnSound(*entries, added);
-    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+    return args.has("--no-restart") || applyChange(*entries) ? kOk : kFailed;
 }
 
 int remove(const Args& args) {
@@ -1021,11 +1066,30 @@ int remove(const Args& args) {
     if (!saveStreams(left, *lock)) return kFailed;
     lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-    const bool restarts = !args.has("--no-restart");
-    if (restarts && !restartAndWait()) return kFailed;
-    const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), restarts);
+    const bool applies = !args.has("--no-restart");
+    if (applies && !applyChange(left)) return kFailed;
+    const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), applies);
     if (!silent.empty()) std::cout << "output   " << silent << std::endl;
     return kOk;
+}
+
+/// Has the driver read streams.json again. It never restarts Core Audio.
+int reload() {
+    if (needsRoot()) return kFailed;
+    std::ostringstream ignored;  // the driver says what is wrong with the file
+    if (const auto entries = loadStreams(ignored, nullptr, kAsDriver)) warnOfLongerPackets(*entries);
+    const ReloadAnswer answer = reloadDriver();
+    if (answer.state == ReloadAnswer::State::Applied) {
+        printReload(answer.result);
+        return kOk;
+    }
+    std::cerr << "not reloaded: " << answer.problem;
+    // A restart with a file that the driver refuses would stop its streams
+    if (answer.state != ReloadAnswer::State::Refused) {
+        std::cerr << ". To load the file with a restart, which interrupts all sound: sudo aes67ctl restart";
+    }
+    std::cerr << std::endl;
+    return kFailed;
 }
 
 int list() {
@@ -1083,6 +1147,7 @@ int main(int argc, char** argv) {
     if (command == "add") return leave(add(*args));
     if (command == "remove") return leave(remove(*args));
     if (command == "list") return list();
+    if (command == "reload") return leave(reload());
     if (command == "sdp") {
         const auto entries = loadStreams();
         return leave(entries ? printSdp(*args, *entries, sdpSources(), std::cout, std::cerr) : kFailed);

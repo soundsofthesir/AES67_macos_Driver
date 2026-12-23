@@ -2,7 +2,7 @@
 
 `aes67ctl` writes both files (see [Setting up streams](StreamSetup.md)). This page is for reading them, or for editing them by hand.
 
-The driver reads both files only when Core Audio loads it. After editing either one, restart coreaudiod with `sudo killall coreaudiod` or `sudo aes67ctl restart`.
+The driver reads both files when Core Audio loads it. After editing the streams in `streams.json`, run `sudo aes67ctl reload`, which stops only the streams you changed. After editing `ptp.json`, or `latencyMs`, `rtcp`, `clockSource` or `deviceName`, run `sudo aes67ctl restart`, which restarts Core Audio.
 
 ## Where the driver looks
 
@@ -223,7 +223,7 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. It drops three fields that older versions wrote and nothing uses: `jitterBufferDepth`, `mapping.streamChannelOffset` and `mapping.channelMap`.
 
-If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and leaves the file as it is. It makes no copy, and never writes a `streams.json.bak`, so you can keep a backup of your own under that name. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and leaves the file as it is. It makes no copy, and never writes a `streams.json.bak`, so you can keep a backup of your own under that name. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. That is so when the driver loads. At a `reload` such a file changes nothing, and the streams play on. Fix the file, then run `sudo aes67ctl reload`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
 
 If a setting next to `streams`, such as `clockSource`, is there twice, the last one counts, for the driver and for `aes67ctl`. The same goes for `streams` itself: with two lists, only the streams in the last one load. Neither program changes such a file, because the first list would be lost. Put all streams in one list.
 
@@ -269,7 +269,7 @@ A stream can fail to start because its interface isn't up yet, for example, or b
 - It tries a receive stream only while an app uses the device.
 - The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs. macOS keeps those lines only for a few hours.
 - One line that contains `isn't running:` has the reason, and stays in the log for days. The driver logs it once for each reason, and again only if the stream has run in between.
-- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why, on such a line. Correct the entry, then restart Core Audio.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why, on such a line. Correct the entry, then run `sudo aes67ctl reload`.
 
 ## ptp.json
 
@@ -309,12 +309,12 @@ Turn on a PTP master in one of your audio devices if any can be one. Only if non
 - Streams get a new time when that happens, and also when the Mac takes over with a time of its own. When it goes on with the time of a master it followed (see below), they start again on the same time. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
 - The first time, its time starts at the Mac's system clock and then runs at the rate of its own hardware clock. It isn't traceable to UTC or TAI.
-- When it becomes the grandmaster again before the Mac itself restarts, it goes on with the time it gave out before. That also goes for a restart of Core Audio, which most `aes67ctl` changes need, and for a network adapter that was pulled and plugged in again. Other devices still get no Syncs while Core Audio restarts and during the wait.
+- When it becomes the grandmaster again before the Mac itself restarts, it goes on with the time it gave out before. That also goes for a restart of Core Audio, which a change to PTP needs, and for a network adapter that was pulled and plugged in again. Other devices still get no Syncs while Core Audio restarts and during the wait.
 - If the driver was locked to another master for 64 seconds or more (`windowSeconds` in the [servo settings](#servo-settings)), it goes on with that master's time and rate instead. If the rate is more than 200 ppm off, only the time goes on, at the rate of the Mac's own clock. A followed time doesn't survive a restart of Core Audio before the Mac has taken over: without the master, the time then starts at the system clock. A master that was there for less long doesn't count, nor does a time that jumped less than that long ago.
 - For this the driver keeps a small file, `ptp-time`, next to `ptp.json`. It writes it when it becomes the grandmaster and then once a minute, and removes it once it has been locked to another master for that long. A file that is damaged, or from before the Mac last started or from another domain, isn't used: the time then starts at the system clock, and the log says why, in a line with `ptp-time isn't used`. One from another network interface isn't used either, but the log doesn't say so. To start afresh, delete the file and restart Core Audio at once, because a running driver writes it again within a minute.
 - The Mac's clock stands still while it sleeps. After waking, the driver moves the time on by as long as the Mac slept and sends again at once, as the same grandmaster. The log says `PTP: this Mac slept for 30.0 s: its time as the grandmaster moves on by that`. A receiver that held its time meanwhile should find the time where it expects it. The Mac's own streams stay locked, and their time moves on once, by the same amount, within about a quarter of a second. If another device became the grandmaster meanwhile, the rules above decide which of them stays. If the network interface is gone after waking, the Mac stops being the grandmaster. Once it is back, the Mac waits again and goes on with the same time. Sleep hasn't been tested on real hardware.
 - While the Mac sleeps, the network has no clock. Nothing in `grandmaster` keeps it awake. With a send stream it doesn't go to sleep on its own, but closing the lid or choosing Apple menu > Sleep still does it.
-- Each restart of Core Audio interrupts the clock of the whole network for some seconds. Most `aes67ctl` changes restart it. The time doesn't jump, as said above.
+- Each restart of Core Audio interrupts the clock of the whole network for some seconds. Changes to PTP with `aes67ctl` restart it. The time doesn't jump, as said above.
 - When it can't send for 2 seconds, the log says `PTP: sending as the grandmaster fails on 'en0' (REASON), still trying`, at most once a minute, and then `PTP: sending as the grandmaster works again on 'en0'`. Until that line, `aes67ctl status` shows the failure on its `sending` row.
 
 macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. If sending took over 0.5 ms, the driver leaves out the Sync's Follow_Up, and receivers skip that Sync. It never leaves out two in a row. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.

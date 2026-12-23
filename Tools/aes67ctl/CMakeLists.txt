@@ -1,4 +1,4 @@
-# aes67ctl: sets up streams.json and ptp.json, restarts coreaudiod, checks.
+# aes67ctl: sets up streams.json and ptp.json, has the driver read them, checks.
 # Part of the product (the .pkg installs it), so not behind BUILD_TOOLS.
 
 add_executable(aes67ctl
@@ -17,8 +17,12 @@ add_executable(aes67ctl
     RunCommand.cpp
     KeepAlive.cpp
     LiveStatus.cpp
+    Reload.cpp
     StatusReport.cpp
     SendSdp.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlKey.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlMessages.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlRequests.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp

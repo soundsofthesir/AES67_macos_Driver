@@ -39,7 +39,7 @@ chmod 755 "/Library/Application Support/AES67Driver"
 /usr/local/bin/aes67ctl restart
 ```
 
-A package that holds the files can give the folder back to root, and the driver then can't save. The driver reads the files only when Core Audio starts. If it saves before that, it replaces your `streams.json`.
+A package that holds the files can give the folder back to root, and the driver then can't save. If only the streams in `streams.json` changed, `aes67ctl reload` instead of `restart` doesn't interrupt the Mac's sound. The driver reads the files only at one of these commands. If it saves before that, it replaces your `streams.json`.
 
 ## What must differ on each Mac
 
@@ -100,6 +100,7 @@ An MDM shows any code but 0 as a failed script.
 | `aes67ctl doctor` | No fault. There can be lines that start with `warn` | A line starts with `FAIL` | Wrong option |
 | `aes67ctl setup --no-restart` | The settings are saved | Nothing was set up, for example because the interface has no link or no address. If only `streams.json` couldn't be saved, it says that `ptp.json` was | Wrong option |
 | `aes67ctl setup` | Set up, and `status` found no fault | As above, or everything is set up but Core Audio didn't restart or [`status` found a fault](StreamSetup.md#exit-codes-for-scripts) | Wrong option |
+| `aes67ctl reload` | The driver has read `streams.json` again | The driver can't reload or can't use the file, which the message says, or not run as root | Wrong option |
 | `aes67ctl restart` | The device is back | The device didn't come back within 15 seconds, or not run as root | Wrong option |
 | `aes67driver-uninstall --yes` | Removed, or nothing was installed | Something couldn't be removed, or not run as root | Wrong option, and nothing was changed |
 
