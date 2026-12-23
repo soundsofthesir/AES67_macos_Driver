@@ -438,6 +438,17 @@ check "and so does setup, which leaves ptp.json alone too" '[ $? -eq 1 ] && cmp 
 "$CTL" list >"$DIR/out" 2>"$DIR/err"
 check "but list reads it" '[ $? -eq 0 ] && grep -q "no streams in" "$DIR/out"'
 
+# A Mac that receives the group it sends to is told once, and not refused (#637)
+rm -f "$AES67_CONFIG_PATH"
+# shellcheck disable=SC2034  # used through check's eval below
+own="^own      this Mac also receives what it sends to 239.69.252.8:5004, so its inputs can have its own sound$"
+setupRun --send 239.69.252.8 --receive 239.69.252.8
+check "setup says that the Mac hears itself" '[ $? -eq 0 ] && [ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
+"$CTL" add receive 239.69.252.8 --interface lo0 --no-restart >"$DIR/out"
+check "and so does add" '[ $? -eq 0 ] && [ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
+"$CTL" add receive 239.69.252.9 --interface lo0 --no-restart >"$DIR/out"
+check "but not for another stream" '[ $? -eq 0 ] && ! grep -q "^own" "$DIR/out"'
+
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null
@@ -490,6 +501,11 @@ check "status shows disabled streams, and doesn't say there are none (#575)" '[ 
 echo '{"version": "1.0", "streams": [{"enabled": true, "sdp": {"port": "not a number"}, "mapping": {}}]}' >"$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF "1 entry in $AES67_CONFIG_PATH can'"'"'t be read, and the driver skips it" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add send 239.69.252.8 --interface lo0 --no-restart >/dev/null
+"$CTL" add receive 239.69.252.8 --interface lo0 --no-restart >/dev/null
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that the Mac hears itself (#637)" '[ "$(grep -c "$own" "$DIR/out")" -eq 1 ]'
 unset AES67_LOG_TOOL_PATH
 
 # doctor looks for the keepalive service of a send stream (#620). A file from

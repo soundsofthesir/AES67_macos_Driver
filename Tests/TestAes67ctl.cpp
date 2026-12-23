@@ -1187,6 +1187,38 @@ void testPlayCheckPtp() {
     own.otherRefClocks = {"localmac=00-1D-C1-12-34-56"};
     check(own, lockedMac(), "PTP: its clock (localmac=00-1D-C1-12-34-56) can't be checked");
 
+    // #637: without a lock the device follows the stream, so nothing is wrong
+    const std::string unchecked = "PTP: its clock (localmac=00-1D-C1-12-34-56) can't be checked";
+    mac = lockedMac();
+    mac.ptp->enabled = false;
+    check(own, mac, "");
+    mac.ptp->enabled = true;
+    readLock(ptpLogFrom(0, ""), *mac.ptp);
+    check(own, mac, "");
+    readLock(ptpLogFrom(77, ""), *mac.ptp);
+    check(own, mac, unchecked);  // there may be a lock
+    readLock(ptpLogFrom(0, "", std::chrono::hours(500)), *mac.ptp);
+    check(own, mac, unchecked);
+    mac.ptp->enabled = false;
+    for (const auto kind : {ClockSourceSetting::Kind::Ptp, ClockSourceSetting::Kind::Mac}) {
+        mac.ptp->clockSource = {kind, {}};
+        check(own, mac, unchecked);  // the device follows no stream
+    }
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Stream, "239.69.12.2:5004"};
+    check(own, mac, unchecked);
+    mac.ptp->clockSource.stream = "239.69.12.1:5004";
+    check(own, mac, "");
+    mac.ptp->clockSource = {};
+    mac.streams = std::vector<SavedStreamEntry>{savedReceive("239.69.2.1", 2, 0)};
+    check(own, mac, unchecked);  // it may follow the other stream
+    mac.streams->front().config->sdp.otherRefClocks = own.otherRefClocks;
+    check(own, mac, "");  // which is on the same clock
+    mac.streams->front().config->sdp.otherRefClocks.clear();
+    mac.streams->front().config->enabled = false;
+    check(own, mac, "");
+    own.otherRefClocks = {"ntp=192.0.2.1"};
+    check(own, mac, "PTP: its clock (ntp=192.0.2.1) can't be checked");
+
     CHECK(lockedGrandmaster(std::string("locked to grandmaster ") + kOurMaster + " via M, path delay 62.0 us") == kOurMaster,
           "the grandmaster is read from the lock line");
     CHECK(lockedGrandmaster("not locked (no master); PTP lets go of the clock").empty() && lockedGrandmaster("").empty(),
@@ -1424,6 +1456,70 @@ void testSendFromThisMac() {
     ProbeResult unknown{true, 0, std::nullopt, ""};
     countPacket(unknown, "10.0.0.9", 97, 288, filterFor(send, {}));
     CHECK(unknown.packets == 1 && unknown.otherSender.empty(), "without this Mac's addresses, no sender is called another");
+}
+
+// #637: a receive stream on the group this Mac sends to plays the Mac's own sound
+void testOwnSound() {
+    std::cout << "#637: a Mac that receives its own send stream" << std::endl;
+    const auto lookUp = [](const std::string& setting, const std::string&) {
+        std::optional<NetworkInterfaceDetection::InterfaceState> state;
+        const bool isEn7 = setting == "en7" || setting == "auto" || setting == "192.0.2.10" || setting == "192.0.2.11";
+        if (!isEn7 && setting != "en8" && setting != "10.0.0.2") return state;
+        state.emplace();
+        state->name = isEn7 ? "en7" : "en8";
+        return state;
+    };
+    SavedStreamEntry in = savedReceive("239.69.1.2", 2, 0);
+    in.config->networkInterface = "en7";
+    SavedStreamEntry out = in;
+    out.config->sdp.direction = "sendonly";
+    const auto textOf = [&](const std::vector<Setup::StreamRequest>& added = {}) {
+        return ownSoundText({out, in}, added, lookUp);
+    };
+    const std::string expected =
+        "this Mac also receives what it sends to 239.69.1.2:5004, so its inputs can have its own sound";
+    CHECK(textOf() == expected, "got: " << textOf());
+    CHECK(ownSoundText({in}, {}, lookUp).empty() && ownSoundText({out}, {}, lookUp).empty(), "it takes both streams");
+
+    Setup::StreamRequest request;
+    request.group = "239.69.1.2";
+    CHECK(textOf({request}) == expected, "said for the stream that was added: " << textOf({request}));
+    request.group = "239.69.1.9";
+    CHECK(textOf({request}).empty(), "not for another one");
+
+    const SavedStreamEntry bothIn = in;
+    const SavedStreamEntry bothOut = out;
+    const auto check = [&](const std::string& what, bool isOwn, const std::function<void()>& change) {
+        in = bothIn;
+        out = bothOut;
+        change();
+        CHECK(textOf() == (isOwn ? expected : ""), what << ", got: " << textOf());
+    };
+    PersistedStreamConfig& receive = *in.config;
+    PersistedStreamConfig& send = *out.config;
+    check("another device is the source", false, [&] { receive.sdp.sourceAddress = "192.0.2.77"; });
+    check("this Mac is the source", true, [&] { receive.sdp.sourceAddress = "192.0.2.10"; });
+    check("any address of the interface can be the one", true, [&] { receive.sdp.sourceAddress = "192.0.2.11"; });
+    check("0.0.0.0 is any sender", true, [&] { receive.sdp.sourceAddress = "0.0.0.0"; });
+    check("the source is this Mac's address on another interface", false,
+          [&] { receive.sdp.sourceAddress = "10.0.0.2"; });
+    check("sent from the source address", true, [&] {
+        send.networkInterface = "192.0.2.11";
+        receive.sdp.sourceAddress = "192.0.2.11";
+    });
+    check("sent from another address of the interface", false, [&] {
+        send.networkInterface = "192.0.2.11";
+        receive.sdp.sourceAddress = "192.0.2.10";
+    });
+    check("another interface", false, [&] { send.networkInterface = "en8"; });
+    check("auto is the same interface here", true, [&] { send.networkInterface = "auto"; });
+    check("an interface that isn't there", false, [&] { receive.networkInterface = send.networkInterface = "gone0"; });
+    check("another port", false, [&] { send.sdp.port = 5006; });
+    check("another group", false, [&] { send.sdp.connectionAddress = "239.69.1.3"; });
+    check("the send stream is off", false, [&] { send.enabled = false; });
+    check("the receive stream is off", false, [&] { receive.enabled = false; });
+    check("the driver drops the payload type", false, [&] { receive.sdp.payloadType = 98; });
+    check("the driver drops the packet size", false, [&] { send.sdp.numChannels = 4; });
 }
 
 void testNoPacketsText() {
@@ -2706,6 +2802,7 @@ int main() {
     testStatusText();
     testUnplayablePackets();
     testSendFromThisMac();
+    testOwnSound();
     testNoPacketsText();
     testSilentDante();
     testUnreadableStream();

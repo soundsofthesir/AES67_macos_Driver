@@ -71,6 +71,14 @@ std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& r
                        std::chrono::milliseconds duration, bool isDriverLoaded = true,
                        const LookUpInterface& lookUp = NetworkInterfaceDetection::currentState);
 
+/// What setup, add and status say if a receive stream takes this Mac's own send
+/// stream: the same group, port and interface, and no source address that
+/// names another device (#637). "" if none does. With `added`, only for
+/// streams on the groups and ports of those requests.
+std::string ownSoundText(const std::vector<SavedStreamEntry>& streams,
+                         const std::vector<Setup::StreamRequest>& added = {},
+                         const LookUpInterface& lookUp = NetworkInterfaceDetection::currentState);
+
 /// Whether status fails for a saved stream that canProbe(): a send stream that
 /// sent nothing, or a receive stream whose packets the driver can't play.
 bool isFailing(const PersistedStreamConfig& stream, const ProbeResult& result);

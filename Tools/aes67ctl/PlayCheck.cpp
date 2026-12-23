@@ -61,6 +61,30 @@ std::vector<SavedStreamEntry> besides(std::vector<SavedStreamEntry> streams, con
     return streams;
 }
 
+/// Whether the stream runs on its sender's own clock and the device would
+/// follow it, so there is no PTP clock to compare (#637). With "auto" and no
+/// lock the device follows the first receive stream it hears. That may be
+/// another saved one, unless all of them run on that same clock.
+bool isFollowedHere(const SDPSession& sdp, const ThisMac& mac) {
+    const auto& clocks = sdp.otherRefClocks;
+    const bool isSendersOwn = !clocks.empty() && !namedGrandmaster(sdp) &&
+                              std::all_of(clocks.begin(), clocks.end(), [](const std::string& clock) {
+                                  return clock.rfind("localmac=", 0) == 0;
+                              });
+    if (!isSendersOwn || !mac.ptp || !mac.streams) return false;
+    const PtpHere& ptp = *mac.ptp;
+    if (ptp.clockSource.kind == ClockSourceSetting::Kind::Stream) {
+        return ptp.clockSource.stream == ClockSourceSetting::streamKey(sdp.connectionAddress, sdp.port);
+    }
+    if (ptp.clockSource.kind != ClockSourceSetting::Kind::Automatic) return false;
+    if (ptp.enabled && (!ptp.grandmaster.empty() || !ptp.lockKnown || ptp.isLogCutOff)) return false;
+    const auto others = besides(*mac.streams, sdp);
+    return std::none_of(others.begin(), others.end(), [&clocks](const SavedStreamEntry& entry) {
+        return entry.config && entry.config->enabled && Setup::directionOf(entry) == Setup::Direction::Receive &&
+               entry.config->sdp.otherRefClocks != clocks;
+    });
+}
+
 /// What stops the driver from taking the stream at all: its address, format
 /// or packet time, as add receive --session would refuse it, or its rate.
 std::string formatProblem(const SDPSession& sdp, const ThisMac& mac) {
@@ -110,6 +134,29 @@ std::string interfaceProblem(const PersistedStreamConfig& stream, const LookUpIn
     const auto state = lookUp(stream.networkInterface, stream.sdp.connectionAddress);
     if (state) return state->ipv4.empty() ? "interface has no IPv4 address" : "";
     return NetworkInterfaceDetection::isAuto(stream.networkInterface) ? "" : "interface not found";
+}
+
+/// Whether the receive stream `in` plays the packets of this Mac's send stream
+/// `out`: the system gives a Mac its own multicast packets on the interface it
+/// sends them on
+bool playsOwn(const PersistedStreamConfig& in, const PersistedStreamConfig& out, const LookUpInterface& lookUp) {
+    const std::string& group = in.sdp.connectionAddress;
+    if (!Setup::isMulticastIPv4(group)) return false;
+    if (out.sdp.connectionAddress != group || out.sdp.port != in.sdp.port) return false;
+    const size_t bytesPerSample = out.sdp.encoding == "L16" ? 2 : 3;
+    const size_t payloadSize = bytesPerSample * out.sdp.numChannels * framesPerPacket(out.sdp);
+    if (!refusedText(in.sdp, out.sdp.payloadType, payloadSize).empty()) return false;
+
+    const auto inOn = lookUp(in.networkInterface, group);
+    const auto outOn = lookUp(out.networkInterface, group);
+    if (!inOn || !outOn || inOn->name != outOn->name) return false;
+    const std::string sender = onlySender(in.sdp);
+    if (sender.empty()) return true;
+    // Set to an address, the send stream uses that one. Otherwise which of the
+    // interface's addresses the system sends from isn't certain
+    if (NetworkInterfaceDetection::sendAddress(out.networkInterface).s_addr != 0) return sender == out.networkInterface;
+    const auto senderOn = lookUp(sender, group);
+    return senderOn && senderOn->name == outOn->name;
 }
 
 }  // namespace
@@ -186,6 +233,28 @@ bool isFailing(const PersistedStreamConfig& stream, const ProbeResult& result) {
     return Setup::directionOf({stream, {}}) == Setup::Direction::Send || !result.refused.empty();
 }
 
+std::string ownSoundText(const std::vector<SavedStreamEntry>& streams, const std::vector<Setup::StreamRequest>& added,
+                         const LookUpInterface& lookUp) {
+    const auto isEnabled = [](const SavedStreamEntry& entry, Setup::Direction direction) {
+        return entry.config && entry.config->enabled && Setup::directionOf(entry) == direction;
+    };
+    std::string groups;
+    for (const auto& in : streams) {
+        if (!isEnabled(in, Setup::Direction::Receive)) continue;
+        const SDPSession& sdp = in.config->sdp;
+        const bool isAsked = added.empty() || std::any_of(added.begin(), added.end(), [&sdp](const auto& request) {
+                                 return request.group == sdp.connectionAddress && request.port == sdp.port;
+                             });
+        const bool isOwn = isAsked && std::any_of(streams.begin(), streams.end(), [&](const SavedStreamEntry& out) {
+                               return isEnabled(out, Setup::Direction::Send) &&
+                                      playsOwn(*in.config, *out.config, lookUp);
+                           });
+        if (isOwn) groups += (groups.empty() ? "" : ", ") + sdp.connectionAddress + ":" + std::to_string(sdp.port);
+    }
+    if (groups.empty()) return "";
+    return "this Mac also receives what it sends to " + groups + ", so its inputs can have its own sound";
+}
+
 PacketFilter filterFor(const SDPSession& sdp) {
     PacketFilter filter;
     if (const std::string sender = onlySender(sdp); !sender.empty()) filter.senders.push_back(sender);
@@ -211,7 +280,7 @@ std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac
     };
     const std::string format = formatProblem(announced, mac);
     note(format);
-    note(ptpProblem(announced, mac.ptp));
+    if (!isFollowedHere(announced, mac)) note(ptpProblem(announced, mac.ptp));
     if (!format.empty()) return problems;
     note(inputsProblem(announced, mac));
     note(packetsProblem(announced, count(announced)));
