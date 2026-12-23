@@ -5,6 +5,7 @@
 
 #include "../Shared/Types.h"
 #include "../Driver/SDPParser.h"
+#include "ChannelAllocator.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
 #include "StreamsFile.h"
@@ -42,10 +43,10 @@ public:
 
     /// Receive streams map to the device's input channels and transmit streams
     /// to its output channels: separate sets of 128, allocated independently.
-    enum class Direction { Receive, Transmit };
+    using Direction = ChannelAllocator::Direction;
 
     /// Transmit for SDPs saying sendonly or sendrecv (how TX streams are stored).
-    static Direction directionOf(const SDPSession& sdp);
+    static Direction directionOf(const SDPSession& sdp) { return ChannelAllocator::directionOf(sdp); }
 
     /// Where and how far a TX stream is sent.
     struct TxOptions {
@@ -465,7 +466,6 @@ private:
 
     // Validation helpers
     bool validateSampleRate(const SDPSession& sdp, std::string* errorOut) const;
-    bool validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const;
     bool validateNetworkConfig(const SDPSession& sdp, std::string* errorOut) const;
     bool validateUniqueGroup(const SDPSession& sdp, std::string* errorOut) const;  // Caller must hold streamsMutex_
     bool streamsSupportSampleRate(double sampleRate) const;  // Caller must hold streamsMutex_
@@ -537,22 +537,13 @@ private:
     // thread; see TroubleLog for how often)
     void logTroubledStreams();
 
-    // A saved entry not loaded, and whether its channels are held in its
-    // direction's mapper (under its saved ID)
-    struct KeptStream {
-        SavedStreamEntry entry;
-        bool channelsReserved{false};
-        std::string reason;  // why it didn't load, if that was tried
-    };
     std::string notRunningReason(const KeptStream& kept) const;  // caller holds streamsMutex_
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
-    void releaseKeptChannels(KeptStream& kept);
-    void reserveKeptChannels();  // every kept entry whose channels are free takes them
-    void autoSaveIfEnabled();    // the StreamsEditLock saves after unlocking
+    void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking
 
     // Saving (both: caller holds fileMutex_ and not streamsMutex_)
     void savePendingEdits();
@@ -565,16 +556,9 @@ private:
     SAPAnnouncer announcer_;                // announces TX streams while they run
     const std::unique_ptr<RtcpReporter> rtcp_;  // reports on streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
-    StreamChannelMapper inputMapper_;   // RX streams -> device input channels
-    StreamChannelMapper outputMapper_;  // TX streams <- device output channels
-    StreamChannelMapper& mapperFor(Direction direction) {
-        return direction == Direction::Transmit ? outputMapper_ : inputMapper_;
-    }
-    const StreamChannelMapper& mapperFor(Direction direction) const {
-        return direction == Direction::Transmit ? outputMapper_ : inputMapper_;
-    }
-    StreamChannelMapper& mapperFor(const ManagedStream& managed) {
-        return mapperFor(managed.isTransmit ? Direction::Transmit : Direction::Receive);
+    ChannelAllocator channels_;  // guarded by streamsMutex_, except createDefaultMapping()
+    static Direction directionOf(const ManagedStream& managed) {
+        return managed.isTransmit ? Direction::Transmit : Direction::Receive;
     }
     std::map<StreamID, ManagedStream> streams_;
     TroubleLog<1> inputUnderrunLog_;  // guarded by streamsMutex_
