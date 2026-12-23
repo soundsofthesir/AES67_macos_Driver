@@ -457,6 +457,50 @@ void testPtpFileOff() {
     }
 }
 
+// #591: --ptp-grandmaster and --no-ptp-grandmaster change one setting
+void testPtpFileGrandmaster() {
+    std::cout << "Turning the grandmaster on or off keeps the other fields of ptp.json" << std::endl;
+    std::string error;
+    const auto fresh = ptpFileTextGrandmaster(std::nullopt, "en9", std::nullopt, false, true, &error);
+    CHECK(fresh.has_value(), "text for a new file (" << error << ")");
+    if (!fresh) return;
+    auto settings = Ptp::Settings::parse(*fresh, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 0 && !settings.unicastDelayRequests,
+          "PTP on en9, domain 0, with the grandmaster on (" << error << ")");
+
+    const std::string before = R"({"enabled": false, "interface": "en0", "domain": 5, "hybrid": true, "dscp": 10,
+        "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"], "later": 7, "servo": {"windowSeconds": 40.50}})";
+    const auto on = ptpFileTextGrandmaster(before, "en9", std::nullopt, false, true, &error);
+    CHECK(on.has_value(), "text for a file with settings (" << error << ")");
+    if (!on) return;
+    settings = Ptp::Settings::parse(*on, &error);
+    CHECK(error.empty() && settings.enabled && settings.grandmaster && settings.networkInterface == "en9" &&
+              settings.domain == 5 && settings.unicastDelayRequests && settings.dscp == 10 &&
+              settings.expectedGrandmasters.size() == 1 && settings.servo.windowSeconds == 40.5,
+          "the driver reads the same settings, with the grandmaster on (" << error << ")");
+    CHECK(on->find("\"later\": 7") != std::string::npos, "a field this version doesn't know stays: " << *on);
+
+    // A later setup without the option
+    const auto later = ptpFileText(on, "en9", 5, true, &error);
+    CHECK(later && Ptp::Settings::parse(*later).grandmaster, "a later setup leaves it on (" << error << ")");
+
+    const auto off = ptpFileTextGrandmaster(on, "en9", 3, false, false, &error);
+    CHECK(off.has_value(), "text to turn it off (" << error << ")");
+    if (!off) return;
+    settings = Ptp::Settings::parse(*off, &error);
+    CHECK(error.empty() && settings.enabled && !settings.grandmaster && settings.domain == 3 &&
+              settings.unicastDelayRequests && settings.dscp == 10,
+          "off again, on the domain that was given (" << error << ")");
+    CHECK(off->find("\"grandmaster\"") == off->rfind("\"grandmaster\""), "and named once: " << *off);
+
+    for (const char* bad : {"", "[]", R"({"dscp": 64})", R"({"peerDelay": true, "hybrid": true})"}) {
+        error.clear();
+        CHECK(!ptpFileTextGrandmaster(bad, "en9", std::nullopt, false, true, &error) && !error.empty(),
+              "refused: " << bad << " (" << error << ")");
+    }
+}
+
 // #590: setup --receive on the group of a stream added as announced made it silent
 void testReplacedReceiveFormat() {
     std::cout << "A receive stream with another format is noticed before it is replaced" << std::endl;
@@ -1015,6 +1059,7 @@ int main() {
     testPtpFile();
     testPtpFileKeepsTheOptionalSettings();
     testPtpFileOff();
+    testPtpFileGrandmaster();
     testReplacedReceiveFormat();
     testHasEnabledSend();
     testWideSendIsSplitIntoParts();

@@ -148,6 +148,14 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error);
 
+/// ptp.json text that turns PTP on for `networkInterface`, with "grandmaster"
+/// as `isOn` and every other field as `existing` has it, also those this
+/// version doesn't know (#591). "domain" and "hybrid" change only if `domain`
+/// has a value and `hybrid` is true. nullopt with `error` set as for ptpFileText().
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error);
+
 /// `existing`, the text of a ptp.json, with "enabled" false and every other
 /// field as it is, also those this version doesn't know (#590). nullopt with
 /// `error` set if it isn't a JSON object.

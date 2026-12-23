@@ -307,6 +307,17 @@ std::optional<JsonValue> ptpObject(const std::string& text, std::string* error) 
     return std::nullopt;
 }
 
+/// The text of a ptp.json with `settings`, or nullopt with `error` set if the
+/// driver would refuse it
+std::optional<std::string> acceptedPtpText(const JsonValue& settings, std::string* error) {
+    const std::string text = settings.dump() + "\n";
+    std::string refused;
+    Ptp::Settings::parse(text, &refused);
+    if (refused.empty()) return text;
+    fail(error, refused);
+    return std::nullopt;
+}
+
 }  // namespace
 
 bool isMulticastIPv4(const std::string& text) {
@@ -631,14 +642,26 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
     for (const char* key : {"dscp", "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters", "servo"}) {
         if (const JsonValue* const kept = old ? old->find(key) : nullptr) settings.add(key, *kept);
     }
-    const std::string text = settings.dump() + "\n";
-    std::string refused;
-    Ptp::Settings::parse(text, &refused);
-    if (!refused.empty()) {
-        fail(error, refused);
-        return std::nullopt;
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error) {
+    const auto old = existing ? ptpObject(*existing, error) : std::optional<JsonValue>(JsonValue::object());
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    settings.add("enabled", JsonValue::boolean(true)).add("interface", JsonValue::string(networkInterface));
+    if (domain || !old->find("domain")) {
+        settings.add("domain", JsonValue::number(static_cast<uint64_t>(domain.value_or(0))));
     }
-    return text;
+    if (hybrid || !old->find("hybrid")) settings.add("hybrid", JsonValue::boolean(hybrid));
+    settings.add("grandmaster", JsonValue::boolean(isOn));
+    const JsonValue changed = settings;
+    for (const auto& member : *old->asObject()) {
+        if (!changed.find(member.key)) settings.add(member.key, member.value);
+    }
+    return acceptedPtpText(settings, error);
 }
 
 std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error) {
