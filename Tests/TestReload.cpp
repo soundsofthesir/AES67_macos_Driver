@@ -837,8 +837,12 @@ void testSettingsThatNeedARestart() {
     std::cout << "The result names the settings that wait for a restart" << std::endl;
     const auto stream = receiver("Stage box", kPlaying, 0);
     writeStreams({stream}, {{"latencyMs", JsonValue::number(8.0)}, {"rtcp", JsonValue::boolean(false)}});
+    const std::string ptp = R"({"enabled": false, "grandmaster": true, "servo": {"windowSeconds": 40, "holdoverLimitSeconds": 30}})";
+    writeFile(root + "/ptp.json", ptp);
     Rig rig;
     CHECK(restartIn(rig.reload()) == "[]", "none changed");
+    writeFile(root + "/ptp.json", R"({ "servo": {"holdoverLimitSeconds": 30, "windowSeconds": 40}, "grandmaster": true, "enabled": false })");
+    CHECK(restartIn(rig.reload()) == "[]", "the same settings in another order are no change");
     writeStreams({stream}, {{"latencyMs", JsonValue::number(4.0)}, {"rtcp", JsonValue::boolean(true)},
                             {"clockSource", JsonValue::string("mac")}, {"deviceName", JsonValue::string("Desk")}});
     writeFile(root + "/ptp.json", "{ \"enabled\": false }");
@@ -846,7 +850,7 @@ void testSettingsThatNeedARestart() {
     CHECK(wasApplied(result) &&
               restartIn(result) == "[\"latencyMs\", \"rtcp\", \"clockSource\", \"deviceName\", \"ptp.json\"]",
           "each of them: " << result.dump(0));
-    std::filesystem::remove(root + "/ptp.json");
+    writeFile(root + "/ptp.json", ptp);
 
     // At a load the device takes the rate of its streams, which a reload can't
     auto at96 = stream;
@@ -855,6 +859,7 @@ void testSettingsThatNeedARestart() {
     writeStreams({at96}, {{"latencyMs", JsonValue::number(8.0)}, {"rtcp", JsonValue::boolean(false)}});
     const JsonValue other = rig.reload();
     CHECK(countsIn(other) == "0 1 0 1" && restartIn(other) == "[\"sampleRate\"]", "the rate: " << other.dump(0));
+    std::filesystem::remove(root + "/ptp.json");
 }
 
 // For ThreadSanitizer: what the IO thread, the receive threads and readers use

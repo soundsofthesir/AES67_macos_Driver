@@ -24,7 +24,7 @@ public:
             JsonValue::object(StreamConfigManager::fileSettings(StreamConfigManager().readText().value_or("")));
         for (const char* name : {"latencyMs", "rtcp", "clockSource", "deviceName"}) {
             const JsonValue* const value = file.find(name);
-            settings.values_.emplace_back(name, value ? value->dump(0) : "");
+            settings.values_.emplace_back(name, value ? value->sorted().dump(0) : "");
         }
         settings.values_.emplace_back("ptp.json", ptpText());
         return settings;
@@ -40,14 +40,15 @@ public:
     }
 
 private:
-    /// The first ptp.json there is, as Ptp::Settings::load() takes it, without its spaces and line breaks.
+    /// The first ptp.json there is, as Ptp::Settings::load() takes it, with its members by key and
+    /// without spaces and line breaks: setup can write the same settings in another order.
     static std::string ptpText() {
         for (const auto& path : Ptp::Settings::searchPaths()) {
             std::string text;
             const int error = readFileUpTo(path, Ptp::Settings::kMaxFileBytes, text);
             if (error == ENOENT || error == ENOTDIR) continue;
-            const auto json = JsonValue::parse(text);
-            return json ? json->dump(0) : text;
+            const auto json = JsonValue::parse(withoutByteOrderMark(text));
+            return json ? json->sorted().dump(0) : text;
         }
         return "";
     }

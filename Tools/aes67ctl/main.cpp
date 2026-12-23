@@ -824,7 +824,7 @@ int setup(const Args& args) {
             return kFailed;
         }
         ptp = Ptp::Settings::parse(*text);
-        ptpStep = existing == text ? PtpStep::Kept : PtpStep::Changed;
+        ptpStep = Setup::isSamePtpFile(existing, *text) ? PtpStep::Kept : PtpStep::Changed;
     }
     if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
