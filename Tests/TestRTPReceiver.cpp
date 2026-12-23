@@ -105,7 +105,11 @@ bool testUnicastSocketChecksTheDestination() {
     TEST_ASSERT(takes(socket, "192.168.1.5") && takes(socket, "10.0.0.5"), "At first it takes both");
     socket.setOnlyItsAddress(true);
     TEST_ASSERT(takes(socket, "192.168.1.5"), "Its own address still works");
+    TEST_ASSERT(socket.sentElsewhere() == 0, "Nothing was dropped yet");
     TEST_ASSERT(!takes(socket, "10.0.0.5"), "A packet to another address of the Mac is not for it");
+    TEST_ASSERT(socket.sentElsewhere() == 1, "It is counted");
+    TEST_ASSERT(!takes(socket, "239.69.1.1"), "One to a group is dropped too");
+    TEST_ASSERT(socket.sentElsewhere() == 1, "But not counted");
     socket.setOnlyItsAddress(false);
     TEST_ASSERT(takes(socket, "10.0.0.5"), "And it can take any again");
 
@@ -138,7 +142,22 @@ bool testUnicastStreamFollowsTheMacsAddresses() {
     TEST_ASSERT(!isStrict({"10.0.0.5"}), "The cable is out: its address is gone");
     TEST_ASSERT(isStrict({"10.0.0.5", "192.168.1.5"}), "And back");
     TEST_ASSERT(!isStrict({"10.0.0.5", "192.168.1.9"}), "DHCP gave the Mac another");
+    {
+        const TestSupport::FailAddressLookup fails;
+        TEST_ASSERT(!isStrict({"192.168.1.5"}), "A lookup that fails changes nothing while the address is away");
+    }
+    TEST_ASSERT(isStrict({"192.168.1.5"}), "The address is back once more");
+    {
+        const TestSupport::FailAddressLookup fails;
+        TEST_ASSERT(isStrict({}), "Nor does it mean that the address is gone");
+    }
     TEST_ASSERT(!isStrict({}), "No address at all");
+    {
+        const TestSupport::FakeAddresses fake({"192.168.1.5"}, "192.168.1.255");
+        const auto broadcast = receiverFor("192.168.1.255");
+        broadcast->checkAddress();
+        TEST_ASSERT(broadcast->socket().onlyItsAddress(), "The network's broadcast address is not a missing one");
+    }
 
     const TestSupport::FakeAddresses fake({"127.0.0.1"});
     const auto loopback = receiverFor("127.0.0.1");

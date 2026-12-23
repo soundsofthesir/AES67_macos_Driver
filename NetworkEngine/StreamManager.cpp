@@ -1685,6 +1685,12 @@ void StreamManager::logTroubledStreams() {
                                                                : forLog(managed.networkInterface, kMaxLoggedName).c_str(),
                               count(FirstPacketWatch::kWait.count()));
             }
+            const uint64_t elsewhere = managed.receiver()->socket().sentElsewhere();
+            if (managed.sentElsewhereLog.isDue({elsewhere}, now)) {
+                AES67_NOTICEF("RTP: %llu packets came to the port of %s, but were sent to another address, so they "
+                              "aren't played. If they are this stream's, check the address its sender sends to",
+                              count(elsewhere), streamText(managed.sdp).c_str());
+            }
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,
                                           rtcp ? rtcp->unheardReports : 0}, now)) {

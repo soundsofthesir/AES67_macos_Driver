@@ -444,6 +444,7 @@ private:
         // reports of packets that never came.
         // TX: send errors, skipped
         TroubleLog<7> troubleLog;
+        TroubleLog<1> sentElsewhereLog;  // RX only
         ReasonLog reasonLog;
         FirstPacketWatch firstPacketWatch;  // RX only
     };

@@ -420,9 +420,15 @@ ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize
         return -1;
     }
 
-    if (((isMulticast() || onlyItsAddress()) && destination.s_addr != multicastAddr_.sin_addr.s_addr) ||
-        (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr)) {
-        return 0;  // sent to the port, but not to this stream
+    // Sent to the port, but not to this stream
+    if (sender_.s_addr != 0 && from.sin_addr.s_addr != sender_.s_addr) {
+        return 0;
+    }
+    if ((isMulticast() || onlyItsAddress()) && destination.s_addr != multicastAddr_.sin_addr.s_addr) {
+        if (!isMulticast() && !IN_MULTICAST(ntohl(destination.s_addr))) {
+            sentElsewhere_.fetch_add(1, std::memory_order_relaxed);
+        }
+        return 0;
     }
 
     if ((msg.msg_flags & MSG_TRUNC) != 0 || !parsePacket(buffer, static_cast<size_t>(bytesReceived), packet)) {

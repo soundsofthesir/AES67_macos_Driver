@@ -145,7 +145,11 @@ void RTPReceiver::checkAddress() {
         IN_MULTICAST(ntohl(address.s_addr))) {
         return;
     }
-    const bool isMissing = NetworkInterfaceDetection::getInterfaceForIPAddress(sdp_.connectionAddress).empty();
+    const std::optional<bool> hasAddress = NetworkInterfaceDetection::hasAddress(sdp_.connectionAddress);
+    if (!hasAddress) {
+        return;  // not known now: the last answer stands
+    }
+    const bool isMissing = !*hasAddress;
     rtpSocket_.setOnlyItsAddress(!isMissing);
     if (isMissing == addressMissing_) {
         return;

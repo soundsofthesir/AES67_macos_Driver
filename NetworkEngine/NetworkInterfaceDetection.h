@@ -89,6 +89,13 @@ public:
     static std::string getInterfaceForIPAddress(const std::string& ipAddress);
 
     /**
+     * Whether packets to an IPv4 address are for this Mac: one of its
+     * interfaces has it, or has it as its broadcast address
+     * @return nullopt if the system didn't list the addresses
+     */
+    static std::optional<bool> hasAddress(const std::string& ipAddress);
+
+    /**
      * Hardware (MAC) address of an interface, dash-separated upper-case hex
      * as SDP's ts-refclk:localmac= expects (e.g. "00-1D-C1-D1-7B-F3")
      * @return MAC address, or empty string if the interface has none

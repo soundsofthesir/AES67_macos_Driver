@@ -143,6 +143,10 @@ public:
     void setOnlyItsAddress(bool only) { onlyItsAddress_.store(only, std::memory_order_relaxed); }
     bool onlyItsAddress() const { return onlyItsAddress_.load(std::memory_order_relaxed); }
 
+    /// Packets not read because of that, which were sent to another unicast or
+    /// broadcast address. Never goes back to zero.
+    uint64_t sentElsewhere() const { return sentElsewhere_.load(std::memory_order_relaxed); }
+
     // Transmitter setup
     /// @param interfaceIndex Interface to send on (if_nametoindex); 0 lets the routing table choose.
     /// @param ttl Multicast TTL. 0 keeps packets on this host (loopback only).
@@ -230,6 +234,7 @@ private:
     bool isReceiver_;
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
     std::atomic<bool> onlyItsAddress_{false};
+    std::atomic<uint64_t> sentElsewhere_{0};
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
     bool inGroup_{false};
     bool lostMembership_{false};

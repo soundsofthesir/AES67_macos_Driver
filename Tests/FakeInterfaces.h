@@ -14,6 +14,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -23,20 +24,36 @@ namespace TestSupport {
 
 inline std::atomic<bool> usesFakeAddresses{false};
 inline std::atomic<ifaddrs*> fakeAddresses{nullptr};
+inline std::atomic<bool> addressLookupFails{false};
+
+/// While it is in scope, the system doesn't list any addresses.
+struct FailAddressLookup {
+    FailAddressLookup() { addressLookupFails = true; }
+    ~FailAddressLookup() { addressLookupFails = false; }
+};
 
 /// While it is in scope, the loopback interface has these addresses, in this
-/// order, and no other interface has any. One at a time, and only while no
+/// order, all with this broadcast address if one is given, and no other
+/// interface has any. One at a time, and only while no
 /// other thread looks up addresses.
 class FakeAddresses {
 public:
-    explicit FakeAddresses(const std::vector<std::string>& addresses)
+    explicit FakeAddresses(const std::vector<std::string>& addresses, const char* broadcast = nullptr)
         : name_(if_nametoindex("lo0") != 0 ? "lo0" : "lo"), sockets_(addresses.size()), entries_(addresses.size()) {
+        if (broadcast) {
+            broadcast_.sin_family = AF_INET;
+            inet_pton(AF_INET, broadcast, &broadcast_.sin_addr);
+        }
         for (std::size_t i = 0; i < addresses.size(); ++i) {
             sockets_[i].sin_family = AF_INET;
             inet_pton(AF_INET, addresses[i].c_str(), &sockets_[i].sin_addr);
             entries_[i].ifa_name = name_.data();
             entries_[i].ifa_flags = IFF_UP | IFF_RUNNING | IFF_LOOPBACK;
             entries_[i].ifa_addr = reinterpret_cast<sockaddr*>(&sockets_[i]);
+            if (broadcast) {
+                entries_[i].ifa_flags |= IFF_BROADCAST;
+                entries_[i].ifa_broadaddr = reinterpret_cast<sockaddr*>(&broadcast_);
+            }
             entries_[i].ifa_next = i + 1 < addresses.size() ? &entries_[i + 1] : nullptr;
         }
         fakeAddresses = entries_.empty() ? nullptr : entries_.data();
@@ -53,6 +70,7 @@ public:
 
 private:
     std::string name_;
+    sockaddr_in broadcast_{};
     std::vector<sockaddr_in> sockets_;
     std::vector<ifaddrs> entries_;
 };
@@ -62,6 +80,10 @@ private:
 
 extern "C" int getifaddrs(struct ifaddrs** list) {
     using namespace AES67::TestSupport;
+    if (addressLookupFails) {
+        errno = ENOMEM;
+        return -1;
+    }
     if (usesFakeAddresses) {
         *list = fakeAddresses;
         return 0;

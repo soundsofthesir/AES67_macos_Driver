@@ -100,6 +100,22 @@ std::string NetworkInterfaceDetection::getInterfaceForIPAddress(const std::strin
     return name;
 }
 
+std::optional<bool> NetworkInterfaceDetection::hasAddress(const std::string& ipAddress) {
+    struct ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) {
+        return std::nullopt;
+    }
+    const auto is = [&](const struct sockaddr* address) {
+        return address && address->sa_family == AF_INET && ipAddress == ipv4String(address);
+    };
+    bool found = false;
+    for (const struct ifaddrs* ifa = list; ifa != nullptr && !found; ifa = ifa->ifa_next) {
+        found = is(ifa->ifa_addr) || ((ifa->ifa_flags & IFF_BROADCAST) && is(ifa->ifa_broadaddr));
+    }
+    freeifaddrs(list);
+    return found;
+}
+
 std::string NetworkInterfaceDetection::getInterfaceMACAddress(const std::string& interfaceName) {
     struct ifaddrs *ifaddrs_ptr, *ifa;
     std::string mac;
