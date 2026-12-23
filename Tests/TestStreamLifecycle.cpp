@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -145,6 +146,45 @@ void testRetryTimes() {
 
     stream.transmitter()->startsWork = false;
     checkFailedRestart(stream, 1000ms);  // the waits start over
+}
+
+void testTimes() {
+    Lifecycle stream = receiving();
+    check(!stream.runningFor(Clock::now()) && !stream.nextTryIn(Clock::now(), true), "a new stream has neither time");
+
+    auto before = Clock::now();
+    stream.start();
+    auto after = Clock::now();
+    // The start was between `before` and `after`
+    const auto ranFor = [&](std::chrono::milliseconds time) {
+        const auto atMost = stream.runningFor(before + time);
+        const auto atLeast = stream.runningFor(after + time);
+        return atMost && atLeast && *atMost <= time && *atLeast >= time;
+    };
+    check(ranFor(0ms) && ranFor(5000ms), "it runs since its start");
+    check(!stream.nextTryIn(after, true), "and isn't tried again");
+    const auto expectNewStart = [&](const char* what, const auto& act) {
+        std::this_thread::sleep_for(2ms);
+        before = Clock::now();
+        act();
+        after = Clock::now();
+        check(ranFor(5000ms), std::string("it runs since ") + what);
+    };
+    expectNewStart("a restart", [&] { stream.restart(); });
+    expectNewStart("a move", [&] { stream.routeTo(mappingAt(2), true); });
+    stream.stop();
+    check(!stream.runningFor(Clock::now()), "a stopped stream runs for no time");
+
+    stream.receiver()->startsWork = false;
+    before = Clock::now();
+    stream.start();
+    after = Clock::now();
+    check(!stream.runningFor(after), "nor does one that didn't start");
+    const auto early = stream.nextTryIn(before, true);
+    const auto late = stream.nextTryIn(after, true);
+    check(early && late && *early >= 1000ms && *late <= 1000ms && *late > 0ms, "it is tried again after 1 s");
+    check(stream.nextTryIn(after + 1h, true) == 0ms, "a try that is due is never in the past");
+    check(!stream.nextTryIn(after, false), "without IO a receiver isn't tried");
 }
 
 void testRetriesAndIO() {
@@ -324,6 +364,7 @@ int main() {
     testNewStreams();
     testStopAndRestart();
     testRetryTimes();
+    testTimes();
     testRetriesAndIO();
     testReasons();
     testMoves();

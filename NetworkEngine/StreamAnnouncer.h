@@ -43,7 +43,10 @@ public:
 
     /// The stream doesn't run now. Its version stays if it is announced again
     /// unchanged.
-    void withdraw(const StreamID& id) { sap_.withdraw(id); }
+    void withdraw(const StreamID& id);
+
+    /// The description the stream is announced with now, or nullopt if it isn't.
+    std::optional<std::string> description(const StreamID& id) const;
 
     /// The stream is gone: withdraw it and forget its description.
     void remove(const StreamID& id);
@@ -64,6 +67,7 @@ private:
 #endif
     SAPAnnouncer sap_;
     std::map<StreamID, std::string> lastDescriptions_;  // each stream's last one, without its version
+    std::map<StreamID, std::string> announced_;         // the whole one, while it is announced
 };
 
 } // namespace AES67

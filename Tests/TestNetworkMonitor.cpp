@@ -80,6 +80,11 @@ void testASecondAddressIsKept() {
     CHECK(Detection::socketInterfaceIndex("10.0.0.5", "239.69.99.1", index, description) &&
               index == if_nametoindex(name.c_str()) && description == name + " 10.0.0.5",
           "the log names the address given (" << description << ")");
+    std::string used = "old";
+    CHECK(Detection::socketInterfaceIndex("10.0.0.5", "239.69.99.1", index, description, &used) && used == name,
+          "an address gives its interface's name (" << used << ")");
+    CHECK(!Detection::socketInterfaceIndex("10.0.0.6", "239.69.99.1", index, description, &used) && used.empty(),
+          "and none if no interface has it");
 
     CHECK(Detection::sendAddress("10.0.0.5").s_addr == inet_addr("10.0.0.5"), "packets are sent from that address");
     for (const std::string& setting : {name, std::string("auto"), std::string()}) {
@@ -105,6 +110,9 @@ void testAutoFollowsTheRoute() {
     std::string description;
     CHECK(Detection::socketInterfaceIndex("auto", "127.0.0.1", index, description) && index == 0,
           "a unicast destination is left to the routing table");
+    std::string used = "old";
+    CHECK(Detection::socketInterfaceIndex("auto", "127.0.0.1", index, description, &used) && used.empty(),
+          "so no interface is named for it");
     const std::string group = "239.69.99.1";
     const auto watched = Detection::currentState("auto", group);
     if (!watched) {
@@ -113,6 +121,8 @@ void testAutoFollowsTheRoute() {
     }
     CHECK(Detection::socketInterfaceIndex("auto", group, index, description) && index == watched->index,
           "a group is joined and sent to on the interface that is watched (" << index << ", " << watched->index << ")");
+    CHECK(Detection::socketInterfaceIndex("", group, index, description, &used) && used == watched->name,
+          "and has its name (" << used << ")");
     const auto routed = Detection::routedInterface(group);
     CHECK(!routed || *routed == *watched, "which is the one that routes it");
 }

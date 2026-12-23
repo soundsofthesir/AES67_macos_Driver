@@ -53,10 +53,11 @@ public:
      * interface is found or `destination` is unicast, which follows the
      * routing table. Resolved when a stream starts, never cached.
      * @param description Set to the interface used, for logs
+     * @param name Set to its name alone, or to "" where `index` is 0
      * @return false if the setting names an interface that does not exist now
      */
     static bool socketInterfaceIndex(const std::string& setting, const std::string& destination, unsigned& index,
-                                     std::string& description);
+                                     std::string& description, std::string* name = nullptr);
 
     /**
      * The interface the routing table sends an IPv4 address by now. For a

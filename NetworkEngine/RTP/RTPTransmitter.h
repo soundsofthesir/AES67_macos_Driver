@@ -98,6 +98,10 @@ public:
     /// The lateness since the last call, for the log.
     TimingRange takeLateness() { return lateness_.take(); }
 
+    /// The name of the interface the last start() found for the packets. Empty
+    /// if there was none. The caller keeps start() from running meanwhile.
+    const std::string& sendInterface() const { return sendInterface_; }
+
     /// Frames per packet: the sample rate times ptime.
     uint32_t framesPerPacket() const { return framesPerPacket_; }
 
@@ -175,6 +179,7 @@ private:
     ChannelMapping mapping_;
     TxContext context_;
     std::string networkInterface_;
+    std::string sendInterface_;
     std::string startFailure_;
     const uint8_t dscp_;
     const float trimGain_;

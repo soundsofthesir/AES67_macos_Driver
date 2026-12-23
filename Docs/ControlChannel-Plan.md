@@ -64,7 +64,7 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - A write has no answer. The header says a value counts as set only once the notification arrives. libASPL returns an error for an unknown or read-only property and for a value of the wrong size, but our setter function has no return value, so it can't report one of its own ([`Object.cpp`](https://github.com/gavv/libASPL/blob/v3.1.2/src/Object.cpp)). Overriding `SetPropertyData` allows that, and step 0 showed on macOS 15.8.3 and 27.3.1 that the error reaches the client. The result of a change has to be read separately in any case.
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. In step 0 it was the client's own each time, on macOS 15.8.3 and 27.3.1. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
-- Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 160 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
+- Apple gives no size limit. Step 0 showed on macOS 15.8.3 and 27.3.1 that 1 MB passes, read and written. With 256 streams, the status is at most about 210 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
 - **A getter and a setter must return at once.** A slow one holds up other calls to its device, but not a running app's calls to other devices. Step 0 also showed two worse effects, on macOS 27.3.1 in a virtual machine, with [a second test driver](Spikes/S5-Control-Channel.md#sound-during-a-slow-call):
   - **The device's sound can stop.** If any app that uses Core Audio quits during the slow call, playing and recording on that device stop until the call returns. That app doesn't have to use the device. Calls of 0.1 seconds had this effect too. Other devices played on. Without an app that quit, there was one gap of 13 ms on the slow device in all runs, and it may come from the virtual machine.
   - **An app that starts has to wait.** Its first Core Audio calls wait for the end of the slow call, even if it wants another device.
@@ -117,13 +117,16 @@ All are on the device, global scope, main element, type `CFString`, holding JSON
 | `aesi` | read | Protocol version, the commands this driver knows, a random ID made at each load |
 | `aess` | read | Live status: PTP, clock, and the counters and state of each stream |
 | `aesl` | read | The stream list with a revision: entries as in `streams.json` but with long texts cut, and for each one not running, why (step 1 added what was missing for that). A receive stream that only waits for an app to use the device shows that in `aess`, not here, so starting audio doesn't change the list |
+| `aesd` | read | The SDP of each send stream that is announced, by stream ID, for an app that offers to copy it |
 | `aesq` | read, write | Write: one request with the key. Read: the results of the last 32 requests that had the right key |
 
-`NetworkEngine/Control/ControlMessages.h` has the fields of the first three, and `Tests/ControlMessages` a sample of each.
+`NetworkEngine/Control/ControlMessages.h` has the fields of all but `aesv` and `aesq`, and `Tests/ControlMessages` a sample of each.
 
 Names and other texts can come from the network, and a SAP announcement has room for a name of almost 4 KB. So a text in a message has at most 128 bytes. A reason, and each of the three PTP sentences in `aess`, has at most 512. A longer one is cut between two characters and ends in an ellipsis, which the app shows as it is. The entries in `aesl` leave out `customAttributes` and `otherRefClocks`, two lists that a sender fills. This is safe because an app must tell streams apart by ID, never by name, and must never write an entry from `aesl` back to `streams.json`. No command here needs the full name. An app that wants it, or the fields left out, can read `streams.json`.
 
-Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess`. The app reads that once a second while its window is open.
+Status and list are separate because the list changes seldom. The driver notifies on `aesl` and `aesq`. It doesn't notify on `aess` or `aesd`. The app reads `aess` once a second while its window is open, and `aesd` when a user asks for an SDP.
+
+The SDP texts have a message of their own because of their size. An announced one has up to 1,448 bytes, and `aess` is read every second. In `aesl`, whose largest text is already about 960 KB, they could pass the 1 MB that step 0 tested. In `aesd` they are at most about 530 KB, and an SDP is whole or left out, never cut.
 
 ### Reading status
 
@@ -131,9 +134,9 @@ No getter may wait for `streamsMutex_`, which is held while streams start and st
 
 The control thread sleeps unless someone reads. A read wakes it, and it refreshes the text once a second until 10 seconds after the last read. Every status has the time it was made, so an app can tell that the first one after a pause is old and read again. The driver makes the first texts while it loads, so there is a text from the first read on.
 
-The thread also wakes for one pass when the list may have changed: a stream was added, removed or edited, a saved one was loaded or not, or the reason why one doesn't run changed. Otherwise an app that waits for the notice on `aesl`, without reading, would never get one. `StreamManager` has a callback for the reason, `setStreamReasonCallback()`. The thread notifies only if the new list differs from the last one.
+The thread also wakes for one pass when the list may have changed: a stream was added, removed or edited, a saved one was loaded or not, or the reason why one doesn't run changed. It wakes too when a send stream is announced with another SDP, so that the first read of `aesd` after a long time isn't of an old one. Otherwise an app that waits for the notice on `aesl`, without reading, would never get one. `StreamManager` has a callback for the reason, `setStreamReasonCallback()`. The thread notifies only if the new list differs from the last one.
 
-Status holds only what any user can read in `streams.json` today, plus counters and clock state. It never holds the key described below.
+Status holds what any user can read in `streams.json` today, counters, clock state, the names of the network interfaces in use, and the process IDs of the apps that use the device. Any user can list the last two on a Mac anyway. It never holds the key described below.
 
 ### Changing streams
 
@@ -210,7 +213,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 ### Different versions of app and driver
 
 - An update replaces the driver's files, but the old driver runs until Core Audio restarts. The app must go by what the running driver says.
-- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived.
+- `aesi` has a major and a minor protocol number. Added fields and commands raise the minor number. Both sides ignore fields they don't know. Minor number 1 added `smallestMarginMs` to a receive stream in `aess`: how long before its playout time the latest packet of the last second arrived. Minor number 2 added `aesd`, and these fields in `aess`: the network interface that each stream and PTP use now, how long a stream has run, when a failed one is tried again, the format of the last packet refused for it, the number of the other PTP domain that has a clock, and the process IDs of the apps that have audio running on the device.
 - The app offers only the commands in the driver's list. The driver refuses a command it doesn't know.
 - With another major number, the app shows both versions and what to update, and nothing else.
 - A driver without `aesi` is older than this plan. The app shows its `aesv` version and asks for an update. `aes67ctl` uses the log and a restart, as now.

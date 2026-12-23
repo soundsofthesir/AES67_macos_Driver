@@ -18,8 +18,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace AES67 {
 
@@ -129,6 +131,32 @@ public:
     void OnRemoveClient(std::shared_ptr<aspl::Client> client) override {
         std::lock_guard<std::mutex> lock(mutex_);
         clients_.erase(client->GetClientID());
+        clientsWithIO_.erase(client->GetClientID());
+    }
+
+    // Call when IO has started or stopped for a client. Not for the IO thread.
+    // A client removed while its start still ran isn't noted: a later one may get its ID
+    void noteIO(UInt32 clientID, bool runs) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (runs && clients_.count(clientID) != 0) {
+            clientsWithIO_.insert(clientID);
+        } else {
+            clientsWithIO_.erase(clientID);
+        }
+    }
+
+    // The processes with a client that runs IO, each once. Core Audio doesn't
+    // say whether a client records or plays before the IO thread handles its audio
+    std::vector<int32_t> processesWithIO() const {
+        std::set<int32_t> processes;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const UInt32 id : clientsWithIO_) {
+            const auto client = clients_.find(id);
+            if (client != clients_.end() && client->second->GetProcessID() > 0) {
+                processes.insert(client->second->GetProcessID());
+            }
+        }
+        return {processes.begin(), processes.end()};
     }
 
 private:
@@ -137,9 +165,10 @@ private:
         return found != routes_.end() ? found->second : kRouteOfUnroutedApps;
     }
 
-    std::mutex mutex_;  // guards routes_ and clients_; never taken by the IO thread
+    mutable std::mutex mutex_;  // guards all but any_; never taken by the IO thread
     Routes routes_;
     std::map<UInt32, std::shared_ptr<RoutedClient>> clients_;
+    std::set<UInt32> clientsWithIO_;
     std::atomic<bool> any_{false};
 };
 

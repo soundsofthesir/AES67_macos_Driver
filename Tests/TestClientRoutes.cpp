@@ -376,6 +376,40 @@ void testRoutesAndClientsChangeDuringIO() {
 
 } // namespace
 
+void testAppsWithIO() {
+    std::cout << "#27: the apps that have audio running" << std::endl;
+    constexpr pid_t kFirstProcess = 501;
+    constexpr pid_t kSecondProcess = 502;
+    using Processes = std::vector<int32_t>;
+    ClientRoutes routes;
+    const auto add = [&](UInt32 id, pid_t process) {
+        aspl::ClientInfo info;
+        info.ClientID = id;
+        info.ProcessID = process;
+        return routes.OnAddClient(info);
+    };
+
+    // One app with two clients, as with two audio units
+    const auto first = add(1, kFirstProcess);
+    const auto second = add(2, kFirstProcess);
+    routes.noteIO(1, true);
+    routes.noteIO(2, true);
+    CHECK(routes.processesWithIO() == Processes{kFirstProcess}, "an app is there once");
+    routes.noteIO(1, false);
+    CHECK(routes.processesWithIO() == Processes{kFirstProcess}, "it stays while its other client runs");
+    routes.OnRemoveClient(second);
+    CHECK(routes.processesWithIO().empty(), "an app that goes while it plays leaves the list");
+
+    // The app goes while its start still runs, and the start ends later
+    routes.OnRemoveClient(first);
+    routes.noteIO(1, true);
+    CHECK(routes.processesWithIO().empty(), "a client that is gone isn't noted");
+    const auto later = add(1, kSecondProcess);
+    CHECK(routes.processesWithIO().empty(), "nor does a later one with its ID count as running");
+    routes.noteIO(1, true);
+    CHECK(routes.processesWithIO() == Processes{kSecondProcess}, "until it starts");
+}
+
 int main() {
     std::cout << "=== Per-app routing tests (#142) ===" << std::endl;
     // No test may pick up this Mac's own streams.json or ptp.json
@@ -391,6 +425,7 @@ int main() {
     testOutputMuteRamps();
     testInvalidRoutesAreRefused();
     testRoutesAndClientsChangeDuringIO();
+    testAppsWithIO();
 
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

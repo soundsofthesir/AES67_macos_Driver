@@ -194,8 +194,10 @@ std::optional<NetworkInterfaceDetection::InterfaceState> NetworkInterfaceDetecti
 }
 
 bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting, const std::string& destination,
-                                                     unsigned& index, std::string& description) {
+                                                     unsigned& index, std::string& description,
+                                                     std::string* name) {
     index = 0;
+    if (name) name->clear();
     struct in_addr address {};
     const bool isMulticast = inet_pton(AF_INET, destination.c_str(), &address) == 1 &&
                              IN_MULTICAST(ntohl(address.s_addr));
@@ -209,6 +211,7 @@ bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string& setting,
         return false;
     }
     index = state->index;
+    if (name) *name = state->name;
     const std::string ipv4 = sendAddress(setting).s_addr != 0 ? setting : state->ipv4;
     description = state->name + (ipv4.empty() ? "" : " " + ipv4);
     return true;

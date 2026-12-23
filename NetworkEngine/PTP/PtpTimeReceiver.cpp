@@ -291,6 +291,7 @@ void TimeReceiver::publish() {
     s.otherDomain = otherDomains_.hint();
     s.ignoredGrandmaster = grandmasterWatch_.ignoredNow(nowNanos());
     s.ownTime = timeToKeep_.own();
+    if (groupInterface_ != 0) s.networkInterface = interfaceName_;
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
         s.state = Servo::State::Locked;
