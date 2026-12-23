@@ -456,7 +456,7 @@ void testSenderThatJumpsBackIsFollowedInEveryFormat() {
         const int runPackets = format.runPackets();
         const int jumpAt = runPackets * 3 / 5;  // 30 ms into the run
         for (const uint32_t newSsrc : {kSsrcA, kSsrcB}) {
-            for (const int back : {1, 16, 17, 40, 128, 129, 320}) {
+            for (const int back : {1, 16, 17, 18, 40, 129, 130, 320}) {
                 NetworkTimeMapping mapping;
                 RtpPlacement stream(format.config(), mapping);
                 uint32_t ts = 5000;
@@ -475,7 +475,8 @@ void testSenderThatJumpsBackIsFollowedInEveryFormat() {
                     if (accepted && followedAt < 0) followedAt = i;
                     acceptedAfter += accepted;
                 }
-                const int ignored = back <= format.copyPackets() ? back : 0;
+                // The first packet after the jump is back - 1 packets older than the last one
+                const int ignored = back - 1 <= format.copyPackets() ? back : 0;
                 CHECK(followedAt >= 0 && followedAt < jumpAt + ignored + runPackets,
                       format.name << ", back " << back << " packets: followed at packet " << followedAt);
                 CHECK(acceptedAfter == 4 * runPackets - followedAt,
