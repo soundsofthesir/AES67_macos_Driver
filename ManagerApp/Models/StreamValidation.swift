@@ -390,24 +390,31 @@ struct ValidatedConfiguration {
     var problems: [String]
 }
 
+/// `text` from a file as one short line, so that it can't stretch an alert
+private func alertText(_ text: String) -> String {
+    let maxLength = 40
+    let line = text.components(separatedBy: CharacterSet.newlines.union(.controlCharacters)).joined(separator: " ")
+    return line.count > maxLength ? line.prefix(maxLength) + "..." : line
+}
+
 func validateConfiguration(_ config: DriverConfiguration) -> ValidatedConfiguration {
     var problems: [String] = []
 
     let streams = config.streams.filter { stream in
         if let problem = streamChannelCountProblem(stream.numChannels) {
-            problems.append(localized("Skipped stream \"%1$@\": %2$@", stream.name, problem))
+            problems.append(localized("Skipped stream \"%1$@\": %2$@", alertText(stream.name), problem))
             return false
         }
         // StreamInfo gives the stream a new ID, which no saved mapping has
         if UUID(uuidString: stream.id) == nil {
-            problems.append(localized("Skipped ID \"%1$@\" of stream \"%2$@\". Check its channel mapping.",
-                                      stream.id, stream.name))
+            problems.append(localized("Skipped ID \"%1$@\" of stream \"%2$@\". Map its channels again if needed.",
+                                      alertText(stream.id), alertText(stream.name)))
         }
         // Files from schema 1 have no direction, so a missing one is fine
         if let direction = stream.direction, StreamDirection(rawValue: direction) == nil {
             problems.append(localized(
                 "Skipped direction \"%1$@\" of stream \"%2$@\". It now counts for inputs and outputs.",
-                direction, stream.name))
+                alertText(direction), alertText(stream.name)))
         }
         return true
     }

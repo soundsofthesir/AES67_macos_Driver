@@ -262,7 +262,7 @@ func testUnreadableIDAndDirection() {
         config.streams[0].direction = direction
         return validateConfiguration(config)
     }
-    let idProblem = "Skipped ID \"x\" of stream \"Good\". Check its channel mapping."
+    let idProblem = "Skipped ID \"x\" of stream \"Good\". Map its channels again if needed."
     let directionProblem = "Skipped direction \"Send\" of stream \"Good\". It now counts for inputs and outputs."
 
     expectTrue(load(id: "x", direction: "send").problems == [idProblem], "invalid ID reported")
@@ -277,11 +277,39 @@ func testUnreadableIDAndDirection() {
     expectTrue(both.problems == [idProblem, directionProblem], "invalid ID and unknown direction reported")
     expectTrue(both.streams.map(\.name) == ["Good"], "stream with an invalid ID and unknown direction stays")
 
+    let long = String(repeating: "x", count: 500)
+    let short = String(repeating: "x", count: 40) + "..."
+    expectTrue(load(id: long, direction: "a\nb").problems == [
+        "Skipped ID \"\(short)\" of stream \"Good\". Map its channels again if needed.",
+        "Skipped direction \"a b\" of stream \"Good\". It now counts for inputs and outputs."
+    ], "a long ID and a line break don't stretch the alert")
+
     // The app saves the list after the alert, so the next launch has nothing to report
     let streams = both.streams.map { StreamInfo($0, mappings: both.mappings) }
     expectTrue(validateConfiguration(DriverConfiguration(streams)).problems.isEmpty, "reported once")
 }
 testUnreadableIDAndDirection()
+
+// The same from the file's text, as the app reads it
+func testIDAndDirectionInFile() throws {
+    func problems(id: String, direction: String) throws -> [String] {
+        let text = savedConfig.replacingOccurrences(
+            of: "\"id\": \"\(goodID)\"", with: "\"id\": \"\(id)\", \"direction\": \"\(direction)\"")
+        let config = try JSONDecoder().decode(DriverConfiguration.self, from: Data(text.utf8))
+        return validateConfiguration(config).problems.filter {
+            $0.hasPrefix("Skipped ID") || $0.hasPrefix("Skipped direction")
+        }
+    }
+    let lowerCase = try problems(id: "abcdefab-cdef-abcd-efab-cdefabcdefab", direction: "send")
+    expectTrue(lowerCase.isEmpty, "lower-case ID not reported")
+    let wrong = try problems(id: "x", direction: "Send")
+    expectTrue(wrong.count == 2, "invalid ID and unknown direction in the file reported")
+}
+do {
+    try testIDAndDirectionInFile()
+} catch {
+    expectTrue(false, "ID and direction in the file: \(error)")
+}
 
 /// One stream for each mapping, all with the same direction
 func mapped(_ mappings: [ChannelMappingInfo], _ direction: StreamDirection?) -> [StreamInfo] {
