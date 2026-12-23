@@ -50,5 +50,10 @@ scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 for script in preinstall postinstall configure-driver; do
     [ -f "$scripts/$script" ] || fail "install scripts are missing $script"
 done
+# launchd opens an output file as the service's user, nobody, and doesn't start
+# the service if that fails (#648)
+if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; then
+    fail "the keepalive service names an output file, so it can't start when that file is missing"
+fi
 
 echo "package $pkg contains the driver, aes67ctl, the uninstaller, the install scripts and the licenses"

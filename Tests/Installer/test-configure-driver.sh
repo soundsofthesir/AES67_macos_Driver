@@ -12,9 +12,11 @@
 #     its target is left alone (#161)
 #   - the install fails when the directory doesn't end up owned by
 #     _coreaudiod:wheel with mode 755 (#161)
-#   - the install fails when the owner of the driver, the keepalive service or
-#     its log can't be set, or the service can't be written (#127)
+#   - the install fails when the owner of the driver or the keepalive service
+#     can't be set, or the service can't be written (#127)
 #   - a normal install succeeds and writes the keepalive service
+#   - an update replaces the service file of alpha 5 and starts the new one,
+#     which runs as nobody and needs no output file (#648)
 #   - only programs and folders in the driver are executable (#128)
 #   - no warning when Core Audio takes a few seconds to come back (#128)
 #
@@ -64,7 +66,6 @@ EOF
         -e "s|^DRIVER_PATH=.*|DRIVER_PATH=\"$WORK/driver.driver\"|" \
         -e "s|^CONFIG_DIR=.*|CONFIG_DIR=\"$WORK/cfg\"|" \
         -e "s|^KEEPALIVE_PLIST=.*|KEEPALIVE_PLIST=\"$WORK/LaunchDaemons/\$KEEPALIVE_LABEL.plist\"|" \
-        -e "s|^KEEPALIVE_LOG=.*|KEEPALIVE_LOG=\"$WORK/log/keepalive.log\"|" \
         -e "s|/usr/local/bin/aes67ctl|$WORK/bin/aes67ctl|g" \
         > "$WORK/configure-driver"
 
@@ -106,7 +107,7 @@ STAT_RESULT="_coreaudiod:wheel 700" run_script
 rm -rf "$WORK"
 
 echo "The install fails when an owner can't be set or the keepalive service can't be written"
-for path in driver.driver LaunchDaemons/com.aes67driver.keepalive.plist log/keepalive.log; do
+for path in driver.driver LaunchDaemons/com.aes67driver.keepalive.plist; do
     setup
     CHOWN_FAILS="$WORK/$path" run_script
     [ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for $path" "$OUT"
@@ -129,6 +130,23 @@ grep -q "^_coreaudiod:wheel $WORK/cfg\$" "$WORK/chown.log" 2>/dev/null ||
 [ -f "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" ] || fail "keepalive plist not written" "$OUT"
 grep -q "bootstrap system" "$WORK/launchctl.log" 2>/dev/null || fail "keepalive not started" "$OUT"
 grep -q "coreaudiod" "$WORK/killall.log" 2>/dev/null || fail "Core Audio not restarted" "$OUT"
+rm -rf "$WORK"
+
+echo "An update replaces the keepalive service, and the new one needs no output file"
+setup
+plist="$WORK/LaunchDaemons/com.aes67driver.keepalive.plist"
+echo "<key>StandardOutPath</key><string>/var/log/aes67driver-keepalive.log</string>" > "$plist"
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+[ "$(cut -d' ' -f1 "$WORK/launchctl.log" | tr '\n' ' ')" = "bootout bootstrap " ] ||
+    fail "the old service wasn't stopped and the new one started" "$(cat "$WORK/launchctl.log")"
+grep -A1 '<key>UserName</key>' "$plist" | grep -q '<string>nobody</string>' ||
+    fail "the service doesn't run as nobody" "$(cat "$plist")"
+# launchd opens these as nobody, and doesn't start the service if it can't
+grep -Eq 'Standard(Out|Error)Path|/var/log' "$plist" && fail "the service names an output file" "$(cat "$plist")"
+if command -v plutil >/dev/null; then
+    plutil -lint "$plist" >/dev/null || fail "the service file isn't a valid plist" "$(cat "$plist")"
+fi
 rm -rf "$WORK"
 
 echo "Only programs and folders in the driver are executable, and all can read it"

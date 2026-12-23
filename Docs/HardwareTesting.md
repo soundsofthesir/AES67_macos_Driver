@@ -48,8 +48,8 @@ bash ~/Downloads/hardware-report.sh --interface en7
 
 It makes a new folder on your Desktop each time, with:
 
-- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the last lines of the keepalive service's log, and the names of Core Audio's crash reports, but not what is in them. **Newer version:** the description (SDP) of each stream you send.
-- `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440.
+- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the names of Core Audio's crash reports, but not what is in them, and the last lines of the keepalive service's log file, which versions up to 0.1.0 alpha 5 write. **Newer version:** the description (SDP) of each stream you send.
+- `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440. **Newer version:** the keepalive service's messages are in it too.
 
 The script can take a few minutes if Core Audio has run for days. It stops a search of the log that takes too long, and `report.txt` says so. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
 

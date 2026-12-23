@@ -159,7 +159,7 @@ check "a report too long to paste is to be attached" 'grep -q "^report.txt is to
 mv "$WORK/short.json" "$WORK/driver/streams.json"
 mv "$WORK/driver" "$WORK/crashes" "$WORK/keepalive.log" "$WORK/home"
 run --interface en7
-check "missing files don't stop the rest" '[ $status -eq 0 ] && grep -q "crashes can.t be read" "$folder/report.txt" && [ -s "$folder/driver.log" ]'
+check "missing files don't stop the rest" '[ $status -eq 0 ] && grep -q "crashes can.t be read" "$folder/report.txt" && ! grep -qi keepalive "$folder/report.txt" && [ -s "$folder/driver.log" ]'
 mv "$WORK/home/driver" "$WORK/home/crashes" "$WORK/home/keepalive.log" "$WORK"
 
 SUDO_FAILS=1 run --interface en7 --capture 1

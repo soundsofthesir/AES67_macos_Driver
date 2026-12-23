@@ -615,6 +615,9 @@ void testKeepAliveService() {
     const auto findings = diagnose(facts);
     CHECK(!hasFailure(findings) && mentions(findings, Finding::Level::Warn, "System Settings > General > Login Items"),
           "an installed service that doesn't run warns, and says where to look");
+    CHECK(mentions(findings, Finding::Level::Warn, "launchctl print system/com.aes67driver.keepalive") &&
+              !mentions(findings, Finding::Level::Warn, "/var/log"),
+          "and names no log file, as the service has none (#648)");
     const auto isQuiet = [](const Facts& given) { return !mentions(diagnose(given), Finding::Level::Warn, "keepalive"); };
     Facts noSend = facts;
     noSend.hasEnabledSend = false;

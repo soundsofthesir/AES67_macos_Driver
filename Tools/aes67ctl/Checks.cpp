@@ -213,7 +213,7 @@ std::string keepAliveProblem(const KeepAliveState& state) {
     if (!state.isInstalled || state.isRunning.value_or(true) || state.secondsToStart < kKeepAliveStartSeconds) return "";
     return "the keepalive service (com.aes67driver.keepalive) isn't running, so send streams can lose packets while no "
            "app plays. Check that it is on in System Settings > General > Login Items (Login Items & Extensions on "
-           "newer macOS). Its log is /var/log/aes67driver-keepalive.log";
+           "newer macOS). If it is on, see its last exit code: launchctl print system/com.aes67driver.keepalive";
 }
 
 std::vector<Finding> diagnose(const Facts& facts) {

@@ -546,6 +546,14 @@ wait "$keepalive" "$linked" "$piped" 2>/dev/null
 check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
 check "keepalive says once that a pipe isn't a regular file" '[ "$(grep -c "it isn.t a regular file" "$DIR/pipe-err")" -eq 1 ]'
 check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
+# The service has no file for its messages, so they must reach the unified log
+# (#648). Only administrators can read that
+if /usr/bin/log show --last 2m --style compact --predicate \
+    "subsystem == \"com.aes67driver\" AND category == \"keepalive\" AND processID == $keepalive" >"$DIR/out" 2>&1; then
+    check "keepalive writes to the unified log" '[ "$(grep -c "keepalive: .*valid JSON" "$DIR/out")" -eq 1 ]'
+else
+    echo "Not checked: this account can't read the unified log"
+fi
 
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"

@@ -1096,7 +1096,7 @@ int main(int argc, char** argv) {
             std::ostringstream problem;
             // Through a symlink, or the driver would send without this service (#629)
             const auto entries = loadStreams(problem, nullptr, kAsDriver);
-            if (log.isNews(problem.str())) std::cerr << problem.str() << std::flush;
+            if (log.isNews(problem.str())) logKeepAlive(problem.str(), std::cerr);
             if (!entries) return std::nullopt;
             return Setup::hasEnabledSend(*entries);
         });
