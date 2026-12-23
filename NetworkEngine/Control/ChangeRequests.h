@@ -1,7 +1,7 @@
 //
 // ChangeRequests.h
 // AES67 macOS Driver
-// What the commands "add" and "remove" of "aesq" ask for (Docs/ControlChannel-Plan.md).
+// What the commands "add", "remove" and "remap" of "aesq" ask for (Docs/ControlChannel-Plan.md).
 //
 
 #pragma once
@@ -23,6 +23,8 @@ namespace AES67::Control {
 inline constexpr const char* kAddCommand = "add";
 /// Removes streams by their IDs.
 inline constexpr const char* kRemoveCommand = "remove";
+/// Moves one stream to other device channels while it plays on.
+inline constexpr const char* kRemapCommand = "remap";
 
 // The limits of a request's fields, in bytes of UTF-8. A longer field refuses the request.
 inline constexpr size_t kMaxNewNameBytes = 64;
@@ -61,9 +63,16 @@ struct RemoveRequest {
     std::vector<StreamID> streams;
 };
 
+struct RemapRequest {
+    uint64_t revision{0};
+    StreamID stream;
+    uint16_t firstDeviceChannel{0};  ///< where it goes, from 0 as in "aesl"
+};
+
 /// The JSON of a request, for makeRequest().
 JsonValue toJSON(const AddRequest& request);
 JsonValue toJSON(const RemoveRequest& request);
+JsonValue toJSON(const RemapRequest& request);
 
 /// The request in `json`, or why it can't be used. A field that this driver
 /// doesn't know refuses it: ignoring it could do something else than was asked.
@@ -71,5 +80,6 @@ JsonValue toJSON(const RemoveRequest& request);
 /// one or doesn't fit. The reasons quote at most a part of a field's name.
 std::variant<AddRequest, Refusal> parseAdd(std::string_view json);
 std::variant<RemoveRequest, Refusal> parseRemove(std::string_view json);
+std::variant<RemapRequest, Refusal> parseRemap(std::string_view json);
 
 } // namespace AES67::Control
