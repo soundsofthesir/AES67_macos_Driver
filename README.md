@@ -82,14 +82,16 @@ This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-un
 ```bash
 brew install cmake
 
-# libASPL isn't in Homebrew: build it universal and install into /usr/local
-git clone --depth 1 --branch v3.1.2 https://github.com/gavv/libASPL.git
-cmake -S libASPL -B libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
-cmake --build libASPL/build -j4
-sudo cmake --install libASPL/build
-
 git clone https://github.com/soundsofthesir/AES67_macos_Driver.git
 cd AES67_macos_Driver
+
+# libASPL isn't in Homebrew: build it universal and install into /usr/local.
+# The script checks that the tag is still the commit this driver was tested with.
+.github/scripts/clone-libaspl.sh v3.1.2 ../libASPL
+cmake -S ../libASPL -B ../libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+cmake --build ../libASPL/build -j4
+sudo cmake --install ../libASPL/build
+
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j4

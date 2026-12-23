@@ -86,6 +86,8 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         # and replay Tests/Fuzz; CMake builds neither.
         .github/workflows/* | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .gitignore | \
         .github/scripts/load-test-summary.py | .github/scripts/test-ci-jobs.sh | \
+        .github/scripts/check-release-tag.sh | .github/scripts/report-fuzz-failure.sh | \
+        .github/scripts/test-workflow-scripts.sh | \
         Tests/Fuzz/* | Tests/Linux/*) ;;
         .github/scripts/clang-tidy-changed.py) tidy=true ;;
 
