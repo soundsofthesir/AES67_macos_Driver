@@ -777,7 +777,7 @@ void testArtistDescription() {
     assert(read->originUsername == "TEST_AES67" && read->originAddress == "192.0.2.120");
     assert(read->sessionIDText == TestSupport::kArtistID && read->sessionID == 0);
     assert(read->sessionVersionText == TestSupport::kArtistVersion && read->sessionVersion == 0);
-    assert(read->sessionName == "TEST2.4-Out3-17_DEMO_2048_");
+    assert(read->sessionName == "Test stream 1");
     assert(read->connectionAddress == "239.192.144.71" && read->ttl == 10 && read->port == 5004);
     assert(read->payloadType == 96 && read->encoding == "L24" && read->sampleRate == 48000);
     assert(read->numChannels == 8 && read->ptime == 1.0 && read->framecount == 48);
@@ -1254,6 +1254,14 @@ void testLineBreakInFieldInvalid() {
         info.sessionInfo = bad;
         assert(!info.isValid());
         assert(std::string(fieldWithLineBreak(info)) == "sessionInfo");
+
+        SDPSession id = good;
+        id.sessionIDText = bad;
+        assert(!id.isValid() && std::string(fieldWithLineBreak(id)) == "sessionIDText");
+
+        SDPSession version = good;
+        version.sessionVersionText = bad;
+        assert(!version.isValid() && std::string(fieldWithLineBreak(version)) == "sessionVersionText");
 
         SDPSession address = good;
         address.connectionAddress = bad;

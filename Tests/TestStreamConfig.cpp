@@ -468,6 +468,31 @@ void testLongOriginNumbersRoundTrip() {
     CHECK(SDPParser::generate((*loaded)[0].config->sdp) == SDPParser::generate(*sdp), "with the same description");
 }
 
+void testSendStreamHasItsOwnSession() {
+    std::cout << "A send stream copied from a received one gets a session ID of its own, the same at every load" << std::endl;
+    const auto loaded = [](const PersistedStreamConfig& config) {
+        const auto entries = StreamConfigManager::fromJSON(fileWithEntries({entryText(config)}));
+        CHECK(entries && entries->size() == 1 && (*entries)[0].config, "the entry reads back");
+        return entries && !entries->empty() && (*entries)[0].config ? (*entries)[0].config->sdp : SDPSession{};
+    };
+    PersistedStreamConfig copy = makeConfig("Copy");
+    copy.sdp.sessionIDText = TestSupport::kArtistID;
+    copy.sdp.sessionVersionText = TestSupport::kArtistVersion;
+    CHECK(loaded(copy).sessionIDText == TestSupport::kArtistID, "a receive stream keeps the sender's");
+    for (const char* direction : {"sendonly", "sendrecv"}) {
+        copy.sdp.direction = direction;
+        const SDPSession own = loaded(copy);
+        CHECK(own.sessionIDText.empty() && own.sessionVersionText.empty(), direction << ": the sender's are gone");
+        CHECK(own.sessionID != 0 && own.sessionID <= UINT32_MAX, direction << ": it has its own");
+        CHECK(loaded(copy).sessionID == own.sessionID, direction << ": the same one when it is loaded again");
+        PersistedStreamConfig another = copy;
+        another.mapping.streamID = StreamID::generate();
+        CHECK(loaded(another).sessionID != own.sessionID, direction << ": another stream has another one");
+    }
+    copy.sdp.sessionID = 4242;
+    CHECK(loaded(copy).sessionID == 4242, "an ID that is set stays");
+}
+
 void testCorruptFileAndBackupAreLeftAlone() {
     std::cout << "#629: a corrupt file is left in place, and so is the user's .bak" << std::endl;
     const std::string path = testDir() + "/streams.json";
@@ -1079,6 +1104,7 @@ int main() {
     testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
     testLongOriginNumbersRoundTrip();
+    testSendStreamHasItsOwnSession();
     testCorruptFileAndBackupAreLeftAlone();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();

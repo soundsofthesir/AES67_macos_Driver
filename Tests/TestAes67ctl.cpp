@@ -2641,12 +2641,12 @@ void testDescribeSend() {
     CHECK(text == start + filter + "a=ts-refclk:localmac=00-11-22-33-44-55\r\n", "without one, got: " << text);
     text = SDPParser::generate(describeSend(saved, "auto", "192.0.2.10", std::nullopt, ""));
     CHECK(text == start, "auto has no source filter, got: " << text);
-    // Copied by hand from a received stream, whose version is above 64 bits:
-    // with that text the version would never go up
+    // Copied by hand from a received stream, whose numbers are above 64 bits
     SDPSession copied = saved;
+    copied.sessionIDText = TestSupport::kArtistID;
     copied.sessionVersionText = TestSupport::kArtistVersion;
     text = SDPParser::generate(describeSend(copied, "auto", "192.0.2.10", std::nullopt, ""));
-    CHECK(text == start, "the version is this Mac's own, got: " << text);
+    CHECK(text == start, "the session ID and version are this Mac's own, got: " << text);
 }
 
 void testClockLog() {

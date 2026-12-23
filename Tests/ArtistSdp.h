@@ -26,7 +26,7 @@ struct ArtistStream {
 inline std::string artistSdp(const ArtistStream& stream = {}) {
     return "v=0\r\n"
            "o=TEST_AES67 " + stream.id + " " + stream.version + " IN IP4 " + stream.source + "\r\n"
-           "s=TEST2.4-Out3-17_DEMO_2048_\r\n"
+           "s=Test stream 1\r\n"
            "t=0 0\r\n"
            "m=audio " + stream.port + " RTP/AVP 96\r\n"
            "c=IN IP4 " + stream.group + "/10\r\n"

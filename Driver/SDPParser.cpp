@@ -164,6 +164,8 @@ const char* fieldWithLineBreak(const SDPSession& session) {
     const std::pair<const char*, const std::string*> fields[] = {
         {"sessionName", &session.sessionName},
         {"sessionInfo", &session.sessionInfo},
+        {"sessionIDText", &session.sessionIDText},
+        {"sessionVersionText", &session.sessionVersionText},
         {"originUsername", &session.originUsername},
         {"originAddress", &session.originAddress},
         {"originAddressType", &session.originAddressType},
