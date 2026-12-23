@@ -373,8 +373,32 @@ func testOverlapsAtLaunch() {
 }
 testOverlapsAtLaunch()
 
-// #100: send streams at the driver's per-rate limits, L24 in 1 ms packets
-let sendLimits: [(UInt32, UInt16)] = [(44100, 10), (48000, 10), (88200, 5), (96000, 5),
+// #615: mapping or clearing several streams is one change to the list
+func testMappingAll() {
+    let streams = mapped([low, high], .send) + mapped([second], .receive)
+    let ids = streams.map(\.id)
+    let cleared = unmapped(streams, streamIDs: ids)
+    expectTrue(cleared.map(\.id) == ids && cleared.allSatisfy { $0.mapping == nil }, "all mappings cleared")
+    let one = unmapped(streams, streamIDs: [ids[1]])
+    expectTrue(one.map { $0.mapping == nil } == [false, true, false], "one mapping cleared")
+
+    func starts(_ streams: [StreamInfo]) -> [UInt16?] { streams.map { $0.mapping?.deviceChannelStart } }
+    let all = autoMapped(cleared, streamIDs: ids)
+    expectTrue(starts(all.streams) == [0, 8, 0], "each stream after the one before it")
+    expectTrue(all.mappedCount == 3 && all.problems.isEmpty, "all streams mapped")
+    expectTrue(starts(autoMapped(one, streamIDs: [ids[1]]).streams) == [0, 8, 8], "only the given stream mapped")
+
+    var wide = cleared
+    wide[0].numChannels = 121
+    let partly = autoMapped(wide, streamIDs: ids)
+    expectTrue(starts(partly.streams) == [0, nil, 0] && partly.mappedCount == 2, "one stream finds no block")
+    expectTrue(partly.problems == ["\"m\": No 8 free device channels in a row are left"], "stream without a block")
+}
+testMappingAll()
+
+// #100: send packets at the driver's per-rate limits, L24 in 1 ms packets, and
+// never more than the 8 channels of a send stream (#615)
+let sendLimits: [(UInt32, UInt16)] = [(88200, 5), (96000, 5),
                                       (176400, 2), (192000, 2), (352800, 1), (384000, 1)]
 for (rate, most) in sendLimits {
     expectTrue(packetSizeProblem(channels: most, sampleRate: rate, encoding: "L24", direction: .send) == nil,
@@ -383,11 +407,45 @@ for (rate, most) in sendLimits {
     expectTrue(problem?.contains("The most is \(most).") == true, "\(most + 1) send channels at \(rate) Hz refused")
 }
 expectEqual(packetSizeProblem(channels: 16, sampleRate: 48000, encoding: "L24", direction: .send) ?? "",
-            "16 channels don't fit in one packet at 48 kHz. The most is 10. Use two or more send streams. " +
+            "16 channels don't fit in one packet at 48 kHz. The most is 8. Use two or more send streams. " +
                 "Streams of 8 channels work with every AES67 receiver.",
             "send packet error text")
 expectTrue(packetSizeProblem(channels: 11, sampleRate: 44100, encoding: "L24", direction: .send)?
     .contains("at 44.1 kHz") == true, "44.1 kHz written as such")
+
+// #615: 9 to 15 channels fit in a packet, but the driver sends at most 8
+func testSendChannels() {
+    func problem(_ channels: UInt16, _ encoding: String, _ rate: UInt32, _ direction: StreamDirection)
+        -> AddStreamProblem? {
+        let stream = StreamInfo(id: UUID(), name: "new", multicastIP: "239.0.0.1", port: 5004,
+                                encoding: encoding, sampleRate: rate, numChannels: channels)
+        return addStreamProblem(stream, direction: direction, streams: [], deviceRate: Double(rate))
+    }
+    let tooMany = AddStreamProblem.refused(
+        "A send stream carries at most 8 channels. Use two or more send streams.")
+    for rate: UInt32 in [44100, 48000] {
+        for (encoding, most) in [("L24", 10), ("L16", 15)] as [(String, UInt16)] {
+            expectTrue(problem(8, encoding, rate, .send) == nil, "send 8 channels of \(encoding) at \(rate) Hz")
+            for channels in 9...most {
+                expectTrue(problem(channels, encoding, rate, .send) == tooMany,
+                           "\(channels) send channels of \(encoding) at \(rate) Hz refused")
+                expectTrue(problem(channels, encoding, rate, .receive) == nil,
+                           "receive \(channels) channels of \(encoding) at \(rate) Hz")
+            }
+        }
+    }
+
+    // One saved by an older version still loads, and can be mapped again
+    var old = StreamInfo(id: UUID(), name: "old", multicastIP: "239.0.0.1", port: 5004, direction: .send,
+                         encoding: "L24", sampleRate: 48000, numChannels: 10)
+    old.mapping = ChannelMappingInfo(old, start: 4)
+    let loaded = validateConfiguration(DriverConfiguration([old]))
+    expectTrue(loaded.streams.count == 1 && loaded.mappings.count == 1 && loaded.problems.isEmpty,
+               "saved send stream of 10 channels loads")
+    let again = autoMapped(unmapped([old], streamIDs: [old.id]), streamIDs: [old.id])
+    expectTrue(again.streams.first?.mapping?.deviceChannelCount == 10, "saved send stream of 10 channels mapped again")
+}
+testSendChannels()
 
 // #100: receive streams up to the 1500 bytes the driver receives, L16 and L24
 let receiveCases: [(String, Double, UInt16)] = [("L24", 0.25, 41), ("L16", 0.125, 125), ("L24", 1, 10), ("L16", 1, 15)]
@@ -559,11 +617,80 @@ func testAddRefused(in folder: URL) throws {
     expectTrue(try store.load()?.streams.map(\.name) == ["Added"], "added stream saved")
 }
 
+// #615: a change shows only once it is saved, and a later save doesn't write
+// one that failed
+func testChangeRefused(in folder: URL) throws {
+    let url = folder.appendingPathComponent("changes.json")
+    var store = ConfigurationStore(url: url)
+    func text() throws -> String { try String(contentsOf: url, encoding: .utf8) }
+    func savedNames() throws -> [String]? { try store.load()?.streams.map(\.name) }
+
+    var streams = ["A", "B", "C"].enumerated().map { index, name -> StreamInfo in
+        var stream = StreamInfo(savedStream(name), mappings: [])
+        stream.mapping = ChannelMappingInfo(stream, start: UInt16(index * 2))
+        return stream
+    }
+    let all = streams
+    try store.save(DriverConfiguration(streams))
+    let saved = try text()
+
+    // The file is damaged while the app is open: nothing changes
+    try "damaged".write(to: url, atomically: true, encoding: .utf8)
+    expectTrue(isUnreadable(problem { try store.replace(&streams, with: Array(all.dropFirst())) }), "removal refused")
+    expectTrue(streams.map(\.name) == ["A", "B", "C"], "stream stays when its removal isn't saved")
+    expectTrue(isUnreadable(problem { try store.replace(&streams, with: unmapped(all, streamIDs: all.map(\.id))) }),
+               "clearing refused")
+    expectTrue(streams.allSatisfy { $0.mapping != nil }, "mappings stay when clearing them isn't saved")
+    expectTrue(try text() == "damaged", "file unchanged by refused changes")
+
+    // Repaired: another change saves only itself, and the removal works when tried again
+    try saved.write(to: url, atomically: true, encoding: .utf8)
+    try store.replace(&streams, with: unmapped(all, streamIDs: [all[1].id]))
+    expectTrue(try savedNames() == ["A", "B", "C"], "refused removal not saved later")
+    try store.replace(&streams, with: Array(all.dropFirst()))
+    expectTrue(streams.map(\.name) == ["B", "C"], "stream removed")
+    expectTrue(try savedNames() == ["B", "C"], "removal saved")
+
+    // Clearing all mappings is one save, so the backup has every one of them
+    try store.replace(&streams, with: all)
+    try store.replace(&streams, with: unmapped(all, streamIDs: all.map(\.id)))
+    expectTrue(try store.load()?.mappings.isEmpty == true, "cleared mappings saved")
+    let backup = try JSONDecoder().decode(DriverConfiguration.self, from: Data(contentsOf: store.backupURL))
+    expectTrue(backup.mappings.map(\.streamName) == ["A", "B", "C"], "backup has all mappings")
+}
+
+// #615: the device's rate changes only for a stream that is saved
+func testAddWithNewRate(in folder: URL) throws {
+    let url = folder.appendingPathComponent("rate.json")
+    var store = ConfigurationStore(url: url)
+    var streams = [StreamInfo(savedStream("First"), mappings: [])]
+    try store.save(DriverConfiguration(streams))
+    let stream = StreamInfo(savedStream("Added"), mappings: [])
+    var rateChanges = 0
+
+    let saved = try String(contentsOf: url, encoding: .utf8)
+    try "damaged".write(to: url, atomically: true, encoding: .utf8)
+    expectTrue(isUnreadable(problem {
+        try store.add(stream, to: &streams, changeRate: { rateChanges += 1; return true })
+    }), "add refused")
+    expectTrue(rateChanges == 0 && streams.count == 1, "rate kept when the stream isn't saved")
+
+    try saved.write(to: url, atomically: true, encoding: .utf8)
+    expectTrue(try !store.add(stream, to: &streams, changeRate: { false }), "rate refused by the device")
+    expectTrue(streams.map(\.name) == ["First"], "stream not added without its rate")
+    expectTrue(try store.load()?.streams.map(\.name) == ["First"], "stream not saved without its rate")
+
+    expectTrue(try store.add(stream, to: &streams, changeRate: { rateChanges += 1; return true }), "stream added")
+    expectTrue(rateChanges == 1 && streams.map(\.name) == ["First", "Added"], "rate changed once")
+}
+
 let testFolder = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
 do {
     try testConfigurationStore(in: testFolder)
     try testSavedDirection(in: testFolder)
     try testAddRefused(in: testFolder)
+    try testChangeRefused(in: testFolder)
+    try testAddWithNewRate(in: testFolder)
 } catch {
     print("FAIL configuration store: \(error)")
     failures += 1
@@ -683,6 +810,38 @@ func testSDPVariants() throws {
         .ptpDomain == 7, "PTPv2 7 is domain 7")
 }
 
+// #615: the packet time as the driver reads it. testPacketTimeWithRange in
+// Tests/TestSDPParser.cpp has these cases too.
+func testPacketTimeForms() throws {
+    // The rate, the lines, and the packet time, or nil when the SDP is refused
+    let cases: [(String, String, Double?)] = [
+        ("48000", "a=ptime 0.125", 0.125),
+        ("48000", "a=ptime\t0.125\na=framecount:1-12", 0.125),
+        ("48000", "a=ptime fast", 1),
+        ("48000", "a=framecount:1-48", 1),
+        ("48000", "a=framecount: 48 - 192", 1),
+        ("48000", "a=framecount:48-1", 1),
+        ("48000", "a=framecount:6-12", nil),
+        ("48000", "a=framecount:64-128", nil),
+        ("48000", "a=ptime fast\na=framecount:1-12", nil),
+        ("48000", "a=framecount:1-12\na=framecount:48", 1),
+        ("48000", "a=framecount:48\na=framecount:1-12", nil),
+        ("96000", "a=framecount:1-48", nil),
+        ("96000", "a=framecount:1-96", 1),
+        ("44100", "a=framecount:1-44", 1),
+        ("44100", "a=framecount:48-64", 1),
+        ("44100", "a=framecount:1-16", nil)
+    ]
+    for (rate, lines, expected) in cases {
+        let text = riedelSDP.replacingOccurrences(of: "L16/96000/6", with: "L16/\(rate)/2")
+            .replacingOccurrences(of: "a=ptime:0.25", with: lines)
+        let packetTime = try? parseSDP(text, fallbackName: "file").packetTimeMs
+        expectTrue(packetTime == expected, "\(lines) at \(rate) Hz: got \(String(describing: packetTime))")
+    }
+}
+expectSDPProblem("a=ptime:0.25", "a=framecount:6-12", .packetTime("a=framecount:6-12"))
+expectSDPProblem("a=ptime:0.25", "a=ptime 20", .packetTime("20"))
+
 // #472: lines before m= count unless the audio section has its own
 func testSessionLevelLines() throws {
     let connection = "c=IN IP4 239.69.83.171/15"
@@ -730,7 +889,7 @@ expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP
 // device rate only when the stream can then be added
 func testAddStreamProblem() throws {
     let imported = try parseSDP(riedelSDP, fallbackName: "file")
-    func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double) -> AddStreamProblem? {
+    func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double?) -> AddStreamProblem? {
         let other = StreamInfo(id: UUID(), name: "other", multicastIP: "239.0.0.1", port: 5004, direction: .receive,
                                encoding: "L16", sampleRate: 96000, numChannels: used,
                                mapping: mapping(stream: used, start: 0, count: used))
@@ -739,6 +898,10 @@ func testAddStreamProblem() throws {
     expectTrue(problem(imported, used: 122, deviceRate: 96000) == nil, "stream fits")
     expectTrue(problem(imported, used: 122, deviceRate: 48000)
         == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "only the rate differs")
+    // #615: without a driver there is no rate to differ from. The other rules stay.
+    expectTrue(problem(imported, used: 122, deviceRate: nil) == nil, "any rate without a driver")
+    expectTrue(problem(imported, used: 123, deviceRate: nil)
+        == .refused("No 6 free device channels in a row are left"), "no free channels without a driver")
     expectTrue(problem(imported, used: 123, deviceRate: 48000)
         == .refused("No 6 free device channels in a row are left"), "no free channels, whatever the rate")
     var empty = imported
@@ -914,6 +1077,19 @@ func testSDPExport() throws {
     expectEqual(try parseSDP(sdpText(for: stream), fallbackName: "file").name, "file", "export without a name")
 }
 
+// #615: only a multicast address is written with a TTL, as in the driver
+func testExportedAddress() throws {
+    func connection(_ address: String) -> String? {
+        var config = savedStream("Studio A", ttl: 15)
+        config.multicastIP = address
+        return sdpText(for: StreamInfo(config, mappings: [])).components(separatedBy: "\r\n")
+            .first { $0.hasPrefix("c=") }
+    }
+    expectEqual(connection("239.0.0.1") ?? "", "c=IN IP4 239.0.0.1/15", "multicast address")
+    expectEqual(connection("192.168.1.20") ?? "", "c=IN IP4 192.168.1.20", "unicast address")
+    expectEqual(connection("239.0.0.1 ") ?? "", "c=IN IP4 239.0.0.1/15", "address saved with a space")
+}
+
 /// Compares the saved forms, which hold every field that the app keeps
 func expectSameAfterExport(_ stream: StreamInfo, _ name: String) throws {
     func saved(_ stream: StreamInfo) throws -> String {
@@ -930,11 +1106,13 @@ func expectSameAfterExport(_ stream: StreamInfo, _ name: String) throws {
 do {
     try testSDPFields()
     try testSDPVariants()
+    try testPacketTimeForms()
     try testSessionLevelLines()
     try testAddStreamProblem()
     try testAddressAndPort()
     try testDuplicateStreams()
     try testSDPExport()
+    try testExportedAddress()
 } catch {
     expectTrue(false, "SDP import: \(error)")
 }
