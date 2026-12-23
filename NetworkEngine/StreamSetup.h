@@ -35,11 +35,17 @@ struct StreamRequest {
     std::string networkInterface;    ///< "en10"; required
     std::string name;                ///< session name; empty = a default from the group
     uint8_t ttl{32};
+    // The format. aes67ctl changes it only for a receive stream (#580)
+    uint8_t payloadType{97};
+    std::string encoding{"L24"};
+    uint32_t sampleRate{48000};
+    double packetTimeMs{1.0};
 };
 
-/// A complete entry for `request`: L24, 48 kHz, 1 ms packets, a new stream
-/// ID and, for a send stream, a random session ID and `interfaceAddress` as
-/// its source. nullopt with `error` set if the request can't be a stream.
+/// A complete entry for `request`: its format, a new stream ID and, for a
+/// send stream, a random session ID and `interfaceAddress` as its source.
+/// nullopt with `error` set if the request can't be a stream, or the driver
+/// would refuse its format.
 std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
                                                  const std::string& interfaceAddress,
                                                  std::string* error);
@@ -113,6 +119,10 @@ bool isDeviceRate(uint32_t rate);
 
 /// "48 kHz", "44.1 kHz"
 std::string rateText(uint32_t sampleRate);
+
+/// Why a stream at `sampleRate` wouldn't play beside `entries`: they start the
+/// device at another rate. Empty if they don't.
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate);
 
 /// Why the driver would no longer play streams of `before` once the file holds
 /// `after`: the device would start at another rate (#515). It names those

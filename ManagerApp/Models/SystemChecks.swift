@@ -162,19 +162,31 @@ func interfaceHasLink(_ name: String) -> Bool {
 
 /// The names of the local network interfaces that have a link and an IPv4 address.
 func localNetworkInterfaces(hasLink: (String) -> Bool = interfaceHasLink) -> [String] {
+    Set(localNetworkAddresses(hasLink: hasLink).map { $0.interface }).sorted()
+}
+
+/// The IPv4 addresses of the local network interfaces that have a link.
+func localNetworkAddresses(hasLink: (String) -> Bool = interfaceHasLink) -> [(interface: String, address: String)] {
     var first: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&first) == 0 else { return [] }
     defer { freeifaddrs(first) }
 
-    var names = Set<String>()
+    var found: [(interface: String, address: String)] = []
     var next = first
     while let entry = next?.pointee {
         next = entry.ifa_next
         guard let address = entry.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET),
               isLocalNetwork(flags: entry.ifa_flags) else { continue }
-        names.insert(String(cString: entry.ifa_name))
+        let ipv4 = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+        found.append((String(cString: entry.ifa_name), ipv4Text(UInt32(bigEndian: ipv4))))
     }
-    return names.filter(hasLink).sorted()
+    return found.filter { hasLink($0.interface) }
+}
+
+/// An IPv4 address in host byte order as text, "192.168.1.20".
+func ipv4Text(_ address: UInt32) -> String {
+    let bytes: [UInt32] = [address >> 24, (address >> 16) & 255, (address >> 8) & 255, address & 255]
+    return bytes.map { String($0) }.joined(separator: ".")
 }
 
 func interfaceCheck(_ interfaces: [String]) -> CheckResult {

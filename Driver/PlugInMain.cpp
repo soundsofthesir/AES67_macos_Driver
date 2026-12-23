@@ -8,6 +8,7 @@
 #include "DebugLog.h"
 #include <aspl/Plugin.hpp>
 #include <aspl/Driver.hpp>
+#include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <memory>
 
@@ -68,7 +69,11 @@ void* Create(CFAllocatorRef /*allocator*/, CFUUIDRef requestedType) {
 
     try {
         AES67_LOG("Step 1: Creating ASPL context...");
-        auto context = std::make_shared<aspl::Context>();
+        // libASPL's default tracer writes to syslog, in StartIO and StopIO while
+        // it holds the lock that every audio call takes (#595). This one writes
+        // nothing. The driver's own log lines don't use it (DebugLog.h).
+        auto context =
+            std::make_shared<aspl::Context>(std::make_shared<aspl::Tracer>(aspl::Tracer::Mode::Noop));
         AES67_LOG("Step 1: Context created successfully");
 
         AES67_LOG("Step 2: Creating AES67Plugin...");

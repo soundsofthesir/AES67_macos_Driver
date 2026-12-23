@@ -1,6 +1,7 @@
 // Tests/TestClientRoutes.cpp
 //
 // #142: each app's output goes to its own channels before Core Audio mixes it.
+// #596: volume and mute changes ramp, for each app that reads the input.
 //
 // The tests make the calls the HAL makes on the device: AddClient, then
 // WillDoIOOperation when IO starts, then DoIOOperation for each client and
@@ -87,6 +88,22 @@ struct Hal {
         return device->DoIOOperation(device->GetID(), device->GetOutputStream()->GetID(), client,
                                      kAudioServerPlugInIOOperationProcessOutput, kFrames, &cycle, samples.data(),
                                      nullptr);
+    }
+
+    // Applies a direction's volume and mute to a block of ones at the device's
+    // sample time `at`. The input's is for one client, the output's for the mix.
+    Samples processLevel(UInt32 client, bool output, Float64 at) {
+        Samples samples(kFrames * kChannels, 1.0f);
+        AudioServerPlugInIOCycleInfo cycle{};
+        cycle.mInputTime.mSampleTime = at;
+        cycle.mOutputTime.mSampleTime = at;
+        const auto stream = output ? device->GetOutputStream() : device->GetInputStream();
+        const OSStatus status = device->DoIOOperation(
+            device->GetID(), stream->GetID(), client,
+            output ? kAudioServerPlugInIOOperationProcessMix : kAudioServerPlugInIOOperationProcessInput, kFrames,
+            &cycle, samples.data(), nullptr);
+        CHECK(status == kAudioHardwareNoError, "the level should be applied");
+        return samples;
     }
 
 private:
@@ -223,6 +240,71 @@ void testVolumeIsAppliedOnce() {
     CHECK(player == signal(1000.0f, 2, 8), "the samples should be moved, not scaled");
 }
 
+// The first of the blocks in a ramp down from full level: every frame is
+// lower than the one before it, and none is a jump
+bool startsARampDown(const Samples& block) {
+    float last = 1.0f;
+    for (UInt32 f = 0; f < kFrames; ++f) {
+        const float now = block[f * kChannels];
+        if (now >= last || last - now > 0.01f || block[f * kChannels + kChannels - 1] != now) {
+            return false;
+        }
+        last = now;
+    }
+    return true;
+}
+
+void testMuteRampsForEachApp() {
+    std::cout << "#596: a mute ramps for the apps that were reading, and not for one that starts" << std::endl;
+    const Samples full(kFrames * kChannels, 1.0f);
+    const Samples silence(kFrames * kChannels, 0.0f);
+    Hal hal;
+    CHECK(hal.addClient(kPlayer, kPlayerApp) == kAudioHardwareNoError, "player should be added");
+    CHECK(hal.addClient(kBrowser, kBrowserApp) == kAudioHardwareNoError, "browser should be added");
+    CHECK(hal.addClient(kDaw, kDawApp) == kAudioHardwareNoError, "DAW should be added");
+
+    CHECK(hal.processLevel(kPlayer, false, 0) == full, "unmuted input should be untouched");
+    CHECK(hal.processLevel(kBrowser, false, 0) == full, "for the second app too");
+    CHECK(hal.device->GetInputMuteControl()->SetIsMuted(true) == kAudioHardwareNoError, "input should mute");
+    const Samples player = hal.processLevel(kPlayer, false, kFrames);
+    CHECK(startsARampDown(player), "the first app should ramp");
+    CHECK(hal.processLevel(kBrowser, false, kFrames) == player, "the second app should get the same ramp");
+    CHECK(hal.processLevel(kDaw, false, kFrames) == silence, "an app that starts now should hear nothing");
+
+    // The app quits and its ID is used again, in time for the very next block
+    CHECK(hal.removeClient(kPlayer, kPlayerApp) == kAudioHardwareNoError, "player should go");
+    CHECK(hal.addClient(kPlayer, kPlayerApp) == kAudioHardwareNoError, "player should come back");
+    CHECK(hal.processLevel(kPlayer, false, 2 * kFrames) == silence, "it should not go on with the old ramp");
+
+    // 5 ms are 240 frames at 48 kHz: the ramp ends in the fourth block
+    CHECK(hal.processLevel(kBrowser, false, 2 * kFrames) != silence, "the second app's ramp should go on");
+    CHECK(hal.processLevel(kBrowser, false, 3 * kFrames) != silence, "in the third block too");
+    CHECK(hal.processLevel(kBrowser, false, 4 * kFrames) != silence, "and in the fourth");
+    CHECK(hal.processLevel(kBrowser, false, 5 * kFrames) == silence, "after that the input should be silent");
+}
+
+void testOutputMuteRamps() {
+    std::cout << "#596: an output mute ramps, but not into a new start of IO" << std::endl;
+    const Samples full(kFrames * kChannels, 1.0f);
+    const Samples silence(kFrames * kChannels, 0.0f);
+    Hal hal;
+    CHECK(hal.addClient(kPlayer, kPlayerApp) == kAudioHardwareNoError, "player should be added");
+    const auto mute = hal.device->GetOutputMuteControl();
+    const AudioObjectID id = hal.device->GetID();
+
+    CHECK(hal.device->StartIO(id, kPlayer) == kAudioHardwareNoError, "IO should start");
+    CHECK(hal.processLevel(kPlayer, true, 0) == full, "unmuted output should be untouched");
+    CHECK(mute->SetIsMuted(true) == kAudioHardwareNoError, "output should mute");
+    CHECK(startsARampDown(hal.processLevel(kPlayer, true, kFrames)), "the mix should ramp");
+    CHECK(mute->SetIsMuted(false) == kAudioHardwareNoError, "output should unmute");
+    CHECK(hal.device->StopIO(id, kPlayer) == kAudioHardwareNoError, "IO should stop");
+
+    // Sample times start at 0 again. This one is where the last run stopped.
+    CHECK(hal.device->StartIO(id, kPlayer) == kAudioHardwareNoError, "IO should start again");
+    CHECK(hal.processLevel(kPlayer, true, 2 * kFrames) == full, "a new start should not go on with the old ramp");
+    CHECK(hal.device->StopIO(id, kPlayer) == kAudioHardwareNoError, "IO should stop again");
+}
+
 void testInvalidRoutesAreRefused() {
     std::cout << "Routes that are not valid change nothing" << std::endl;
     Hal hal;
@@ -305,6 +387,8 @@ int main() {
     testTwoAppsDoNotMix();
     testAppsThatPickTheirOwnChannels();
     testVolumeIsAppliedOnce();
+    testMuteRampsForEachApp();
+    testOutputMuteRamps();
     testInvalidRoutesAreRefused();
     testRoutesAndClientsChangeDuringIO();
 

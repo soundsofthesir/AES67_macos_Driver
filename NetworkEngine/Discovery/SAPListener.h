@@ -43,15 +43,17 @@ struct DiscoveredSession {
 /// The sessions announced so far, without sockets or threads, so tests can
 /// drive it. Not thread-safe: SAPListener holds a lock around it.
 ///
-/// A stream is its originating source, the SDP o= line without its version
-/// (RFC 4566), and its address and port: some devices give every stream the
-/// same o= line. A changed SDP replaces the stored one, and a higher session
+/// A stream is the address its packets come from, its originating source, the
+/// SDP o= line without its version (RFC 4566), and its address and port: some
+/// devices give every stream the same o= line. A changed SDP replaces the stored one, and a higher session
 /// version replaces older ones of the same o= line at any address. A
 /// deletion removes the stream its SDP names, else those with its message
 /// ID hash, else those with its o= line.
 ///
 /// Announcements aren't authenticated (RFC 2974 leaves that optional and no
-/// AES67 device uses it), so any host can add, change or delete entries.
+/// AES67 device uses it), so any host can add entries. It can change or
+/// delete only those that came from its own address, unless it forges the
+/// sender address of its UDP packets, which nothing here can detect.
 class SAPSessionTable {
 public:
     using Clock = std::chrono::steady_clock;
@@ -83,6 +85,9 @@ public:
     /// The sessions, oldest heard first.
     std::vector<DiscoveredSession> sessions() const;
 
+    /// Whether a session was ever dropped because the table was full
+    bool overflowed() const { return overflowed_; }
+
 private:
     struct Entry {
         DiscoveredSession session;
@@ -93,6 +98,7 @@ private:
 
     Clock::duration timeout_;
     size_t capacity_;
+    bool overflowed_{false};
     std::map<std::string, Entry> entries_;
 };
 
@@ -143,6 +149,10 @@ public:
 
     /// The sessions heard and not yet deleted or timed out.
     std::vector<DiscoveredSession> discoveredSessions() const;
+
+    /// Whether a session was dropped because more than
+    /// SAPSessionTable::kMaxSessions were announced.
+    bool overflowed() const;
 
     /// Parse one SAP packet (RFC 2974). The result has an empty
     /// sessionDescription if the packet isn't SAP version 1 carrying SDP.

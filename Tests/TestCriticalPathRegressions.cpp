@@ -599,6 +599,46 @@ void testVolumeAndMuteControls() {
 }
 
 // ---------------------------------------------------------------------------
+// #595: Core Audio saves volume and mute and sets them again at the next load,
+// unless the device says no. A restart could then bring back a muted output.
+// ---------------------------------------------------------------------------
+void testControlsAreNotRestored() {
+    std::cout << "#595: Core Audio is told not to restore volume and mute" << std::endl;
+    useEmptyConfig("controlsrestored");
+    auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+    device->Initialize();
+
+    const AudioObjectID id = device->GetID();
+    const AudioObjectPropertyAddress address{kAudioDevicePropertyWantsControlsRestored,
+                                             kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    CHECK(device->HasProperty(id, 0, &address), "the device should have the property");
+    Boolean settable = true;
+    CHECK(device->IsPropertySettable(id, 0, &address, &settable) == noErr && !settable, "it can't be set");
+    UInt32 size = 0;
+    CHECK(device->GetPropertyDataSize(id, 0, &address, 0, nullptr, &size) == noErr && size == sizeof(UInt32),
+          "it is a UInt32");
+
+    UInt32 value = 1;
+    size = 0;
+    CHECK(device->GetPropertyData(id, 0, &address, 0, nullptr, sizeof(value), &size, &value) == noErr &&
+              size == sizeof(value) && value == 0,
+          "it should read 0 (got " << value << ")");
+    value = 1;
+    CHECK(device->GetPropertyData(id, 0, &address, 0, nullptr, sizeof(value) - 1, &size, &value) ==
+                  kAudioHardwareBadPropertySizeError &&
+              value == 1,
+          "a buffer that is too small should be refused and left alone");
+
+    AudioObjectPropertyAddress other = address;
+    other.mScope = kAudioObjectPropertyScopeOutput;
+    CHECK(!device->HasProperty(id, 0, &other), "only the global scope has it");
+    other = address;
+    other.mElement = 1;
+    CHECK(!device->HasProperty(id, 0, &other), "only the main element has it");
+    CHECK(!device->HasProperty(device->GetOutputStream()->GetID(), 0, &address), "only the device has it");
+}
+
+// ---------------------------------------------------------------------------
 // Phase 1: the device's Core Audio clock comes from its MediaClock.
 // ---------------------------------------------------------------------------
 void testDeviceClockFromMediaClock() {
@@ -6699,6 +6739,7 @@ int main() {
     testChannelNames();
     testDeviceNameAndUID();
     testVolumeAndMuteControls();
+    testControlsAreNotRestored();
     testDeviceClockFromMediaClock();
     testRealTimePriorityReportsSuccess();
     testIOStartStopLeavesStreamActivityToHAL();

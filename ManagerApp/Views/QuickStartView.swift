@@ -83,7 +83,7 @@ struct QuickStartView: View {
             // Note: .page() tab view style not available on macOS - using default
             .animation(.easeInOut, value: currentStep)
         }
-        .frame(width: 550, height: 480)
+        .frame(width: 550, height: 700)  // room for the last page with a Launch at Login error
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
@@ -136,7 +136,7 @@ struct WelcomeStep: View {
 
             // Description
             VStack(spacing: 8) {
-                Text("This wizard will help you set up your first AES67 audio stream in just a few steps.")
+                Text("This wizard adds your first AES67 stream to the app.")
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
 
@@ -611,30 +611,29 @@ struct FinishStep: View {
     private var hasStreams: Bool { !driverManager.streams.isEmpty }
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 16) {
             Spacer()
 
             // Icon
-            ZStack {
-                Circle()
-                    .fill((hasStreams ? Color.green : Color.secondary).opacity(0.1))
-                    .frame(width: 80, height: 80)
+            Image(systemName: "waveform.circle")
+                .font(.system(size: 50))
+                .foregroundColor(.secondary)
+                .accessibilityHidden(true)
 
-                Image(systemName: hasStreams ? "checkmark.circle.fill" : "waveform.circle")
-                    .font(.system(size: 50))
-                    .foregroundColor(hasStreams ? .green : .secondary)
-            }
-            .accessibilityHidden(true)
+            // Title. The app doesn't control the driver yet (#27).
+            VStack(spacing: 8) {
+                Text(hasStreams ? localized("Saved in the App") : localized("No Streams Added"))
+                    .font(.title)
+                    .fontWeight(.semibold)
 
-            // Title
-            Text(hasStreams ? localized("You're All Set!") : localized("No Streams Added"))
-                .font(.title)
-                .fontWeight(.semibold)
+                if hasStreams {
+                    Text(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", driverManager.streams.count,
+                                   driverManager.usedInputCount, driverManager.usedOutputCount))
+                        .foregroundColor(.secondary)
 
-            if hasStreams {
-                Text(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", driverManager.streams.count,
-                               driverManager.usedInputCount, driverManager.usedOutputCount))
-                    .foregroundColor(.secondary)
+                    Text("Set up streams in the driver with aes67ctl.")
+                        .foregroundColor(.secondary)
+                }
             }
 
             // Quick settings
@@ -646,7 +645,7 @@ struct FinishStep: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show in Menu Bar")
-                            Text("Quick access to stream status")
+                            Text("Your streams and whether the driver is loaded")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -694,7 +693,6 @@ struct FinishStep: View {
                 VStack(alignment: .leading, spacing: 4) {
                     TipRow(text: localized("Use Command+N to quickly add streams"))
                     TipRow(text: localized("Import SDP files with Command+O"))
-                    TipRow(text: localized("Click the menu bar icon for quick status"))
                 }
             }
             .padding(.horizontal, 60)

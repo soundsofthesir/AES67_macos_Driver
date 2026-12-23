@@ -12,12 +12,14 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
 #include "RtspTestServer.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -119,6 +121,11 @@ void testArgs() {
     refused("setup", {"en0"}, "unexpected argument: en0");
     refused("status", {"--no-restart"}, "unknown option: --no-restart");
     refused("list", {"-v"}, "unexpected argument: -v");
+    CHECK(decimalNumber("0.125") == 0.125 && decimalNumber("4") == 4.0 && decimalNumber(".25") == 0.25,
+          "packet times are read");
+    for (const char* bad : {"", ".", "1.0.0", "-1", "1e3", "1ms", "nan", "0,125", " 1", "0.33333333333"}) {
+        CHECK(!decimalNumber(bad), "not a packet time: " << bad);
+    }
     CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
 }
 
@@ -591,6 +598,12 @@ void testLockText() {
           "a failed start is kept: " << log.cannotStart);
     CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
           "until a later line shows that it started");
+    // The driver logs this when a start works after one that failed
+    const std::string delay = "2026-12-15 11:00:00.123 Df x PTP: path delay: being measured, M answers Delay_Req\n";
+    log = parsePtpLog(delay + failed + "2026-12-15 12:01:00.123 Df x PTP: not locked since PTP started on 'en9'\n");
+    CHECK(log.cannotStart.empty() && log.pathDelay.empty() &&
+              lockText(log, {}) == "not locked since PTP started on 'en9'",
+          "or that it started without a master: " << lockText(log, {}) << ", " << log.cannotStart << log.pathDelay);
 }
 
 void testFailedSends() {
@@ -649,7 +662,9 @@ void testNoLockAdvice() {
     const std::string kFile = "/tmp/dir/ptp.json";
     const auto advice = [&](const std::string& lines) {
         std::string joined;
-        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile)) joined += (joined.empty() ? "" : "\n") + line;
+        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile, "")) {
+            joined += (joined.empty() ? "" : "\n") + line;
+        }
         return joined;
     };
     const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
@@ -693,9 +708,9 @@ void testNoLockAdvice() {
     const std::string failed = prefix + "cannot start on 'en9', retrying: port 319: Address already in use\n";
     for (const bool isGrandmaster : {false, true}) {
         settings.grandmaster = isGrandmaster;
-        text = advice(failed);
-        CHECK(has(text, "last failed on 'en9': port 319: Address already in use") && !has(text, "master"),
-              "PTP can't start: the reason, and nothing about a master: " << text);
+        CHECK(advice(failed).empty(), "PTP can't start: status shows the reason: " << advice(failed));
+        CHECK(noLockAdvice(parsePtpLog(""), settings, kFile, "interface en9 in ptp.json not found").empty(),
+              "nor when the interface isn't found, which status shows too");
         CHECK(has(advice(failed + delay), "has heard a PTP master"), "until a later line shows that it runs");
 
         settings.peerDelay = true;
@@ -718,7 +733,7 @@ void testNoLockAdvice() {
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
     CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
-    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile).empty(), "nor if the log can't be read");
+    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile, "").empty(), "nor if the log can't be read");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
@@ -1218,21 +1233,26 @@ void testUnreadableSenders() {
           "a flood pushes out the sender not heard for longest: " << senders.size());
 }
 
-// Announces `sdp` from 127.0.0.1 ten times a second, to the listener on this
-// machine, while it exists
+// Announces each SDP from 127.0.0.1 up to ten times a second, to the listener
+// on this machine, while it exists
 class RepeatedAnnouncement {
 public:
-    explicit RepeatedAnnouncement(const std::string& sdp) {
-        // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
-        const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdp;
-        thread_ = std::thread([this, packet] {
+    explicit RepeatedAnnouncement(const std::string& sdp) : RepeatedAnnouncement(std::vector<std::string>{sdp}) {}
+    explicit RepeatedAnnouncement(const std::vector<std::string>& sdps) {
+        thread_ = std::thread([this, sdps] {
             const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
             sockaddr_in to{};
             to.sin_family = AF_INET;
             to.sin_port = htons(SAPListener::Config{}.port);
             to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             while (running_) {
-                ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                for (size_t i = 0; i < sdps.size(); ++i) {
+                    // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
+                    const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdps[i];
+                    ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                    // So that many don't overrun the listener's socket
+                    if (i % 32 == 31) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             ::close(fd);
@@ -1255,7 +1275,8 @@ void testFindUnreadableSession() {
     const RepeatedAnnouncement announcement(RtspTest::unreadableSdp("Odd"));
     const auto errorFor = [](const std::string& name, const std::string& group) {
         std::string error;
-        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), &error), "not found: " << name);
+        const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), none, {none, none}, &error), "not found: " << name);
         return error;
     };
     const std::string expected = "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast";
@@ -1264,9 +1285,9 @@ void testFindUnreadableSession() {
     error = errorFor("Odd", "239.69.1.1");
     CHECK(error == expected, "on its group too: " << error);
     error = errorFor("Odd", "239.69.1.9");
-    CHECK(error == "no stream named \"Odd\" on 239.69.1.9 announced in 1 s", "but not on another: " << error);
+    CHECK(error.find("no stream named \"Odd\" on 239.69.1.9 found in ") == 0, "but not on another: " << error);
     error = errorFor("Even", "");
-    CHECK(error == "no stream named \"Even\" announced in 1 s", "nor for another name: " << error);
+    CHECK(error.find("no stream named \"Even\" found in ") == 0, "nor for another name: " << error);
 }
 
 using RavennaClock = RavennaStreams::Clock;
@@ -1356,7 +1377,7 @@ void testRavennaStreams() {
         const auto found = streams.finish(std::chrono::seconds(0));
         CHECK(RavennaClock::now() - before < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
         CHECK(timesIn(found.failures, "    no stream description over RTSP\n") == 4 &&
-                  timesIn(found.failures, "    not read over RTSP before browse ended: browse for longer\n") == 36,
+                  timesIn(found.failures, "    not read over RTSP in time: try a longer --seconds\n") == 36,
               "each session is accounted for: " << found.failures);
     }
     {
@@ -1379,8 +1400,11 @@ void testRavennaStreams() {
         brief.take(start);
         const std::string failures = brief.finish(std::chrono::seconds(0)).failures;
         CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
-                          "    not read over RTSP before browse ended: browse for longer\n",
+                          "    not read over RTSP in time: try a longer --seconds\n",
               "without time for it, the device isn't said to have failed: " << failures);
+        const std::string stopped = brief.finish(std::chrono::seconds(0), true).failures;
+        CHECK(stopped == "RAVENNA stream  127.0.0.2  Stage\n    not read over RTSP before the search stopped\n",
+              "nor is a longer time advised when it wasn't used up: " << stopped);
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
@@ -1718,7 +1742,7 @@ void testNmosDevices() {
         failures += streams.finish(std::chrono::seconds(0)).failures;
         CHECK(NmosStreams::Clock::now() - ending < std::chrono::seconds(10), "nor does finish(), for longer than the timeout");
         CHECK(timesIn(failures, "more than 1024 found: the others are not read\n") == 1 &&
-                  timesIn(failures, " not read before browse ended: browse for longer\n") >= 1,
+                  timesIn(failures, " not read in time: try a longer --seconds\n") >= 1,
               "what was left out is said: " << failures.substr(0, 1000));
     }
 }
@@ -1823,6 +1847,449 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+// "Stage" with payload type 98, as another device might describe it
+std::string stage98() {
+    std::string sdp = RtspTest::sdpNamed("Stage");
+    sdp.replace(sdp.find("AVP 96"), 6, "AVP 98");
+    return sdp.replace(sdp.find("rtpmap:96"), 9, "rtpmap:98");
+}
+
+void testPickOffer() {
+    std::cout << "#580: one stream found in several ways" << std::endl;
+    using Over = ListedStreams::Over;
+    const auto offer = [](Over over, const std::string& id = "7", uint64_t version = 1,
+                          const std::string& sender = "10.46.70.50", const std::string& group = "239.69.1.1") {
+        DiscoveredSession session = discovered("Stage", group, 48000, 1);
+        session.sdp.sessionVersion = version;
+        session.sdpText = "v=0\r\no=- " + id + " " + std::to_string(version) + " IN IP4 10.46.70.50\r\n";
+        session.sourceAddress = sender;
+        return Offer{session, over};
+    };
+    const auto refused = [](const std::vector<Offer>& offers, const std::string& expected) {
+        std::string error;
+        CHECK(!pickOffer(offers, "Stage", &error) && error.find(expected) != std::string::npos,
+              "expected <" << expected << ">, got <" << error << ">");
+    };
+    std::string error;
+    const Offer sap = offer(Over::Sap);
+    const auto same = pickOffer({sap, offer(Over::Rtsp, "7", 1, "169.254.1.2"), offer(Over::Nmos, "8")}, "Stage", &error);
+    CHECK(same && same->over == Over::Sap, "the same o= line or the same sender is one stream: " << error);
+    refused({}, "no stream named \"Stage\"");
+    refused({sap, offer(Over::Rtsp, "8", 1, "10.46.70.51")}, "more than one description of \"Stage\" on 239.69.1.1; ");
+    refused({sap, offer(Over::Rtsp, "7", 1, "10.46.70.50", "239.69.1.2")}, "give its group as well");
+
+    const auto differs = [&](const std::string& what, const std::function<void(SDPSession&)>& change,
+                             bool newerReplaces = true) {
+        Offer other = offer(Over::Rtsp);
+        change(other.session.sdp);
+        refused({sap, other}, "with another " + what + ";");
+        refused({other, sap}, "with another " + what + ";");
+        // A newer version from the same sender replaces the older one, whichever way it came
+        other.session = offer(Over::Rtsp, "7", 2).session;
+        change(other.session.sdp);
+        const auto newer = pickOffer({sap, other}, "Stage", nullptr);
+        CHECK(newerReplaces ? newer && newer->over == Over::Rtsp : !newer, "a newer version: " << what);
+        // Another host can copy the o= line and raise its version
+        for (const Over over : {Over::Sap, Over::Rtsp, Over::Nmos}) {
+            Offer copy = offer(over, "7", 9, "10.46.70.99");
+            change(copy.session.sdp);
+            refused({sap, copy}, "with another " + what + ";");
+            refused({copy, sap}, "10.46.70.99  Stage  payload type ");
+            refused({copy, sap}, "10.46.70.50  Stage  payload type ");
+        }
+    };
+    differs("payload type", [](SDPSession& sdp) { sdp.payloadType = 98; });
+    differs("format", [](SDPSession& sdp) { sdp.encoding = "L16"; });
+    differs("format", [](SDPSession& sdp) { sdp.sampleRate = 96000; });
+    differs("format", [](SDPSession& sdp) { sdp.numChannels = 2; });
+    differs("packet time", [](SDPSession& sdp) { sdp.ptime = 0.125; });
+    differs("source address", [](SDPSession& sdp) { sdp.sourceAddress = "10.46.70.50"; }, false);
+    differs("clock", [](SDPSession& sdp) { sdp.ptpDomain = 5; });
+    differs("clock", [](SDPSession& sdp) { sdp.mediaClockType = "direct=9"; });
+
+    Offer other = offer(Over::Rtsp);
+    other.session.sdp.payloadType = 98;
+    refused({sap, other}, "Stage  payload type 98, over RTSP");
+    Offer reworded = offer(Over::Rtsp, "8", 2);
+    reworded.session.sdp.payloadType = 98;
+    refused({sap, reworded}, "with another payload type");  // versions of different o= lines
+    Offer longOne = offer(Over::Rtsp);
+    longOne.session.sdpText.append(kMaxOfferBytes, 'a');
+    refused({longOne}, "is over 4096 bytes");
+    std::vector<Offer> many(SAPSessionTable::kMaxSessions, offer(Over::Rtsp));
+    many.push_back(sap);
+    CHECK(pickOffer(many, "Stage", &error), "as many as are kept: " << error);
+    many.push_back(offer(Over::Nmos));
+    refused(many, "more than 256 descriptions of \"Stage\" were found over RTSP and NMOS");
+    for (const auto& offers : {std::vector<Offer>{longOne, sap}, std::vector<Offer>{sap, longOne}}) {
+        const auto shortOne = pickOffer(offers, "Stage", &error);
+        CHECK(shortOne && shortOne->over == Over::Sap, "of two that are alike, the one that isn't too long: " << error);
+    }
+}
+
+void testFindSession() {
+    std::cout << "#580: add receive --session finds streams over RTSP and NMOS" << std::endl;
+    RtspTest::TestServer ravenna(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, stage98())}}; });
+    std::atomic<bool> differs{false};
+    RtspTest::TestServer device([&differs](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Stage", "\"" + serverOf(request) + "/stage.sdp\"") + "]");
+        }
+        return http(differs ? RtspTest::sdpNamed("Stage") : stage98());
+    });
+    const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+    const MdnsFinder rtsp = [&ravenna] {
+        return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()}};
+    };
+    const NmosFinders nmos = nmosFinders({}, {nmosService("Device", device.port())});
+    std::string error;
+    const auto find = [&error](const std::string& name, const std::string& group, const MdnsFinder& overRtsp,
+                               const NmosFinders& overNmos, int seconds = 1) {
+        error.clear();
+        return findSession(name, group, "127.0.0.1", std::chrono::seconds(seconds), overRtsp, overNmos, &error);
+    };
+    const auto isStage98 = [](const std::optional<Offer>& offer, ListedStreams::Over over) {
+        return offer && offer->over == over && offer->session.sdp.payloadType == 98 &&
+               offer->session.sdp.connectionAddress == "239.69.1.1";
+    };
+    CHECK(isStage98(find("Stage", "", rtsp, nmosFinders({})), ListedStreams::Over::Rtsp), "over RTSP: " << error);
+    CHECK(isStage98(find("Stage", "", none, nmos), ListedStreams::Over::Nmos), "over NMOS: " << error);
+    CHECK(isStage98(find("Stage", "", rtsp, nmos), ListedStreams::Over::Rtsp), "over both, alike: " << error);
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(isStage98(find("Stage", "239.69.1.1", rtsp, nmos, 60), ListedStreams::Over::Rtsp), "on its group: " << error);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30), "without the whole wait");
+    CHECK(!find("Desk", "", rtsp, nmos) && error.find("no stream named \"Desk\" found in ") == 0,
+          "another name: " << error);
+    CHECK(!find("Stage", "239.69.1.2", rtsp, nmos) && error.find("\"Stage\" on 239.69.1.2 found") != std::string::npos,
+          "another group: " << error);
+    RtspTest::TestServer odd(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
+    const MdnsFinder oddFinder = [&odd] { return std::vector<MdnsService>{{"Odd", {"127.0.0.1"}, odd.port()}}; };
+    CHECK(!find("Odd", "", oddFinder, nmosFinders({})) &&
+              error == "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast",
+          "one that can't be read over RTSP, with the reason: " << error);
+    {
+        // A device that has no such stream, beside one that has it
+        RtspTest::TestServer missing([](int cseq) {
+            return RtspTest::Reply{{}, {"RTSP/1.0 404 Not found\r\nCSeq: " + std::to_string(cseq) + "\r\n\r\n"}};
+        });
+        const MdnsFinder both = [&ravenna, &missing] {
+            return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, ravenna.port()},
+                                            {"Mute", {"127.0.0.1"}, missing.port()}};
+        };
+        std::string notRead;
+        const auto found = findSession("Stage", "", "127.0.0.1", std::chrono::seconds(1), both, nmosFinders({}), &error,
+                                       &notRead);
+        CHECK(isStage98(found, ListedStreams::Over::Rtsp) &&
+                  notRead == "RAVENNA stream  127.0.0.1  Mute\n    no stream description over RTSP\n",
+              "a device without a description is named, though the stream is found: " << notRead);
+    }
+    {
+        // The stream as announced, and a newer version of it from another address
+        const RepeatedAnnouncement announcement(RtspTest::sdpNamed("Stage"));
+        RtspTest::TestServer copy([](int cseq) {
+            std::string sdp = stage98();
+            sdp.replace(sdp.find("o=- 1 1 "), 8, "o=- 1 9 ");
+            return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, sdp)}};
+        });
+        const MdnsFinder elsewhere = [&copy] {
+            return std::vector<MdnsService>{{"Stage", {"localhost"}, copy.port()}};
+        };
+        CHECK(!find("Stage", "", elsewhere, nmosFinders({})) &&
+                  error.find("with another payload type") != std::string::npos &&
+                  error.find("over SAP") != std::string::npos && error.find("over RTSP") != std::string::npos,
+              "both are listed: " << error);
+    }
+    {
+        // One more stream than the listener keeps
+        std::vector<std::string> sdps{RtspTest::sdpNamed("Stage")};
+        for (size_t i = 0; i < SAPSessionTable::kMaxSessions; ++i) {
+            std::string sdp = RtspTest::sdpNamed("Other");
+            sdps.push_back(sdp.replace(sdp.find("239.69.1.1/"), 11, "239.69.2." + std::to_string(i) + "/"));
+        }
+        const RepeatedAnnouncement flood(sdps);
+        CHECK(!find("Stage", "", rtsp, nmosFinders({})) && error.find("more than 256 streams are announced") == 0,
+              "nothing is taken when some were dropped: " << error);
+    }
+    differs = true;
+    CHECK(!find("Stage", "", rtsp, nmos) && error.find("with another payload type") != std::string::npos,
+          "descriptions that differ: " << error);
+}
+
+const char* const kGrandmaster = "00-1D-C1-FF-FE-12-34-56";
+
+SavedStreamEntry savedSend(const std::string& name, const std::string& address, const std::string& networkInterface,
+                           uint16_t firstChannel = 0) {
+    PersistedStreamConfig config;
+    config.mapping.streamID = StreamID::generate();
+    config.mapping.streamName = name;
+    config.mapping.deviceChannelStart = firstChannel;
+    config.networkInterface = networkInterface;
+    config.sdp.sessionName = name;
+    config.sdp.sessionID = 4242;
+    config.sdp.connectionAddress = address;
+    config.sdp.payloadType = 97;
+    config.sdp.direction = "sendonly";
+    config.sdp.framecount = 1;  // the driver goes by the packet time
+    // Out of date, as after a change of address or grandmaster
+    config.sdp.originAddress = "192.0.2.77";
+    config.sdp.sourceAddress = "192.0.2.77";
+    config.sdp.ptpMasterMAC = "AC-DE-48-FF-FE-00-11-22";
+    config.sdp.otherRefClocks = {"ptp=IEEE1588-2008:AC-DE-48-FF-FE-00-11-33:0"};
+    config.sdp.customAttributes["ts-refclk"] = "ptp=IEEE1588-2008:AC-DE-48-FF-FE-00-11-44:0";
+    return {config, {}};
+}
+
+// The driver announces this text, and `aes67ctl sdp` prints it
+void testDescribeSend() {
+    std::cout << "#581: the description of a send stream, byte for byte" << std::endl;
+    const SDPSession saved = savedSend("Desk", "239.69.1.2", "en9").config->sdp;
+    const std::string start =
+        "v=0\r\no=- 4242 0 IN IP4 192.0.2.10\r\ns=Desk\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\n"
+        "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\na=framecount:48\r\na=recvonly\r\n";
+    const std::string filter = "a=source-filter: incl IN IP4 239.69.1.2 192.0.2.10\r\n";
+    const SdpPtpClock clock{"IEEE1588-2008", kGrandmaster, 3};
+
+    std::string text = SDPParser::generate(describeSend(saved, "en9", "192.0.2.10", clock, ""));
+    CHECK(text == start + filter + "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:3\r\na=mediaclk:direct=0\r\n",
+          "with a grandmaster, got: " << text);
+    text = SDPParser::generate(describeSend(saved, "en9", "192.0.2.10", std::nullopt, "00-11-22-33-44-55"));
+    CHECK(text == start + filter + "a=ts-refclk:localmac=00-11-22-33-44-55\r\n", "without one, got: " << text);
+    text = SDPParser::generate(describeSend(saved, "auto", "192.0.2.10", std::nullopt, ""));
+    CHECK(text == start, "auto has no source filter, got: " << text);
+}
+
+void testClockLog() {
+    std::cout << "#581: the grandmaster in the driver's descriptions is read from its log" << std::endl;
+    const std::string prefix = "2026-12-23 15:08:16.123 Df coreaudiod[1:2] [com.aes67driver:general] ";
+    const std::string follows = prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}) + "\n";
+    const std::string locked = prefix + "PTP: locked to grandmaster AC-DE-48-FF-FE-00-11-22 via X, path delay 1.0 us\n";
+    const std::string notLocked = prefix + "PTP: not locked (no master); PTP lets go of the clock\n";
+    const auto read = [](const std::string& log) {
+        DriverNow driver;
+        readClockLog(log, driver);
+        return driver;
+    };
+    CHECK(!read("").isClockKnown, "nothing logged says nothing: macOS drops old lines");
+    CHECK(!read(notLocked).isClockKnown, "a loss of lock alone: the driver may still announce a grandmaster");
+    CHECK(!read(locked).isClockKnown, "a lock without the line that names the grandmaster");
+    for (const char* start : {"PTP: off (no ptp.json)", "PTP: off: \"clockSource\" in streams.json is \"mac\"",
+                              "PTP: servo window 30 s, lock threshold 1000 ns, holdover limit 10 s"}) {
+        const DriverNow started = read(prefix + start + "\n");
+        CHECK(started.isClockKnown && !started.grandmaster && started.isLocked == false,
+              "no grandmaster after " << start);
+        CHECK(!read(prefix + start + "\n" + locked + notLocked).isClockKnown, "a lock came after " << start);
+    }
+    // The grandmaster can change without a new "PTP: locked" line
+    DriverNow driver = read(locked + follows);
+    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster &&
+              driver.grandmaster->identity == kGrandmaster && driver.grandmaster->domain == 3,
+          "the announced one counts, not the one in the lock line");
+    driver = read(locked + follows + notLocked);
+    CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
+    driver = read(follows);
+    CHECK(driver.isClockKnown && driver.grandmaster && !driver.isLocked, "the lock line is gone: the lock isn't known");
+    driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");
+    CHECK(driver.isClockKnown && !driver.grandmaster, "gone once PTP lets go of the clock");
+    CHECK(!read(prefix + "StreamManager: PTP grandmaster nonsense, domain 0: x\n").grandmaster, "not a clock identity");
+}
+
+struct SdpRun {
+    int status;
+    std::string out;
+    std::string err;
+};
+
+SdpRun runSdp(const std::string& wanted, const std::vector<SavedStreamEntry>& streams, const DriverNow& driver,
+              const std::string& address = "192.0.2.10") {
+    Args args;
+    args.positional = {wanted};
+    const SdpSources mac{[&] { return driver; }, [&](const std::string&, const std::string&) { return address; },
+                         [](const std::string&) { return std::string("00-11-22-33-44-55"); }};
+    std::ostringstream out;
+    std::ostringstream err;
+    const int status = printSdp(args, streams, mac, out, err);
+    return {status, out.str(), err.str()};
+}
+
+DriverNow lockedDriver() {
+    DriverNow driver;
+    driver.isLoaded = true;
+    driver.sampleRate = 48000;
+    driver.isStartKnown = true;
+    driver.isLogReadable = true;
+    driver.isClockKnown = true;
+    driver.isLocked = true;
+    driver.grandmaster = SdpPtpClock{"IEEE1588-2008", kGrandmaster, 0};
+    return driver;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+const SavedStreamEntry kUnreadable{std::nullopt, {}};
+const std::string kNotChecked = "warning: this doesn't check whether the driver could start the stream\n";
+
+void testPrintSdp() {
+    std::cout << "#581: sdp prints a send stream's description, and only that on stdout" << std::endl;
+    const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9"),
+                                                   savedSend("Booth", "192.0.2.50", "en9", 2)};
+    for (const char* wanted : {"Desk", "239.69.1.2", "239.69.1.2:5004"}) {
+        const SdpRun run = runSdp(wanted, streams, lockedDriver());
+        CHECK(run.status == 0 && run.err == kNotChecked && run.out.rfind("v=0\r\n", 0) == 0 &&
+                  has(run.out, "s=Desk\r\n") &&
+                  has(run.out, std::string("a=ts-refclk:ptp=IEEE1588-2008:") + kGrandmaster + ":0\r\n"),
+              "by " << wanted << ", got: " << run.out << run.err);
+        const auto read = SDPParser::parseString(run.out);
+        CHECK(read && read->sessionID == 4242 && read->sessionVersion > 3900000000u, "with the time as its version");
+    }
+    const SdpRun unicast = runSdp("Booth", streams, lockedDriver());
+    CHECK(unicast.status == 0 && has(unicast.out, "c=IN IP4 192.0.2.50\r\n") &&
+              has(unicast.out, "a=source-filter: incl IN IP4 192.0.2.50 192.0.2.10\r\n"),
+          "a unicast stream too, got: " << unicast.out << unicast.err);
+
+    DriverNow driver = lockedDriver();
+    driver.isLocked = false;
+    SdpRun run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP isn't locked now"), "got: " << run.err);
+    driver.isLocked.reset();
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && !has(run.err, "PTP isn't locked") &&
+              has(run.err, "the log doesn't say whether PTP is locked now"),
+          "got: " << run.err);
+    driver.grandmaster.reset();
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && !has(run.out, "refclk:ptp") && !has(run.out, "mediaclk") &&
+              has(run.out, "a=ts-refclk:localmac=00-11-22-33-44-55\r\n") && has(run.err, "names no grandmaster"),
+          "without PTP it names the Mac's clock and warns, got: " << run.out << run.err);
+    driver = lockedDriver();
+    driver.isFileNewer = true;
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && !run.out.empty() && has(run.err, "changed as or after Core Audio started"),
+          "got: " << run.err);
+
+    auto odd = streams;
+    odd[0].config->sdp.sessionName = "De\x1b[2Jsk";
+    run = runSdp("239.69.1.2", odd, lockedDriver());
+    CHECK(run.status == 0 && has(run.out, "s=De?[2Jsk\r\n") && !has(run.out, "\x1b") && has(run.err, "control characters"),
+          "a control character in the name, got: " << run.err);
+}
+
+void testSdpRefusals() {
+    std::cout << "#581: sdp prints no description that may be wrong" << std::endl;
+    const auto refused = [](const SdpRun& run, const std::string& reason) {
+        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason),
+              "expected <" << reason << ">, got: " << run.err);
+    };
+    const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9")};
+    const SdpRun misspelled = runSdp("Dask", streams, lockedDriver());
+    refused(misspelled, "no send stream has the name or address Dask");
+    CHECK(!has(misspelled.err, "can't be read"), "every entry can be read, got: " << misspelled.err);
+    auto changed = streams;
+    changed.push_back(kUnreadable);
+    refused(runSdp("Dask", changed, lockedDriver()), "1 entry in streams.json can't be read");
+    changed.push_back(kUnreadable);
+    refused(runSdp("Dask", changed, lockedDriver()), "2 entries in streams.json can't be read");
+    changed = streams;
+    changed[0].config->sdp.direction = "recvonly";
+    refused(runSdp("Desk", changed, lockedDriver()), "no send stream");
+    changed = streams;
+    changed[0].config->enabled = false;
+    refused(runSdp("Desk", changed, lockedDriver()), "the driver doesn't send this stream: it is disabled");
+    // The driver may still have the stream from before the file changed
+    for (const bool isStartKnown : {true, false}) {
+        DriverNow older = lockedDriver();
+        older.isStartKnown = isStartKnown;
+        older.isFileNewer = isStartKnown;
+        const SdpRun run = runSdp("Desk", changed, older);
+        refused(run, "it is disabled in streams.json");
+        refused(run, isStartKnown ? "The file changed as or after Core Audio started, so the driver may still send"
+                                  : "It isn't known whether the file changed after Core Audio started, so the");
+        CHECK(!has(run.err, "doesn't send"), "that isn't known, got: " << run.err);
+    }
+    changed[0].config->sdp.sessionName = "Old";
+    changed.push_back(streams[0]);
+    CHECK(has(runSdp("239.69.1.2", changed, lockedDriver()).out, "s=Desk\r\n"), "a disabled one is no second match");
+    changed = {savedSend("Desk", "239.69.1.2", "en9"), savedSend("Desk", "239.69.1.3", "en9")};
+    refused(runSdp("Desk", changed, lockedDriver()), "  239.69.1.3:5004  Desk\n");
+    changed = streams;
+    changed[0].config->sdp.numChannels = 9;
+    refused(runSdp("Desk", changed, lockedDriver()), "at most 8 channels");
+    for (const char* address : {"0.1.2.3", "240.0.0.1", "255.255.255.255"}) {
+        refused(runSdp("Desk", {savedSend("Desk", address, "en9")}, lockedDriver()), "its address is neither");
+    }
+
+    refused(runSdp("Desk", streams, lockedDriver(), ""), "en9 has no IPv4 address");
+    refused(runSdp("Desk", streams, DriverNow{}), "the driver isn't loaded");
+    DriverNow driver;
+    driver.isHanging = true;
+    const SdpRun hanging = runSdp("Desk", streams, driver);
+    refused(hanging, "Core Audio doesn't answer");
+    CHECK(!has(hanging.err, "isn't loaded"), "that isn't known, got: " << hanging.err);
+    driver = lockedDriver();
+    driver.sampleRate = 96000;
+    refused(runSdp("Desk", streams, driver), "the stream is 48 kHz and the device runs at 96 kHz");
+    driver.sampleRate.reset();
+    refused(runSdp("Desk", streams, driver), "can't read the device's sample rate");
+    driver = lockedDriver();
+    driver.isLogReadable = false;
+    refused(runSdp("Desk", streams, driver), "can't read the driver's log");
+    driver.isStartKnown = false;
+    const SdpRun noStart = runSdp("Desk", streams, driver);
+    refused(noStart, "can't tell when Core Audio started");
+    CHECK(!has(noStart.err, "sudo"), "sudo doesn't help there, got: " << noStart.err);
+    driver = lockedDriver();
+    driver.grandmaster.reset();
+    driver.isLocked = driver.isClockKnown = false;
+    refused(runSdp("Desk", streams, driver), "the log has no PTP line since Core Audio started");
+    driver = lockedDriver();
+    driver.grandmaster.reset();
+    refused(runSdp("Desk", streams, driver), "doesn't say which grandmaster");
+}
+
+void testSdpRefusedStreams() {
+    std::cout << "#581: sdp has no description of a stream that the driver refused because of another" << std::endl;
+    const auto desk = savedSend("Desk", "239.69.1.2", "en9");
+    const auto refused = [&](const SavedStreamEntry& first, const std::string& reason) {
+        const SdpRun run = runSdp("Desk", {first, desk}, lockedDriver());
+        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason),
+              "expected <" << reason << ">, got: " << run.err);
+    };
+    const auto printed = [&](const std::vector<SavedStreamEntry>& streams, const std::string& what) {
+        const SdpRun run = runSdp("Desk", streams, lockedDriver());
+        CHECK(run.status == 0 && has(run.out, "s=Desk\r\n"), what << ", got: " << run.err);
+    };
+    const auto overlapping = savedSend("Booth", "239.69.1.3", "en9", 1);
+    refused(overlapping, "'Booth' was using its output channel 2 when it was loaded");
+    printed({desk, overlapping}, "the first in the file has the channels");
+
+    auto other = savedSend("Booth", "239.69.1.3", "en9", 2);
+    printed({other, desk}, "other channels");
+    other.config->mapping.streamID = desk.config->mapping.streamID;
+    refused(other, "the same streamID in streams.json as 'Booth'");
+    other.config->sdp.direction = "recvonly";
+    refused(other, "the same streamID in streams.json as 'Booth'");
+    refused(savedSend("Booth", "239.69.1.2", "en9", 2), "'Booth' already uses its address and port");
+    DriverNow older = lockedDriver();
+    older.isFileNewer = true;
+    const SdpRun run = runSdp("Desk", {overlapping, desk}, older);
+    CHECK(run.status == 1 && run.out.empty() && has(run.err, "may still send") && !has(run.err, "doesn't send"),
+          "the file changed, got: " << run.err);
+
+    // Streams that the driver doesn't load take nothing
+    other = overlapping;
+    other.config->enabled = false;
+    printed({other, desk}, "a disabled stream holds no channels");
+    other = overlapping;
+    other.config->sdp.sampleRate = 96000;
+    printed({other, desk}, "nor does one at another rate");
+    printed({savedSend("Booth", "240.0.0.1", "en9", 1), desk}, "nor does one to an address that no stream can use");
+    other = overlapping;
+    other.config->sdp.direction = "recvonly";
+    printed({other, desk}, "a receive stream has input channels");
+    printed({kUnreadable, desk}, "an entry that can't be read");
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
@@ -1863,6 +2330,13 @@ int main() {
     testBrowseNmos();
     testBrowseUnreadable();
     testListedOnce();
+    testPickOffer();
+    testFindSession();
+    testDescribeSend();
+    testClockLog();
+    testPrintSdp();
+    testSdpRefusals();
+    testSdpRefusedStreams();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
