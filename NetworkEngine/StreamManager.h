@@ -362,7 +362,7 @@ public:
     // callbacks. Changes it makes are reported after it returns.
     //
     // It runs before the call that made the change returns, on that thread
-    // (Core Audio StartIO and the network monitor's thread are two of them),
+    // (Core Audio StartIO, the network monitor's thread and PTP's are three of them),
     // so it must not take long. If another callback is running at that time,
     // it runs after that one instead, on that one's thread, and the call may
     // return first. A callback must not wait for another callback, or

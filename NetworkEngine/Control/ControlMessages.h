@@ -54,7 +54,7 @@ inline constexpr uint32_t kDescriptionsPropertySelector = 0x61657364;  ///< 'aes
 inline constexpr size_t kMaxTextBytes = 128;
 inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunningReason and PtpStatus's sentences
 /// For StreamDescription::sdp. A longer one is left out, as part of one is of
-/// no use. The driver announces at most SAPAnnouncer::kMaxSdpBytes, so only
+/// no use. So is one that isn't valid UTF-8, which JSON can't hold unchanged. The driver announces at most SAPAnnouncer::kMaxSdpBytes, so only
 /// one full of bytes that JSON writes longer can reach this.
 inline constexpr size_t kMaxDescriptionBytes = 4096;
 

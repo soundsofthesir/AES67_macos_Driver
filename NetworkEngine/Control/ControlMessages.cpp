@@ -273,7 +273,9 @@ std::string toText(const StreamList& list) {
 std::string toText(const StreamDescriptions& descriptions) {
     JsonValue json = JsonValue::array();
     for (const auto& description : descriptions.descriptions) {
-        JsonValue sdp = JsonValue::string(safeText(description.sdp, std::numeric_limits<size_t>::max()));
+        // One that isn't valid UTF-8 can't be written as it is announced
+        if (safeText(description.sdp, std::numeric_limits<size_t>::max()) != description.sdp) continue;
+        JsonValue sdp = JsonValue::string(description.sdp);
         if (sdp.dump(0).size() > kMaxDescriptionBytes + 2) continue;  // 2 for the quotes
         json.push(JsonValue::object()
                       .add("id", JsonValue::string(description.id.toString()))
