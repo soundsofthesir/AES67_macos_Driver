@@ -214,7 +214,9 @@ LiveAnswer readLiveStatus(const LiveSources& sources) {
         if (!firstMadeAt) firstMadeAt = madeAt;
         // One that changed while this waited is new too, also if someone set the Mac's clock meanwhile
         const bool isFresh = (madeAt > now ? madeAt - now : now - madeAt) <= kFreshMs || madeAt != *firstMadeAt;
-        if (!isFresh) continue;
+        // The driver makes its first one while PTP is still starting. The next, a second later, knows.
+        const bool mayBeStarting = status->ptp && !status->ptp->receiving && madeAt == *firstMadeAt;
+        if (!isFresh || mayBeStarting) continue;
         // The driver makes both at once, so the list is now new as well
         const PropertyText listText = sources.read(Control::kStreamsPropertySelector);
         if (listText.state != State::Read) return cannotUse(noAnswer);
