@@ -277,7 +277,7 @@ A file that can't be read, or that has a value the driver doesn't accept, leaves
 
 ### When there is no grandmaster
 
-With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else does, so that two computers can share a clock with no other hardware:
+Turn on a PTP master in one of your audio devices if any can be one. Only if none can, `"grandmaster": true` lets the Mac give out PTP time itself, so that two computers can share a clock with no other hardware. No other device has been tried with it yet.
 
 ```json
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "grandmaster": true }
@@ -292,8 +292,11 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
 - The time starts at the Mac's system clock and then runs at the rate of its own hardware clock. It isn't traceable to UTC or TAI.
 - That clock stands still while the Mac sleeps. After waking, the driver moves the time on by as long as the Mac slept and sends again at once, as the same grandmaster. The log says `PTP: this Mac slept for 30.0 s: its time as the grandmaster moves on by that`. A receiver that held its time meanwhile should find the time where it expects it. The Mac's own streams stay locked, and their time moves on once, by the same amount, within about a quarter of a second. If another device became the grandmaster meanwhile, the rules above decide which of them stays. If the network interface is gone after waking, the Mac stops being the grandmaster and starts over once it is back. Sleep hasn't been tested on real hardware.
+- While the Mac sleeps, the network has no clock. Nothing in `grandmaster` keeps it awake. With a send stream it doesn't go to sleep on its own, but closing the lid or choosing Apple menu > Sleep still does it.
+- Each restart of Core Audio interrupts the clock of the whole network. Most `aes67ctl` changes restart it.
+- When it can't send for 2 seconds, the log says `PTP: sending as the grandmaster fails on 'en0' (REASON), still trying`, at most once a minute, and then `PTP: sending as the grandmaster works again on 'en0'`. Until that line, `aes67ctl status` shows the failure on its `sending` row.
 
-macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
+macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. If sending took over 0.5 ms, the driver leaves out the Sync's Follow_Up, and receivers skip that Sync. It leaves out at most two in a row. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
 
 ### Limiting who can be the grandmaster
 
@@ -422,7 +425,9 @@ The driver follows masters on its own `domain` only. When that domain has had no
 PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
 ```
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
+While this Mac is [the grandmaster](#when-there-is-no-grandmaster) of its domain, the line starts `PTP: no master on domain 0 but this Mac`.
+
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked` to another device than this Mac, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
 
 Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 

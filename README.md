@@ -39,7 +39,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 - It joins the PTP group again when nothing has come from the network for 10 seconds or more.
 - The log and `aes67ctl status` say when the only master is on another PTP domain, and when the master doesn't answer Delay_Req.
 - `ptp.json` takes optional servo settings.
-- With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. No other device has been tried with it yet.
+- With [`"grandmaster": true`](Docs/StreamConfig.md#when-there-is-no-grandmaster) in `ptp.json`, the Mac becomes the grandmaster when the network has none. Use it only if none of your devices can be the master. No other device has been tried with it yet.
 - `ptp.json` can [name the only grandmasters to follow](Docs/StreamConfig.md#limiting-who-can-be-the-grandmaster), and the log says when the grandmaster changes.
 
 [Docs/StreamConfig.md](Docs/StreamConfig.md#ptpjson) has the details.
@@ -150,13 +150,13 @@ Options:
 - `--ptp-grandmaster` lets this Mac be the PTP master, see below. It stays on in later runs, and `setup` says so, until you give `--no-ptp-grandmaster`. Both turn PTP on, and keep the domain and the other settings in `ptp.json`.
 - `--no-ptp` with a stream leaves `ptp.json` alone. If PTP is on in that file, `setup` says so and names the command that turns it off.
 
-Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device if you can. If none can do it, let the Mac be the master:
+Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device. Only if none can do it, try the Mac as the master:
 
 ```bash
 sudo aes67ctl setup --interface en0 --ptp-grandmaster
 ```
 
-The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. This isn't tested on a real network, and which devices lock to the Mac isn't known. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
+The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which most `aes67ctl` changes cause, interrupts the clock of the whole network. While the Mac sleeps, the network has no clock, so keep it awake. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
 
 Without `--send` and `--receive`, `setup` changes only PTP. The streams and the default output stay as they are:
 
@@ -279,7 +279,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), when PTP last failed to start, another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
+| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
