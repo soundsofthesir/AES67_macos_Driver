@@ -2,7 +2,7 @@
 
 Date: 22 December 2026, for main at b5034cb. Issue: [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27).
 
-This is a design. [Steps](#steps) says which parts are built. Steps 1 and 2 are among them: the driver publishes status and the stream list. The Manager app has the code that reads them, but no view shows them yet. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
+This is a design. [Steps](#steps) says which parts are built. Steps 1, 2 and 4 are among them: the driver publishes status and the stream list, and the Manager app shows them. Statements marked **[not confirmed]** need a run on a Mac with the driver installed. [Step 0](#step-0-probe) checks the ones that this plan depends on. It doesn't check the ones about Unix sockets, shared memory and Authorization Services, which the plan doesn't use.
 
 The probe of step 0 ran on 23 December 2026 on a GitHub runner with macOS 15.8.3, and all ten items passed ([results](Spikes/S5-Control-Channel.md#results)). "Step 0 showed" below means that run. It says nothing about macOS 26. Items 6 and 10, and the sound part of item 7, still need a real Mac.
 
@@ -26,7 +26,7 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 | Driver | Reads `streams.json` and `ptp.json` when Core Audio loads it (`AES67Device` constructor, `Initialize`, `StartPtp`). `StreamManager` can add, remove and move streams while it runs, but nothing outside the driver can call it. |
 | `aes67ctl status` | PTP: runs `log show` and looks for the driver's last "PTP: locked" and similar lines (`lastPtpLog`). Streams: reads `streams.json`, joins each multicast group itself for 2 seconds and counts packets (`probe`). Default output: asks Core Audio. |
 | `aes67ctl add`, `remove`, `setup` | Write the files as root, then stop `coreaudiod` so that launchd starts it again. |
-| Manager app | Keeps its own list in the user's `config.json`, which the driver never reads. From the driver it gets only the device and its sample rate. |
+| Manager app | Before step 4: kept its own list in the user's `config.json`, which the driver never reads. From the driver it got only the device and its sample rate. |
 
 So `aes67ctl status` shows what is on the network and in the file, not what the driver does with it. It can't show lost or late packets, a stream that failed to start, or the PTP offset now.
 
@@ -190,7 +190,7 @@ What this does and doesn't give:
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
 - `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
-- Once the app can change streams, it no longer saves to its `config.json`. It reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
+- Since step 4 the app no longer reads or saves its `config.json`. Once it can change streams, it reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
 
 ### Different versions of app and driver
 
@@ -229,8 +229,8 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1, 2, 5 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** step 3, which needs only step 2, and the views of step 4.
+- **Built:** steps 1, 2, 4, 5 and 7. In step 4, `ManagerApp/Models/DriverMonitor.swift` reads the driver and `ManagerModel.swift` has what the window shows. With the window or the menu open, the app reads the status once a second. For the symbol in the menu bar alone it reads every 30 seconds, so the driver's control thread can sleep about two thirds of the time. Step 2 is in `NetworkEngine/Control/ControlChannel.h`. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Can start now:** step 3, which needs only step 2.
 - **Wait for the key file (item 6) on a real Mac with SIP on:** step 6 for the key that only root can read, and step 8a for the one that administrators can read. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more. The probe may run on a real Mac, but has not run there yet.
 
 macOS 26 can still change step 2, if reads give old values there (item 8). It can change step 6 too, if writes fail there (items 1, 2 and 4) or other clients see them (item 9).
