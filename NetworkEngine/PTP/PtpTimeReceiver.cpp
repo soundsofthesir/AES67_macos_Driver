@@ -498,7 +498,13 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
         const auto line = grandmasterWatch_.ignored(*message.announce, ipv4Text(sourceAddress), now);
         if (line) AES67_NOTICEF("PTP: %s", line->c_str());
     }
+    const bool wasFull = bestMaster_->wasFull();
     const bool changed = bestMaster_->onAnnounce(message, seconds(now));
+    if (!wasFull && bestMaster_->wasFull()) {  // once from start to stop
+        AES67_NOTICEF("PTP: the list of masters is full: over %zu announce on domain %u. If the network has fewer, a "
+                      "device sends false Announces",
+                      config_.bestMaster.maxForeignMasters, static_cast<unsigned>(config_.domain));
+    }
     addresses_.forgetUntracked(*bestMaster_);
     if (changed) {
         masterChanged();

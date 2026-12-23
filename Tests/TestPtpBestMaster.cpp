@@ -249,6 +249,87 @@ void testAnnounceFloodIsBounded() {
     CHECK(bmc.masterCount() <= 16, "still bounded");
 }
 
+// #553: the slowest Announce interval, 16 s, and the worst priority
+Master slowMaster(uint8_t id, uint8_t priority1 = 255) {
+    Master m = master(id);
+    m.logInterval = 4;
+    m.body.grandmasterPriority1 = priority1;
+    return m;
+}
+
+void testFullTableStillFindsAMaster() {
+    std::cout << "With the table full of others, a new master is selected at its second Announce" << std::endl;
+    for (int8_t othersInterval : {int8_t(4), int8_t(0)}) {  // still announced then, or long silent
+        BestMaster bmc(config());
+        for (uint8_t id = 0x20; id < 0x30; ++id) {
+            Master other = slowMaster(id);
+            other.logInterval = othersInterval;
+            bmc.onAnnounce(announceFrom(other), 0);
+        }
+        CHECK(bmc.masterCount() == 16 && !bmc.wasFull(), "16 fit");
+        Master real = slowMaster(1, 128);
+        CHECK(!bmc.onAnnounce(announceFrom(real), 1) && !bmc.selected(), "its first Announce is not enough");
+        CHECK(bmc.wasFull(), "the table is known to be full");
+        bmc.tick(16.9);
+        CHECK(bmc.onAnnounce(announceFrom(real), 17) && bmc.selected() && bmc.selected()->sender == real.sender,
+              "its second is (the others at log interval " << int(othersInterval) << ")");
+        CHECK(bmc.masterCount() <= 16, "still bounded");
+    }
+
+    BestMaster bmc(config());
+    for (uint8_t id = 0x20; id < 0x30; ++id) {
+        Master other = slowMaster(id);
+        bmc.onAnnounce(announceFrom(other), 0);
+    }
+    Master late = slowMaster(1, 128);
+    bmc.onAnnounce(announceFrom(late), 1);
+    CHECK(!bmc.onAnnounce(announceFrom(late), 65.5) && !bmc.selected(), "two Announces too far apart do not qualify");
+}
+
+void testFloodBetweenTwoAnnounces() {
+    std::cout << "A flood between a master's two Announces does not delay it" << std::endl;
+    for (const bool realFirst : {true, false}) {
+        BestMaster bmc(config());
+        Master real = slowMaster(1, 128);
+        if (realFirst) bmc.onAnnounce(announceFrom(real), 0);
+        for (int i = 0; i < 16000; ++i) {
+            const double now = 0.001 * (i + 1);
+            if (!realFirst && i == 100) bmc.onAnnounce(announceFrom(real), now);
+            Master other = slowMaster(0);
+            other.sender.clock.bytes = {0xEE, 0, 0, 0xFF, 0xFE, 0, uint8_t(i >> 8), uint8_t(i)};
+            other.body.grandmasterIdentity = other.sender.clock;
+            bmc.onAnnounce(announceFrom(other), now);
+        }
+        bmc.onAnnounce(announceFrom(real), 16.101);
+        CHECK(bmc.selected() && bmc.selected()->sender == real.sender,
+              "selected at its second Announce, first heard " << (realFirst ? "before" : "during") << " the flood");
+        CHECK(bmc.masterCount() <= 16, "still bounded");
+    }
+}
+
+void testWorstMakesRoomWhenAllQualified() {
+    std::cout << "When all in the table have qualified, only a better one takes the worst one's place" << std::endl;
+    BestMaster bmc(config());
+    for (double now : {0.0, 2.0}) {
+        for (uint8_t id = 1; id <= 16; ++id) {
+            Master m = master(id);
+            m.body.grandmasterPriority1 = uint8_t(100 + id);
+            bmc.onAnnounce(announceFrom(m), now);
+        }
+    }
+    CHECK(bmc.selected() && bmc.selected()->sender == port(1), "the best is followed");
+    Master worse = master(17), better = master(18);
+    worse.body.grandmasterPriority1 = 200;
+    better.body.grandmasterPriority1 = 110;
+    double now = 2.0;
+    qualify(bmc, worse, now);
+    CHECK(!bmc.tracks(worse.sender) && bmc.tracks(port(16)), "a worse one gets no place");
+    now = 2.0;
+    qualify(bmc, better, now);
+    CHECK(bmc.tracks(better.sender) && !bmc.tracks(port(16)), "a better one takes the worst one's");
+    CHECK(bmc.masterCount() == 16 && bmc.selected()->sender == port(1), "the one followed stays");
+}
+
 void testFastAnnouncerQualifiesAsBefore() {
     std::cout << "A master announcing far faster than its interval qualifies as before" << std::endl;
     BestMaster::Config c = config();
@@ -374,6 +455,9 @@ int main() {
     testIgnoredAnnounces();
     testAnnounceIntervalLimits();
     testAnnounceFloodIsBounded();
+    testFullTableStillFindsAMaster();
+    testFloodBetweenTwoAnnounces();
+    testWorstMakesRoomWhenAllQualified();
     testFastAnnouncerQualifiesAsBefore();
     testFollowsOnlyExpectedGrandmasters();
     testGrandmasterWatch();

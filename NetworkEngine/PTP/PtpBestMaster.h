@@ -4,7 +4,9 @@
 #pragma once
 
 #include "PtpMessages.h"
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
@@ -34,6 +36,13 @@ struct Candidate {
 /// forwards another grandmaster, is dropped at its first such Announce: its
 /// Syncs already carry the other one's time.
 ///
+/// The table has a fixed size, and Announces are not authenticated, so forged
+/// ones can fill it. A new master then gets a place at the Announce that
+/// qualifies it, which is no later than with room in the table. It takes the
+/// place of one that hasn't qualified, or else of the worst one if it is better
+/// itself. The selected master never makes room. The time of an earlier
+/// Announce from one without a place is kept in TurnedAway.
+///
 /// Time is passed in, in seconds, so it is deterministic. Not thread-safe.
 class BestMaster {
 public:
@@ -43,7 +52,7 @@ public:
         uint8_t announceReceiptTimeout{3};  // intervals of silence before a master is dropped
         int foreignMasterThreshold{2};      // announces needed within the window to qualify
         int foreignMasterWindow{4};         // the window, in the master's announce intervals
-        std::size_t maxForeignMasters{16};  // masters tracked at once: more are ignored, not evicted
+        std::size_t maxForeignMasters{16};  // masters tracked at once
         std::vector<ClockIdentity> expectedGrandmasters;  // the only ones to follow (#150); empty: any
     };
 
@@ -73,6 +82,9 @@ public:
     /// How many masters are being tracked (at most maxForeignMasters).
     std::size_t masterCount() const { return masters_.size(); }
 
+    /// Whether a new master ever found maxForeignMasters others announcing.
+    bool wasFull() const { return wasFull_; }
+
     /// Whether `master` is one of the masters being tracked.
     bool tracks(const PortIdentity& master) const { return masters_.count(master) != 0; }
 
@@ -86,14 +98,35 @@ private:
         double lastSeen{0.0};
     };
 
+    /// When each master without a place in the table was last heard. The memory
+    /// has a fixed size and holds times only. Each master has four cells, which
+    /// others may share, and was last heard at the earliest of their times. A
+    /// flood can so make a master seem heard when it wasn't, but can never make
+    /// this forget one. With 1000 others heard within its window that happens
+    /// to about 1 master in 80,000, with 16,000 to about 1 in 7. It then
+    /// qualifies one Announce early.
+    class TurnedAway {
+    public:
+        void heard(const PortIdentity& master, double when);
+        double lastHeard(const PortIdentity& master) const;  // the lowest double: never
+
+    private:
+        static constexpr std::size_t kCells = 65536;  // 512 KB, taken only once a table is full
+        static std::array<std::size_t, 4> cellsOf(const PortIdentity& master);
+        std::vector<double> cells_;
+    };
+
     static double intervalOf(const Candidate& candidate);
     bool qualified(const Record& record, double now) const;
     bool alive(const Record& record, double now) const;
+    bool makeRoomFor(const Record& newcomer, double now);
     bool reselect(double now);
 
     const Config config_;
     std::map<PortIdentity, Record> masters_;
     std::optional<PortIdentity> selected_;
+    TurnedAway turnedAway_;
+    bool wasFull_{false};
 };
 
 } // namespace Ptp

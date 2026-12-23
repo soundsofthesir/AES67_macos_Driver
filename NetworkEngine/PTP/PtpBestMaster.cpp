@@ -3,6 +3,7 @@
 #include "PtpBestMaster.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace AES67 {
@@ -83,23 +84,15 @@ bool BestMaster::onAnnounce(const Message& message, double now) {
         return reselect(now);
     }
 
-    // Announces from many identities must not grow the table without bound.
-    // Make room by dropping silent masters, but never evict one that is still
-    // announcing: a flood of new identities could otherwise push out the
-    // master we follow.
     const PortIdentity& source = message.header.source;
-    if (masters_.find(source) == masters_.end() && masters_.size() >= config_.maxForeignMasters) {
-        for (auto it = masters_.begin(); it != masters_.end();) {
-            const bool keep = alive(it->second, now) || it->first == selected_;
-            it = keep ? std::next(it) : masters_.erase(it);
-        }
-        if (masters_.size() >= config_.maxForeignMasters) {
-            return false;
-        }
+    const auto known = masters_.find(source);
+    Record record;
+    if (known != masters_.end()) {
+        record = known->second;
+    } else {
+        record.arrivals.push_back(turnedAway_.lastHeard(source));  // dropped below if too old, or never
     }
-
-    Record& record = masters_[source];
-    record.latest = Candidate{message.header.source, *message.announce, message.header.logMessageInterval};
+    record.latest = Candidate{source, *message.announce, message.header.logMessageInterval};
     record.lastSeen = now;
     record.arrivals.push_back(now);
     const double window = config_.foreignMasterWindow * intervalOf(record.latest);
@@ -111,7 +104,64 @@ bool BestMaster::onAnnounce(const Message& message, double now) {
     while (record.arrivals.size() > static_cast<std::size_t>(std::max(config_.foreignMasterThreshold, 1))) {
         record.arrivals.pop_front();
     }
+    if (known == masters_.end() && masters_.size() >= config_.maxForeignMasters && !makeRoomFor(record, now)) {
+        turnedAway_.heard(source, now);
+        return false;
+    }
+    masters_[source] = std::move(record);
     return reselect(now);
+}
+
+bool BestMaster::makeRoomFor(const Record& newcomer, double now) {
+    for (auto it = masters_.begin(); it != masters_.end();) {
+        const bool keep = alive(it->second, now) || it->first == selected_;
+        it = keep ? std::next(it) : masters_.erase(it);
+    }
+    if (masters_.size() < config_.maxForeignMasters) return true;
+    wasFull_ = true;
+    if (!qualified(newcomer, now)) return false;
+
+    // One that hasn't qualified goes before any that has, then the worst
+    const auto goesBefore = [&](const Record& a, const Record& b) {
+        const bool aQualified = qualified(a, now);
+        if (aQualified != qualified(b, now)) return !aQualified;
+        return compare(a.latest, b.latest) > 0;
+    };
+    auto first = masters_.end();
+    for (auto it = masters_.begin(); it != masters_.end(); ++it) {
+        if (it->first == selected_) continue;
+        if (first == masters_.end() || goesBefore(it->second, first->second)) first = it;
+    }
+    if (first == masters_.end() || !goesBefore(first->second, newcomer)) return false;
+    turnedAway_.heard(first->first, first->second.lastSeen);
+    masters_.erase(first);
+    return true;
+}
+
+std::array<std::size_t, 4> BestMaster::TurnedAway::cellsOf(const PortIdentity& master) {
+    // FNV-1a, then mixed so that every bit of the identity reaches all four parts
+    uint64_t hash = 14695981039346656037ULL;
+    const auto add = [&hash](uint8_t byte) { hash = (hash ^ byte) * 1099511628211ULL; };
+    for (const uint8_t byte : master.clock.bytes) add(byte);
+    add(static_cast<uint8_t>(master.port >> 8));
+    add(static_cast<uint8_t>(master.port & 0xFF));
+    hash ^= hash >> 33;
+    hash *= 0xFF51AFD7ED558CCDULL;
+    hash ^= hash >> 33;
+    return {static_cast<std::size_t>(hash & 0xFFFF), static_cast<std::size_t>((hash >> 16) & 0xFFFF),
+            static_cast<std::size_t>((hash >> 32) & 0xFFFF), static_cast<std::size_t>(hash >> 48)};
+}
+
+void BestMaster::TurnedAway::heard(const PortIdentity& master, double when) {
+    if (cells_.empty()) cells_.assign(kCells, std::numeric_limits<double>::lowest());
+    for (const std::size_t cell : cellsOf(master)) cells_[cell] = std::max(cells_[cell], when);
+}
+
+double BestMaster::TurnedAway::lastHeard(const PortIdentity& master) const {
+    if (cells_.empty()) return std::numeric_limits<double>::lowest();
+    double when = std::numeric_limits<double>::max();
+    for (const std::size_t cell : cellsOf(master)) when = std::min(when, cells_[cell]);
+    return when;
 }
 
 bool BestMaster::tick(double now) {
