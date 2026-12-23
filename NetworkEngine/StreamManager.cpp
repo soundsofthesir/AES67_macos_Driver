@@ -1098,6 +1098,7 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
     stream.rtpBytesPerSecond = packetBytes * sdp.sampleRate / frames;
     if (transmitter) {
         stream.ssrc = transmitter->ssrc();
+        stream.dscp = managed.dscp;
         stream.counters = [transmitter](uint64_t hostTime) {
             const StatisticsSnapshot stats = transmitter->getStatistics();
             return RtcpReporter::Counters{stats.packetsSent, stats.bytesSent, transmitter->rtpTimestampAt(hostTime),

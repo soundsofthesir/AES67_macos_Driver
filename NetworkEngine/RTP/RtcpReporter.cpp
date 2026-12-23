@@ -228,10 +228,19 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
     const sockaddr_in address = rtcpAddress(entry.stream);
     const std::string name = forLog(entry.stream.name, kMaxLoggedName);
     entry.interfaceIndex = interfaceIndex;
+    // Unmarked reports still arrive: a failure only costs their priority
+    const auto mark = [&](int fd) {
+        if (setDscp(fd, entry.stream.dscp)) return;
+        AES67_LOGF("RTCP: reports for '%s' are sent unmarked: cannot set DSCP %u (%s)", name.c_str(),
+                   static_cast<unsigned>(entry.stream.dscp), std::strerror(errno));
+    };
     if (isUnicastReceiver(entry)) {
         entry.receiving.reset(-1);  // the new one needs its port
         entry.receiving.reset(openUnicastReceiving(address, interfaceIndex, entry.stream.ttl));
-        if (entry.receiving.fd() >= 0) return true;
+        if (entry.receiving.fd() >= 0) {
+            mark(entry.receiving.fd());
+            return true;
+        }
         AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't use port %u (%s)", name.c_str(),
                       static_cast<unsigned>(ntohs(address.sin_port)), std::strerror(errno));
         return false;
@@ -242,6 +251,7 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
                       std::strerror(errno));
         return false;
     }
+    mark(entry.sending.fd());
     if (isMulticast(address.sin_addr)) {
         entry.receiving.reset(openReceiving(address, interfaceIndex, entry.stream.source));
         entry.isInGroup = entry.receiving.fd() >= 0;

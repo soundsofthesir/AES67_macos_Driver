@@ -2509,10 +2509,13 @@ void testRtcpReportsOnSendStreams() {
     join.imr_multiaddr.s_addr = inet_addr(group);
     join.imr_interface.s_addr = htonl(INADDR_ANY);
     CHECK(setsockopt(rtcp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0, "RTCP socket should join");
+    CHECK(setsockopt(rtcp, IPPROTO_IP, IP_RECVTOS, &on, sizeof(on)) == 0, "it should give each packet's TOS byte");
     address.sin_addr = join.imr_multiaddr;
 
     StreamManager manager(harness.context(), txContext, testSap());
-    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), kHostOnly);
+    StreamManager::TxOptions options = kHostOnly;
+    options.dscp = 10;
+    const StreamID id = manager.createTxStream("RTCP TX", group, port, 2, makeMapping(2, 0), options);
     CHECK(!id.isNull() && manager.getRtcpStatus(id), "a send stream has an RTCP session once it is turned on");
 
     // The stream's packets are read all the while, so the last one is recent
@@ -2523,14 +2526,27 @@ void testRtcpReportsOnSendStreams() {
     const auto readRtp = [&] {
         while (rtp.receive(packet, buffer, sizeof(buffer)) > 0) lastRtp = packet.header;
     };
+    int reportDscp = -1;  // of the last one that nextRtcp() found
     const auto nextRtcp = [&](auto&& wanted) {
         std::optional<Rtcp::Compound> found;
         TestWait::waitUntil([&] {
             uint8_t datagram[2048];
-            const ssize_t size = recv(rtcp, datagram, sizeof(datagram), MSG_DONTWAIT);
+            alignas(cmsghdr) uint8_t control[CMSG_SPACE(sizeof(uint8_t))];
+            iovec part{datagram, sizeof(datagram)};
+            msghdr message{};
+            message.msg_iov = &part;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof(control);
+            const ssize_t size = recvmsg(rtcp, &message, MSG_DONTWAIT);
             if (size > 0) {
                 auto compound = Rtcp::parse(datagram, static_cast<size_t>(size));
-                if (compound && wanted(*compound)) found = std::move(compound);
+                if (compound && wanted(*compound)) {
+                    found = std::move(compound);
+                    const cmsghdr* tos = CMSG_FIRSTHDR(&message);
+                    const bool hasTos = tos && tos->cmsg_level == IPPROTO_IP && tos->cmsg_type == IP_RECVTOS;
+                    reportDscp = hasTos ? *CMSG_DATA(tos) >> 2 : -1;
+                }
             }
             readRtp();
             return found.has_value();
@@ -2552,6 +2568,7 @@ void testRtcpReportsOnSendStreams() {
         const auto seconds = static_cast<int64_t>(info.ntpTimestamp >> 32) - 2208988800ll;
         CHECK(std::abs(seconds - static_cast<int64_t>(time(nullptr))) < 15, "its wall clock is this Mac's");
         CHECK(report->names.size() == 1 && report->names[0].cname.size() == 16, "it has a random CNAME");
+        CHECK(reportDscp == 10, "it carries the stream's DSCP mark (" << reportDscp << ")");
 
         Rtcp::Report receiver;
         receiver.ssrc = lastRtp->ssrc + 1;
