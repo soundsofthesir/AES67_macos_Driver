@@ -25,7 +25,8 @@ extension View {
     }
 
     /// Lets the arrow keys select one of `count` items in rows of `columns`,
-    /// once Tab has reached the view. In one column, left and right do nothing. A click doesn't move the keyboard focus here.
+    /// once Tab has reached the view. In one column, left and right do nothing.
+    /// A click doesn't move the keyboard focus here.
     @ViewBuilder
     func arrowKeySelection(selected: Int?, count: Int, columns: Int = 1,
                            select: @escaping (Int) -> Void) -> some View {
