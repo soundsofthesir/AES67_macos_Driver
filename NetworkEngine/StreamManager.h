@@ -295,6 +295,22 @@ public:
     /// @return true if at least one stream was loaded.
     bool loadSavedStreams();
 
+    /// What reloadSavedStreams() did.
+    struct ReloadResult {
+        std::optional<std::string> problem;  ///< why the file can't be used, in words for the user. Nothing changed then
+        size_t kept{0};       ///< streams that are the same in the file, and weren't touched
+        size_t stopped{0};    ///< streams that are gone from the file, turned off or different in it
+        size_t started{0};    ///< streams loaded from the file, waiting for IO or for a retry too
+        size_t notLoaded{0};  ///< streams turned on in the file that couldn't be loaded
+    };
+
+    /// Read streams.json again and run what it has now. Only streams that are
+    /// gone or different stop, before the others start, so that a new stream
+    /// can have an old one's channels or port. All others play on, also when
+    /// only a description or a date changed. A file that can't be used changes
+    /// nothing. The device's settings in the file aren't read here.
+    ReloadResult reloadSavedStreams();
+
     /// A saved stream that isn't running: disabled, failed to start, or
     /// unreadable. An unreadable entry has whatever could be read (the ID
     /// may be null).
@@ -577,6 +593,17 @@ private:
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
+    // Load `entries` and keep those that aren't loaded
+    struct LoadCounts {
+        int loaded{0};
+        int failed{0};
+    };
+    LoadCounts loadEntries(std::vector<SavedStreamEntry> entries);
+    void dropKeptStreams();
+    // Stop a stream and forget it, with its channels and its announcement
+    void stopAndErase(std::map<StreamID, ManagedStream>::iterator stream);
+    // Whether `config` is the stream that runs, apart from what doesn't change its packets or its sound
+    static bool isUnchanged(const ManagedStream& managed, const PersistedStreamConfig& config);
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking

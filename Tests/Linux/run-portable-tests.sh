@@ -211,7 +211,8 @@ compile TestSAPAnnouncer Tests/TestSAPAnnouncer.cpp
 compile TestPtpTimeReceiver Tests/TestPtpTimeReceiver.cpp NetworkEngine/PTP/PtpSocket.cpp
 compile TestPtpClockSource Tests/TestPtpClockSource.cpp NetworkEngine/Clock/PtpClockSource.cpp
 # Its test, TestCriticalPathRegressions, needs Core Audio and libASPL
-compile StreamManager   NetworkEngine/StreamManager.cpp NetworkEngine/RTP/RtcpReporter.cpp \
+compile StreamManager   NetworkEngine/StreamManager.cpp NetworkEngine/StreamManagerReload.cpp \
+                        NetworkEngine/RTP/RtcpReporter.cpp \
                         NetworkEngine/Discovery/SAPAnnouncer.cpp
 EXTRA_DEFS=()
 

@@ -41,6 +41,11 @@ public:
     /// Read the file (StreamConfigManager::loadConfig()).
     LoadedStreamConfig load();
 
+    /// Read the file while its streams run. nullopt if it can't be used:
+    /// `problem` then says why, worded to follow "streams.json ", and nothing
+    /// here changes. Without a file, or with an empty one, there are no entries.
+    std::optional<LoadedStreamConfig> reload(std::string* problem);
+
     /// Replace the file with what `copyStreams` returns
     /// (StreamConfigManager::saveConfig()). Refused, without calling it, while
     /// the file holds streams that the last load couldn't read. An exception
@@ -63,6 +68,7 @@ public:
     const SaveResult& lastSave() const { return lastSave_; }
 
 private:
+    void use(LoadedStreamConfig& saved);
     bool saveFailed(const std::string& problem);
 
     StreamConfigManager config_;

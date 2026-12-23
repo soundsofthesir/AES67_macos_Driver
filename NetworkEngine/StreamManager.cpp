@@ -353,6 +353,19 @@ bool StreamManager::removeStream(const StreamID& id) {
         return true;
     }
 
+    stopAndErase(it);
+    channels_.reserveKeptChannels(keptEntries_);
+
+    // Auto-save configuration
+    autoSaveIfEnabled();
+
+    return true;
+}
+
+void StreamManager::stopAndErase(std::map<StreamID, ManagedStream>::iterator it) {
+    // NOTE: Caller must hold streamsMutex_ lock
+    const StreamID id = it->first;
+
     // Save info for callback before deletion
     StreamInfo info = it->second.info;
 
@@ -370,15 +383,9 @@ bool StreamManager::removeStream(const StreamID& id) {
     networkMonitor_->unwatch(it->second.networkInterface, it->second.sdp.connectionAddress);
     streams_.erase(it);
     followRtcpBefore(info.multicast.port);
-    channels_.reserveKeptChannels(keptEntries_);
 
     // Notify callback
     notifyStreamRemoved(info);
-
-    // Auto-save configuration
-    autoSaveIfEnabled();
-
-    return true;
 }
 
 void StreamManager::removeAllStreams() {
@@ -1667,10 +1674,7 @@ bool StreamManager::loadSavedStreams() {
 
     loadingSavedStreams_ = true;
     UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
-    for (auto& kept : keptEntries_) {
-        channels_.releaseKeptChannels(kept);
-    }
-    keptEntries_.clear();
+    dropKeptStreams();
     if (noFile) {
         AES67_LOG("StreamManager: No saved stream configurations found");
         return false;
@@ -1681,16 +1685,30 @@ bool StreamManager::loadSavedStreams() {
 
     AES67_LOGF("StreamManager: Loading %zu saved stream configurations", saved.entries.size());
 
-    int loadedCount = 0;
-    int failedCount = 0;
+    const LoadCounts counts = loadEntries(std::move(saved.entries));
+    AES67_LOGF("StreamManager: Loaded %d streams successfully, %d failed", counts.loaded, counts.failed);
+    return counts.loaded > 0;
+}
+
+void StreamManager::dropKeptStreams() {
+    // NOTE: Caller must hold streamsMutex_ lock
+    for (auto& kept : keptEntries_) {
+        channels_.releaseKeptChannels(kept);
+    }
+    keptEntries_.clear();
+}
+
+StreamManager::LoadCounts StreamManager::loadEntries(std::vector<SavedStreamEntry> entries) {
+    // NOTE: Caller must hold streamsMutex_ lock, and have set loadingSavedStreams_
+    LoadCounts counts;
 
     // Whatever isn't loaded is written back on the next save, so the file
     // keeps it: only a second copy of a stream already running is dropped
-    for (auto& entry : saved.entries) {
+    for (auto& entry : entries) {
         if (!entry.config) {
             AES67_LOG("StreamManager: Keeping an unreadable stream entry as it is");
             keptEntries_.push_back({std::move(entry)});
-            failedCount++;
+            counts.failed++;
             continue;
         }
 
@@ -1703,7 +1721,7 @@ bool StreamManager::loadSavedStreams() {
 
         const auto running = streams_.find(config.mapping.streamID);
         if (running != streams_.end()) {
-            failedCount++;
+            counts.failed++;
             if (isSameStream(config.sdp, running->second.sdp)) {
                 AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
                 continue;
@@ -1718,18 +1736,15 @@ bool StreamManager::loadSavedStreams() {
         std::string reason;
         if (!loadSavedStream(config, &reason)) {
             keptEntries_.push_back({std::move(entry), false, std::move(reason)});
-            failedCount++;
+            counts.failed++;
             continue;
         }
 
-        loadedCount++;
+        counts.loaded++;
         AES67_LOGF("StreamManager: Loaded stream: %s (%s)",
                   config.sdp.sessionName.c_str(),
                   config.mapping.streamID.toString().c_str());
     }
-
-    AES67_LOGF("StreamManager: Loaded %d streams successfully, %d failed",
-              loadedCount, failedCount);
 
     // After every enabled stream, so a running stream keeps channels a
     // disabled one also lists (as files written before reservations can)
@@ -1741,7 +1756,7 @@ bool StreamManager::loadSavedStreams() {
         }
     }
 
-    return loadedCount > 0;
+    return counts;
 }
 
 std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded() const {
@@ -1949,10 +1964,9 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     networkMonitor_->watch(config.networkInterface, config.sdp.connectionAddress);
     UndoOnExit unwatch([&] { networkMonitor_->unwatch(config.networkInterface, config.sdp.connectionAddress); });
 
-    // Transmitters start now; receivers start only if IO is active. A
-    // transmitter that can't start (its interface isn't up yet) is kept
-    // stopped, and a retry or its interface's next change starts it (#102, #158)
-    bool started = true;
+    // Transmitters start now; receivers start only if IO is active, as it can
+    // be at a reload. A stream that can't start (its interface isn't up yet) is
+    // kept stopped, and a retry or its interface's next change starts it (#102, #158)
     if (managed.isTransmit) {
         managed.lifecycle = Lifecycle(
             createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp, config.trimDb));
@@ -1960,21 +1974,18 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
             channels_.removeMapping(direction, id);
             return false;
         }
-        started = managed.lifecycle.startNew(ioActive_.load());
-        if (!started) {
-            AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; it is tried again",
-                       config.sdp.sessionName.c_str(), config.networkInterface.c_str());
-        }
     } else {
         managed.lifecycle = Lifecycle(createReceiver(config.sdp, mapping, config.networkInterface, config.trimDb));
-        if (!managed.receiver() || !managed.lifecycle.startNew(ioActive_.load())) {
-            if (reasonOut) {
-                *reasonOut = managed.lifecycle.startFailure();
-            }
+        if (!managed.receiver()) {
             channels_.removeMapping(direction, id);
             followRtcpBefore(config.sdp.port);
             return false;
         }
+    }
+    const bool started = managed.lifecycle.startNew(ioActive_.load());
+    if (!started) {
+        AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; it is tried again",
+                   config.sdp.sessionName.c_str(), config.networkInterface.c_str());
     }
 
     // Build stream info (same as in addStream)

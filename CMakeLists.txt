@@ -171,6 +171,7 @@ set(NETWORK_SOURCES
     NetworkEngine/StreamChannelMapper.cpp
     NetworkEngine/StreamAnnouncer.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/StreamManagerReload.cpp
     NetworkEngine/SendDescription.cpp
     NetworkEngine/StreamsFile.cpp
     NetworkEngine/StreamConfig.cpp
