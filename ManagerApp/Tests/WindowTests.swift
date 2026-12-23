@@ -1,0 +1,211 @@
+// What the window says in each situation (#38), run by main.swift
+
+import Foundation
+
+func testWindow(messagesFolder: String) {
+    testChannels()
+    testStreamTexts()
+    testClockTexts()
+    testNetworkTexts()
+    testStats()
+    testProblems()
+    do {
+        try testSampleFiles(messagesFolder)
+    } catch {
+        expectTrue(false, "sample files: \(error)")
+    }
+}
+
+private func blocks(_ streams: [StreamReading], _ direction: StreamDirection = .receive) -> String {
+    channelBlocks(streams, direction: direction).map { "\($0.channels.text) \($0.name ?? "free")" }
+        .joined(separator: ", ")
+}
+
+private func testChannels() {
+    expectEqual(DeviceChannels(first: 9, count: 2)?.text(.receive) ?? "nil", "Inputs 9-10", "inputs")
+    expectEqual(DeviceChannels(first: 11, count: 1)?.text(.receive) ?? "nil", "Input 11", "one input")
+    expectEqual(DeviceChannels(first: 3, count: 8)?.text(.send) ?? "nil", "Outputs 3-10", "outputs")
+    expectEqual(DeviceChannels(first: 128, count: 1)?.text(.send) ?? "nil", "Output 128", "last output")
+    expectEqual(DeviceChannels(first: 9, count: 2)?.spokenText(.receive) ?? "nil", "Inputs 9 to 10", "spoken inputs")
+    for (first, count) in [(0, 1), (1, 0), (1, 129), (128, 2), (129, 1), (.max, 1), (1, .max), (.min, .min), (5, -1)] {
+        expectTrue(DeviceChannels(first: first, count: count) == nil, "\(count) channels from \(first)")
+    }
+
+    expectEqual(blocks([]), "1-128 free", "empty device")
+    expectEqual(blocks(Situation.running), "1-8 Stage Box 1-8, 9-10 FOH Mix, 11-128 free", "inputs in use")
+    expectEqual(blocks(Situation.running, .send), "1-2 Playback, 3-10 Reaper stems, 11-128 free", "outputs in use")
+    let gap = [reading("B", first: 127, count: 2), reading("A", first: 2, count: 1)]
+    expectEqual(blocks(gap), "1 free, 2 A, 3-126 free, 127-128 B", "free channels between streams")
+    let shared = [reading("A", first: 1, count: 8), reading("B", first: 3, count: 2)]
+    expectEqual(blocks(shared), "1-8 A, 3-4 B, 9-128 free", "two streams on the same channels")
+    expectTrue(channelBlocks(Situation.many, direction: .receive).count == 128, "no free input")
+    expectTrue(Set(channelBlocks(gap, direction: .receive).map(\.id)).count == 4, "a row has an ID of its own")
+}
+
+private func testStreamTexts() {
+    let faulty = Situation.faulty
+    func row(_ stream: StreamReading) -> String { stream.fault?.text ?? stream.rowText }
+    expectEqual(faulty.map(row).joined(separator: ", "),
+                "Inputs 1-8, No packets for 12 s, Wrong format, Outputs 1-2, Could not start", "rows")
+    expectEqual(faulty[0].spokenRowText, "Inputs 1 to 8", "row for VoiceOver")
+    expectEqual(faulty[1].spokenRowText, "No packets for 12 s", "fault for VoiceOver")
+    expectEqual(row(silent("A", seconds: nil, first: 1, count: 1)), "No packets", "no packet ever")
+    expectEqual(row(silent("A", seconds: 200, first: 1, count: 1)), "No packets for 3 min", "minutes")
+    expectEqual(row(silent("A", seconds: .max / 1000, first: 1, count: 1)), "No packets for 596 h", "a wrong age")
+    expectEqual(row(reading("A", first: 1, count: 1, .turnedOff)), "Off", "turned off")
+    expectEqual(row(reading("A", first: 1, count: 1, nil)), "Input 1", "not known yet")
+    expectEqual(row(Situation.waiting[0]), "Inputs 1-8", "waiting: the sidebar says it once, over the streams")
+    expectTrue(StreamGroups(Situation.waiting).isWaitingForApp && !StreamGroups(faulty).isWaitingForApp, "waiting")
+    expectEqual(row(reading("A", first: 400, count: 2)), "", "channels that the device doesn't have")
+
+    func facts(_ stream: StreamReading, among streams: [StreamReading]) -> String { text(stream.faultFacts(among: streams)) }
+    expectEqual(facts(faulty[1], among: faulty), "Other streams: Arriving", "one silent stream")
+    let allSilent = [faulty[1], silent("B", seconds: 3, first: 1, count: 1)]
+    expectEqual(facts(allSilent[0], among: allSilent), "Other streams: Not arriving", "all silent")
+    expectEqual(facts(faulty[1], among: [faulty[1], faulty[3]]), "", "send streams say nothing about it")
+    expectEqual(facts(faulty[2], among: faulty), "Set up as: 1 ch", "wrong format")
+    expectEqual(facts(faulty[4], among: faulty), "Reason: No network interface \"en7\"", "failed start")
+    expectEqual(facts(reading("A", first: 1, count: 1, .failedToStart(reason: nil)), among: []), "", "no reason yet")
+    expectEqual(facts(faulty[0], among: faulty), "", "no fault")
+
+    expectEqual(text(faulty[0].networkFacts),
+                "Address: 239.69.12.1:5004; Sender: 10.46.70.20; Format: L24, 48 kHz, 1 ms", "advanced, receive")
+    expectEqual(text(faulty[3].networkFacts), "Address: 239.69.1.2:5004; Format: L24, 48 kHz, 1 ms", "advanced, send")
+    expectEqual(kilohertzText(44100), "44.1", "44.1 kHz")
+
+    expectEqual(singleLine("B\u{fc}hne \"Links\" \\ 1\t\u{7}\n2\u{2028}3"), "B\u{fc}hne \"Links\" \\ 1 2 3",
+        "name in one line")
+    expectEqual(singleLine("e\u{301} \u{1F468}\u{200D}\u{1F469}"), "e\u{301} \u{1F468}\u{200D}\u{1F469}",
+        "joined characters")
+    let mixed = [reading("C", first: 9, count: 1), reading("S", .send, first: 1, count: 1),
+                 reading("None", first: 500, count: 1), reading("A", first: 1, count: 1)]
+    expectEqual(StreamGroups(mixed).all.map(\.name).joined(separator: " "), "A C None S", "order of the sidebar")
+}
+
+private func text(_ facts: [Fact]) -> String { facts.map { "\($0.label): \($0.value)" }.joined(separator: "; ") }
+
+private func testClockTexts() {
+    func clock(_ ptp: DriverMessage.Ptp?, _ source: DriverMessage.Clock.Source = .ptp,
+        isStable: Bool = true) -> String {
+        guard let status = driverData([], ptp: ptp, source: source, isStable: isStable).status else { return "" }
+        let fault = NetworkFault(status)
+        return [ClockState(status)?.text ?? "nil", fault?.text, fault?.detail].compactMap { $0 }.joined(separator: " | ")
+    }
+    expectEqual(clock(ptp()), "Locked", "locked")
+    expectEqual(clock(ptp(.acquiring)), "Locking", "a clock is there")
+    expectEqual(clock(noClock), "None | No clock on domain 0. | Domain 3 has one.", "clock on another domain")
+    expectEqual(clock(ptp(.acquiring, domain: 7, grandmaster: nil)), "None | No clock on domain 7.", "no clock at all")
+    expectEqual(clock(ptp(.holdover)), "None | No clock on domain 0.", "the clock has gone")
+    expectEqual(clock(ptp(.acquiring, grandmaster: nil,
+        otherDomain: "no master on domain 0; no more Announces on other domains")),
+                "None | No clock on domain 0.", "the other domain has gone too")
+    expectEqual(clock(ptp(isGrandmaster: true)), "This Mac", "this Mac is the clock")
+    expectEqual(clock(ptp(.other)), "nil", "state of a newer driver")
+    expectEqual(clock(nil, .internal), "Off", "PTP is off")
+    expectEqual(clock(nil, .stream), "From a stream", "a stream sets the rate")
+    expectEqual(clock(nil, .stream, isStable: false), "Locking", "not yet")
+    expectTrue(NetworkFault(nil) == nil, "no status")
+    expectTrue(noClock.otherDomainNumber == 3 &&
+                   ptp(otherDomain: "Announces on domain 99999999999999999999").otherDomainNumber == nil, "domain number")
+}
+
+private func testNetworkTexts() {
+    let names = ["en0": "Ethernet", "en7": "USB LAN", "10.0.0.5": "Ethernet"]
+    func network(_ interfaces: [String?], _ isAdvanced: Bool = false) -> String {
+        networkText(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }, names: names,
+            isAdvanced: isAdvanced)
+    }
+    expectEqual(network(["en0", "en0", nil]), "Ethernet", "one network")
+    expectEqual(network(["en0"], true), "Ethernet (en0)", "advanced")
+    expectEqual(network(["en7", "en0"]), "Ethernet, USB LAN", "two networks")
+    expectEqual(network(["en9"], true), "en9", "an interface that has gone")
+    expectEqual(network(["10.0.0.5"]), "Ethernet", "set by its address")
+    expectEqual(network([nil]), "", "the driver chooses")
+}
+
+private func testStats() {
+    func figures(_ figures: [Figure]) -> String {
+        figures.map { ($0.isBad ? "!" : "") + ($0.text.isEmpty ? "-" : $0.text) }.joined(separator: " ")
+    }
+    func receive(_ stream: StreamReading) -> String {
+        let row = ReceiveStats(stream)
+        return figures([row.packets, row.margin, row.lost, row.late, row.missed, row.refused])
+    }
+    func send(_ stream: StreamReading) -> String {
+        let row = SendStats(stream)
+        return figures([row.packets, row.bitRate, row.sent, row.skipped, row.errors])
+    }
+    let faulty = Situation.faulty
+    expectEqual(receive(faulty[0]), "1,000 6.8 3 0 0 0", "an old loss isn't bad")
+    expectEqual(receive(faulty[1]), "!0 - 0 0 0 0", "no packets")
+    expectEqual(receive(faulty[2]), "0 - 0 0 0 !84,120 (+1,000)", "wrong format")
+    expectEqual(receive(Situation.waiting[0]), "- - - - - -", "waiting for an app")
+    expectEqual(send(faulty[3]), "1,000 2.3 11,880,214 0 0", "send stream")
+    expectEqual(send(faulty[4]), "!0 0.0 9,780,096 0 0", "send stream that could not start")
+
+    let bad = reading("A", first: 1, count: 1,
+                      total: .receive(.init(packetsReceived: 5000, packetsLost: 7, outOfOrderPackets: 2, lateDrops: 3,
+                                            earlyDrops: 4, foreignDrops: 9, missedPlayout: 5, smallestMarginMs: -0.04)),
+                      new: .receive(.init(packetsReceived: 998, packetsLost: 2, outOfOrderPackets: 2, lateDrops: 3,
+                                          earlyDrops: 1, foreignDrops: 9, missedPlayout: 1)))
+    expectEqual(receive(bad), "998 !0.0 !7 (+2) !3 (+3) !5 (+1) 0", "what goes wrong now")
+    expectEqual(figures(ReceiveStats(bad).details.map(\.figure)), "0.0 !4 (+1) 2 9 0", "details")
+    let failing = reading("A", .send, first: 1, count: 1, total: .send(.init(packetsSent: 10, sendErrors: 6,
+        packetsSkipped: 4)),
+                          new: .send(.init(packetsSent: 0, sendErrors: 5, packetsSkipped: 1)))
+    expectEqual(send(failing), "0 0.0 10 !4 (+1) !6 (+5)", "sends that fail")
+
+    guard let status = driverData([]).status else { return }
+    expectEqual(text(clockFacts(status)),
+                "State: Locked; Clock ID: 00-1D-C1-FF-FE-D1-7B-F3; PTP domain: 0; Path delay: 84.2 \u{b5}s", "clock facts")
+
+    var history = FaultHistory()
+    history.add(driverData(faulty), at: situationTime)
+    let report = statsReport(driverData(faulty), history: history, appVersion: "0.1.0 build 25", now: situationTime)
+    for line in ["Driver\t0.1.0 build 25 (abc1234)", "Comms Program\t0\t\t0\t0\t0\t84,120 (+1,000)\t0.0\t0\t0\t0\t0",
+                 "Reaper stems\t0\t0.0\t9,780,096\t0\t0", "\tFOH Mix\tNo packets for 12 s"] {
+        expectTrue(report.components(separatedBy: "\n").contains(line), "report has \"\(line)\":\n\(report)")
+    }
+}
+
+private func testProblems() {
+    func problem(_ connection: DriverConnection, isInstalled: Bool = true) -> String {
+        guard let problem = DriverProblem(connection, isInstalled: isInstalled, appVersion: "1.0") else { return "nil" }
+        return ([problem.title] + problem.facts.map { "\($0.label) \($0.value)" } + (problem.action == nil ? [] : ["restart"]))
+            .joined(separator: " | ")
+    }
+    expectEqual(problem(.notReadYet), "nil", "not read yet")
+    expectEqual(problem(.connected(driverData([]))), "nil", "connected")
+    expectEqual(problem(.noDriver), "Driver not loaded | restart", "not loaded")
+    expectEqual(problem(.noDriver, isInstalled: false), "Driver not installed", "not installed")
+    expectEqual(problem(.tooOld(version: "0.1.0 build 24")), "Driver too old | Version 0.1.0 build 24", "old driver")
+    expectEqual(problem(.tooOld(version: nil)), "Driver too old", "old driver without a version")
+    expectEqual(problem(.otherProtocol(major: 2, minor: 0, version: "3.0")),
+                "AES67 Manager too old | Version 1.0 | Driver 3.0", "old app")
+    expectEqual(problem(.otherProtocol(major: 0, minor: 0, version: "0.1")), "Driver too old | Version 0.1",
+        "older protocol")
+    expectEqual(problem(.noValidAnswer(version: "2.0")), "No answer from the driver | Version 2.0", "no answer")
+}
+
+/// The driver's own messages, as the window shows them
+private func testSampleFiles(_ folder: String) throws {
+    func read(_ name: String) throws -> String { try String(contentsOfFile: "\(folder)/\(name).json", encoding: .utf8) }
+    let list = try DriverMessage.decode(DriverMessage.StreamList.self, from: read("aesl"))
+    let status = try DriverMessage.decode(DriverMessage.Status.self, from: read("aess"))
+    let streams = streamReadings(list: list, status: status, earlier: nil)
+    let groups = StreamGroups(streams)
+    func rows(_ streams: [StreamReading]) -> String {
+        streams.map { "\($0.name): \($0.fault?.text ?? $0.rowText)" }.joined(separator: "; ")
+    }
+    expectEqual(rows(groups.receive), "B\u{fc}hne \"Links\" \\ 1: Inputs 1-2; Talkback: Input 3", "sample, receive")
+    expectEqual(rows(groups.send), "Mac to desk: Could not start", "sample, send")
+    expectEqual(rows(groups.other), "Edited by hand: Could not start", "sample, without a direction")
+    expectEqual(text(groups.other[0].faultFacts(among: streams)), "Reason: Can't read the entry", "sample, reason")
+    expectEqual(text(groups.send[0].networkFacts), "Address: 239.69.1.2:5004; Format: L24, 48 kHz, 0.125 ms",
+        "sample, facts")
+    expectTrue(ClockState(status) == .locked && NetworkFault(status) == nil, "sample, clock")
+
+    let withoutClock = try DriverMessage.decode(DriverMessage.Status.self, from: read("aess-no-master"))
+    expectTrue(NetworkFault(withoutClock)?.text == "No clock on domain 0." &&
+                   NetworkFault(withoutClock)?.detail == "Domain 1 has one.", "sample without a clock")
+}

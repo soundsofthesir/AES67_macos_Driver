@@ -29,30 +29,34 @@ echo "Building AES67 Manager..."
 SOURCES=(
   Models/Localization.swift
   Models/AppSettings.swift
-  Models/StreamInfo.swift
-  Models/SystemChecks.swift
-  Models/ChannelRange.swift
-  Models/StreamValidation.swift
-  Models/SDPImport.swift
-  Models/ConfigurationStore.swift
+  Models/DeviceChannels.swift
   Models/DriverMessages.swift
   Models/StreamReading.swift
+  Models/StreamText.swift
   Models/DriverSession.swift
   Models/CoreAudioDriverSource.swift
   Models/DriverMonitor.swift
-  Models/DriverManager.swift
-  Models/SpokenText.swift
-  Models/MenuBarManager.swift
-  Views/ContentView.swift
-  Views/StreamListView.swift
-  Views/StreamDetailView.swift
-  Views/AddStreamView.swift
+  Models/ClockText.swift
+  Models/FaultHistory.swift
+  Models/ClockHistory.swift
+  Models/Stats.swift
+  Models/DriverProblem.swift
+  Models/ManagerModel.swift
+  Models/SystemChecks.swift
+  Models/DeviceControl.swift
+  Models/LaunchAtLogin.swift
+  Views/Parts.swift
+  Views/Sidebar.swift
+  Views/StreamPane.swift
+  Views/ChannelsView.swift
+  Views/ClockGraph.swift
+  Views/StatsTables.swift
+  Views/StatsView.swift
+  Views/MainWindow.swift
+  Views/MenuPanel.swift
   Views/SettingsView.swift
-  Views/ChannelMappingView.swift
-  Views/ChannelMapDiagnosticView.swift
-  Views/QuickStartView.swift
-  Views/PTPDiagnosticView.swift
-  Views/AudioStatusView.swift
+  Views/SystemChecksView.swift
+  Views/ManagerCommands.swift
   AES67ManagerApp.swift
 )
 
@@ -82,7 +86,8 @@ for ARCH in arm64 x86_64; do
     -framework Foundation \
     -framework AppKit \
     -framework CoreAudio \
-    -framework UniformTypeIdentifiers \
+    -framework Charts \
+    -framework ServiceManagement \
     "${SOURCES[@]}" || compile_failed
 done
 lipo -create -output AES67Manager AES67Manager-arm64 AES67Manager-x86_64

@@ -1157,43 +1157,36 @@ message(STATUS "Run benchmarks manually: ./BenchmarkIOHandler")
 if(APPLE)
     find_program(SWIFTC_EXECUTABLE swiftc REQUIRED)
     set(MANAGER_APP_DIR ${CMAKE_SOURCE_DIR}/ManagerApp)
+    set(MANAGER_APP_SOURCES
+        ${MANAGER_APP_DIR}/Models/Localization.swift
+        ${MANAGER_APP_DIR}/Models/AppSettings.swift
+        ${MANAGER_APP_DIR}/Models/DeviceChannels.swift
+        ${MANAGER_APP_DIR}/Models/DriverMessages.swift
+        ${MANAGER_APP_DIR}/Models/StreamReading.swift
+        ${MANAGER_APP_DIR}/Models/StreamText.swift
+        ${MANAGER_APP_DIR}/Models/DriverSession.swift
+        ${MANAGER_APP_DIR}/Models/CoreAudioDriverSource.swift
+        ${MANAGER_APP_DIR}/Models/DriverMonitor.swift
+        ${MANAGER_APP_DIR}/Models/ClockText.swift
+        ${MANAGER_APP_DIR}/Models/FaultHistory.swift
+        ${MANAGER_APP_DIR}/Models/ClockHistory.swift
+        ${MANAGER_APP_DIR}/Models/Stats.swift
+        ${MANAGER_APP_DIR}/Models/DriverProblem.swift
+        ${MANAGER_APP_DIR}/Models/ManagerModel.swift
+        ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+        ${MANAGER_APP_DIR}/Tests/Situations.swift
+        ${MANAGER_APP_DIR}/Tests/WindowTests.swift
+        ${MANAGER_APP_DIR}/Tests/HistoryTests.swift
+        ${MANAGER_APP_DIR}/Tests/ModelTests.swift
+        ${MANAGER_APP_DIR}/Tests/DriverTests.swift
+        ${MANAGER_APP_DIR}/Tests/main.swift)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
         COMMAND ${SWIFTC_EXECUTABLE} -warnings-as-errors
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
-            ${MANAGER_APP_DIR}/Models/Localization.swift
-            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
-            ${MANAGER_APP_DIR}/Models/ChannelRange.swift
-            ${MANAGER_APP_DIR}/Models/AppSettings.swift
-            ${MANAGER_APP_DIR}/Models/StreamInfo.swift
-            ${MANAGER_APP_DIR}/Models/SpokenText.swift
-            ${MANAGER_APP_DIR}/Models/StreamValidation.swift
-            ${MANAGER_APP_DIR}/Models/SDPImport.swift
-            ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
-            ${MANAGER_APP_DIR}/Models/DriverMessages.swift
-            ${MANAGER_APP_DIR}/Models/StreamReading.swift
-            ${MANAGER_APP_DIR}/Models/DriverSession.swift
-            ${MANAGER_APP_DIR}/Models/CoreAudioDriverSource.swift
-            ${MANAGER_APP_DIR}/Models/DriverMonitor.swift
-            ${MANAGER_APP_DIR}/Tests/DriverTests.swift
-            ${MANAGER_APP_DIR}/Tests/main.swift
-        DEPENDS ${MANAGER_APP_DIR}/Models/Localization.swift
-            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
-            ${MANAGER_APP_DIR}/Models/ChannelRange.swift
-            ${MANAGER_APP_DIR}/Models/StreamInfo.swift
-            ${MANAGER_APP_DIR}/Models/SpokenText.swift
-            ${MANAGER_APP_DIR}/Models/StreamValidation.swift
-            ${MANAGER_APP_DIR}/Models/SDPImport.swift
-            ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
-            ${MANAGER_APP_DIR}/Models/DriverMessages.swift
-            ${MANAGER_APP_DIR}/Models/StreamReading.swift
-            ${MANAGER_APP_DIR}/Models/DriverSession.swift
-            ${MANAGER_APP_DIR}/Models/CoreAudioDriverSource.swift
-            ${MANAGER_APP_DIR}/Models/DriverMonitor.swift
-            ${MANAGER_APP_DIR}/Tests/DriverTests.swift
-            ${MANAGER_APP_DIR}/Tests/main.swift
-            ${MANAGER_APP_DIR}/Models/AppSettings.swift
+            ${MANAGER_APP_SOURCES}
+        DEPENDS ${MANAGER_APP_SOURCES}
         COMMENT "Building ManagerApp helper tests"
         VERBATIM
     )

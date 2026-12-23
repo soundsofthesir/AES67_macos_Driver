@@ -1,23 +1,22 @@
 import Foundation
 
-/// The values from the Settings window that other parts of the app use. One
-/// that was never set, or can't be used, gives its default.
+/// What the Settings window stores. One that was never set has its default.
 struct AppSettings {
-    static let portRange = 1024...65535
-
-    var defaults = UserDefaults.standard
-
-    var isAutoRefreshOn: Bool {
-        defaults.object(forKey: "autoRefresh") as? Bool ?? true
+    private enum Key {
+        static let advancedView = "advancedView"
+        static let showInMenuBar = "showInMenuBar"
     }
 
-    var defaultPort: UInt16 {
-        let port = defaults.integer(forKey: "defaultPort")
-        return Self.portRange.contains(port) ? UInt16(port) : 5004
+    /// Nil keeps nothing, for tests and pictures
+    var defaults: UserDefaults?
+
+    var isAdvanced: Bool {
+        get { defaults?.object(forKey: Key.advancedView) as? Bool ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.advancedView) }
     }
 
-    var defaultTTL: UInt8 {
-        let ttl = defaults.integer(forKey: "defaultMulticastTTL")
-        return (1...255).contains(ttl) ? UInt8(ttl) : 32
+    var isInMenuBar: Bool {
+        get { defaults?.object(forKey: Key.showInMenuBar) as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: Key.showInMenuBar) }
     }
 }

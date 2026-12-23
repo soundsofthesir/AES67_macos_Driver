@@ -1,0 +1,194 @@
+import SwiftUI
+
+struct MainWindow: View {
+    @ObservedObject var model: ManagerModel
+    @ObservedObject var device: DeviceControl
+
+    /// As wide as the toolbar needs in the advanced view
+    static let smallestSize = CGSize(width: 760, height: 400)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let fault = model.networkFault { NetworkFaultBar(fault: fault) }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: Self.smallestSize.width, minHeight: Self.smallestSize.height)
+        .background(WindowVisibility { model.setVisible(.window, $0) })
+        .toolbar { MainToolbar(model: model) }
+        .navigationTitle("AES67 Manager")
+    }
+
+    @ViewBuilder private var content: some View {
+        if let problem = model.problem {
+            ProblemView(problem: problem, device: device)
+        } else if let data = model.data {
+            switch model.tab {
+            case .streams where data.streams.isEmpty: Text("No streams").font(.title2)
+            case .streams: StreamsView(model: model)
+            case .channels: ChannelsView(streams: data.streams) { model.select($0) }
+            case .stats: StatsView(model: model, data: data)
+            }
+        }
+    }
+}
+
+private struct StreamsView: View {
+    @ObservedObject var model: ManagerModel
+
+    var body: some View {
+        // Under the toolbar, as the switch in it must stay in its place in every
+        // tab. A NavigationSplitView moves it to the right of the sidebar.
+        HSplitView {
+            Sidebar(groups: model.groups,
+                    selection: Binding(get: { model.selectedStream?.id }, set: { model.select($0) }))
+                .frame(minWidth: 216, maxWidth: 360, maxHeight: .infinity)
+            if let stream = model.selectedStream {
+                StreamPane(stream: stream, streams: model.data?.streams ?? [],
+                           lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced)
+                    .id(stream.id)  // another stream starts at the top
+                    .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(1)
+            }
+        }
+    }
+}
+
+private struct MainToolbar: ToolbarContent {
+    @ObservedObject var model: ManagerModel
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            if model.data != nil {
+                Picker("View", selection: $model.tab) {
+                    ForEach(model.tabs, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+        }
+        ToolbarItem(placement: .primaryAction) { Spacer() }
+        facts
+        ToolbarItem(placement: .primaryAction) { SettingsButton() }
+    }
+
+    @ToolbarContentBuilder private var facts: some ToolbarContent {
+        let item = ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 16) {
+                if !network.isEmpty { ToolbarFact(label: localized("Network"), value: network) }
+                if let clock { ToolbarFact(label: localized("Clock"), value: clock.text, detail: domain,
+                    isBad: clock == .none) }
+            }
+            .padding(.horizontal, 8)
+        }
+        // Not in a capsule, as a button is
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            item.sharedBackgroundVisibility(.hidden)
+        } else {
+            item
+        }
+        #else
+        item
+        #endif
+    }
+
+    private var network: String {
+        networkText(model.data?.streams ?? [], names: model.interfaceNames, isAdvanced: model.isAdvanced)
+    }
+
+    private var clock: ClockState? { model.data?.status.flatMap { ClockState($0) } }
+
+    private var domain: String {
+        guard model.isAdvanced, let ptp = model.data?.status?.ptp else { return "" }
+        return localized(", domain %@", "\(ptp.domain)")
+    }
+}
+
+extension ManagerTab {
+    var title: String {
+        switch self {
+        case .streams: return localized("Streams")
+        case .channels: return localized("Channels")
+        case .stats: return localized("Stats")
+        }
+    }
+}
+
+private struct ToolbarFact: View {
+    let label: String
+    let value: String
+    var detail = ""
+    var isBad = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundColor(.secondary)
+            HStack(spacing: 0) {
+                if isBad { FaultText(text: value) } else { Text(value) }
+                Text(detail)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value + detail)
+    }
+}
+
+private struct SettingsButton: View {
+    var body: some View {
+        if #available(macOS 14, *) {
+            SettingsLink { label }.help("Settings")
+        } else {
+            Button { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) } label: { label }
+                .help("Settings")
+        }
+    }
+
+    private var label: some View { Label("Settings", systemImage: "slider.horizontal.3") }
+}
+
+private struct NetworkFaultBar: View {
+    let fault: NetworkFault
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                FaultText(text: fault.text).fontWeight(.semibold)
+                if let detail = fault.detail { Text(detail) }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .accessibilityElement(children: .combine)
+            Divider()
+        }
+        .onAppear(perform: announce)
+    }
+
+    private func announce() {
+        guard let window = NSApp.mainWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+            .announcement: [fault.text, fault.detail].compactMap { $0 }.joined(separator: " "),
+            .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
+    }
+}
+
+private struct ProblemView: View {
+    let problem: DriverProblem
+    @ObservedObject var device: DeviceControl
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(problem.title).font(.title2)
+            if !problem.facts.isEmpty { FactList(facts: problem.facts) }
+            if problem.action == .restartCoreAudio {
+                Button("Restart Core Audio") { device.restartCoreAudio() }
+                    .disabled(device.isRestarting)
+                Text("Sound stops for a moment").foregroundColor(.secondary)
+            }
+        }
+        .padding(24)
+    }
+}

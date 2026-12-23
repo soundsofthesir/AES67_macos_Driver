@@ -1,0 +1,148 @@
+import Foundation
+
+enum StreamDirection: String {
+    case send, receive
+}
+
+/// What is wrong with a stream now
+enum StreamFault: Equatable {
+    /// `seconds` is the driver's figure, and nil if no packet has ever come
+    case noPackets(seconds: Int?)
+    case wrongFormat
+    case couldNotStart(reason: String?)
+
+    /// The reason has a line of its own
+    var text: String {
+        switch self {
+        case .noPackets(let seconds?): return localized("No packets for %@", durationText(seconds))
+        case .noPackets(nil): return localized("No packets")
+        case .wrongFormat: return localized("Wrong format")
+        case .couldNotStart: return localized("Could not start")
+        }
+    }
+}
+
+/// "12 s", "3 min" or "2 h"
+func durationText(_ seconds: Int) -> String {
+    switch seconds {
+    case ..<60: return localized("%lld s", max(0, seconds))
+    case ..<3600: return localized("%lld min", seconds / 60)
+    default: return localized("%lld h", seconds / 3600)
+    }
+}
+
+/// A line of facts, as "Format" and "L24, 48 kHz, 1 ms"
+struct Fact: Equatable, Identifiable {
+    let label: String
+    let value: String
+    var id: String { label }
+}
+
+/// Names and reasons can hold line breaks and other control characters
+func singleLine(_ text: String) -> String {
+    var line = String.UnicodeScalarView()
+    for scalar in text.unicodeScalars {
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: line.append(" ")
+        default: line.append(scalar)
+        }
+    }
+    return String(line).split(separator: " ").joined(separator: " ")
+}
+
+/// "44.1" for 44100 Hz
+func kilohertzText(_ sampleRate: Double) -> String {
+    (sampleRate / 1000).formatted(.number.precision(.fractionLength(0...3)).locale(textLocale ?? .current))
+}
+
+extension StreamReading {
+    var name: String {
+        let name = entry.name.map(singleLine) ?? ""
+        return name.isEmpty ? entry.address ?? localized("Unnamed stream") : name
+    }
+
+    /// Nil if the entry has none that the device has
+    var channels: DeviceChannels? {
+        guard let start = entry.firstDeviceChannel, (0..<DeviceChannels.limit).contains(start),
+              let count = entry.deviceChannels ?? entry.channels else { return nil }
+        return DeviceChannels(first: start + 1, count: count)
+    }
+
+    var fault: StreamFault? {
+        switch activity {
+        case .noPackets:
+            guard case .receive(let counters) = status?.counters else { return .noPackets(seconds: nil) }
+            return .noPackets(seconds: counters.lastPacketAgeMs.map { Int(min($0, UInt64(Int32.max)) / 1000) })
+        case .wrongFormat: return .wrongFormat
+        case .failedToStart(let reason): return .couldNotStart(reason: reason.map(singleLine))
+        case .playing, .waitingForApp, .turnedOff, nil: return nil
+        }
+    }
+
+    /// The second line in the sidebar while there is no fault
+    var rowText: String {
+        if activity == .turnedOff { return localized("Off") }
+        guard let channels, let direction = entry.direction else { return "" }
+        return channels.text(direction)
+    }
+
+    /// `rowText`, or the fault, for VoiceOver
+    var spokenRowText: String {
+        if let fault { return fault.text }
+        guard activity != .turnedOff, let channels, let direction = entry.direction else { return rowText }
+        return channels.spokenText(direction)
+    }
+
+    /// What is known about the fault, under its name
+    func faultFacts(among streams: [StreamReading]) -> [Fact] {
+        switch fault {
+        case .noPackets:
+            let others = streams.filter { $0.id != id && $0.entry.direction == .receive }.compactMap(\.activity)
+            if others.contains(.playing) {
+                return [Fact(label: localized("Other streams"), value: localized("Arriving"))]
+            }
+            return others.contains(.noPackets)
+                ? [Fact(label: localized("Other streams"), value: localized("Not arriving"))] : []
+        case .wrongFormat:
+            return entry.channels.map { [Fact(label: localized("Set up as"), value: localized("%lld ch", $0))] } ?? []
+        case .couldNotStart(let reason?): return [Fact(label: localized("Reason"), value: reason)]
+        case .couldNotStart(nil), nil: return []
+        }
+    }
+
+    /// Address, sender and format, for the advanced view
+    var networkFacts: [Fact] {
+        var facts: [Fact] = []
+        if let address = entry.address {
+            // A port has no thousands separator
+            facts.append(Fact(label: localized("Address"), value: entry.port.map { "\(address):\($0)" } ?? address))
+        }
+        if entry.direction == .receive, let sender = entry.sourceAddress ?? entry.originAddress {
+            facts.append(Fact(label: localized("Sender"), value: sender))
+        }
+        let format = [entry.encoding, entry.sampleRate.map { localized("%@ kHz", kilohertzText($0)) },
+                      entry.packetTimeMs.map { localized("%@ ms", String(format: "%g", $0)) }].compactMap { $0 }
+        if !format.isEmpty { facts.append(Fact(label: localized("Format"), value: format.joined(separator: ", "))) }
+        return facts
+    }
+}
+
+/// The streams as the sidebar has them
+struct StreamGroups: Equatable {
+    let receive: [StreamReading]
+    let send: [StreamReading]
+    /// Entries edited by hand, without a direction that can be read
+    let other: [StreamReading]
+
+    init(_ streams: [StreamReading]) {
+        func group(_ direction: StreamDirection?) -> [StreamReading] {
+            inChannelOrder(streams.filter { $0.entry.direction == direction }, channels: \.channels)
+        }
+        receive = group(.receive)
+        send = group(.send)
+        other = group(nil)
+    }
+
+    var all: [StreamReading] { receive + send + other }
+    var isWaitingForApp: Bool { receive.contains { $0.activity == .waitingForApp } }
+}
