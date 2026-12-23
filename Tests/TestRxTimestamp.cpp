@@ -714,6 +714,213 @@ void testBurstWithRepeatsAfterAResetReplacesNoSender() {
     }
 }
 
+// #552: where a stream stands when senders compete for it
+enum class Contest {
+    InUse,       // its confirmed sender has just stopped
+    AfterReset,  // the same, and placement started over
+    Unconfirmed  // it has heard one stray packet
+};
+constexpr Contest kContests[] = {Contest::InUse, Contest::AfterReset, Contest::Unconfirmed};
+
+const char* nameOf(Contest contest) {
+    switch (contest) {
+        case Contest::InUse: return ", old sender silent";
+        case Contest::AfterReset: return ", after a reset";
+        case Contest::Unconfirmed: return ", no sender yet";
+    }
+    return "";
+}
+
+// The packet, counted from 0, on which a sender that is alone is followed
+int followedAlone(Contest contest, const Format& format) {
+    switch (contest) {
+        case Contest::InUse: return format.runPackets() - 1;
+        case Contest::AfterReset: return format.runPackets();
+        case Contest::Unconfirmed: return RtpPlacement::kSourceSwitchPackets - 1;
+    }
+    return -1;
+}
+
+void startContest(Contest contest, const Format& format, NetworkTimeMapping& mapping, RtpPlacement& stream,
+                  int64_t& now) {
+    if (contest == Contest::Unconfirmed) {
+        stream.place(77777777, kSsrcA, format.frames, now);
+        now += format.frames;
+        return;
+    }
+    uint32_t ts = 5000;
+    for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+        stream.place(ts, kSsrcA, format.frames, now);
+    }
+    if (contest == Contest::AfterReset) {
+        mapping.reset(NetworkTimeMapping::kAnyTimeline);
+        stream.reset();
+    }
+}
+
+// #552: packets of others between a new sender's own must not set its run back
+void testNewSenderIsFollowedBetweenStrayPackets() {
+    std::cout << "A new sender is followed as soon as if it were alone while stray packets come" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const Contest contest : kContests) {
+            for (const bool newSsrcEachTime : {false, true}) {
+                for (const int every : {2, 5, 16, runPackets * 4 / 5}) {  // packets; the last is 40 ms
+                    NetworkTimeMapping mapping;
+                    RtpPlacement stream(format.config(), mapping);
+                    int64_t now = 30000;
+                    startContest(contest, format, mapping, stream, now);
+
+                    uint32_t newTs = 2000000000u;
+                    uint32_t strays = 0;
+                    int followedAt = -1;
+                    // The strays come for half a run before the new sender starts
+                    for (int i = -runPackets / 2; i < 4 * runPackets && followedAt < 0; ++i, now += format.frames) {
+                        if ((i + runPackets) % every == 0) {
+                            stream.place(3000000000u + strays * 1000003u, 0x1000u + (newSsrcEachTime ? strays : 0),
+                                         format.frames, now - format.frames / 2);
+                            ++strays;
+                        }
+                        if (i < 0) continue;
+                        if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                            followedAt = i;
+                        }
+                        newTs += format.frames;
+                    }
+                    CHECK(followedAt == followedAlone(contest, format),
+                          format.name << nameOf(contest) << ", a stray every " << every << " packets"
+                                      << (newSsrcEachTime ? ", each from another SSRC" : "")
+                                      << ": followed at packet " << followedAt);
+                }
+            }
+        }
+    }
+}
+
+// #552: with senders of equal strength one wins, as soon as if it were alone,
+// and it stays. More of them than the runs placement keeps make no difference
+void testOneOfSeveralEqualSendersWins() {
+    std::cout << "One of several senders that send equally often is followed, and kept" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        for (const Contest contest : kContests) {
+            for (const int senders : {2, RtpPlacement::kSenderRuns, RtpPlacement::kSenderRuns + 1, 20}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                int64_t now = 30000;
+                startContest(contest, format, mapping, stream, now);
+
+                int winner = -1;
+                int followedAt = -1;
+                int changes = 0;
+                int missed = 0;  // packets of the winner that did not play
+                for (int i = 0; i < 8 * runPackets; ++i, now += format.frames) {
+                    for (int k = 0; k < senders; ++k) {
+                        const uint32_t ts = static_cast<uint32_t>(k + 1) * 200000000u +
+                                            static_cast<uint32_t>(i) * format.frames;
+                        const bool accepted = stream.place(ts, 0x1000u + static_cast<uint32_t>(k), format.frames,
+                                                           now + k * static_cast<int64_t>(format.frames) / senders)
+                                                  .verdict == RtpPlacement::Verdict::Accepted;
+                        if (accepted && k != winner) {
+                            if (winner < 0) {
+                                followedAt = i;
+                            } else {
+                                ++changes;
+                            }
+                            winner = k;
+                        } else if (!accepted && k == winner) {
+                            ++missed;
+                        }
+                    }
+                }
+                CHECK(followedAt == followedAlone(contest, format),
+                      format.name << nameOf(contest) << ", " << senders << " senders: one followed at packet "
+                                  << followedAt);
+                CHECK(changes == 0 && missed == 0, format.name << nameOf(contest) << ", " << senders << " senders: "
+                                                               << changes << " changes after that, " << missed
+                                                               << " of its packets dropped");
+            }
+        }
+    }
+}
+
+// #552: the stream's own sender moves its timestamps while another one sends.
+// It keeps the stream, though the other one's run started before its own
+void testOwnSenderIsFollowedWhileAnotherSends() {
+    std::cout << "The sender in use is followed to new timestamps while another one sends" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        const auto late = static_cast<uint32_t>(-3 * format.linkOffset);
+        const auto early = static_cast<uint32_t>(3 * format.linkOffset);
+        for (const uint32_t jump : {2000000000u, late, early}) {
+            for (const int every : {1, runPackets * 4 / 5}) {
+                NetworkTimeMapping mapping;
+                RtpPlacement stream(format.config(), mapping);
+                uint32_t ts = 5000;
+                int64_t now = 30000;
+                for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+                    stream.place(ts, kSsrcA, format.frames, now);
+                }
+
+                ts += jump;
+                int followedAt = -1;
+                int accepted = 0;
+                int othersAccepted = 0;
+                for (int i = 0; i < 4 * runPackets; ++i, ts += format.frames, now += format.frames) {
+                    if (i % every == 0) {
+                        othersAccepted += stream.place(3000000000u + static_cast<uint32_t>(i) * format.frames, kSsrcB,
+                                                       format.frames, now - format.frames / 2)
+                                              .verdict == RtpPlacement::Verdict::Accepted;
+                    }
+                    if (stream.place(ts, kSsrcA, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                        if (followedAt < 0) followedAt = i;
+                        ++accepted;
+                    }
+                }
+                const auto by = static_cast<int32_t>(jump);
+                CHECK(followedAt == runPackets - 1 && accepted == 4 * runPackets - followedAt,
+                      format.name << ", jump " << by << ", another's packet every " << every
+                                  << ": followed at packet " << followedAt << ", " << accepted << " played");
+                CHECK(othersAccepted == 0, format.name << ", jump " << by << ", another's packet every " << every << ": "
+                                                       << othersAccepted << " of the other's played");
+            }
+        }
+    }
+}
+
+// #552: that must not let a few late packets of the old sender hold the stream
+void testLatePacketsOfTheOldSenderHoldNoStream() {
+    std::cout << "A new sender is followed while a few late packets of the old one still come" << std::endl;
+
+    for (const Format& format : kFormats) {
+        const int runPackets = format.runPackets();
+        NetworkTimeMapping mapping;
+        RtpPlacement stream(format.config(), mapping);
+        uint32_t ts = 5000;
+        int64_t now = 30000;
+        for (int i = 0; i < 20; ++i, ts += format.frames, now += format.frames) {
+            stream.place(ts, kSsrcA, format.frames, now);
+        }
+
+        ts -= static_cast<uint32_t>(3 * format.linkOffset);
+        uint32_t newTs = 2000000000u;
+        int followedAt = -1;
+        for (int i = 0; i < 4 * runPackets && followedAt < 0; ++i) {
+            if (i % 5 == 0) stream.place(ts, kSsrcA, format.frames, now - 1);
+            if (stream.place(newTs, kSsrcB, format.frames, now).verdict == RtpPlacement::Verdict::Accepted) {
+                followedAt = i;
+            }
+            ts += format.frames;
+            newTs += format.frames;
+            now += format.frames;
+        }
+        CHECK(followedAt == runPackets - 1, format.name << ": followed at packet " << followedAt);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Restarts
 // ---------------------------------------------------------------------------
@@ -1943,6 +2150,10 @@ int main() {
     testNewSenderAfterAResetIsFollowedWhenEveryPacketArrivesTwice();
     testSenderThatJumpsBackIsConfirmed();
     testBurstWithRepeatsAfterAResetReplacesNoSender();
+    testNewSenderIsFollowedBetweenStrayPackets();
+    testOneOfSeveralEqualSendersWins();
+    testOwnSenderIsFollowedWhileAnotherSends();
+    testLatePacketsOfTheOldSenderHoldNoStream();
     testRestartWithNewTimestampsReanchors();
     testNewSourceOnSameTimelineKeepsPlacement();
     testStreamsShareAlignment();

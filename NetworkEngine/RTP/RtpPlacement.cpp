@@ -21,7 +21,7 @@ RtpPlacement::RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept
 void RtpPlacement::reset() noexcept {
     haveSource_ = false;
     senderRun_ = {};
-    rivalRun_ = {};
+    rivalCount_ = 0;
     ownAnchor_ = NetworkTimeMapping::kUnset;
     privateAdjust_ = 0;
     followsShared_ = true;
@@ -49,6 +49,47 @@ bool RtpPlacement::isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t fra
 
 bool RtpPlacement::isCopyIn(const SenderRun& run, uint32_t networkTimestamp, uint32_t frames) const noexcept {
     return run.packets > 0 && isCopy(networkTimestamp, run.timestamp, frames);
+}
+
+template <typename Run>
+Run& RtpPlacement::runFor(uint32_t ssrc, std::array<Run, kSenderRuns>& runs, int& used, uint32_t frames,
+                          int64_t localArrival) const noexcept {
+    const auto end = runs.begin() + used;
+    const auto known = std::find_if(runs.begin(), end, [&](const Run& run) { return run.ssrc == ssrc; });
+    if (known != end) {
+        return *known;
+    }
+    auto slot = end;
+    if (used < kSenderRuns) {
+        ++used;
+    } else {
+        const auto worth = [&](const Run& run) {
+            return isOver(run.heardAt, frames, localArrival) ? int64_t{0} : run.length();
+        };
+        slot = std::min_element(runs.begin(), end, [&](const Run& a, const Run& b) {
+            const int64_t worthA = worth(a);
+            const int64_t worthB = worth(b);
+            return worthA != worthB ? worthA < worthB : a.heardAt > b.heardAt;
+        });
+    }
+    *slot = Run{};
+    slot->ssrc = ssrc;
+    return *slot;
+}
+
+bool RtpPlacement::isOver(int64_t heardAt, uint32_t frames, int64_t localArrival) const noexcept {
+    // Margins may differ by a quarter of a link offset from the first one's, so
+    // two packets' by twice that
+    return localArrival - heardAt > int64_t{kRunReachPackets} * frames + config_.linkOffsetFrames / 2;
+}
+
+bool RtpPlacement::waitsForSender(const CandidateRun& run, uint32_t frames, int64_t localArrival) const noexcept {
+    if (run.ssrc == ssrc_) {
+        return false;
+    }
+    const auto end = candidates_.begin() + candidateCount_;
+    const auto own = std::find_if(candidates_.begin(), end, [&](const CandidateRun& c) { return c.ssrc == ssrc_; });
+    return own != end && !isOver(own->heardAt, frames, localArrival) && 2 * own->length() >= run.length();
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
@@ -135,21 +176,21 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
                 confirmed_ = senderRun_.add(networkTimestamp, frames) || confirmed_;
             }
         } else {
-            if (ssrc != rivalSsrc_) {
-                rivalSsrc_ = ssrc;
-                rivalRun_ = {};
-            }
+            RivalRun& rival = runFor(ssrc, rivals_, rivalCount_, frames, localArrival);
             // A copy doesn't complete the change either: it would anchor the
             // stream as late as it is old (#539)
-            const bool copy = isCopyIn(rivalRun_, networkTimestamp, frames);
-            const bool advanced = !copy && rivalRun_.add(networkTimestamp, frames);
-            if (!copy && rivalRun_.packets == 1) {
-                rivalSince_ = localArrival;
+            const bool copy = isCopyIn(rival.run, networkTimestamp, frames);
+            const bool advanced = !copy && rival.run.add(networkTimestamp, frames);
+            if (!copy) {
+                rival.heardAt = localArrival;
+                if (rival.run.packets == 1) {
+                    rival.since = localArrival;
+                }
             }
             // After a reset the confirmed sender may still be sending: a few
             // packets that arrive before its next one don't replace it (#107).
             // Its next packet ends this, so the run also measures its silence
-            const bool replaces = !confirmed_ || localArrival - rivalSince_ >= config_.sourceSwitchFrames;
+            const bool replaces = !confirmed_ || localArrival - rival.since >= config_.sourceSwitchFrames;
             if (!advanced || !replaces) {
                 ++foreignDrops_;
                 return {Verdict::Foreign, arrivalAnchor, false};
@@ -279,33 +320,35 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // Another source, or a packet the window cannot hold. Count consecutive
     // packets from the same candidate whose timestamps advance plausibly and
     // whose margins agree (a catch-up burst's margins grow by a packet each).
-    // A copy of one of them is dropped and leaves the run as it is (#507).
-    const bool sameCandidate = candidateCount_ > 0 && ssrc == candidateSsrc_;
-    const bool copy = sameCandidate && isCopy(networkTimestamp, candidateTimestamp_, frames);
-    const auto advance = static_cast<int32_t>(networkTimestamp - candidateTimestamp_);
-    const bool continuesCandidate = sameCandidate && advance > 0 &&
-                                    advance <= kRunReachPackets * static_cast<int32_t>(frames) &&
-                                    std::llabs(margin - candidateFirstMargin_) <= marginTolerance;
-    if (continuesCandidate) {
-        ++candidateCount_;
-        candidateFrames_ += frames;
+    // A copy of one of them is dropped and leaves the run as it is (#507), and
+    // so do other candidates' packets (#552).
+    CandidateRun& run = runFor(ssrc, candidates_, candidateCount_, frames, localArrival);
+    const bool copy = run.packets > 0 && isCopy(networkTimestamp, run.timestamp, frames);
+    const auto advance = static_cast<int32_t>(networkTimestamp - run.timestamp);
+    const bool continuesRun = run.packets > 0 && advance > 0 &&
+                              advance <= kRunReachPackets * static_cast<int32_t>(frames) &&
+                              std::llabs(margin - run.firstMargin) <= marginTolerance;
+    if (continuesRun) {
+        ++run.packets;
+        run.received += frames;
     } else if (!copy) {
-        candidateCount_ = 1;
-        candidateFrames_ = frames;
-        candidateFirstMargin_ = margin;
-        candidateFirstTimestamp_ = networkTimestamp;
+        run.packets = 1;
+        run.received = frames;
+        run.firstMargin = margin;
+        run.firstTimestamp = networkTimestamp;
     }
     if (!copy) {
-        candidateSsrc_ = ssrc;
-        candidateTimestamp_ = networkTimestamp;
+        run.timestamp = networkTimestamp;
+        run.heardAt = localArrival;
+        // The time the run's timestamps cover. A normal sender's advance by a
+        // packet each, so this is the sum of its frames and costs it no time.
+        // In a burst sent all at once they can hardly advance, or its margins
+        // would not agree (#429)
+        run.covered = coveredFrames(run.firstTimestamp, networkTimestamp, frames);
     }
 
-    // The time the run's timestamps cover. A normal sender's advance by a
-    // packet each, so this is the sum of its frames and costs it no time. In
-    // a burst sent all at once they can hardly advance, or its margins would
-    // not agree (#429)
-    const int64_t covered = coveredFrames(candidateFirstTimestamp_, networkTimestamp, frames);
-    if (copy || !lastsLongEnough(candidateCount_, candidateFrames_, covered)) {
+    if (copy || !lastsLongEnough(run.packets, run.received, run.covered) ||
+        waitsForSender(run, frames, localArrival)) {
         if (ssrc != ssrc_) {
             ++foreignDrops_;
             return {Verdict::Foreign, position, false};
@@ -319,7 +362,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     }
 
     // Confirmed: follow this source from now on
-    const int runPackets = candidateCount_;
+    const int runPackets = run.packets;
     candidateCount_ = 0;
     const bool sameSource = ssrc == ssrc_;
     if (!sameSource) {
@@ -335,7 +378,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         return {Verdict::Accepted, position, false};
     }
 
-    Reanchor why = reanchorOf(candidateFirstMargin_, runPackets, marginOf(arrivalAnchor, frames, localArrival));
+    Reanchor why = reanchorOf(run.firstMargin, runPackets, marginOf(arrivalAnchor, frames, localArrival));
     why.ptpFixed = mapping_.fixed();
     // Pushed out by another stream's move, it must not move the mapping back:
     // that would push the other one out in turn, and so on without end
@@ -367,7 +410,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
                                                                                         : std::nullopt;
         };
         // Drift moves the margins bit by bit, and a jump of the timestamps at once
-        const bool jumped = std::llabs(candidateFirstMargin_ - std::max(recentMargin_, olderMargin_)) >
+        const bool jumped = std::llabs(run.firstMargin - std::max(recentMargin_, olderMargin_)) >
                             config_.linkOffsetFrames / 2;
         std::optional<int64_t> onShared;
         std::optional<int64_t> asBefore;
