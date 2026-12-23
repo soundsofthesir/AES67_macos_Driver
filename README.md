@@ -399,7 +399,7 @@ ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how t
 
 ## Contributing
 
-Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
+Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. Report a security problem in private, as [SECURITY.md](SECURITY.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
 
 ## License
 
