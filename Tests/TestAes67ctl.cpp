@@ -803,6 +803,132 @@ void testUnreadableStream() {
     CHECK(text.rfind("SAP stream  10.46.70.20  \n", 0) == 0 && text.size() < 300, "no name, and a long line cut");
 }
 
+UnreadableStream unreadable(const std::string& sdp, const std::string& sender, const std::string& problem) {
+    return {sdp, sender, problem, "<" + problem + ">"};
+}
+
+void testListedUnreadable() {
+    std::cout << "#579: a stream that can't be read is listed once, however it is found" << std::endl;
+    using Over = ListedStreams::Over;
+    const ListedUnreadable::Clock::time_point start{};
+    const std::string sdp = RtspTest::unreadableSdp("Odd");
+    for (const Over over : {Over::Sap, Over::Rtsp, Over::Nmos}) {
+        const Over other = over == Over::Sap ? Over::Rtsp : Over::Sap;
+        ListedUnreadable listed;
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "a"), over, start) == "<a>", "printed the first time");
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "a"), over, start).empty(), "not when it is announced again");
+        CHECK(listed.add(unreadable(sdp + "a=recvonly\r\n", "10.46.70.20", "b"), other, start).empty(),
+              "nor when it is found another way, in other words");
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "c"), over, start) == "<c>", "a new reason is printed");
+        CHECK(listed.add(unreadable(sdp, "169.254.1.2", "a"), over, start).empty(),
+              "the same o= line from the device's other address is the same stream");
+        CHECK(listed.add(unreadable(RtspTest::unreadableSdp("Two"), "10.46.70.20", "a"), over, start) == "<a>",
+              "another name is another stream");
+        std::string moved = sdp;
+        moved.replace(moved.find("239.69.1.1/"), 10, "239.69.1.2");
+        CHECK(listed.add(unreadable(moved, "10.46.70.20", "a"), over, start) == "<a>", "so is another group");
+        CHECK(listed.add(unreadable("v=0", "10.46.70.20", "a"), over, start) == "<a>", "and one that says nothing");
+    }
+
+    ListedUnreadable flooded;
+    size_t printed = 0;
+    for (size_t i = 0; i < ListedUnreadable::kMax; ++i) {
+        const std::string name = "S" + std::to_string(i);
+        printed += flooded.add(unreadable(RtspTest::unreadableSdp(name), "10.46.70.20", "a"), Over::Sap, start) == "<a>";
+    }
+    CHECK(printed == 1024, "the first 1024 are printed: " << printed);
+    CHECK(flooded.add(unreadable(RtspTest::unreadableSdp("S5"), "10.46.70.20", "a"), Over::Sap, start).empty(),
+          "one of those again doesn't fill the list");
+    std::string text = flooded.add(unreadable(sdp, "10.46.70.21", "a"), Over::Sap, start);
+    CHECK(text == "streams\n    more than 1024 can't be read: the others are not listed\n", "then it is full: " << text);
+    text = flooded.add(unreadable(sdp, "10.46.70.21", "b"), Over::Sap, start);
+    CHECK(text.empty(), "said once: " << text);
+    CHECK(flooded.senders(start).size() == 2, "a device whose stream isn't listed does announce one");
+}
+
+void testUnreadableSenders() {
+    std::cout << "#579: a Dante device whose announcements can't be read, and stop" << std::endl;
+    using std::chrono::seconds;
+    const ListedUnreadable::Clock::time_point start{};
+    const std::vector<DanteDevice> devices{{"Desk", {"10.46.70.40"}}};
+    const auto odd = unreadable(RtspTest::unreadableSdp("Odd"), "10.46.70.40", "a");
+    ListedUnreadable listed;
+    listed.add(odd, ListedStreams::Over::Sap, start);
+    listed.add(odd, ListedStreams::Over::Sap, start + seconds(30));
+    const auto gone = start + seconds(30) + SAPSessionTable::kDefaultTimeout;
+    SilentDante dante;
+    CHECK(dante.report(devices, listed.senders(start + seconds(1)), start + seconds(1)).empty(), "it announces a stream");
+    CHECK(dante.report(devices, listed.senders(gone - seconds(1)), gone - seconds(1)).empty(),
+          "for as long as one that can be read, since it was last heard");
+    CHECK(dante.report(devices, listed.senders(gone + seconds(40)), gone + seconds(40))
+                  .rfind("Dante device  10.46.70.40  Desk\n    announces no AES67 streams", 0) == 0,
+          "and is then said to announce none");
+
+    ListedUnreadable others;
+    others.add(odd, ListedStreams::Over::Rtsp, start);
+    CHECK(others.senders(start).empty(), "a description read over RTSP is no announcement");
+    for (size_t i = 0; i <= ListedUnreadable::kMax; ++i) {
+        others.add(unreadable("v=0", "sender " + std::to_string(i), "a"), ListedStreams::Over::Sap, start + seconds(i));
+    }
+    const auto senders = others.senders(start + seconds(1));
+    CHECK(senders.size() == ListedUnreadable::kMax &&
+              std::none_of(senders.begin(), senders.end(),
+                           [](const DiscoveredSession& s) { return s.sourceAddress == "sender 0"; }),
+          "a flood pushes out the sender not heard for longest: " << senders.size());
+}
+
+// Announces `sdp` from 127.0.0.1 ten times a second, to the listener on this
+// machine, while it exists
+class RepeatedAnnouncement {
+public:
+    explicit RepeatedAnnouncement(const std::string& sdp) {
+        // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
+        const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdp;
+        thread_ = std::thread([this, packet] {
+            const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(SAPListener::Config{}.port);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            while (running_) {
+                ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            ::close(fd);
+        });
+    }
+    ~RepeatedAnnouncement() {
+        running_ = false;
+        thread_.join();
+    }
+    RepeatedAnnouncement(const RepeatedAnnouncement&) = delete;
+    RepeatedAnnouncement& operator=(const RepeatedAnnouncement&) = delete;
+
+private:
+    std::atomic<bool> running_{true};
+    std::thread thread_;
+};
+
+void testFindUnreadableSession() {
+    std::cout << "#579: add receive --session names a stream that can't be read" << std::endl;
+    const RepeatedAnnouncement announcement(RtspTest::unreadableSdp("Odd"));
+    const auto errorFor = [](const std::string& name, const std::string& group) {
+        std::string error;
+        const MdnsFinder none = [] { return std::vector<MdnsService>{}; };
+        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), none, {none, none}, &error), "not found: " << name);
+        return error;
+    };
+    const std::string expected = "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast";
+    std::string error = errorFor("Odd", "");
+    CHECK(error == expected, "with the reason: " << error);
+    error = errorFor("Odd", "239.69.1.1");
+    CHECK(error == expected, "on its group too: " << error);
+    error = errorFor("Odd", "239.69.1.9");
+    CHECK(error.find("no stream named \"Odd\" on 239.69.1.9 found in 1 s") == 0, "but not on another: " << error);
+    error = errorFor("Even", "");
+    CHECK(error.find("no stream named \"Even\" found in 1 s") == 0, "nor for another name: " << error);
+}
+
 using RavennaClock = RavennaStreams::Clock;
 
 // Calls take() at `now` until `count` sessions have been read or a wait far
@@ -814,6 +940,7 @@ RavennaStreams::Found readUntil(RavennaStreams& streams, size_t count, RavennaCl
         const auto found = streams.take(now);
         all.sessions.insert(all.sessions.end(), found.sessions.begin(), found.sessions.end());
         all.failures += found.failures;
+        all.unreadable.insert(all.unreadable.end(), found.unreadable.begin(), found.unreadable.end());
         if (all.sessions.size() >= count && !streams.waiting()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -939,15 +1066,36 @@ void testRavennaStreams() {
         // Nothing answers on 127.0.0.2, which is tried last
         const std::vector<MdnsService> services{{"Odd", {"127.0.0.1", "127.0.0.2"}, unreadable.port()}};
         RavennaStreams streams([&services] { return services; });
-        std::string failures;
+        RavennaStreams::Found all;
         const auto before = RavennaClock::now();
-        while (failures.empty() && RavennaClock::now() - before < std::chrono::seconds(20)) {
-            failures += streams.take(start).failures;
+        while (all.unreadable.empty() && all.failures.empty() &&
+               RavennaClock::now() - before < std::chrono::seconds(20)) {
+            all = streams.take(start);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        CHECK(failures.rfind("RAVENNA stream  127.0.0.", 0) == 0 &&
-                  timesIn(failures, "  Odd\n    its description can't be read: its line a=ptime:fast\n") == 1,
-              "a description that can't be read isn't said to be missing (#579): " << failures);
+        CHECK(all.failures.empty() && all.unreadable.size() == 1,
+              "a description that can't be read isn't said to be missing (#579): " << all.failures);
+        if (!all.unreadable.empty()) {
+            const UnreadableStream& odd = all.unreadable[0];
+            CHECK(odd.text == "RAVENNA stream  127.0.0.1  Odd\n"
+                              "    its description can't be read: its line a=ptime:fast\n",
+                  "with the address that gave it, not the last one tried: " << odd.text);
+            CHECK(odd.sourceAddress == "127.0.0.1" && odd.sdpText == RtspTest::unreadableSdp("Odd"), "and as sent");
+        }
+    }
+    {
+        std::string sdp = RtspTest::sdpNamed("Camera");
+        sdp.replace(sdp.find("m=audio"), 7, "m=video");
+        RtspTest::TestServer video([&sdp](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
+        const std::vector<MdnsService> services{{"Camera", here, video.port()}};
+        RavennaStreams streams([&services] { return services; });
+        auto found = readUntil(streams, 0, start);
+        CHECK(found.sessions.empty() && found.unreadable.empty() && found.failures.empty(),
+              "a session without audio is left out (#579): " << found.failures);
+        streams.take(start + std::chrono::hours(1));
+        CHECK(!streams.waiting(), "and not asked for again");
+        found = streams.finish(std::chrono::seconds(0));
+        CHECK(found.unreadable.empty() && found.failures.empty(), "nor said to be missing at the end: " << found.failures);
     }
     {
         // Sessions of one device beyond its share wait; another device's don't
@@ -1079,6 +1227,7 @@ NmosStreams::Found readUntil(NmosStreams& streams, size_t count, NmosStreams::Cl
         const auto found = streams.take(now);
         all.sessions.insert(all.sessions.end(), found.sessions.begin(), found.sessions.end());
         all.failures += found.failures;
+        all.unreadable.insert(all.unreadable.end(), found.unreadable.begin(), found.unreadable.end());
         if (all.sessions.size() >= count && !streams.waiting()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -1179,8 +1328,10 @@ void testNmosDevices() {
                   timesIn(found.failures, "NMOS stream  127.0.0.1  Evil?[2J\n    no stream description: HTTP 404\n") == 1 &&
                   timesIn(found.failures, "NMOS stream  -  File\n") == 1,
               "senders without a description are named, but not one that is off: " << found.failures);
-        CHECK(timesIn(found.failures, "  Odd\n    its description can't be read: its line a=ptime:fast\n") == 1,
-              "one that can't be read is said to be so (#579): " << found.failures);
+        const std::string odd = found.unreadable.empty() ? "" : found.unreadable[0].text;
+        CHECK(found.unreadable.size() == 1 && odd == "NMOS stream  127.0.0.1  Odd\n"
+                                                     "    its description can't be read: its line a=ptime:fast\n",
+              "one that can't be read is said to be so (#579): " << odd);
         streams.take(start + std::chrono::hours(1));
         CHECK(!streams.waiting() && lists == 1, "a device's list is read once");
     }
@@ -1249,6 +1400,29 @@ void testBrowseNmos() {
         nmosFinders({}, {nmosService("Device", device.port())}));
     std::cout.rdbuf(stdoutBuffer);
     CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 1, "once, though RAVENNA has it too: " << out.str());
+}
+
+void testBrowseUnreadable() {
+    std::cout << "#579: browse lists a stream that can't be read once" << std::endl;
+    const std::string sdp = RtspTest::unreadableSdp("Odd");
+    const RepeatedAnnouncement announcement(sdp);
+    RtspTest::TestServer device([&sdp](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Odd", "\"" + serverOf(request) + "/odd.sdp\"") + "]");
+        }
+        return http(sdp);
+    });
+    RtspTest::TestServer ravenna([&sdp](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    const int code = browse(
+        "127.0.0.1", std::chrono::seconds(2), lockedMac, [] { return std::vector<MdnsService>{}; },
+        [&ravenna] { return std::vector<MdnsService>{{"Odd", {"127.0.0.1"}, ravenna.port()}}; },
+        nmosFinders({}, {nmosService("Device", device.port())}));
+    std::cout.rdbuf(stdoutBuffer);
+    const std::string expected = " stream  127.0.0.1  Odd\n    its description can't be read: its line a=ptime:fast\n";
+    CHECK(code == 0 && timesIn(out.str(), expected) == 1 && timesIn(out.str(), "\n") == 2,
+          "though SAP, RAVENNA and NMOS all have it: " << out.str());
 }
 
 void testListedOnce() {
@@ -1407,6 +1581,12 @@ void testFindSession() {
           "another name: " << error);
     CHECK(!find("Stage", "239.69.1.2", rtsp, nmos) && error.find("\"Stage\" on 239.69.1.2 found") != std::string::npos,
           "another group: " << error);
+    RtspTest::TestServer odd(
+        [](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
+    const MdnsFinder oddFinder = [&odd] { return std::vector<MdnsService>{{"Odd", {"127.0.0.1"}, odd.port()}}; };
+    CHECK(!find("Odd", "", oddFinder, nmosFinders({})) &&
+              error == "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast",
+          "one that can't be read over RTSP, with the reason: " << error);
     differs = true;
     CHECK(!find("Stage", "", rtsp, nmos) && error.find("with another payload type") != std::string::npos,
           "descriptions that differ: " << error);
@@ -1434,6 +1614,9 @@ int main() {
     testNoPacketsText();
     testSilentDante();
     testUnreadableStream();
+    testListedUnreadable();
+    testUnreadableSenders();
+    testFindUnreadableSession();
     testRavennaUrl();
     testRavennaStreams();
     testBrowseEndsEarly();
@@ -1441,6 +1624,7 @@ int main() {
     testNmosRegistry();
     testNmosDevices();
     testBrowseNmos();
+    testBrowseUnreadable();
     testListedOnce();
     testPickOffer();
     testFindSession();

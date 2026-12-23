@@ -8,7 +8,7 @@
 #include <future>
 #include <iostream>
 #include <mutex>
-#include <set>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -33,6 +33,47 @@ std::string packetTimeText(double ptime) {
     return text;
 }
 
+/// What a description that can't be read still says about its stream. Each is
+/// empty if the line for it is missing.
+struct Outline {
+    std::string name;
+    std::string group;
+    std::string port;
+};
+
+Outline outlineOf(const std::string& sdp) {
+    Outline outline;
+    bool seenAudio = false;
+    bool otherMedia = false;
+    std::istringstream lines(sdp);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.size() < 2 || line[1] != '=') continue;
+        const std::string value = line.substr(2);
+        std::istringstream fields(value);
+        if (line[0] == 's') {
+            const size_t start = value.find_first_not_of(" \t\r");
+            if (start != std::string::npos) {
+                outline.name = value.substr(start, value.find_last_not_of(" \t\r") + 1 - start);
+            }
+        } else if (line[0] == 'm') {
+            if (seenAudio) break;  // as SDPParser, which reads the first one
+            std::string media;
+            std::string port;
+            fields >> media >> port;
+            seenAudio = media == "audio";
+            otherMedia = !seenAudio;
+            if (seenAudio) outline.port = port.substr(0, port.find('/'));
+        } else if (line[0] == 'c' && !otherMedia) {
+            std::string network;
+            std::string type;
+            std::string address;
+            fields >> network >> type >> address;
+            outline.group = address.substr(0, address.find('/'));
+        }
+    }
+    return outline;
+}
+
 bool startListening(SAPListener& listener, std::string* error) {
     std::string reason;
     if (listener.start(&reason)) return true;
@@ -52,16 +93,9 @@ public:
         }
     }
 
-    /// A stream announced with a description that can't be read. It is
-    /// announced again and again, and printed once.
-    void addUnreadable(const SAPAnnouncement& packet, const std::string& problem) {
-        const std::string text = unreadableStream(packet, problem);
+    void addUnreadable(const UnreadableStream& stream, ListedStreams::Over over) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (unreadable_.size() >= kMaxListed || !unreadable_.insert(text).second) return;
-        unreadableText_ += text;
-        DiscoveredSession session;
-        session.sourceAddress = packet.sourceAddress;
-        unreadableSessions_.push_back(session);
+        unreadableText_ += unreadable_.add(stream, over, ListedUnreadable::Clock::now());
     }
 
     std::string takeUnreadable() {
@@ -69,11 +103,12 @@ public:
         return std::exchange(unreadableText_, {});
     }
 
-    /// `sessions` and those that can't be read, of which only the sender is
-    /// set: a device that sent one does announce streams
+    /// `sessions` and those announced that can't be read, of which only the
+    /// sender is set: a device that sends one does announce streams
     std::vector<DiscoveredSession> withUnreadable(std::vector<DiscoveredSession> sessions) {
         std::lock_guard<std::mutex> lock(mutex_);
-        sessions.insert(sessions.end(), unreadableSessions_.begin(), unreadableSessions_.end());
+        const auto senders = unreadable_.senders(ListedUnreadable::Clock::now());
+        sessions.insert(sessions.end(), senders.begin(), senders.end());
         return sessions;
     }
 
@@ -89,9 +124,8 @@ private:
     std::mutex mutex_;
     ListedStreams listed_;
     std::vector<DiscoveredSession> sessions_;
-    std::set<std::string> unreadable_;  ///< all printed so far, or about to be
-    std::string unreadableText_;        ///< not printed yet
-    std::vector<DiscoveredSession> unreadableSessions_;
+    ListedUnreadable unreadable_;
+    std::string unreadableText_;  ///< not printed yet
 };
 
 /// Whether both describe one stream: the same address and port, and the same
@@ -166,6 +200,60 @@ bool ListedStreams::isNews(const DiscoveredSession& session, Over over) {
     return true;
 }
 
+std::string ListedUnreadable::add(const UnreadableStream& stream, ListedStreams::Over over, Clock::time_point now) {
+    if (over == ListedStreams::Over::Sap) {
+        if (senders_.size() >= kMax && senders_.count(stream.sourceAddress) == 0) {
+            senders_.erase(std::min_element(senders_.begin(), senders_.end(),
+                                            [](const auto& a, const auto& b) { return a.second < b.second; }));
+        }
+        senders_[stream.sourceAddress] = now;
+    }
+    const std::hash<std::string> hash{};
+    const Outline said = outlineOf(stream.sdpText);
+    const size_t outline = hash(said.name + "\n" + said.group + "\n" + said.port);
+    const std::string identityText = sapSessionIdentity(stream.sdpText);
+    const auto identity = identityText.empty() ? std::nullopt : std::optional<size_t>(hash(identityText));
+    const size_t problem = hash(stream.problem);
+    const auto way = static_cast<size_t>(over);
+    const auto known = std::find_if(streams_.begin(), streams_.end(), [&](const Stream& s) {
+        return s.outline == outline && (s.sender == stream.sourceAddress || (identity && s.identity == identity));
+    });
+    if (known != streams_.end()) {
+        if (known->problems.count(problem) != 0 || !known->ways[way]) {
+            known->ways[way] = true;
+            known->problems.insert(problem);
+            return "";
+        }
+    }
+    if (printed_ >= kMax) {
+        if (full_) return "";
+        full_ = true;
+        return "streams\n    more than " + std::to_string(kMax) + " can't be read: the others are not listed\n";
+    }
+    ++printed_;
+    Stream& listed = known != streams_.end() ? *known : streams_.emplace_back();
+    listed.outline = outline;
+    listed.sender = stream.sourceAddress;
+    listed.identity = identity;
+    listed.problems.insert(problem);
+    listed.ways[way] = true;
+    return stream.text;
+}
+
+std::vector<DiscoveredSession> ListedUnreadable::senders(Clock::time_point now) {
+    std::vector<DiscoveredSession> sessions;
+    for (auto it = senders_.begin(); it != senders_.end();) {
+        if (now - it->second >= SAPSessionTable::kDefaultTimeout) {
+            it = senders_.erase(it);
+            continue;
+        }
+        sessions.emplace_back();
+        sessions.back().sourceAddress = it->first;
+        ++it;
+    }
+    return sessions;
+}
+
 std::string playText(const std::vector<std::string>& problems) {
     if (problems.empty()) return "    will play here\n";
     std::string text;
@@ -174,12 +262,9 @@ std::string playText(const std::vector<std::string>& problems) {
 }
 
 std::string unreadableStream(const SAPAnnouncement& packet, const std::string& problem) {
-    const std::string& sdp = packet.sessionDescription;
-    const size_t at = sdp.find("\ns=");
-    const std::string name =
-        at == std::string::npos ? "" : sdp.substr(at + 3, sdp.find_first_of("\r\n", at + 3) - at - 3);
-    return "SAP stream  " + packet.sourceAddress + "  " + forLog(name, kMaxNameLength) + "\n    " +
-           unreadableText(problem) + "\n";
+    return "SAP stream  " + packet.sourceAddress + "  " +
+           forLog(outlineOf(packet.sessionDescription).name, kMaxNameLength) + "\n    " + unreadableText(problem) +
+           "\n";
 }
 
 std::string sessionLine(const DiscoveredSession& session) {
@@ -212,7 +297,9 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
         waiting.add(session, ListedStreams::Over::Sap);
     });
     listener.registerUnreadableCallback([&waiting](const SAPAnnouncement& packet, const std::string& problem) {
-        waiting.addUnreadable(packet, problem);
+        waiting.addUnreadable(
+            {packet.sessionDescription, packet.sourceAddress, problem, unreadableStream(packet, problem)},
+            ListedStreams::Over::Sap);
     });
     std::string error;
     if (!startListening(listener, &error)) {
@@ -231,6 +318,7 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     std::string lastDante;
     const auto addRead = [&waiting](const RavennaStreams::Found& found, ListedStreams::Over over) {
         for (const auto& session : found.sessions) waiting.add(session, over);
+        for (const auto& stream : found.unreadable) waiting.addUnreadable(stream, over);
         std::cout << found.failures << std::flush;
     };
     for (bool listening = true;;) {
@@ -328,9 +416,22 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
                                  const std::string& interfaceAddress, std::chrono::seconds timeout,
                                  const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error) {
     using Clock = std::chrono::steady_clock;
+    // Why a stream that may be the one asked for can't be read, or empty
+    const auto whyUnreadable = [&](const std::string& sdpText, const std::string& sender, const std::string& problem) {
+        const Outline said = outlineOf(sdpText);
+        // Without a group in it, it may still be the one asked for
+        if (said.name != name || (!group.empty() && !said.group.empty() && said.group != group)) return std::string();
+        return "can't add \"" + forLog(name, kMaxNameLength) + "\" from " + sender + ": " + unreadableText(problem);
+    };
+    std::string unreadable;      // over SAP: written on the listener's thread, and read once that has ended
+    std::string unreadableRead;  // over RTSP and NMOS
     SAPListener::Config config;
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
+    listener.registerUnreadableCallback([&](const SAPAnnouncement& packet, const std::string& problem) {
+        const std::string why = whyUnreadable(packet.sessionDescription, packet.sourceAddress, problem);
+        if (!why.empty()) unreadable = why;
+    });
     if (!startListening(listener, error)) return std::nullopt;
     RavennaStreams ravennaStreams(ravenna);
     NmosStreams nmosStreams(nmos, interfaceAddress);
@@ -339,6 +440,10 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
         for (const auto& session : sessionsNamed(found.sessions, name, group)) {
             // As many as the listener keeps, so a flood can't grow memory
             if (read.size() < SAPSessionTable::kMaxSessions) read.push_back({session, over});
+        }
+        for (const auto& stream : found.unreadable) {
+            const std::string why = whyUnreadable(stream.sdpText, stream.sourceAddress, stream.problem);
+            if (!why.empty()) unreadableRead = why;
         }
     };
     const auto announced = [&] { return sessionsNamed(listener.discoveredSessions(), name, group); };
@@ -363,7 +468,10 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
     // Which answer came first is chance, and pickOffer() takes the first
     std::stable_sort(offers.begin(), offers.end(), [](const Offer& a, const Offer& b) { return a.over < b.over; });
     if (offers.empty()) {
-        if (error) {
+        if (unreadable.empty()) unreadable = unreadableRead;
+        if (error && !unreadable.empty()) {
+            *error = unreadable;
+        } else if (error) {
             *error = "no stream named \"" + forLog(name, kMaxNameLength) + "\"" + (group.empty() ? "" : " on " + group) +
                      " found in " + std::to_string(timeout.count()) +
                      " s; aes67ctl browse lists the streams it finds, and those it can't read";

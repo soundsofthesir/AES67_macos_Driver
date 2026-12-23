@@ -933,6 +933,66 @@ a=rtcp:5005
     std::cout << "PASSED\n";
 }
 
+void testPacketTimeWithRange() {
+    std::cout << "Test: a=ptime with a space, and a framecount range without a packet time... ";
+
+    const auto describe = [](const std::string& rate, const std::string& attributes) {
+        return "v=0\no=- 1 1 IN IP4 10.0.0.5\ns=Range\nc=IN IP4 239.69.1.1/32\nt=0 0\nm=audio 5004 RTP/AVP 96\n"
+               "a=rtpmap:96 L24/" + rate + "/2\n" + attributes;
+    };
+    struct Case {
+        std::string rate;
+        std::string attributes;
+        double ptime;  // 0: refused
+        uint32_t framecount;
+    };
+    const std::vector<Case> cases = {
+        {"48000", "a=ptime 1.0\n", 1.0, 48},
+        {"48000", "a=ptime 0.33\na=framecount:1-48\n", 0.33, 16},
+        {"48000", "a=framecount:1-12\na=ptime\t0.125\n", 0.125, 6},
+        {"48000", "a=ptime 0.25:\na=framecount:1-12\n", 0.25, 12},
+        // No packet time: 1 ms if the range has it
+        {"48000", "a=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=framecount: 48 - 192\n", 1.0, 48},
+        {"48000", "a=framecount:48-1\n", 1.0, 48},
+        {"48000", "a=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:64-128\n", 0, 0},
+        {"96000", "a=framecount:1-48\n", 0, 0},
+        {"96000", "a=framecount:1-96\n", 1.0, 96},
+        // 1 ms at 44.1 kHz is 44 or 45 frames, or the 48 that AES67 calls 1 ms
+        {"44100", "a=framecount:1-44\n", 1.0, 44},
+        {"44100", "a=framecount:48-64\n", 1.0, 44},
+        {"44100", "a=framecount:1-16\n", 0, 0},
+        // "fast" is no packet time
+        {"48000", "a=ptime fast\na=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=ptime fast\na=framecount:1-12\n", 0, 0},
+        // The last of several counts
+        {"48000", "a=framecount:1-12\na=framecount:1-48\n", 1.0, 48},
+        {"48000", "a=framecount:1-48\na=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:1-12\na=framecount:48\n", 1.0, 48},
+        {"48000", "a=framecount:48\na=framecount:1-12\n", 0, 0},
+        {"48000", "a=framecount:48\na=framecount:1-12\na=ptime:0.125\n", 0.125, 6},
+    };
+    int wrong = 0;
+    for (const auto& c : cases) {
+        std::string problem;
+        const auto session = SDPParser::parseString(describe(c.rate, c.attributes), &problem);
+        const bool isRight =
+            c.ptime > 0 ? session && session->ptime == c.ptime && session->framecount == c.framecount
+                        : !session && problem == "it has no readable a=ptime line, and 1 ms is outside its a=framecount range";
+        if (!isRight) {
+            std::cerr << "\n  wrong at " << c.rate << ": " << c.attributes << "  " << problem << "\n";
+            ++wrong;
+        }
+        if (!session) continue;
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        assert(again && again->ptime == session->ptime && again->framecount == session->framecount);
+    }
+    assert(wrong == 0);
+
+    std::cout << "PASSED\n";
+}
+
 void testProblemGiven() {
     std::cout << "Test: a refused description comes with the reason... ";
 
@@ -1237,6 +1297,7 @@ void runAllTests() {
     testShorterPacketsCarryMoreChannels();
     testNumericRanges();
     testFrameCountRange();
+    testPacketTimeWithRange();
     testProblemGiven();
     testEncodingAndPayloadTypeValidation();
     testMediaAndRtpmapRequired();

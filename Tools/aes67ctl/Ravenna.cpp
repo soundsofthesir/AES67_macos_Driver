@@ -25,17 +25,27 @@ std::string unreadableText(const std::string& problem) {
     return "its description can't be read: " + forLog(problem, kMaxProblemLength);
 }
 
+bool isSdpWithoutAudio(const std::string& text) {
+    return text.rfind("v=0", 0) == 0 && text.find("\nm=audio") == std::string::npos;
+}
+
 RavennaStreams::Reply RavennaStreams::describe(const std::string& url, const std::string& address,
                                                std::chrono::milliseconds timeout) {
     RTSPClient client(url);
     client.setTimeout(static_cast<int>(timeout.count()));
     const auto sdp = client.describe();
     const RTSPResponse& response = client.getLastResponse();
-    if (sdp) return {DiscoveredSession{*sdp, response.body, address, std::chrono::steady_clock::now()}, ""};
-    std::string problem;
+    Reply reply;
+    if (sdp) {
+        reply.session = DiscoveredSession{*sdp, response.body, address, std::chrono::steady_clock::now()};
+        return reply;
+    }
     // Without "v=0" at its start, what the device sent is no description
-    if (response.isSuccess() && response.body.rfind("v=0", 0) == 0) SDPParser::parseString(response.body, &problem);
-    return {std::nullopt, problem};
+    if (!response.isSuccess() || response.body.rfind("v=0", 0) != 0) return reply;
+    reply.withoutAudio = isSdpWithoutAudio(response.body);
+    reply.sdpText = response.body;
+    SDPParser::parseString(response.body, &reply.problem);
+    return reply;
 }
 
 std::string ravennaUrl(const std::string& address, uint16_t port, const std::string& name) {
@@ -97,21 +107,26 @@ void RavennaStreams::collect(const std::vector<MdnsService>& services, Clock::ti
         }
         const Reply reply = asked.reply.get();
         asked.at = now;
-        if (reply.session) {
+        if (reply.session || reply.withoutAudio) {
             asked.answered = true;
-            found.sessions.push_back(*reply.session);
+            if (reply.session) found.sessions.push_back(*reply.session);
             continue;
         }
         ++asked.failures;
-        if (!reply.problem.empty()) asked.unreadable = reply.problem;
+        if (!reply.problem.empty()) {
+            asked.unreadable = UnreadableStream{reply.sdpText, asked.address, reply.problem,
+                                                notRead(asked.address, name, unreadableText(reply.problem))};
+        }
         const auto service = std::find_if(services.begin(), services.end(),
                                           [&name = name](const MdnsService& s) { return s.name == name; });
         // Its other addresses come first
         const bool triedAll = service == services.end() || asked.failures >= service->addresses.size();
         if (triedAll && !asked.printed) {
-            found.failures += notRead(asked.address, name,
-                                      asked.unreadable.empty() ? "no stream description over RTSP"
-                                                               : unreadableText(asked.unreadable));
+            if (asked.unreadable) {
+                found.unreadable.push_back(*asked.unreadable);
+            } else {
+                found.failures += notRead(asked.address, name, "no stream description over RTSP");
+            }
             asked.printed = true;
         }
     }

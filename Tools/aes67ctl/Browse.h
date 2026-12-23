@@ -17,7 +17,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -76,6 +78,39 @@ private:
     std::vector<Stream> streams_;  ///< oldest first
 };
 
+/// Keeps a stream whose description can't be read from being printed more
+/// than once for each reason, and knows who announces one now.
+class ListedUnreadable {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// Printed in all, and senders remembered, so a flood can't grow memory
+    static constexpr size_t kMax = 1024;
+
+    /// What to print for `stream`, found `over` one of these: its text, or ""
+    /// if it was printed before. The same stream has the same name, address
+    /// and port, and either the same o= line or the same sender. The first
+    /// time it comes another way is no news. Says once that kMax is reached.
+    std::string add(const UnreadableStream& stream, ListedStreams::Over over, Clock::time_point now);
+
+    /// A session for each sender heard over SAP within the time that
+    /// SAPSessionTable keeps a session. Only the sender is set.
+    std::vector<DiscoveredSession> senders(Clock::time_point now);
+
+private:
+    struct Stream {
+        size_t outline{0};  ///< the hash of its name, address and port
+        std::string sender;
+        std::optional<size_t> identity;  ///< the hash of sapSessionIdentity()
+        std::set<size_t> problems;       ///< hashes
+        std::array<bool, 3> ways{};      ///< by Over: whether it was found so
+    };
+    std::vector<Stream> streams_;
+    size_t printed_{0};
+    bool full_{false};
+    std::map<std::string, Clock::time_point> senders_;  ///< when last heard
+};
+
 /// Print each session as it is first heard or changes, with what would stop
 /// it from playing here, for `duration`, or until interrupted when
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
@@ -116,6 +151,7 @@ std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::stri
 /// the whole of `timeout`, since another device may announce the same name
 /// later. Those found and not read yet by then are still read, as in browse().
 /// nullopt with `error` set if none is found, or pickOffer() can't tell which.
+/// If only one that can't be read is found, `error` says why.
 std::optional<Offer> findSession(const std::string& name, const std::string& group,
                                  const std::string& interfaceAddress, std::chrono::seconds timeout,
                                  const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error);

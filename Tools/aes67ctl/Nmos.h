@@ -99,6 +99,7 @@ private:
     struct Description {
         std::optional<DiscoveredSession> session;
         std::string problem;  ///< the line to print; "" without a session: it has no audio
+        std::optional<UnreadableStream> unreadable{};  ///< without its text
     };
     struct Stream {
         enum class State { Waiting, Asked, Read, Failed };
