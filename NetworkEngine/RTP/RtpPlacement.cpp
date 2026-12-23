@@ -28,14 +28,9 @@ void RtpPlacement::reset() noexcept {
 
 bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) noexcept {
     const auto advance = static_cast<int32_t>(networkTimestamp - timestamp);
-    const int32_t most = kRunReachPackets * static_cast<int32_t>(frames);
-    if (packets == 0 || advance > most || advance < -most) {
-        packets = 1;
-        timestamp = networkTimestamp;
-    } else if (advance > 0) {
-        ++packets;
-        timestamp = networkTimestamp;
-    }
+    const bool continues = packets > 0 && advance > 0 && advance <= kRunReachPackets * static_cast<int32_t>(frames);
+    packets = continues ? packets + 1 : 1;
+    timestamp = networkTimestamp;
     return packets >= kSourceSwitchPackets;
 }
 
@@ -44,6 +39,10 @@ bool RtpPlacement::isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t fra
     // By time as well: 16 packets of 125 us are only 2 ms (#526)
     const int64_t oldest = std::max(int64_t{kRunReachPackets} * frames, copyReachFrames_);
     return advance <= 0 && advance >= -oldest;
+}
+
+bool RtpPlacement::isCopyIn(const SenderRun& run, uint32_t networkTimestamp, uint32_t frames) const noexcept {
+    return run.packets > 0 && isCopy(networkTimestamp, run.timestamp, frames);
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
@@ -85,14 +84,19 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
             ssrc_ = ssrc;  // the first packet heard
         }
         if (ssrc == ssrc_) {
-            confirmed_ = senderRun_.add(networkTimestamp, frames) || confirmed_;
+            if (!isCopyIn(senderRun_, networkTimestamp, frames)) {
+                confirmed_ = senderRun_.add(networkTimestamp, frames) || confirmed_;
+            }
         } else {
             if (ssrc != rivalSsrc_) {
                 rivalSsrc_ = ssrc;
                 rivalRun_ = {};
             }
-            const bool advanced = rivalRun_.add(networkTimestamp, frames);
-            if (rivalRun_.packets == 1) {
+            // A copy doesn't complete the change either: it would anchor the
+            // stream as late as it is old (#539)
+            const bool copy = isCopyIn(rivalRun_, networkTimestamp, frames);
+            const bool advanced = !copy && rivalRun_.add(networkTimestamp, frames);
+            if (!copy && rivalRun_.packets == 1) {
                 rivalSince_ = localArrival;
             }
             // After a reset the confirmed sender may still be sending: a few
