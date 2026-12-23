@@ -22,6 +22,9 @@
 #   - keepalive log left without its plist: removed (#403)
 #   - only the package receipt left: the receipt is forgotten
 #   - nothing installed: nothing to do, receipt not touched
+#   - --yes without input: removes what the answers y, n, n, n remove (#175)
+#   - --yes --remove-settings: the settings go too, the Manager app stays
+#   - an unknown option, or --remove-settings alone: nothing changes
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -111,8 +114,9 @@ install_settings() {
 # Runs the copy and answers "y" to each of its prompts. $AS is the user who
 # runs sudo; empty is a root shell. $ANSWERS replaces the answers; the script
 # stops at the first question without one. $WANT is the expected exit status.
+# The arguments are passed on.
 run_uninstall() {
-    printf '%s' "${ANSWERS-yyyy}" | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" > "$WORK/output.txt" 2>&1
+    printf '%s' "${ANSWERS-yyyy}" | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" "$@" > "$WORK/output.txt" 2>&1
     status=$?
     if [ "$status" -ne "${WANT-0}" ]; then
         fail "uninstall.sh exited with $status, not ${WANT-0}"
@@ -275,6 +279,67 @@ run_uninstall
 grep -q "Nothing to uninstall" "$WORK/output.txt" || fail "did not report nothing to uninstall"
 ! forgot_receipt || fail "pkgutil --forget run with nothing installed"
 teardown
+
+install_everything() {
+    install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
+    install_uninstaller; install_docs; install_settings
+    touch "$WORK/Support/AES67Driver/streams.json"
+}
+# What is there of all that the uninstaller can remove
+left() { (cd "$WORK" && find HAL Support Apps LaunchDaemons log usrbin doc home receipt 2>/dev/null | sort); }
+
+echo "Case: --yes without any input"
+setup
+install_everything
+ANSWERS=ynnn run_uninstall
+after_answers=$(left)
+teardown
+setup
+install_everything
+ANSWERS="" run_uninstall --yes
+[ "$(left)" = "$after_answers" ] || fail "--yes left something else than the answers y, n, n, n"
+[ -e "$WORK/Support/AES67Driver/streams.json" ] || fail "--yes removed the configuration"
+[ -e "$WORK/$USER_CONFIG/config.json" ] || fail "--yes removed the Manager settings"
+[ -d "$WORK/Apps/AES67Manager.app" ] || fail "--yes removed the Manager app"
+[ ! -e "$WORK/HAL/AES67Driver.driver" ] || fail "--yes kept the driver"
+[ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "--yes kept the uninstaller"
+! grep -Eq "asks first|y/N|  - (Configuration|Manager)" "$WORK/output.txt" || fail "--yes lists or asks about what it keeps"
+teardown
+
+echo "Case: --yes --remove-settings"
+for options in "--yes --remove-settings" "--remove-settings --yes"; do
+    setup
+    install_everything
+    # shellcheck disable=SC2086  # split into arguments
+    ANSWERS="" run_uninstall $options
+    [ ! -e "$WORK/Support/AES67Driver" ] || fail "$options kept the configuration"
+    [ ! -e "$WORK/$USER_CONFIG" ] || fail "$options kept the Manager settings"
+    [ -d "$WORK/Apps/AES67Manager.app" ] || fail "$options removed the Manager app"
+    grep -q "  - Configuration: " "$WORK/output.txt" || fail "$options doesn't list the configuration"
+    teardown
+done
+
+echo "Case: --yes when something can't be removed"
+setup
+install_everything
+echo "$WORK/HAL/AES67Driver.driver" > "$WORK/rm-fails"
+ANSWERS="" WANT=1 run_uninstall --yes
+[ -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller is gone, so it can't be run again"
+teardown
+
+echo "Case: options it doesn't take"
+for options in "--Yes" "--yes --remove-setting" "--yes extra" "-y" "--help" "--remove-settings"; do
+    setup
+    install_everything
+    before=$(left)
+    # shellcheck disable=SC2086  # split into arguments
+    WANT=2 run_uninstall $options
+    [ "$(left)" = "$before" ] || fail "'$options' removed something"
+    for log in launchctl killall pkgutil sudo defaults; do
+        [ ! -e "$WORK/$log.log" ] || fail "'$options' ran $log"
+    done
+    teardown
+done
 
 if [ "$failures" -gt 0 ]; then
     echo "uninstall tests: $failures failure(s)"
