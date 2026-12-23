@@ -4,7 +4,6 @@
 #include "PlayCheck.h"
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
-#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cstdio>
@@ -105,10 +104,11 @@ std::string packetsProblem(const SDPSession& sdp, const ProbeResult& result) {
     return noPacketsText(kCountTime);
 }
 
-/// Whether a stream names an interface that this Mac doesn't have now
-bool isInterfaceMissing(const PersistedStreamConfig& stream) {
-    return !NetworkInterfaceDetection::isAuto(stream.networkInterface) &&
-           !NetworkInterfaceDetection::currentState(stream.networkInterface, stream.sdp.connectionAddress);
+/// Why nothing can listen on a stream's interface now, or ""
+std::string interfaceProblem(const PersistedStreamConfig& stream, const LookUpInterface& lookUp) {
+    const auto state = lookUp(stream.networkInterface, stream.sdp.connectionAddress);
+    if (state) return state->ipv4.empty() ? "interface has no IPv4 address" : "";
+    return NetworkInterfaceDetection::isAuto(stream.networkInterface) ? "" : "interface not found";
 }
 
 }  // namespace
@@ -159,11 +159,13 @@ bool canProbe(const PersistedStreamConfig& stream) {
 }
 
 std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
-                       std::chrono::milliseconds duration, bool isDriverLoaded) {
+                       std::chrono::milliseconds duration, bool isDriverLoaded, const LookUpInterface& lookUp) {
     if (!stream.enabled) return "disabled";
     if (stream.networkInterface.empty()) return "default interface" + fromText(stream) + ", not probed";
     const std::string start = forLog(stream.networkInterface, 64) + fromText(stream);
-    if (canProbe(stream) && !result.joined && isInterfaceMissing(stream)) return start + "  interface not found";
+    if (canProbe(stream) && !result.joined) {
+        if (const std::string problem = interfaceProblem(stream, lookUp); !problem.empty()) return start + "  " + problem;
+    }
     const bool isSilent = result.joined && result.packets == 0 && result.otherSender.empty();
     if (!isDriverLoaded && isSilent && canProbe(stream) &&
         Setup::directionOf({stream, {}}) == Setup::Direction::Send) {

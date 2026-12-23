@@ -84,7 +84,7 @@ fuzz FuzzRtcp            rtcp         Tests/Fuzz/FuzzRtcp.cpp NetworkEngine/RTP/
 fuzz FuzzSapAnnouncement sap          Tests/Fuzz/FuzzSapAnnouncement.cpp NetworkEngine/Discovery/SAPListener.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzRtspClient      rtsp         Tests/Fuzz/FuzzRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
-                                      Driver/SDPParser.cpp Shared/Types.cpp
+                                      NetworkEngine/NetworkUtils.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzJson            json         Tests/Fuzz/FuzzJson.cpp NetworkEngine/Json.cpp
 fuzz FuzzStreamConfig    streamconfig Tests/Fuzz/FuzzStreamConfig.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/Json.cpp \
                                       NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \

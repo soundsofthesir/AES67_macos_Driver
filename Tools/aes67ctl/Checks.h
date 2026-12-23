@@ -26,6 +26,8 @@ struct ConfiguredInterface {
     std::string files;   ///< which files use it: "ptp.json", "streams.json" or "ptp.json, streams.json"
     std::string bridge;  ///< as Facts::bridge
     bool missing{false}; ///< this Mac has no such interface; `name` is then the setting
+    bool enabled{false}; ///< PTP or a stream that uses it is on
+    bool withoutIPv4{false};  ///< it is there, but has no IPv4 address
 };
 
 /// What silences the device in one direction, as macOS's sound settings have it.
@@ -90,6 +92,10 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
                                                       const std::vector<SavedStreamEntry>& streams,
                                                       const ResolveInterface& resolve);
 
+/// The multicast groups of the saved streams that use `interfaceName` (#605).
+std::vector<std::string> groupsOn(const std::string& interfaceName, const std::vector<SavedStreamEntry>& streams,
+                                  const ResolveInterface& resolve);
+
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {
     bool readable{true};    ///< false: `log show` failed, so nothing below is known
@@ -143,6 +149,11 @@ std::string lockedGrandmaster(const std::string& lock);
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output, or ""
 /// if there is none. A bridge that has members is returned as its own.
 std::string bridgeOf(const std::string& ifconfigOutput, const std::string& interfaceName);
+
+/// Whether `ifconfig -a` output has "status: inactive" for `interfaceName`: a
+/// port without a cable. Its RUNNING flag can still be set (#605). False if it
+/// has no status, as loopback.
+bool isLinkInactive(const std::string& ifconfigOutput, const std::string& interfaceName);
 
 /// The "interface:" line of `route -n get` output, or "".
 std::string routeInterface(const std::string& routeGetOutput);

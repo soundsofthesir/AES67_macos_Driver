@@ -243,6 +243,11 @@ void testParsers() {
     CHECK(bridgeOf(kBridgedIfconfig, "bridge100") == "bridge100", "bridge100 is a bridge itself (#448)");
     CHECK(bridgeOf("bridge0: flags=8863<UP> mtu 1500\n\tstatus: inactive\n", "bridge0").empty(),
           "a bridge with no members bridges nothing");
+    const std::string unplugged = "en9: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tstatus: inactive\n" +
+                                  std::string("en19: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tstatus: active\n");
+    CHECK(isLinkInactive(unplugged, "en9"), "a port without a cable, though it is RUNNING (#605)");
+    CHECK(!isLinkInactive(unplugged, "en19") && !isLinkInactive(unplugged, "en1"), "not another port");
+    CHECK(!isLinkInactive(kBridgedIfconfig, "lo0"), "an interface without a status isn't called down");
     CHECK(routeInterface(kRouteViaVpn) == "utun4", "the route's interface is read");
     CHECK(routeInterface("route: writing to routing socket: not in table\n").empty(), "no route reads as unknown");
     CHECK(isPlainInterfaceName("en10") && isPlainInterfaceName("bridge100"), "plain names pass");
@@ -416,6 +421,66 @@ void testMissingInterfaces() {
     const auto given = findings("en9", true, true, "en9");
     CHECK(std::count_if(given.begin(), given.end(), [](const Finding& f) { return f.level == L::Fail; }) == 1,
           "said once if --interface names it too");
+}
+
+void testSeveralInterfaces() {
+    std::cout << "#605: a Mac with several networks" << std::endl;
+    const auto stream = [](const std::string& setting, const std::string& group, bool isEnabled = true) {
+        PersistedStreamConfig config;
+        config.networkInterface = setting;
+        config.enabled = isEnabled;
+        config.sdp.connectionAddress = group;
+        config.sdp.port = 5004;
+        config.sdp.direction = "recvonly";
+        return SavedStreamEntry{config, {}};
+    };
+    // en7 holds 192.0.2.7, and the groups route via en0
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        if (setting.empty() || setting == "auto") return "en0";
+        if (setting == "192.0.2.7") return "en7";
+        return setting == "gone0" ? "" : setting;
+    };
+
+    const std::vector<SavedStreamEntry> saved{stream("en7", "239.69.1.1"), stream("en5", "239.69.1.2"),
+                                              stream("192.0.2.7", "239.69.1.3"), stream("en7", "192.0.2.9"),
+                                              SavedStreamEntry{std::nullopt, {}}, stream("auto", "239.69.1.4")};
+    using Groups = std::vector<std::string>;
+    CHECK(groupsOn("en7", saved, resolve) == (Groups{"239.69.1.1", "239.69.1.3"}),
+          "doctor checks the routes of the streams on its interface");
+    CHECK(groupsOn("en5", saved, resolve) == Groups{"239.69.1.2"}, "and of no others");
+
+    Setup::StreamRequest request;
+    request.direction = Setup::Direction::Receive;
+    request.group = "239.69.1.1";
+    request.networkInterface = "en8";
+    const auto replaced = [&](const std::string& setting) {
+        return replacedElsewhereText({stream(setting, "239.69.1.1")}, request, resolve);
+    };
+    CHECK(replaced("en7") == "replaces the stream on en7", "got: " << replaced("en7"));
+    CHECK(replaced("192.0.2.7") == "replaces the stream on en7", "got: " << replaced("192.0.2.7"));
+    CHECK(replaced("auto") == "replaces the stream on en0", "got: " << replaced("auto"));
+    CHECK(replaced("gone0") == "replaces the stream on gone0", "got: " << replaced("gone0"));
+    CHECK(replaced("en8").empty(), "nothing on the same interface: " << replaced("en8"));
+    request.networkInterface = "en7";
+    CHECK(replaced("192.0.2.7").empty(), "nor if that was given by its address: " << replaced("192.0.2.7"));
+    request.networkInterface = "en8";
+    request.port = 5006;
+    CHECK(replaced("en7").empty(), "a stream on another port stays");
+    request.port = 5004;
+    request.direction = Setup::Direction::Send;
+    CHECK(replaced("en7").empty(), "and so does one in the other direction");
+
+    const auto withoutAddress = [&](bool isEnabled) {
+        Facts facts = healthy();
+        facts.interfaceName.clear();
+        facts.configured = configuredInterfaces(std::nullopt, {stream("en7", "239.69.1.1", false),
+                                                               stream("en7", "239.69.1.2", isEnabled)}, resolve);
+        for (auto& used : facts.configured) used.withoutIPv4 = true;
+        return diagnose(facts);
+    };
+    CHECK(mentions(withoutAddress(true), Finding::Level::Fail, "en7 (streams.json) has no IPv4 address"),
+          "doctor names it without --interface");
+    CHECK(!hasFailure(withoutAddress(false)), "but not if nothing on it is on");
 }
 
 void testDriverState() {
@@ -1003,6 +1068,14 @@ void testStatusText() {
           "the driver row has said that it isn't loaded: " << statusText(send, nothing, duration, false));
     send.networkInterface = "gone0";
     CHECK(statusText(send, {}, duration) == "gone0  interface not found", "got: " << statusText(send, {}, duration));
+    send.networkInterface = "en7";
+    const auto noAddress = [](const std::string& setting, const std::string&) {
+        NetworkInterfaceDetection::InterfaceState state;
+        state.name = setting;
+        return std::optional<NetworkInterfaceDetection::InterfaceState>(state);
+    };
+    const std::string unplugged = statusText(send, {}, duration, true, noAddress);
+    CHECK(unplugged == "en7  interface has no IPv4 address", "a port without a cable (#605): " << unplugged);
     send.networkInterface = "auto";
 
     PersistedStreamConfig other = send;
@@ -1352,7 +1425,7 @@ void testRavennaStreams() {
 
     {
         std::vector<MdnsService> services{{"Stage", here, server.port()}, {"Unresolved", {}, 0}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const auto found = readUntil(streams, 1, start);
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "one session read");
         if (!found.sessions.empty()) {
@@ -1370,15 +1443,24 @@ void testRavennaStreams() {
     {
         // Nothing answers on 127.0.0.2
         const std::vector<MdnsService> services{{"Stage", {"127.0.0.2", "127.0.0.1"}, server.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const auto found = readUntil(streams, 1, start);
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "a device's other address is tried at once");
+    }
+    {
+        // No interface here has this address, so nothing may be asked, though the server can be reached
+        const std::vector<MdnsService> services{{"Stage", here, server.port()}};
+        RavennaStreams streams([&services] { return services; }, "192.0.2.10");
+        const auto found = readUntil(streams, 0, start);
+        CHECK(found.sessions.empty() &&
+                  found.failures == "RAVENNA stream  127.0.0.1  Stage\n    no stream description over RTSP\n",
+              "a session is read only over the interface given (#605): " << found.failures);
     }
     {
         // More sessions than are asked at once, on a device that never answers
         std::vector<MdnsService> services;
         for (int i = 0; i < 40; ++i) services.push_back({"A" + std::to_string(i), {"127.0.0.1"}, silent.port()});
-        RavennaStreams streams([&services] { return services; }, std::chrono::seconds(2));
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1", std::chrono::seconds(2));
         const auto before = RavennaClock::now();
         streams.take(start);
         CHECK(RavennaClock::now() - before < std::chrono::seconds(1), "take() doesn't wait for a silent device");
@@ -1394,7 +1476,7 @@ void testRavennaStreams() {
         // The end comes when only the first few sessions have been asked
         std::vector<MdnsService> services;
         for (int i = 0; i < 20; ++i) services.push_back({"A" + std::to_string(i), here, server.port()});
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const size_t early = streams.take(start).sessions.size();
         const auto found = streams.finish(std::chrono::seconds(20));
         CHECK(early + found.sessions.size() == 20 && found.failures.empty(),
@@ -1402,11 +1484,11 @@ void testRavennaStreams() {
     }
     {
         const std::vector<MdnsService> services{{"Stage", {"127.0.0.2", "127.0.0.1"}, server.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         streams.take(start);
         const auto found = streams.finish(std::chrono::seconds(20));
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "finish() tries a device's other address too");
-        RavennaStreams brief([&services] { return services; }, std::chrono::milliseconds(500));
+        RavennaStreams brief([&services] { return services; }, "127.0.0.1", std::chrono::milliseconds(500));
         brief.take(start);
         const std::string failures = brief.finish(std::chrono::seconds(0)).failures;
         CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
@@ -1418,7 +1500,7 @@ void testRavennaStreams() {
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const std::string expected =
             "RAVENNA stream  127.0.0.1  Evil?[2J\n    no stream description over RTSP\n"
             "RAVENNA stream  127.0.0.1  Junk\n    no stream description over RTSP\n";
@@ -1439,7 +1521,7 @@ void testRavennaStreams() {
             [](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
         // Nothing answers on 127.0.0.2, which is tried last
         const std::vector<MdnsService> services{{"Odd", {"127.0.0.1", "127.0.0.2"}, unreadable.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         RavennaStreams::Found all;
         const auto before = RavennaClock::now();
         while (all.unreadable.empty() && all.failures.empty() &&
@@ -1462,7 +1544,7 @@ void testRavennaStreams() {
         sdp.replace(sdp.find("m=audio"), 7, "m=video");
         RtspTest::TestServer video([&sdp](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
         const std::vector<MdnsService> services{{"Camera", here, video.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         auto found = readUntil(streams, 0, start);
         CHECK(found.sessions.empty() && found.unreadable.empty() && found.failures.empty(),
               "a session without audio is left out (#579): " << found.failures);
@@ -1476,7 +1558,7 @@ void testRavennaStreams() {
         std::vector<MdnsService> services;
         for (int i = 0; i < 40; ++i) services.push_back({"A" + std::to_string(i), here, silent.port()});
         services.push_back({"Stage", {"localhost"}, server.port()});  // so its address isn't the silent one's
-        RavennaStreams streams([&services] { return services; }, std::chrono::seconds(5));
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1", std::chrono::seconds(5));
         const auto before = RavennaClock::now();
         std::vector<DiscoveredSession> sessions;
         while (sessions.empty() && RavennaClock::now() - before < std::chrono::seconds(4)) {
@@ -2345,6 +2427,7 @@ int main() {
     testProblems();
     testConfiguredInterfaces();
     testMissingInterfaces();
+    testSeveralInterfaces();
     testDriverState();
     testPacketParsing();
     testPtpLog();

@@ -475,13 +475,7 @@ int doctor(const Args& args) {
     std::ostringstream ptpProblem;
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
-    if (groups.empty()) {
-        for (const auto& entry : entries) {
-            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                groups.push_back(entry.config->sdp.connectionAddress);
-            }
-        }
-    }
+    if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
     auto ptp = loadPtpSettings(ptpProblem);
     if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
@@ -551,9 +545,10 @@ std::string trimText(const PersistedStreamConfig& stream) {
     return text;
 }
 
-/// `entries` is the file with `request` in it. A new stream has no trim of its
-/// own, so one that is there came from the stream it replaced
-void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& entries) {
+/// `before` is the file without `request`, and `entries` with it. A new stream has
+/// no trim of its own, so one that is there came from the stream it replaced
+void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStreamEntry>& before,
+                const std::vector<SavedStreamEntry>& entries) {
     std::string kept;
     for (const auto& entry : entries) {
         if (entry.config && Setup::directionOf(entry) == request.direction &&
@@ -562,11 +557,13 @@ void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStre
         }
     }
     if (!kept.empty()) kept += " kept from the stream it replaces";
+    std::string replaced = replacedElsewhereText(before, request, interfaceFor);
+    if (!replaced.empty()) replaced = "  " + replaced;
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
               << channelRange(request.firstDeviceChannel, request.channels) << "  " << request.networkInterface
-              << kept << std::endl;
+              << replaced << kept << std::endl;
 }
 
 /// Add `request` to `entries` and to `added` (printed once everything is
@@ -760,7 +757,7 @@ int setup(const Args& args) {
         return kFailed;
     }
     lock.reset();
-    for (const auto& request : added) printAdded(request, *entries);
+    for (const auto& request : added) printAdded(request, *saved, *entries);
     if (ptp) {
         std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain)
                   << (ptp->unicastDelayRequests ? ", hybrid" : "") << std::endl;
@@ -893,7 +890,7 @@ int addAnnounced(const Args& args) {
     }
     if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
     lock.reset();
-    printAdded(request, *result);
+    printAdded(request, *entries, *result);
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -968,7 +965,7 @@ int add(const Args& args) {
     }
     if (!saveStreams(*entries, *lock)) return kFailed;
     lock.reset();
-    for (const auto& part : added) printAdded(part, *entries);
+    for (const auto& part : added) printAdded(part, *saved, *entries);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 

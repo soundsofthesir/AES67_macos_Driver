@@ -290,14 +290,17 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
     if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
     for (const auto& used : configured) {
-        facts.configured.push_back({used.name, used.files, bridgeOf(ifconfig, used.name), used.missing});
+        ConfiguredInterface checked = used;
+        checked.bridge = bridgeOf(ifconfig, used.name);
+        checked.withoutIPv4 = !used.missing && interfaceInfo(used.name).ipv4.empty();
+        facts.configured.push_back(std::move(checked));
     }
 
     facts.interfaceName = interfaceName;
     if (interfaceName.empty()) return facts;
     const InterfaceInfo info = interfaceInfo(interfaceName);
     facts.interfaceExists = info.exists;
-    facts.interfaceUp = info.up;
+    facts.interfaceUp = info.up && !isLinkInactive(ifconfig, interfaceName);
     facts.ipv4 = info.ipv4;
     facts.bridge = bridgeOf(ifconfig, interfaceName);
     for (const auto& group : groups) {

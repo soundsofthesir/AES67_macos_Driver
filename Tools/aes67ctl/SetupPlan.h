@@ -6,6 +6,8 @@
 
 #include "Args.h"
 #include "Checks.h"
+#include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <string>
 #include <vector>
@@ -76,6 +78,26 @@ inline std::string commandWithoutReceive(const Args& args) {
     addFlag("--no-ptp");
     addFlag("--no-restart");
     return command;
+}
+
+/// "replaces the stream on en7" if adding `request` to `before` replaces a
+/// stream that uses another interface, or "" (#605).
+inline std::string replacedElsewhereText(const std::vector<SavedStreamEntry>& before,
+                                         const Setup::StreamRequest& request, const ResolveInterface& resolve) {
+    std::string names;
+    for (const auto& entry : before) {
+        if (!entry.config || Setup::directionOf(entry) != request.direction ||
+            entry.config->sdp.connectionAddress != request.group || entry.config->sdp.port != request.port) {
+            continue;
+        }
+        const std::string& setting = entry.config->networkInterface;
+        std::string name = resolve(setting, request.group);
+        if (name == request.networkInterface) continue;
+        if (name.empty()) name = NetworkInterfaceDetection::isAuto(setting) ? "the default interface" : setting;
+        if (!names.empty()) names += ", ";
+        names += forLog(name, 64);
+    }
+    return names.empty() ? "" : "replaces the stream on " + names;
 }
 
 /// What setup does with the Mac's default output.

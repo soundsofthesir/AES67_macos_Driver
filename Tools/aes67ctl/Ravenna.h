@@ -76,7 +76,9 @@ public:
         std::vector<UnreadableStream> unreadable{};  ///< each once
     };
 
-    explicit RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout = kDescribeTimeout);
+    /// `interfaceAddress` is the one to connect over (see RTSPClient)
+    RavennaStreams(MdnsFinder finder, std::string interfaceAddress,
+                   std::chrono::milliseconds timeout = kDescribeTimeout);
 
     /// What was read since the last call, and ask for new sessions. Doesn't
     /// wait. One that goes away and comes back is new.
@@ -109,12 +111,14 @@ private:
         bool printed{false};
     };
 
-    static Reply describe(const std::string& url, const std::string& address, std::chrono::milliseconds timeout);
+    static Reply describe(const std::string& url, const std::string& address, const std::string& interfaceAddress,
+                          std::chrono::milliseconds timeout);
     void collect(const std::vector<MdnsService>& services, Clock::time_point now, Found& found);
     void ask(const std::vector<MdnsService>& services, Clock::time_point now, bool finishing);
     size_t running(const std::string& address = "") const;
 
     MdnsFinder finder_;
+    std::string interfaceAddress_;
     std::chrono::milliseconds timeout_;
     std::map<std::string, Asked> asked_;
 };

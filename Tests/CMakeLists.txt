@@ -535,6 +535,7 @@ target_compile_features(TestSAPListener PRIVATE cxx_std_17)
 add_executable(TestRtspClient
     TestRtspClient.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkUtils.cpp
     ../Driver/SDPParser.cpp
     ../Shared/Types.cpp
 )
