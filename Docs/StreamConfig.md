@@ -391,7 +391,7 @@ sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND compose
 
 ### Path delay messages
 
-The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date. It stops showing it when a later line says that the driver's domain has no master, or that PTP has locked to another master.
+The driver measures the network delay to the master by sending Delay_Req and timing the Delay_Resp. It logs one line when the state of that changes, starting `PTP: path delay:`. A line is true of the Delay_Req up to the time it was logged. `aes67ctl status` shows the last one with that time, so it can be out of date. It stops showing it when a later line says that the driver's domain has no master, that PTP has locked to another master, or that PTP has started again.
 
 | The line says | What it means | What to check |
 |---|---|---|
@@ -423,7 +423,7 @@ The driver follows masters on its own `domain` only. When that domain has had no
 PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
 ```
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)`, `PTP: not locked since` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
 
 Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 

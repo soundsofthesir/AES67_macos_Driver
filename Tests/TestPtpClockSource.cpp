@@ -163,9 +163,15 @@ void testInterfaceLossWithoutLockIsLoggedOnce() {
     isGone = true;
     CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    source.stop();
     const int logged = TestSupport::noticesLogged - before;
     CHECK(logged == 1, "one notice, not one for each try (" << logged << ")");
+
+    // aes67ctl status shows the last notice, so the failure can't stay the last one
+    isGone = false;
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "back: receiving again");
+    source.stop();
+    const int afterReturn = TestSupport::noticesLogged - before;
+    CHECK(afterReturn == 2, "one more notice says that it started (" << afterReturn << ")");
 }
 
 void testFollowsAMaster() {

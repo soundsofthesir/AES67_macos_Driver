@@ -585,6 +585,12 @@ void testLockText() {
           "a failed start is kept: " << log.cannotStart);
     CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
           "until a later line shows that it started");
+    // The driver logs this when a start works after one that failed
+    const std::string delay = "2026-12-15 11:00:00.123 Df x PTP: path delay: being measured, M answers Delay_Req\n";
+    log = parsePtpLog(delay + failed + "2026-12-15 12:01:00.123 Df x PTP: not locked since PTP started on 'en9'\n");
+    CHECK(log.cannotStart.empty() && log.pathDelay.empty() &&
+              lockText(log, {}) == "not locked since PTP started on 'en9'",
+          "or that it started without a master: " << lockText(log, {}) << ", " << log.cannotStart << log.pathDelay);
 }
 
 void testGrandmasterText() {

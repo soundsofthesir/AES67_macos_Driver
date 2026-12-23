@@ -213,8 +213,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
-        // Any other message here shows that it started since. A start alone doesn't show: the
-        // driver logs it at info level, which isn't searched, so this row only tells the past
+        // Any other message here shows that it started since. The driver logs "not locked
+        // since PTP started" for that. An older driver doesn't, so this row can be out of date
         log.cannotStart = message.rfind(kCannotStart, 0) == 0 ? failedStartText(message) + logged : "";
         if (message.rfind(kPathDelay, 0) == 0) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
@@ -227,8 +227,12 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
             log.lock = message;
             const bool noMaster = message.rfind("not locked (no master)", 0) == 0;
-            // Without its interface the driver hears no master on any domain (#563)
-            if (noMaster || message.rfind("not locked (interface not usable)", 0) == 0) log.pathDelay.clear();
+            // Without its interface the driver hears no master on any domain (#563),
+            // and after "not locked since" it has only just started to listen
+            if (noMaster || message.rfind("not locked (interface not usable)", 0) == 0 ||
+                message.rfind("not locked since ", 0) == 0) {
+                log.pathDelay.clear();
+            }
             if (!noMaster) {
                 log.otherDomain.clear();
             }
