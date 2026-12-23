@@ -439,7 +439,7 @@ void testPtpFileOff() {
     std::cout << "PTP is turned off in ptp.json, and the other fields stay" << std::endl;
     std::string error;
     const std::string before = R"({"interface": "en0", "enabled": true, "domain": 5, "hybrid": true, "dscp": 10,
-        "grandmaster": true, "later": ["x"], "servo": {"windowSeconds": 40.50}, "enabled": true})";
+        "grandmaster": true, "later": "x", "servo": {"windowSeconds": 40.50}, "enabled": true})";
     const auto text = ptpFileTextOff(before, &error);
     CHECK(text.has_value(), "text for a file with PTP on (" << error << ")");
     if (!text) return;
@@ -451,6 +451,9 @@ void testPtpFileOff() {
               off.unicastDelayRequests && off.grandmaster,
           "the driver reads it as off, with the same settings (" << error << ")");
     CHECK(ptpFileTextOff(*text, &error) == text, "turning it off again changes nothing");
+    // The driver refuses a list in a field it doesn't know, so only the text is checked
+    const auto list = ptpFileTextOff(R"({"enabled": true, "later": ["x"]})", &error);
+    CHECK(list && list->find("[\"x\"]") != std::string::npos, "a list stays too: " << list.value_or(error));
     for (const char* bad : {"", "not json", "[]"}) {
         error.clear();
         CHECK(!ptpFileTextOff(bad, &error) && error.rfind("not ", 0) == 0, "refused: " << bad << " (" << error << ")");

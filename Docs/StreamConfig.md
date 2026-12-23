@@ -464,7 +464,7 @@ Time the Mac spends asleep doesn't count. If another program on the Mac is in th
 
 With `--ptp-grandmaster` or `--no-ptp-grandmaster` it sets `enabled` to `true`, `interface` and `grandmaster`, and keeps every other field. `domain` and `hybrid` change only if you give `--ptp-domain` or `--ptp-hybrid`.
 
-With `--no-ptp` and a stream to set up, it leaves the file alone, and says so if PTP is on in it. With `--no-ptp` alone, as in `sudo aes67ctl setup --interface en0 --no-ptp`, it sets `enabled` to `false` and keeps every other field. It then doesn't check the interface, and writes no file if there is none.
+With `--no-ptp` and a stream to set up, it leaves the file alone, and says so if PTP is on in it. With `--no-ptp` alone, as in `sudo aes67ctl setup --interface en0 --no-ptp`, it sets `enabled` to `false` and keeps every other field. It then doesn't check the interface or read `streams.json`. If PTP is already off there, or there is no file, it writes nothing and doesn't restart Core Audio. `--ptp-domain` and `--ptp-hybrid` do nothing with `--no-ptp`: `setup` says so, and without a stream it refuses them.
 
 When it writes the file, it stops, says why and writes nothing if the existing `ptp.json`:
 

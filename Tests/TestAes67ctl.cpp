@@ -177,6 +177,29 @@ void testSetupPlan() {
     CHECK(setupProblem(setup({"--receive", receive, "--receive-channels", "x"})).empty(),
           "what isn't a number is refused where numbers are read");
 
+    const std::string both = "--ptp-domain and --ptp-hybrid are ignored with --no-ptp";
+    CHECK(setupProblem(setup({"--no-ptp", "--ptp-domain", "5"})) == "--ptp-domain is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-hybrid"})) == "--ptp-hybrid is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"})) == both,
+          "PTP's options are an error when it is only turned off");
+    const Args withStream = setup({"--send", send, "--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"});
+    CHECK(setupProblem(withStream).empty() && ignoredPtpOptions(withStream) == both, "with a stream setup only says it");
+    CHECK(ignoredPtpOptions(setup({"--ptp-domain", "5", "--ptp-hybrid"})).empty(), "without --no-ptp they count");
+
+    std::cout << "#590: the command that keeps a saved receive stream" << std::endl;
+    const auto keep = [&setup](const std::vector<std::string>& words) { return commandWithoutReceive(setup(words)); };
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--receive-channels", "2", "--port", "5006", "--ttl", "8",
+                "--no-default-output"}) == "sudo aes67ctl setup --interface en0",
+          "only PTP is left, and it takes no option of a stream");
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", "--ptp-hybrid", "--no-restart"}) ==
+              "sudo aes67ctl setup --interface en0 --ptp-domain 5 --ptp-hybrid --no-restart",
+          "PTP's options stay");
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--no-ptp", "--no-restart"}).empty(),
+          "with --no-ptp nothing is left, and PTP isn't turned off");
+    CHECK(keep({"--interface", "en0", "--send", send, "--receive", receive, "--receive-channels", "2", "--port", "5006",
+                "--no-ptp"}) == "sudo aes67ctl setup --interface en0 --send 239.69.1.2 --port 5006 --no-ptp",
+          "the send stream stays, with its options");
+
     std::cout << "#590: remove says when the Mac plays to a device that sends nothing" << std::endl;
     const auto entry = [](const std::string& direction, bool isEnabled) {
         PersistedStreamConfig config;
@@ -184,11 +207,15 @@ void testSetupPlan() {
         config.enabled = isEnabled;
         return SavedStreamEntry{config, {}};
     };
-    CHECK(silentOutputText({}, true).find("System Settings > Sound") != std::string::npos, "no stream left");
-    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true).empty(),
+    const std::string now = silentOutputText({}, true, true);
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+          "no stream left: " << now);
+    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+          "with --no-restart the driver still sends");
+    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
           "a receive stream and a disabled send stream don't carry the output");
-    CHECK(silentOutputText({entry("sendonly", true)}, true).empty(), "an enabled send stream does");
-    CHECK(silentOutputText({}, false).empty(), "another output is in use");
+    CHECK(silentOutputText({entry("sendonly", true)}, true, true).empty(), "an enabled send stream does");
+    CHECK(silentOutputText({}, false, true).empty(), "another output is in use");
 }
 
 void testParsers() {
