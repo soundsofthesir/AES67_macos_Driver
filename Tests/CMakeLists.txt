@@ -516,6 +516,39 @@ target_link_libraries(TestControlChannel PRIVATE
     "-framework AudioToolbox"
 )
 
+# What ControlRequests.cpp needs
+set(CONTROL_REQUEST_SOURCES
+    ../NetworkEngine/Control/ControlRequests.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Json.cpp
+    ../Shared/Types.cpp
+)
+
+# Test: which requests the driver takes, and their results (#27)
+add_executable(TestControlRequests
+    TestControlRequests.cpp
+    ${CONTROL_REQUEST_SOURCES}
+)
+
+target_include_directories(TestControlRequests PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlRequests PRIVATE cxx_std_17)
+
+# Test: the key file and the directories that get none (#27)
+add_executable(TestControlKey
+    TestControlKey.cpp
+    ../NetworkEngine/Control/ControlKey.cpp
+    ${CONTROL_REQUEST_SOURCES}
+)
+
+target_include_directories(TestControlKey PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlKey PRIVATE cxx_std_17)
+
 # Test: Core Audio is told of changes from a thread of its own (#529)
 add_executable(TestHalNotifier
     TestHalNotifier.cpp
@@ -1020,6 +1053,8 @@ add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME HalNotifier COMMAND TestHalNotifier)
 add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME ControlChannel COMMAND TestControlChannel)
+add_test(NAME ControlKey COMMAND TestControlKey)
+add_test(NAME ControlRequests COMMAND TestControlRequests)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)

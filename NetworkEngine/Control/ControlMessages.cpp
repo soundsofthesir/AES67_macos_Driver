@@ -253,4 +253,6 @@ std::string toText(const StreamList& list) {
                        .add("streams", toJSON(list.streams)));
 }
 
+std::string safeReason(const std::string& text) { return safeText(text, kMaxReasonBytes); }
+
 } // namespace AES67::Control

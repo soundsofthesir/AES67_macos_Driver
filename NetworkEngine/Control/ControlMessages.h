@@ -53,7 +53,7 @@ inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunnin
 struct DriverInfo {
     int protocolMajor{kProtocolMajor};
     int protocolMinor{kProtocolMinor};
-    std::vector<std::string> commands;  ///< the commands it takes; none while it is read only
+    std::vector<std::string> commands;  ///< the commands "aesq" takes; none if it takes no changes
     std::string loadID;                 ///< random, made each time Core Audio loads the driver
 };
 
@@ -167,5 +167,8 @@ struct StreamList {
 std::string toText(const DriverInfo& info);
 std::string toText(const DriverStatus& status);
 std::string toText(const StreamList& list);
+
+/// `text` as a message may hold it, cut to kMaxReasonBytes.
+std::string safeReason(const std::string& text);
 
 } // namespace AES67::Control

@@ -17,6 +17,8 @@ not_on_linux() {
     case "$1" in
         # Need Core Audio and libASPL: they run the whole device
         TestClientRoutes | TestControlChannel | TestCriticalPathRegressions | TestHalExceptions) ;;
+        # Checks what only macOS has: groups from the directory, access control lists
+        TestControlKey) ;;
         # Has a Linux job of its own in ci.yml, servo-scenarios
         TestPtpServoScenarios) ;;
         *) return 1 ;;

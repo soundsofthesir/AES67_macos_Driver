@@ -111,6 +111,8 @@ run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/Cont
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_DEFS=()
+run TestControlRequests Tests/TestControlRequests.cpp NetworkEngine/Control/ControlRequests.cpp \
+                        NetworkEngine/Control/ControlMessages.cpp NetworkEngine/Json.cpp Shared/Types.cpp
 run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
