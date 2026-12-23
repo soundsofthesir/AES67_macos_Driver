@@ -353,12 +353,16 @@ static DriverNow driverNow() {
 
     const std::string start = coreAudioStartTime();
     if (start.empty()) return driver;
+    driver.isStartKnown = true;
+    // Both are whole seconds: a change in the second of the start may have come after it
     struct stat file {};
-    driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) > start;
+    driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) >= start;
     std::string output;
     const int status = run({logTool(), "show", "--start", start, "--style", "compact", "--predicate",
                             "subsystem == \"com.aes67driver\" AND "
                             "(composedMessage BEGINSWITH \"StreamManager: PTP \" OR "
+                            "composedMessage BEGINSWITH \"PTP: off\" OR "
+                            "composedMessage BEGINSWITH \"PTP: servo window\" OR "
                             "composedMessage BEGINSWITH \"PTP: locked\" OR "
                             "composedMessage BEGINSWITH \"PTP: not locked\")"},
                            &output);

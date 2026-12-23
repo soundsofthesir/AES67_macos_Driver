@@ -25,6 +25,7 @@ add_executable(aes67ctl
     ${CMAKE_SOURCE_DIR}/NetworkEngine/PTP/PtpSettings.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/NetworkUtils.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/NetworkInterfaceDetection.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/ChannelAllocator.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamChannelMapper.cpp
     ${CMAKE_SOURCE_DIR}/Driver/SDPParser.cpp
     ${CMAKE_SOURCE_DIR}/Shared/Types.cpp

@@ -116,7 +116,7 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp Tools/aes67ctl/SendSdp.cpp NetworkEngine/SendDescription.cpp \
-                        NetworkEngine/Discovery/RTSPClient.cpp \
+                        NetworkEngine/ChannelAllocator.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \

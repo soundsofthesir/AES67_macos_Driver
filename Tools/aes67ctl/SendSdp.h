@@ -20,13 +20,17 @@ namespace Ctl {
 struct DriverNow {
     bool isLoaded{false};
     std::optional<double> sampleRate;        ///< the device's, if it can be read
-    bool isFileNewer{false};                 ///< streams.json changed after coreaudiod started
+    bool isStartKnown{false};                ///< when coreaudiod started; false: nothing below is known
+    bool isFileNewer{false};                 ///< streams.json changed since then, or in the same second
     bool isLogReadable{false};               ///< false: nothing below is known
+    bool isClockKnown{false};                ///< the log says what `grandmaster` is, also if it is none
     std::optional<SdpPtpClock> grandmaster;  ///< the one its descriptions name now
     bool isLocked{false};                    ///< its last "PTP: locked" or "PTP: not locked" line
 };
 
-/// Sets `grandmaster` and `isLocked` from the driver's lines in `log show` output.
+/// Sets `isClockKnown`, `grandmaster` and `isLocked` from the driver's lines in
+/// `log show` output. macOS drops old lines, so a log without a line about the
+/// clock doesn't mean that the driver follows none.
 void readClockLog(const std::string& logShowOutput, DriverNow& driver);
 
 /// What the command asks this Mac. Tests pass their own.

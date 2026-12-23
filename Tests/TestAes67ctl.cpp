@@ -1172,8 +1172,12 @@ void testListedOnce() {
 
 const char* const kGrandmaster = "00-1D-C1-FF-FE-12-34-56";
 
-SavedStreamEntry savedSend(const std::string& name, const std::string& address, const std::string& networkInterface) {
+SavedStreamEntry savedSend(const std::string& name, const std::string& address, const std::string& networkInterface,
+                           uint16_t firstChannel = 0) {
     PersistedStreamConfig config;
+    config.mapping.streamID = StreamID::generate();
+    config.mapping.streamName = name;
+    config.mapping.deviceChannelStart = firstChannel;
     config.networkInterface = networkInterface;
     config.sdp.sessionName = name;
     config.sdp.sessionID = 4242;
@@ -1220,16 +1224,24 @@ void testClockLog() {
         readClockLog(log, driver);
         return driver;
     };
-    CHECK(!read("").grandmaster && !read("").isLocked, "nothing logged");
+    CHECK(!read("").isClockKnown, "nothing logged says nothing: macOS drops old lines");
+    CHECK(!read(notLocked).isClockKnown, "a loss of lock alone: the driver may still announce a grandmaster");
+    CHECK(!read(locked).isClockKnown, "a lock without the line that names the grandmaster");
+    for (const char* start : {"PTP: off (no ptp.json)", "PTP: off: \"clockSource\" in streams.json is \"mac\"",
+                              "PTP: servo window 30 s, lock threshold 1000 ns, holdover limit 10 s"}) {
+        const DriverNow started = read(prefix + start + "\n");
+        CHECK(started.isClockKnown && !started.grandmaster && !started.isLocked, "no grandmaster after " << start);
+        CHECK(!read(prefix + start + "\n" + locked + notLocked).isClockKnown, "a lock came after " << start);
+    }
     // The grandmaster can change without a new "PTP: locked" line
     DriverNow driver = read(locked + follows);
-    CHECK(driver.isLocked && driver.grandmaster && driver.grandmaster->identity == kGrandmaster &&
-              driver.grandmaster->domain == 3,
+    CHECK(driver.isClockKnown && driver.isLocked && driver.grandmaster &&
+              driver.grandmaster->identity == kGrandmaster && driver.grandmaster->domain == 3,
           "the announced one counts, not the one in the lock line");
     driver = read(locked + follows + notLocked);
     CHECK(!driver.isLocked && driver.grandmaster, "a short loss of lock keeps it");
-    CHECK(!read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n").grandmaster,
-          "gone once PTP lets go of the clock");
+    driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");
+    CHECK(driver.isClockKnown && !driver.grandmaster, "gone once PTP lets go of the clock");
     CHECK(!read(prefix + "StreamManager: PTP grandmaster nonsense, domain 0: x\n").grandmaster, "not a clock identity");
 }
 
@@ -1255,7 +1267,9 @@ DriverNow lockedDriver() {
     DriverNow driver;
     driver.isLoaded = true;
     driver.sampleRate = 48000;
+    driver.isStartKnown = true;
     driver.isLogReadable = true;
+    driver.isClockKnown = true;
     driver.isLocked = true;
     driver.grandmaster = SdpPtpClock{"IEEE1588-2008", kGrandmaster, 0};
     return driver;
@@ -1263,13 +1277,17 @@ DriverNow lockedDriver() {
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+const SavedStreamEntry kUnreadable{std::nullopt, {}};
+const std::string kNotChecked = "warning: this doesn't check whether the driver could start the stream\n";
+
 void testPrintSdp() {
     std::cout << "#581: sdp prints a send stream's description, and only that on stdout" << std::endl;
     const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9"),
-                                                   savedSend("Booth", "192.0.2.50", "en9")};
+                                                   savedSend("Booth", "192.0.2.50", "en9", 2)};
     for (const char* wanted : {"Desk", "239.69.1.2", "239.69.1.2:5004"}) {
         const SdpRun run = runSdp(wanted, streams, lockedDriver());
-        CHECK(run.status == 0 && run.err.empty() && run.out.rfind("v=0\r\n", 0) == 0 && has(run.out, "s=Desk\r\n") &&
+        CHECK(run.status == 0 && run.err == kNotChecked && run.out.rfind("v=0\r\n", 0) == 0 &&
+                  has(run.out, "s=Desk\r\n") &&
                   has(run.out, std::string("a=ts-refclk:ptp=IEEE1588-2008:") + kGrandmaster + ":0\r\n"),
               "by " << wanted << ", got: " << run.out << run.err);
         const auto read = SDPParser::parseString(run.out);
@@ -1292,7 +1310,8 @@ void testPrintSdp() {
     driver = lockedDriver();
     driver.isFileNewer = true;
     run = runSdp("Desk", streams, driver);
-    CHECK(run.status == 0 && !run.out.empty() && has(run.err, "changed after Core Audio started"), "got: " << run.err);
+    CHECK(run.status == 0 && !run.out.empty() && has(run.err, "changed as or after Core Audio started"),
+          "got: " << run.err);
 
     auto odd = streams;
     odd[0].config->sdp.sessionName = "De\x1b[2Jsk";
@@ -1304,11 +1323,19 @@ void testPrintSdp() {
 void testSdpRefusals() {
     std::cout << "#581: sdp prints no description that may be wrong" << std::endl;
     const auto refused = [](const SdpRun& run, const std::string& reason) {
-        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason), "expected <" << reason << ">, got: " << run.err);
+        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason),
+              "expected <" << reason << ">, got: " << run.err);
     };
     const std::vector<SavedStreamEntry> streams = {savedSend("Desk", "239.69.1.2", "en9")};
-    refused(runSdp("Dask", streams, lockedDriver()), "no send stream has the name or address Dask");
+    const SdpRun misspelled = runSdp("Dask", streams, lockedDriver());
+    refused(misspelled, "no send stream has the name or address Dask");
+    CHECK(!has(misspelled.err, "can't be read"), "every entry can be read, got: " << misspelled.err);
     auto changed = streams;
+    changed.push_back(kUnreadable);
+    refused(runSdp("Dask", changed, lockedDriver()), "1 entry in streams.json can't be read");
+    changed.push_back(kUnreadable);
+    refused(runSdp("Dask", changed, lockedDriver()), "2 entries in streams.json can't be read");
+    changed = streams;
     changed[0].config->sdp.direction = "recvonly";
     refused(runSdp("Desk", changed, lockedDriver()), "no send stream");
     changed = streams;
@@ -1331,9 +1358,54 @@ void testSdpRefusals() {
     driver = lockedDriver();
     driver.isLogReadable = false;
     refused(runSdp("Desk", streams, driver), "can't read the driver's log");
+    driver.isStartKnown = false;
+    const SdpRun noStart = runSdp("Desk", streams, driver);
+    refused(noStart, "can't tell when Core Audio started");
+    CHECK(!has(noStart.err, "sudo"), "sudo doesn't help there, got: " << noStart.err);
+    driver = lockedDriver();
+    driver.grandmaster.reset();
+    driver.isLocked = driver.isClockKnown = false;
+    refused(runSdp("Desk", streams, driver), "the log has no PTP line since Core Audio started");
     driver = lockedDriver();
     driver.grandmaster.reset();
     refused(runSdp("Desk", streams, driver), "doesn't say which grandmaster");
+}
+
+void testSdpRefusedStreams() {
+    std::cout << "#581: sdp has no description of a stream that the driver refused because of another" << std::endl;
+    const auto desk = savedSend("Desk", "239.69.1.2", "en9");
+    const auto refused = [&](const SavedStreamEntry& first, const std::string& reason) {
+        const SdpRun run = runSdp("Desk", {first, desk}, lockedDriver());
+        CHECK(run.status == 1 && run.out.empty() && has(run.err, reason),
+              "expected <" << reason << ">, got: " << run.err);
+    };
+    const auto printed = [&](const std::vector<SavedStreamEntry>& streams, const std::string& what) {
+        const SdpRun run = runSdp("Desk", streams, lockedDriver());
+        CHECK(run.status == 0 && has(run.out, "s=Desk\r\n"), what << ", got: " << run.err);
+    };
+    const auto overlapping = savedSend("Booth", "239.69.1.3", "en9", 1);
+    refused(overlapping, "'Booth' was using its output channel 2 when it was loaded");
+    printed({desk, overlapping}, "the first in the file has the channels");
+
+    auto other = savedSend("Booth", "239.69.1.3", "en9", 2);
+    printed({other, desk}, "other channels");
+    other.config->mapping.streamID = desk.config->mapping.streamID;
+    refused(other, "the same streamID in streams.json as 'Booth'");
+    other.config->sdp.direction = "recvonly";
+    refused(other, "the same streamID in streams.json as 'Booth'");
+    refused(savedSend("Booth", "239.69.1.2", "en9", 2), "'Booth' already uses its address and port");
+
+    // Streams that the driver doesn't load take nothing
+    other = overlapping;
+    other.config->enabled = false;
+    printed({other, desk}, "a disabled stream holds no channels");
+    other = overlapping;
+    other.config->sdp.sampleRate = 96000;
+    printed({other, desk}, "nor does one at another rate");
+    other = overlapping;
+    other.config->sdp.direction = "recvonly";
+    printed({other, desk}, "a receive stream has input channels");
+    printed({kUnreadable, desk}, "an entry that can't be read");
 }
 
 int main() {
@@ -1366,6 +1438,7 @@ int main() {
     testClockLog();
     testPrintSdp();
     testSdpRefusals();
+    testSdpRefusedStreams();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

@@ -2,6 +2,7 @@
 /// @brief `aes67ctl sdp`: prints the description (SDP) of a send stream.
 
 #include "SendSdp.h"
+#include "../../NetworkEngine/ChannelAllocator.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
@@ -19,6 +20,7 @@ constexpr int kOk = 0;
 constexpr int kFailed = 1;
 constexpr int kUsage = 2;
 constexpr size_t kMaxNameText = 128;
+constexpr size_t kMaxReasonText = 256;
 
 std::string addressAndPort(const SDPSession& sdp) { return sdp.connectionAddress + ":" + std::to_string(sdp.port); }
 
@@ -40,18 +42,17 @@ std::vector<const PersistedStreamConfig*> findSends(const std::vector<SavedStrea
     return found;
 }
 
-/// Why the driver doesn't send `stream`, or "" if nothing here says so.
-std::string notSentReason(const PersistedStreamConfig& stream, const DriverNow& driver) {
-    const SDPSession& sdp = stream.sdp;
+/// Why the driver refuses `sdp` whatever the other streams are, or "".
+std::string ownProblem(const SDPSession& sdp, const DriverNow& driver) {
     in_addr destination{};
     if (inet_pton(AF_INET, sdp.connectionAddress.c_str(), &destination) != 1) {
         return "its address isn't an IPv4 address";
     }
-    if (sdp.numChannels > kMaxSendStreamChannels) {
+    const bool isSend = ChannelAllocator::directionOf(sdp) == ChannelAllocator::Direction::Transmit;
+    if (isSend && sdp.numChannels > kMaxSendStreamChannels) {
         return "a send stream carries at most " + std::to_string(kMaxSendStreamChannels) + " channels";
     }
     if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) return tooBig;
-    if (!driver.isLoaded) return "the driver isn't loaded";
     if (driver.sampleRate && std::abs(*driver.sampleRate - sdp.sampleRate) > 0.1) {
         return "the stream is " + Setup::rateText(sdp.sampleRate) + " and the device runs at " +
                Setup::rateText(static_cast<uint32_t>(std::lround(*driver.sampleRate)));
@@ -59,8 +60,45 @@ std::string notSentReason(const PersistedStreamConfig& stream, const DriverNow& 
     return "";
 }
 
+/// Why the driver refused `wanted`, an enabled one of `streams`, or "". The
+/// streams take their IDs, addresses and device channels in file order, as in
+/// StreamManager::loadSavedStreams().
+std::string refusedReason(const PersistedStreamConfig& wanted, const std::vector<SavedStreamEntry>& streams,
+                          const DriverNow& driver) {
+    ChannelAllocator channels;
+    std::vector<const PersistedStreamConfig*> loaded;
+    const auto problem = [&](const PersistedStreamConfig& stream) -> std::string {
+        if (const std::string own = ownProblem(stream.sdp, driver); !own.empty()) return own;
+        const auto direction = ChannelAllocator::directionOf(stream.sdp);
+        for (const auto* other : loaded) {
+            const std::string name = "'" + forLog(other->sdp.sessionName, kMaxNameText) + "'";
+            if (other->mapping.streamID == stream.mapping.streamID) {
+                return "it has the same streamID in streams.json as " + name;
+            }
+            if (ChannelAllocator::directionOf(other->sdp) == direction &&
+                addressAndPort(other->sdp) == addressAndPort(stream.sdp)) {
+                return name + " already uses its address and port";
+            }
+        }
+        const ChannelMapping mapping = wholeStreamMapping(stream.mapping, stream.sdp.numChannels);
+        if (channels.addMapping(direction, mapping)) return "";
+        return forLog(channels.mappingProblem(direction, mapping), kMaxReasonText);
+    };
+    for (const auto& entry : streams) {
+        if (!entry.config || !entry.config->enabled) continue;
+        const std::string reason = problem(*entry.config);
+        if (&*entry.config == &wanted) return reason;
+        if (reason.empty()) loaded.push_back(&*entry.config);
+    }
+    return "";
+}
+
 /// Why it isn't known which clock the driver's descriptions name, or "".
 std::string unknownClockReason(const DriverNow& driver) {
+    if (!driver.isStartKnown) {
+        return "can't tell when Core Audio started, so the driver's log lines since then, which say what clock it "
+               "follows, can't be found";
+    }
     if (!driver.isLogReadable) {
         return "can't read the driver's log, which says what clock it follows. Try with sudo";
     }
@@ -68,6 +106,10 @@ std::string unknownClockReason(const DriverNow& driver) {
     if (driver.isLocked && !driver.grandmaster) {
         return "PTP is locked, but the log doesn't say which grandmaster the driver announces. Try again in a few "
                "seconds, and if it stays so, restart Core Audio with sudo aes67ctl restart";
+    }
+    if (!driver.isClockKnown) {
+        return "the log has no PTP line since Core Audio started that says whether the driver follows a grandmaster. "
+               "macOS drops old lines. sudo aes67ctl restart makes the driver log it again";
     }
     return "";
 }
@@ -93,9 +135,22 @@ void readClockLog(const std::string& logShowOutput, DriverNow& driver) {
     std::istringstream lines(logShowOutput);
     std::string line;
     while (std::getline(lines, line)) {
-        if (readGrandmasterLogLine(line, driver.grandmaster)) continue;
-        if (line.find("PTP: locked") != std::string::npos) driver.isLocked = true;
-        if (line.find("PTP: not locked") != std::string::npos) driver.isLocked = false;
+        const auto has = [&line](const char* text) { return line.find(text) != std::string::npos; };
+        if (readGrandmasterLogLine(line, driver.grandmaster)) {
+            driver.isClockKnown = true;
+        } else if (has("PTP: off") || has("PTP: servo window")) {
+            // The driver starts without PTP, or with PTP and no grandmaster yet
+            driver.grandmaster.reset();
+            driver.isLocked = false;
+            driver.isClockKnown = true;
+        } else if (has("PTP: locked")) {
+            driver.isLocked = true;
+            // The line that names the announced grandmaster comes after this one
+            if (!driver.grandmaster) driver.isClockKnown = false;
+        } else if (has("PTP: not locked")) {
+            // The driver may go on announcing a grandmaster, so this doesn't say that there is none
+            driver.isLocked = false;
+        }
     }
 }
 
@@ -109,6 +164,13 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
     const auto found = findSends(streams, args.positional[0]);
     if (found.empty()) {
         err << "no send stream has the name or address " << wanted << "; see: aes67ctl list" << std::endl;
+        const auto unreadable = std::count_if(streams.begin(), streams.end(),
+                                              [](const SavedStreamEntry& entry) { return !entry.config; });
+        if (unreadable > 0) {
+            err << unreadable << (unreadable == 1 ? " entry" : " entries")
+                << " in streams.json can't be read, so the stream may be there. The driver doesn't load it either"
+                << std::endl;
+        }
         return kFailed;
     }
     if (found.size() > 1) {
@@ -128,7 +190,8 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
     };
     if (!stream.enabled) return refuse("the stream is disabled in streams.json, so the driver doesn't send it");
     const DriverNow driver = mac.driver();
-    if (const std::string reason = notSentReason(stream, driver); !reason.empty()) {
+    if (!driver.isLoaded) return refuse("the driver isn't loaded, so it doesn't send this stream");
+    if (const std::string reason = refusedReason(stream, streams, driver); !reason.empty()) {
         return refuse("the driver doesn't send this stream: " + reason);
     }
     if (const std::string reason = unknownClockReason(driver); !reason.empty()) return refuse(reason);
@@ -145,9 +208,10 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
     const std::string text = withoutControls(description);
     out << text << std::flush;
 
+    err << "warning: this doesn't check whether the driver could start the stream" << std::endl;
     if (driver.isFileNewer) {
-        err << "warning: streams.json changed after Core Audio started. If this stream was changed, the driver sends "
-               "it as above only after sudo aes67ctl restart" << std::endl;
+        err << "warning: streams.json changed as or after Core Audio started. If this stream was changed, the driver "
+               "sends it as above only after sudo aes67ctl restart" << std::endl;
     }
     if (!driver.grandmaster) {
         err << "warning: the driver doesn't follow PTP now, so this description names no grandmaster. Equipment that "
