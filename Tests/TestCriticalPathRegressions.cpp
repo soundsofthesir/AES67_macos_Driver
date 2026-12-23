@@ -4450,9 +4450,18 @@ void testSendStreamsMustFitOnePacket() {
                                                                    << ")");
     CHECK(manager.setDeviceSampleRate(96000), "the device should take 96 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(96000, 6)) ==
-              "6 channels don't fit in one packet at 96 kHz. The most is 5. Use two or more send streams.",
+              "6 channels don't fit in one packet at 96 kHz. The most is 5. Use two or more send streams, "
+              "or packets of 0.25 ms (\"ptime\": 0.25).",
           "a 96 kHz refusal doesn't suggest 8-channel streams (" << manager.getAddStreamError(txSdpAt(96000, 6))
                                                                 << ")");
+    // The limits above are for 1 ms packets: shorter ones carry more (#540)
+    CHECK(manager.setDeviceSampleRate(192000), "the device should take 192 kHz");
+    SDPSession shortPackets = txSdpAt(192000, 8);
+    shortPackets.ptime = 0.25;
+    shortPackets.framecount = framesPerPacket(shortPackets);
+    std::string shortError;
+    CHECK(manager.canAddStream(shortPackets, &shortError),
+          "8 channels at 192 kHz in 0.25 ms packets should be accepted (" << shortError << ")");
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(48000, 129)).find("Invalid channel count") != std::string::npos,
           "over 128 channels is a channel count error first (" << manager.getAddStreamError(txSdpAt(48000, 129))

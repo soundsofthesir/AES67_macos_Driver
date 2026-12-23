@@ -1095,6 +1095,33 @@ void testManagerExport() {
     std::cout << "PASSED\n";
 }
 
+// #540: how many channels fit depends on the packet time, and the message for
+// a send stream that is too wide names one that carries them
+void testShorterPacketsCarryMoreChannels() {
+    std::cout << "Test: Shorter packets carry more channels... ";
+    const auto problem = [](uint32_t rate, uint16_t channels, double ptime) {
+        SDPSession session =
+            SDPParser::createDefaultTxSession("Wide", "10.0.0.5", "239.69.1.1", 5004, channels, rate);
+        session.ptime = ptime;
+        session.framecount = framesPerPacket(session);
+        return packetSizeProblem(session);
+    };
+    const auto contains = [](const std::string& text, const char* part) {
+        return text.find(part) != std::string::npos;
+    };
+    assert(problem(192000, 8, 0.25).empty());
+    assert(problem(384000, 8, 0.125).empty());
+    assert(problem(192000, 8, 1.0) ==
+           "8 channels don't fit in one packet at 192 kHz. The most is 2. Use two or more send streams, "
+           "or packets of 0.25 ms (\"ptime\": 0.25).");
+    assert(contains(problem(384000, 8, 1.0), "or packets of 0.125 ms"));
+    assert(contains(problem(384000, 8, 0.25), "or packets of 0.125 ms"));
+    assert(contains(problem(48000, 8, 4.0), "or packets of 1 ms"));
+    // Shorter packets don't help over the 8 channels a send stream may carry
+    assert(!contains(problem(48000, 16, 1.0), "ptime"));
+    std::cout << "PASSED\n";
+}
+
 void runAllTests() {
     std::cout << "\n=== AES67 SDP Parser Test Suite ===\n\n";
 
@@ -1113,6 +1140,7 @@ void runAllTests() {
     testRtpmapWithoutChannelCount();
     testPacketTimingValidation();
     testPacketsAt44100();
+    testShorterPacketsCarryMoreChannels();
     testNumericRanges();
     testEncodingAndPayloadTypeValidation();
     testMediaAndRtpmapRequired();
