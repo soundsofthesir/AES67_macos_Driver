@@ -10,6 +10,7 @@
 
 #include "StreamConfig.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,16 +61,26 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
                                                            uint16_t firstDeviceChannel,
                                                            std::string* error);
 
+/// The interface that the driver uses now for a stream's setting and address,
+/// or "" if that isn't known.
+using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
 /// device channels overlap another entry of the same direction, disabled
 /// ones included. Only channels that an enabled entry it replaces already
 /// shares with a disabled one may stay shared. The new entry keeps the
-/// "trimDb" of the one it replaces.
+/// "trimDb" of the one it replaces. A send stream also keeps its session ID,
+/// with a higher version. A receive stream keeps its source address, unless
+/// `stream` has one, comes from another sender's description, or is on
+/// another interface (#629). `interfaceOf` tells that for an old entry without
+/// an interface or with an address as its setting; if it can't, the source
+/// address stays.
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
-                                                       std::string* error);
+                                                       std::string* error,
+                                                       const InterfaceOf& interfaceOf = {});
 
 /// The receive stream in `existing` that addStream() would replace with
 /// `stream` although its format or channel count differs, with both formats
@@ -92,6 +103,10 @@ std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request
 /// session IDs the first's + k. The driver keeps session IDs when it saves
 /// the file, so files written before this rule follow it too. An entry that
 /// can't be read is part of a split only if those fields can still be read.
+///
+/// The first part keeps the session ID of the send stream it replaces, and the
+/// others count on from it. All get new ones if another send stream has one
+/// of those.
 ///
 /// The parts of an earlier add of the same name with its first part on the
 /// same address and port are replaced, every part of it; another entry on

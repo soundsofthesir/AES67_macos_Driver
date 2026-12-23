@@ -6,6 +6,7 @@
 
 #include "Args.h"
 #include "Checks.h"
+#include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
@@ -110,6 +111,50 @@ inline std::string replacedElsewhereText(
         names += forLog(name, 64);
     }
     return names.empty() ? "" : "replaces the stream on " + names;
+}
+
+/// What the stream `request` added has of the ones it replaced in `before`
+/// (#629), such as "session ID 5 kept". "" if there is nothing to say. A new
+/// session ID and a dropped source address are said too: a receiver can list
+/// the stream twice, or this Mac plays any sender. A file written by hand can
+/// have several entries on one address. The trim isn't in it.
+inline std::string savedFieldText(const std::vector<SavedStreamEntry>& before,
+                                  const std::vector<SavedStreamEntry>& after, const Setup::StreamRequest& request) {
+    const auto find = [&request](const std::vector<SavedStreamEntry>& entries) {
+        std::vector<const SDPSession*> found;
+        for (const auto& entry : entries) {
+            if (entry.config && Setup::directionOf(entry) == request.direction &&
+                entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
+                found.push_back(&entry.config->sdp);
+            }
+        }
+        return found;
+    };
+    const auto added = find(after);
+    if (added.empty()) return "";
+    const SDPSession& now = *added.back();
+    if (request.direction == Setup::Direction::Send) {
+        const std::string id = std::to_string(now.sessionID);
+        std::string last;
+        for (const SDPSession* const old : find(before)) {
+            if (old->sessionID == 0) continue;
+            if (old->sessionID == now.sessionID) return "session ID " + id + " kept";
+            last = std::to_string(old->sessionID);
+        }
+        return last.empty() ? "" : "new session ID " + id + " instead of " + last;
+    }
+    const std::string source = onlySender(now);
+    std::string last;
+    for (const SDPSession* const old : find(before)) {
+        const std::string oldSource = onlySender(*old);
+        if (oldSource.empty()) continue;
+        if (oldSource == source) {
+            return "source address " + source + " kept; to accept another sender, remove the stream first";
+        }
+        last = oldSource;
+    }
+    if (last.empty() || !source.empty()) return "";
+    return "source address " + last + " not kept, so it plays any sender";
 }
 
 /// What setup does with the Mac's default output.

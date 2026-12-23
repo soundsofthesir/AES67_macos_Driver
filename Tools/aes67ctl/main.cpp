@@ -90,6 +90,9 @@ add receive G expects payload type 97, L24, 48 kHz and 1 ms packets. If the
 sender uses others, give them, for example --payload-type 98 --rate 96000
 --packet-time 0.125. The driver drops packets that differ.
 
+add receive G and setup keep the source address of the stream they replace.
+To accept another sender, run remove G first, which removes every stream on G.
+
 The device runs at one sample rate, and new streams are 48 kHz unless
 announced otherwise or set with --rate. setup and add refuse, and write nothing, if saved
 streams at another rate would stop playing.
@@ -186,8 +189,13 @@ bool checkGroups(const std::vector<std::string>& groups) {
     return true;
 }
 
+/// open() flags to read a config file as the driver does, through a symlink. A
+/// link can also lead to a pipe: opening one must not wait for a writer, and
+/// readFileUpTo() then refuses it.
+constexpr int kAsDriver = O_NONBLOCK;
+
 /// Reads a config file into `text`, which has no value if there is no file.
-/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is 0.
+/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is kAsDriver.
 /// @return false, with the reason written to `out`, if the file can't be read.
 bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text,
                     std::ostream& out = std::cerr, int openFlags = O_NOFOLLOW) {
@@ -206,9 +214,11 @@ bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std:
     return true;
 }
 
-/// False, with a message, for a streams file that must stay as it is (#157).
-bool canReplace(const std::string& path, const std::string& contents, std::ostream& out = std::cerr) {
-    const auto reason = StreamConfigManager::whyNotReplace(contents);
+/// False, with a message, for a streams file that can't be read, or, if
+/// `toChange`, that must stay as it is (#157).
+bool canUse(const std::string& path, const std::string& contents, bool toChange, std::ostream& out = std::cerr) {
+    const auto reason =
+        toChange ? StreamConfigManager::whyNotReplace(contents) : StreamConfigManager::whyNotLoad(contents);
     if (!reason) return true;
     out << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
         << "if a newer version wrote it" << std::endl;
@@ -216,21 +226,26 @@ bool canReplace(const std::string& path, const std::string& contents, std::ostre
 }
 
 /// The streams file's entries ({} if there is none, or it is empty). Read here rather than
-/// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
-/// and as root in a directory _coreaudiod can write, a planted .bak symlink
-/// would aim that copy anywhere. `openFlags` is as for readConfigFile.
+/// with StreamConfigManager::loadConfig: that follows symlinks, and logs the
+/// reason. `openFlags` is as for readConfigFile, and `toChange` as for canUse.
 /// nullopt, with the reason written to `out`, if the file can't be used.
 /// `clockSource` is set to the file's.
 std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr,
                                                          ClockSourceSetting* clockSource = nullptr,
-                                                         int openFlags = O_NOFOLLOW) {
+                                                         int openFlags = O_NOFOLLOW, bool toChange = false) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
     if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out, openFlags)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
-    if (!canReplace(path, *text, out)) return std::nullopt;
+    if (!canUse(path, *text, toChange, out)) return std::nullopt;
     if (clockSource) *clockSource = Setup::clockSourceOf(*text);
     return StreamConfigManager::fromJSON(*text);
+}
+
+/// loadStreams() for a command that saves them again: a file that saveStreams()
+/// would refuse fails before anything else is changed.
+std::optional<std::vector<SavedStreamEntry>> loadStreamsToChange() {
+    return loadStreams(std::cerr, nullptr, O_NOFOLLOW, true);
 }
 
 /// Keeps other commands and the driver from changing streams.json (#515). Take
@@ -258,7 +273,7 @@ bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock&
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
-    if (existing && !canReplace(streamsPath(), *existing)) return false;
+    if (existing && !canUse(streamsPath(), *existing, true)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
     if (text.size() > StreamConfigManager::kMaxFileBytes) {
         std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
@@ -309,7 +324,7 @@ bool restartAndWait() {
 /// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
 std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, 0) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, kAsDriver) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
@@ -327,7 +342,7 @@ std::string interfaceFor(const std::string& setting, const std::string& destinat
 /// Whether a file can't be read only because this account may not.
 bool needsSudoToRead(const std::string& path, size_t maxBytes) {
     std::string contents;
-    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents) == EACCES;
+    return geteuid() != 0 && readFileUpTo(path, maxBytes, contents, kAsDriver) == EACCES;
 }
 
 /// ptp.json for status, which leaves the details of a problem to doctor.
@@ -450,11 +465,14 @@ int version() {
 /// Adds the findings for a config file. `reason` is what its loader wrote, or ""
 /// if nothing was wrong. A symlink is only a warning, because the driver reads
 /// through it. So is a file this account may not read: it can be a good file (#567).
-void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes, std::string reason) {
+/// `reader` is the other command that reads the file through a symlink.
+void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes,
+                     const std::string& reader, std::string reason) {
     std::error_code ignored;
     if (std::filesystem::is_symlink(path, ignored)) {
-        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver reads the file it points to, but "
-                                                      "aes67ctl's other commands refuse it"});
+        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver and aes67ctl " + reader +
+                                                      " read the file it points to, but aes67ctl's other commands "
+                                                      "refuse it"});
     }
     if (reason.empty()) return;
     if (needsSudoToRead(path, maxBytes)) {
@@ -475,7 +493,7 @@ int doctor(const Args& args) {
     std::ostringstream streamsProblem;
     std::ostringstream ptpProblem;
     ClockSourceSetting clockSource;
-    const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
+    const auto entries = loadStreams(streamsProblem, &clockSource, kAsDriver).value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
     auto ptp = loadPtpSettings(ptpProblem);
     if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
@@ -486,8 +504,8 @@ int doctor(const Args& args) {
     facts.hasEnabledSend = Setup::hasEnabledSend(entries);
     if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
     auto findings = diagnose(facts);
-    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
-    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
+    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, "status", ptpProblem.str());
+    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, "keepalive", streamsProblem.str());
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }
@@ -563,6 +581,7 @@ void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStre
     if (!kept.empty()) kept += " kept from the stream it replaces";
     std::string replaced = replacedElsewhereText(before, request, interfaceFor);
     if (!replaced.empty()) replaced = "  " + replaced;
+    if (const std::string saved = savedFieldText(before, entries, request); !saved.empty()) replaced += "  " + saved;
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")
@@ -576,7 +595,7 @@ bool addTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& r
            std::vector<Setup::StreamRequest>& added) {
     std::string error;
     const auto stream = Setup::buildStream(request, interfaceInfo(request.networkInterface).ipv4, &error);
-    const auto result = stream ? Setup::addStream(entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << request.group << ": " << error << std::endl;
         return false;
@@ -720,7 +739,7 @@ int setup(const Args& args) {
     auto lock = lockStreams();
     if (!lock) return kFailed;
     ClockSourceSetting clockSource;
-    const auto saved = loadStreams(std::cerr, &clockSource);
+    const auto saved = loadStreams(std::cerr, &clockSource, O_NOFOLLOW, !ptpOnly);
     if (!saved) return kFailed;
     auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
@@ -846,7 +865,7 @@ int addAnnounced(const Args& args) {
         return kFailed;
     }
     // Read before listening too, so a file that can't be changed fails at once
-    if (!loadStreams()) return kFailed;
+    if (!loadStreamsToChange()) return kFailed;
 
     std::cout << (group.empty() ? "listening " + std::to_string(seconds) + " s for \""
                                 : "waiting up to " + std::to_string(seconds) + " s for \"")
@@ -869,7 +888,7 @@ int addAnnounced(const Args& args) {
     auto lock = lockStreams();
     if (!lock) return kFailed;
     // Again after the wait: another change may have been saved meanwhile
-    auto entries = loadStreams();
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
     request.port = found->sdp.port;
@@ -885,7 +904,7 @@ int addAnnounced(const Args& args) {
         request.firstDeviceChannel = *free;
     }
     const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
-    const auto result = stream ? Setup::addStream(*entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(*entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;
@@ -944,7 +963,7 @@ int add(const Args& args) {
 
     auto lock = lockStreams();
     if (!lock) return kFailed;
-    const auto saved = loadStreams();
+    const auto saved = loadStreamsToChange();
     if (!saved) return kFailed;
     auto entries = saved;
     if (args.value("--first-channel").empty()) {
@@ -980,7 +999,7 @@ int remove(const Args& args) {
     if (needsRoot()) return kFailed;
     auto lock = lockStreams();
     if (!lock) return kFailed;
-    auto entries = loadStreams();
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     size_t removed = 0;
     const auto left = Setup::removeStreams(*entries, args.positional[0], &removed);
@@ -1063,7 +1082,8 @@ int main(int argc, char** argv) {
     if (command == "keepalive") {
         return keepAlive([log = NewProblems{}]() mutable -> std::optional<bool> {
             std::ostringstream problem;
-            const auto entries = loadStreams(problem);
+            // Through a symlink, or the driver would send without this service (#629)
+            const auto entries = loadStreams(problem, nullptr, kAsDriver);
             if (log.isNews(problem.str())) std::cerr << problem.str() << std::flush;
             if (!entries) return std::nullopt;
             return Setup::hasEnabledSend(*entries);

@@ -120,9 +120,7 @@ namespace {
 
 /// Parses a whole file's text.
 std::optional<JsonValue> parseDocument(std::string_view text, std::string* error = nullptr) {
-    // Some editors start a UTF-8 file with a byte order mark
-    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-    return JsonValue::parse(text, error);
+    return JsonValue::parse(withoutByteOrderMark(text), error);
 }
 
 /// Reads the streams file into `contents`. False, with the reason in errno, if
@@ -156,7 +154,7 @@ std::optional<std::string> StreamConfigManager::unknownVersion(const std::string
     return document ? unknownVersionOf(*document) : std::nullopt;
 }
 
-std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+std::optional<std::string> StreamConfigManager::whyNotLoad(const std::string& contents) {
     if (contents.empty()) return std::nullopt;
     std::string error;
     const auto document = parseDocument(contents, &error);
@@ -166,6 +164,17 @@ std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string&
     }
     const JsonValue* streams = document->find("streams");
     if (!streams || !streams->asArray()) return "has no \"streams\" array";
+    return std::nullopt;
+}
+
+std::optional<std::string> StreamConfigManager::whyNotReplace(const std::string& contents) {
+    if (auto reason = whyNotLoad(contents)) return reason;
+    const auto document = parseDocument(contents);
+    if (!document || !document->asObject()) return std::nullopt;  // an empty file
+    const auto& members = *document->asObject();
+    const auto lists = std::count_if(members.begin(), members.end(),
+                                     [](const JsonValue::Member& member) { return member.key == "streams"; });
+    if (lists > 1) return "has more than one \"streams\" list, and only the last is read";
     return std::nullopt;
 }
 
@@ -353,7 +362,6 @@ std::pair<int, std::string> createTempFile(int dirFd, const std::string& name) {
 
 struct ReplaceOptions {
     mode_t addedMode{0};             ///< permissions to add to the old file's
-    std::optional<mode_t> mode;      ///< the new file's permissions, whatever the old one's
     bool checkDirectory{false};      ///< refuse if whyUnsafeDirectory()
 };
 
@@ -384,7 +392,6 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
         if (S_ISLNK(old.st_mode)) return path + " is a symlink; replace it with a regular file or remove it";
         mode = static_cast<mode_t>((old.st_mode & 07777) | options.addedMode);
     }
-    if (options.mode) mode = *options.mode;
 
     const std::pair<int, std::string> temp = createTempFile(dirFd.get(), name);
     if (temp.first < 0) return failed("create a temporary file in " + dir);
@@ -532,23 +539,11 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         return result;
     }
 
-    // Corrupt: keep a copy. The file itself stays too: saveConfig() refuses to
-    // replace it (#157).
+    // Corrupt. The file stays as it is, and saveConfig() refuses to replace it
+    // (#157), so it needs no copy (#629)
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_NOTICEF("WARNING: %s %s: no streams are loaded. Restart Core Audio after fixing it", configPath_.c_str(),
-                  whyNotReplace(json).value_or("can't be used").c_str());
-
-    ReplaceOptions options;
-    options.checkDirectory = true;
-    // The copy must not be open to more users than the file is
-    struct stat st;
-    options.mode = static_cast<mode_t>(stat(configPath_.c_str(), &st) == 0 ? (st.st_mode & 0777) : 0600);
-    const std::string problem = replaceFileAtomically(configPath_ + ".bak", json, options);
-    if (problem.empty()) {
-        AES67_NOTICEF("%s is copied to .bak", configPath_.c_str());
-    } else {
-        AES67_NOTICEF("WARNING: %s is not copied to .bak: %s", configPath_.c_str(), problem.c_str());
-    }
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Restart Core Audio after "
+                  "fixing it", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
     return result;
 }
 

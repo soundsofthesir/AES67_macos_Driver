@@ -242,6 +242,115 @@ void testReplacingKeepsTheTrim() {
     }
 }
 
+/// The session IDs of the send streams in `entries`
+std::vector<uint64_t> sessionIDs(const std::optional<std::vector<SavedStreamEntry>>& entries) {
+    std::vector<uint64_t> ids;
+    for (const auto& entry : reread(entries.value_or(std::vector<SavedStreamEntry>{}))) {
+        if (entry.config && directionOf(entry) == Direction::Send) ids.push_back(entry.config->sdp.sessionID);
+    }
+    return ids;
+}
+
+void testReplacingKeepsTheSessionID() {
+    std::cout << "#629: a send stream that is added again keeps its session ID, with a higher version" << std::endl;
+    using IDs = std::vector<uint64_t>;
+    PersistedStreamConfig saved = build(sendRequest());
+    saved.sdp.sessionID = 1000;
+    saved.sdp.sessionVersion = 7;
+    const std::vector<SavedStreamEntry> file = addStream({}, saved, nullptr).value_or(std::vector<SavedStreamEntry>{});
+
+    StreamRequest mono = sendRequest();
+    mono.channels = 1;
+    const auto again = addSendStream(file, mono, kAddress, nullptr);
+    CHECK(sessionIDs(again) == IDs{1000}, "the ID is kept, also with another channel count");
+    CHECK(again && again->size() == 1 && (*again)[0].config && (*again)[0].config->sdp.sessionVersion == 8,
+          "and the version goes up");
+    CHECK(sessionIDs(addStream(file, build(mono), nullptr)) == IDs{1000}, "addStream() keeps it too");
+
+    StreamRequest otherPort = sendRequest();
+    otherPort.port = 5006;
+    otherPort.firstDeviceChannel = 8;
+    const auto two = sessionIDs(addSendStream(file, otherPort, kAddress, nullptr));
+    CHECK(two.size() == 2 && two[0] == 1000 && two[1] != 1000, "a stream on another port gets its own");
+
+    StreamRequest wide = sendRequest();
+    wide.channels = 24;
+    const auto split = addSendStream(file, wide, kAddress, nullptr);
+    CHECK(sessionIDs(split) == (IDs{1000, 1001, 1002}), "the parts of a split count on from it");
+    CHECK(sessionIDs(addSendStream(split.value_or(file), wide, kAddress, nullptr)) == (IDs{1000, 1001, 1002}),
+          "and keep theirs when the split is added again");
+    CHECK(sessionIDs(addSendStream(split.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
+          "one stream in its place has the first part's");
+    const auto single = addSendStream(split.value_or(file), mono, kAddress, nullptr);
+    CHECK(sessionIDs(addSendStream(single.value_or(file), wide, kAddress, nullptr)) == (IDs{1000, 1001, 1002}),
+          "and split again, the parts have the same IDs as before");
+
+    // Another send stream has the ID that the second part would get
+    StreamRequest neighbour = sendRequest("239.69.1.40");
+    neighbour.firstDeviceChannel = 100;
+    PersistedStreamConfig other = build(neighbour);
+    other.sdp.sessionID = 1001;
+    const auto both = addStream(file, other, nullptr).value_or(std::vector<SavedStreamEntry>{});
+    const auto ids = sessionIDs(addSendStream(both, wide, kAddress, nullptr));
+    CHECK(ids.size() == 4 && ids[0] == 1001 && ids[1] != 1000 && ids[1] != 1001 && ids[2] != 1001 && ids[3] != 1001,
+          "the split gets new IDs rather than one in use");
+    CHECK(sessionIDs(addSendStream(both, mono, kAddress, nullptr)) == (IDs{1001, 1000}), "which one stream needs not");
+
+    // An entry that can't be read holds its ID too, as a newer version may run it
+    const auto unreadable = StreamConfigManager::fromJSON(R"({"version": "1.0", "streams": [
+        {"enabled": true, "sdp": {"sessionName": "Odd", "port": "not a number", "sessionID": 1001,
+         "connectionAddress": "239.69.1.50", "direction": "sendonly"}, "mapping": {}}
+    ]})");
+    CHECK(unreadable && unreadable->size() == 1 && !(*unreadable)[0].config, "the entry can't be read");
+    const auto withOdd = addStream(unreadable.value_or(std::vector<SavedStreamEntry>{}), saved, nullptr);
+    const auto fresh = sessionIDs(addSendStream(withOdd.value_or(file), wide, kAddress, nullptr));
+    CHECK(fresh.size() == 3 && fresh[0] != 1000 && fresh[0] != 1001 && fresh[1] != 1001 && fresh[2] != 1001,
+          "so the split gets new IDs");
+    CHECK(sessionIDs(addSendStream(withOdd.value_or(file), mono, kAddress, nullptr)) == IDs{1000},
+          "and one stream keeps its own");
+}
+
+void testReplacingKeepsTheSourceAddress() {
+    std::cout << "#629: a receive stream that is added again keeps its source address" << std::endl;
+    InterfaceOf interfaceOf;
+    const auto sourceAfter = [&interfaceOf](const std::string& savedInterface, const std::string& savedSource,
+                                            const PersistedStreamConfig& added) {
+        PersistedStreamConfig saved = build(receiveRequest());
+        saved.networkInterface = savedInterface;
+        saved.sdp.sourceAddress = savedSource;
+        const auto entries = addStream({{saved, StreamConfigManager::configToJSON(saved)}}, added, nullptr, interfaceOf);
+        const auto read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+        return read.size() == 1 && read[0].config ? read[0].config->sdp.sourceAddress : std::string("not added");
+    };
+    const PersistedStreamConfig plain = build(receiveRequest());
+    CHECK(sourceAfter("en9", "192.0.2.5", plain) == "192.0.2.5", "on the same interface");
+    for (const std::string setting : {"", "auto", "192.0.2.7"}) {
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "and if the old one was set to <" << setting << ">");
+        std::string now = "en9";
+        interfaceOf = [&](const std::string& asked, const std::string& group) {
+            return asked == setting && group == "239.69.1.1" ? now : std::string("wrong question");
+        };
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "<" << setting << "> is en9 now");
+        now = "";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "where <" << setting << "> is can't be told");
+        now = "en8";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain).empty(), "not if <" << setting << "> is another interface now");
+        interfaceOf = nullptr;
+    }
+    CHECK(sourceAfter("en8", "192.0.2.5", plain).empty(), "not from another interface, where the sender has another");
+    CHECK(sourceAfter("en9", "0.0.0.0", plain).empty() && sourceAfter("en9", "odd", plain).empty(),
+          "nor one that means any sender");
+
+    PersistedStreamConfig given = plain;
+    given.sdp.sourceAddress = "192.0.2.6";
+    CHECK(sourceAfter("en9", "192.0.2.5", given) == "192.0.2.6", "a new one wins");
+    PersistedStreamConfig announced = plain;
+    announced.sdp.originAddress = "192.0.2.6";
+    CHECK(sourceAfter("en9", "192.0.2.5", announced).empty(), "and so does another sender's description");
+    announced.sdp.originAddress = "192.0.2.5";
+    CHECK(sourceAfter("en9", "192.0.2.5", announced) == "192.0.2.5", "but not the same sender's");
+}
+
 void testAddRefusesOverlappingChannels() {
     std::cout << "Adding a stream whose device channels another stream uses is refused" << std::endl;
     auto entries = addStream({}, build(sendRequest("239.69.1.2")), nullptr);
@@ -408,6 +517,7 @@ void testClockSourceOf() {
     CHECK(of("\"mac\"").kind == Kind::Mac && of("\"ptp\"").kind == Kind::Ptp, "mac and ptp");
     CHECK(of("\"239.69.1.1:5004\"").stream == "239.69.1.1:5004", "a stream");
     CHECK(of("\"MAC\"").kind == Kind::Automatic && of("1").kind == Kind::Automatic, "a value the driver ignores");
+    CHECK(of("\"mac\", \"clockSource\": \"ptp\"").kind == Kind::Ptp, "the last one if it is there twice (#629)");
     CHECK(of("\"mac\"", "2.0").kind == Kind::Automatic, "a version the driver doesn't load");
     CHECK(clockSourceOf("").kind == Kind::Automatic && clockSourceOf("{\"streams\": []}").kind == Kind::Automatic, "none");
 }
@@ -491,6 +601,8 @@ void testPtpFileKeepsTheOptionalSettings() {
               text->find("later") != std::string::npos,
           "as they were written, with those the driver doesn't know: " << *text);
     CHECK(ptpFileText(*text, "en9", 3, false, &error) == text, "rewriting it again changes nothing");
+    CHECK(ptpFileText("\xEF\xBB\xBF" + before, "en9", 3, false, &error) == text,
+          "a byte order mark is skipped (#629): " << error);
 
     const struct {
         const char* existing;
@@ -1130,6 +1242,8 @@ int main() {
     testInvalidRequests();
     testAddReplacesTheSameStream();
     testReplacingKeepsTheTrim();
+    testReplacingKeepsTheSessionID();
+    testReplacingKeepsTheSourceAddress();
     testAddRefusesOverlappingChannels();
     testDisabledStreamHoldsItsChannels();
     testStreamAlreadyOnDisabledChannelsStays();
