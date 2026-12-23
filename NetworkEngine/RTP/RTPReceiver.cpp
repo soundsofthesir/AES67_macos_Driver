@@ -9,6 +9,7 @@
 #include "StartFailure.h"
 #include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
+#include "../LogText.h"
 #include "../../Driver/DebugLog.h"
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,8 @@
 namespace AES67 {
 
 namespace {
+
+constexpr size_t kMaxLoggedName = 64;  // bytes of a stream's name in a log line
 
 size_t nextPowerOfTwo(size_t value) {
     size_t power = 1;
@@ -162,6 +165,7 @@ bool RTPReceiver::prepareStreaming() {
     reception_.reset(sdp_.sampleRate / framesPerPacket(sdp_));
     reanchorsKeptCount_ = 0;
     reanchorLog_ = {};
+    loggedName_ = forLog(sdp_.sessionName, kMaxLoggedName);
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
@@ -540,8 +544,8 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
                       : why.ptpFixed    ? "off PTP's mapping, this stream only"
                       : why.movedShared ? "shared"
                                         : "this stream only",
-                      sdp_.sessionName.c_str());
-        reanchorLog_.add(line, ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
+                      loggedName_.c_str());
+        reanchorLog_.add(line, why.ptpFixed, ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
         logReanchors();
     }
     if (context_.clockRecovery && (marginsJumped || placed.reanchored)) {
@@ -640,17 +644,17 @@ size_t RTPReceiver::decode(const uint8_t* payload, size_t payloadSize) {
 }
 
 void RTPReceiver::logReanchors() {
-    const char* line = reanchorLog_.take(ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
-    if (line == nullptr) {
+    const auto line = reanchorLog_.take(ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
+    if (!line) {
         return;
     }
     // The receive thread, not the Core Audio IO thread: os_log is fine here.
     // Under PTP a re-anchor moves the stream off PTP time or back: kept on
-    // disk, so it can be found after the fact
-    if (placement_->lastReanchor().ptpFixed) {
-        AES67_NOTICEF("%s", line);
+    // disk, so it can be found after the fact, even if PTP has let go since
+    if (line->underPtp) {
+        AES67_NOTICEF("%s", line->text);
     } else {
-        AES67_LOG(line);
+        AES67_LOG(line->text);
     }
 }
 

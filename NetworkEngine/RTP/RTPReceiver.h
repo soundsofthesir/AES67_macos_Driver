@@ -259,6 +259,7 @@ private:
     // The first re-anchors since start(): receive thread only while it runs
     std::array<RtpPlacement::Reanchor, kReanchorsKept> reanchorsKept_{};
     size_t reanchorsKeptCount_{0};
+    std::string loggedName_;   // the stream's name for reanchorLog_'s lines, set by start()
     ReanchorLog reanchorLog_;  // receive thread only while it runs
 
     // Connection state
