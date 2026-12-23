@@ -223,7 +223,7 @@ send     239.69.1.2:5004  4 ch  outputs 1-4  en0  Studio-Mac out
 receive  239.69.1.1:5004  4 ch  inputs 1-4  en0  Studio-Mac in
 ```
 
-`aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio.
+`aes67ctl status` prints the same mapping with packets per second and peak level for each group, which shows which streams are carrying audio. It doesn't listen to a unicast stream, because that could take the driver's packets.
 
 A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. `--session` hears only streams announced with SAP, so add any other by its group, with `--port` to keep its port, which accepts any sender but loses the saved format. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
@@ -231,7 +231,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | PTP lock since Core Audio started, another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
+| `aes67ctl status` | PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
@@ -239,6 +239,10 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
 | `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
+
+The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
+
+An option or argument that a command doesn't have is an error: `aes67ctl` names it, changes nothing and exits with 2.
 
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
