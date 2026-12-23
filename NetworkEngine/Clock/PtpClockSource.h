@@ -8,6 +8,7 @@
 #include "PtpClockControl.h"
 #include "../PTP/PtpOwnTimeFile.h"
 #include "../PTP/PtpTimeReceiver.h"
+#include "../NetworkInterfaceDetection.h"
 #include "../NetworkMonitor.h"
 #include <atomic>
 #include <chrono>
@@ -96,6 +97,8 @@ public:
     uint8_t domain() const { return config_.receiver.domain; }
     /// The path delay is measured to the neighbour, not to the master.
     bool usesPeerDelay() const { return config_.receiver.peerDelay; }
+    /// Its settings name the interface. Otherwise it follows the route to the PTP group.
+    bool hasFixedInterface() const { return !NetworkInterfaceDetection::isAuto(config_.receiver.networkInterface); }
 
     /// As of the last update; all defaults once stopped.
     Status status() const;

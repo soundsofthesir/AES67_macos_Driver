@@ -60,14 +60,15 @@ struct SendTable: View {
     let rows: [SendStats]
 
     private var columns: [Column<SendStats>] {
-        [
+        let since = Column<SendStats>(title: localized("Since"), width: 112, figure: \.since)
+        return [
             Column(title: localized("Packets/s"), figure: \.packets),
             Column(title: localized("Mbit/s"), figure: \.bitRate),
             Column(title: localized("Sent"), width: 116, figure: \.sent),
             Column(title: localized("Skipped"), help: localized("Fell too far behind and were not sent"), width: 96,
                    figure: \.skipped),
             Column(title: localized("Errors"), width: 96, figure: \.errors)
-        ]
+        ] + (rows.contains { $0.since != .empty } ? [since] : [])
     }
 
     var body: some View {

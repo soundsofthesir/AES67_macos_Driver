@@ -133,8 +133,8 @@ std::vector<std::string> reloadLines(const Control::CommandResult& result) {
             const bool one = streams.unreadable == 1;
             lines.push_back(countText(streams.unreadable, "entry", "entries") + " in streams.json can't be read, so " +
                             (one ? "its stream doesn't" : "their streams don't") +
-                            " run. A field is missing, has the wrong type or doesn't fit. The driver's log names the field, and the stream if its "
-                            "entry has a name");
+                            " run. A field is missing, has the wrong type or doesn't fit. The driver's log "
+                            "names the field, and the stream if its entry has a name");
         }
         if (streams.notLoaded > streams.unreadable) {
             lines.push_back(countText(streams.notLoaded - streams.unreadable, "stream", "streams") +

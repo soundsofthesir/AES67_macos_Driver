@@ -9,7 +9,7 @@ func isDriverDeviceUID(_ uid: String) -> Bool {
     return uid == driverUID || uid.utf8.starts(with: (driverUID + ".").utf8)
 }
 
-private func globalAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+func globalAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                mElement: kAudioObjectPropertyElementMain)
 }
@@ -18,15 +18,32 @@ private let systemObject = AudioObjectID(kAudioObjectSystemObject)
 
 /// Finds the driver's device, with or without a name of its own
 func findDriverDevice() -> AudioObjectID? {
-    var address = globalAddress(kAudioHardwarePropertyDevices)
-    var size: UInt32 = 0
-    guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr else { return nil }
-    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-    guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &devices) == noErr else { return nil }
-    // Fewer than before, if one has gone in between
-    return devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).first {
+    readObjects(kAudioHardwarePropertyDevices, of: systemObject)?.first {
         readText(kAudioDevicePropertyDeviceUID, of: $0).map(isDriverDeviceUID) ?? false
     }
+}
+
+/// Reads a list of Core Audio's objects
+func readObjects(_ selector: AudioObjectPropertySelector, of object: AudioObjectID,
+                 scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID]? {
+    var address = globalAddress(selector)
+    address.mScope = scope
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr else { return nil }
+    guard size > 0 else { return [] }
+    var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &objects) == noErr else { return nil }
+    // Fewer than before, if one has gone in between
+    return Array(objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+}
+
+/// Reads a property of 32 bits
+func readNumber(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> Int32? {
+    var address = globalAddress(selector)
+    var value: Int32 = 0
+    var size = UInt32(MemoryLayout<Int32>.size)
+    guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
+    return value
 }
 
 /// Reads one of the driver's own properties
@@ -103,6 +120,8 @@ final class CoreAudioDriverSource: DriverSource {
     }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
+
+    func users(of device: AudioObjectID) -> [DeviceUser]? { deviceUsers(of: device, from: CoreAudioProcesses()) }
 
     /// Removes the listener first, so that it is never there twice
     private func listen(to selector: AudioObjectPropertySelector, of object: AudioObjectID) {

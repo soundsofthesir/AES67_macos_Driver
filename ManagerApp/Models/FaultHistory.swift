@@ -42,7 +42,9 @@ struct FaultRecord: Identifiable, Equatable {
         case (.noPackets, nil): what = localized("no packets")
         case (.wrongFormat, _): what = localized("wrong format")
         case (.couldNotStart, _): what = localized("could not start")
-        case (.noClock, _), (.noNetwork, _): what = text
+        case (.noNetwork, let seconds?): what = localized("no network for %@", durationText(seconds))
+        case (.noNetwork, nil): what = localized("no network")
+        case (.noClock, _): what = text
         }
         return start.map { localized("%1$@, %2$@", timeText($0), what) } ?? what
     }
@@ -52,6 +54,14 @@ struct FaultRecord: Identifiable, Equatable {
 func timeText(_ date: Date) -> String {
     date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: textLocale ?? .current,
                                     timeZone: textTimeZone ?? .current))
+}
+
+/// "17:02", or "Dec 22, 17:02" once that could mean two days
+func startText(_ date: Date, secondsAgo: Double) -> String {
+    guard secondsAgo >= 24 * 60 * 60 else { return timeText(date) }
+    var style = Date.FormatStyle(locale: textLocale ?? .current, timeZone: textTimeZone ?? .current)
+    style = style.month(.abbreviated).day().hour().minute()
+    return date.formatted(style)
 }
 
 /// The faults that the app saw while it read the status
@@ -161,6 +171,7 @@ private extension StreamReading {
         case .noPackets: return .some(.noPackets)
         case .wrongFormat: return .some(.wrongFormat)
         case .failedToStart: return .some(.couldNotStart)
+        case .noNetwork: return .some(.noNetwork)
         case .playing, .waitingForApp, .turnedOff: return .some(nil)
         case nil: return nil
         }

@@ -5,7 +5,7 @@
 import AppKit
 import SwiftUI
 
-guard #available(macOS 14, *), CommandLine.arguments.count == 3,
+guard #available(macOS 14, *), CommandLine.arguments.count >= 3,
       let resources = Bundle(path: CommandLine.arguments[1] + "/en.lproj") else {
     print("Usage: Pictures <ManagerApp/Resources> <folder for the pictures> (macOS 14 or newer)")
     exit(2)
@@ -18,14 +18,27 @@ let folder = URL(fileURLWithPath: CommandLine.arguments[2])
 
 func model(_ connection: DriverConnection, tab: ManagerTab = .streams, selected: String? = nil,
            isAdvanced: Bool = false) -> ManagerModel {
-    let names = ["en0": "Ethernet"]
+    let names = ["en0": "Ethernet", "en7": "USB 10/100/1000 LAN"]
     let model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil),
-                             interfaceNames: { names }, appVersion: "0.1.0")
+                             interfaceNames: { names },
+                             appNames: { appsInUse($0) { appNamesInUse[$0] } }, appVersion: "0.1.0")
     model.isAdvanced = isAdvanced
     model.take(connection, at: situationTime)
     model.select(selected)
     model.tab = tab
     return model
+}
+
+/// What a driver with protocol 1.2 says
+func now(_ streams: [StreamReading], ptp clock: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
+         users: [DeviceUser] = [reaper, browser]) -> DriverData {
+    var clock = clock
+    if clock?.receiving == true { clock?.networkInterface = "en0" }
+    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0")
+    data.descriptions = Dictionary(uniqueKeysWithValues: streams
+        .filter { $0.entry.direction == .send && $0.activity == .playing }
+        .compactMap { stream in stream.status.map { ($0.id, "v=0") } })
+    return data
 }
 
 /// Ten minutes of readings that end in `streams`
@@ -35,13 +48,13 @@ func history(_ streams: [StreamReading], isAdvanced: Bool = true, tab: ManagerTa
     for second in stride(from: -600, through: 0, by: 1) {
         let time = situationTime.addingTimeInterval(Double(second))
         let offset = (sin(Double(second) / 9) + sin(Double(second) / 2.3)) * 0.06
-        var now = Situation.running
+        var streamsNow = Situation.runningNow
         if (-340 ..< -332).contains(second) {
-            now[1] = silent("FOH Mix", seconds: UInt64(second + 341), first: 9, count: 2, sender: "10.46.70.31")
+            streamsNow[1] = silent("FOH Mix", seconds: UInt64(second + 341), first: 9, count: 2, sender: "10.46.70.31")
         }
-        if second == 0 { now = streams }
+        if second == 0 { streamsNow = streams }
         let isLocked = !(-420 ..< -417).contains(second)
-        model.take(.connected(driverData(now, ptp: isLocked ? ptp(offset: offset) : noClock, at: time)), at: time)
+        model.take(.connected(now(streamsNow, ptp: isLocked ? ptp(offset: offset) : noClock, at: time)), at: time)
     }
     model.select(selected)
     model.tab = tab
@@ -113,6 +126,8 @@ func draw(_ name: String, _ view: some View, size: CGSize? = nil, hasToolbar: Bo
         }
         window.setContentSize(size ?? controller.view.fittingSize)
         settle()
+        // SwiftUI can have set it back
+        if hasToolbar { window.titleVisibility = .hidden }
         guard let frame = window.contentView?.superview ?? window.contentView,
               let bitmap = NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: Int(frame.bounds.width * 2), pixelsHigh: Int(frame.bounds.height * 2),
@@ -144,31 +159,47 @@ func drawWindow(_ name: String, _ model: ManagerModel, size: CGSize = CGSize(wid
     draw(name, MainWindow(model: model, device: DeviceControl()), size: size, hasToolbar: true)
 }
 
+// Tests/pictures.sh starts the tool a second time for this one, as AppKit reads
+// the setting only once
+if #available(macOS 14, *), NSScroller.preferredScrollerStyle == .legacy, UserDefaults.standard
+    .volatileDomain(forName: UserDefaults.argumentDomain)["AppleShowScrollBars"] != nil {
+    drawWindow("28-smallest-stats-scroll-bars", history(Situation.faultyNow), size: MainWindow.smallestSize)
+    exit(0)
+}
+
 if #available(macOS 14, *) {
-    let faulty = driverData(Situation.faulty)
-    let running = driverData(Situation.running)
+    let faulty = now(Situation.faultyNow)
+    let running = now(Situation.runningNow)
     let long = Situation.many[2].name
     drawWindow("01-running", model(.connected(running)))
-    drawWindow("02-fault", history(Situation.faulty, isAdvanced: false, tab: .streams, selected: "FOH Mix"))
+    drawWindow("02-fault", history(Situation.faultyNow, isAdvanced: false, tab: .streams, selected: "FOH Mix"))
     drawWindow("03-fault-advanced", model(.connected(faulty), selected: "Reaper stems", isAdvanced: true))
-    drawWindow("04-no-clock", model(.connected(driverData(Situation.running, ptp: noClock))))
-    drawWindow("16-ptp-no-network", model(.connected(driverData(Situation.running, ptp: noNetwork))))
-    drawWindow("05-waiting-for-app", model(.connected(driverData(Situation.waiting))))
+    drawWindow("04-no-clock", model(.connected(now(Situation.runningNow, ptp: noClock))))
+    drawWindow("16-ptp-no-network", model(.connected(now(Situation.runningNow, ptp: noNetwork))))
+    drawWindow("05-waiting-for-app", model(.connected(now(Situation.waiting, users: [browser]))))
     drawWindow("06-no-driver", model(.noDriver(isInstalled: true)))
     drawWindow("07-driver-too-old", model(.tooOld(version: "0.1.0 build 24 (abc1234)")))
-    drawWindow("08-no-streams", model(.connected(driverData([]))))
+    drawWindow("08-no-streams", model(.connected(now([]))))
     drawWindow("09-channels", model(.connected(running), tab: .channels))
-    drawWindow("10-stats", history(Situation.faulty), size: CGSize(width: 900, height: 820))
+    drawWindow("10-stats", history(Situation.faultyNow), size: CGSize(width: 900, height: 820))
     drawWindow("11-smallest", model(.connected(faulty), selected: "FOH Mix", isAdvanced: true),
         size: MainWindow.smallestSize)
-    drawWindow("12-smallest-stats", history(Situation.faulty), size: MainWindow.smallestSize)
-    drawWindow("13-long-list", model(.connected(driverData(Situation.many)), selected: long))
-    drawWindow("14-long-list-channels", model(.connected(driverData(Situation.many)), tab: .channels))
-    drawWindow("15-long-list-stats", model(.connected(driverData(Situation.many)), tab: .stats, isAdvanced: true))
+    drawWindow("12-smallest-stats", history(Situation.faultyNow), size: MainWindow.smallestSize)
+    drawWindow("13-long-list", model(.connected(now(Situation.many)), selected: long))
+    drawWindow("14-long-list-channels", model(.connected(now(Situation.many)), tab: .channels))
+    drawWindow("15-long-list-stats", model(.connected(now(Situation.many)), tab: .stats, isAdvanced: true))
+    drawWindow("17-send-advanced", model(.connected(running), selected: "Playback", isAdvanced: true))
+    drawWindow("18-wrong-format", model(.connected(faulty), selected: "Comms Program"))
+    drawWindow("19-older-driver", model(.connected(driverData(Situation.faulty)), selected: "Comms Program",
+                                        isAdvanced: true))
+    drawWindow("26-send-no-network", model(.connected(now(Situation.sendingNowhere)), selected: "Playback", isAdvanced: true))
+    let twoNetworks = [Situation.faultyNow[0], Situation.faultyNow[1].with(interface: "en7", runningFor: 200_000)]
+    drawWindow("27-smallest-two-networks", model(.connected(now(twoNetworks, ptp: noClock)), isAdvanced: true),
+        size: MainWindow.smallestSize)
     draw("20-menu", MenuPanel(model: model(.connected(running))) {})
-    draw("21-menu-fault", MenuPanel(model: history(Situation.faulty)) {})
+    draw("21-menu-fault", MenuPanel(model: history(Situation.faultyNow)) {})
     draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})
-    draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(driverData(Situation.running, ptp: noNetwork)))) {})
+    draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(now(Situation.runningNow, ptp: noNetwork)))) {})
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
     draw("24-settings", SettingsView(model: model(.connected(running))))
 }

@@ -13,6 +13,7 @@ struct AES67ManagerApp: App {
         monitor: DriverMonitor(),
         settings: AppSettings(defaults: .standard),
         interfaceNames: networkInterfaceNames,
+        appNames: namesOfApps,
         appVersion: appVersion)
     @StateObject private var device = DeviceControl()
 
