@@ -959,22 +959,27 @@ void testASmallStepDownIsFoundLater() {
     };
     // The first Sync after the step is 0.2 ms above the old line
     const auto earlyFirst = [](int i) { return i == 1 ? int64_t{-500000} : everyThirdUnqueued(i); };
+    // Nothing was early before these two, which are 0.2 ms above the old line
+    const auto earlyAbove = [](int i) { return i == 5 || i == 8 ? int64_t{-500000} : everyThirdUnqueued(i); };
     // An early Sync before the step is left out. One after it is halfway up to the old line
     const auto earlyLater = [](int i) {
         if (i == -20) return int64_t{-300000};
         return i == 8 ? int64_t{-150000} : everyThirdUnqueued(i);
     };
-    const auto check = [](const auto& syncHeld, const std::string& name) {
+    const auto check = [](const auto& syncHeld, const std::string& name, double limit) {
         const StepWithDelaysRun r = runStepWithDelays(1, -300000, syncHeld, everyThirdUnqueued);
-        CHECK(r.wrongSeconds <= 16.0, name << ": Locked on the old time for " << r.wrongSeconds << " s, limit 16");
+        CHECK(r.wrongSeconds <= limit, name << ": Locked on the old time for " << r.wrongSeconds << " s, limit " << limit);
         CHECK(r.worstLaterNs < 50000, name << ": within 50 us while Locked from 45 s on (" << r.worstLaterNs << " ns)");
         CHECK(r.lowestLaterDelayNs > 290000, name << ": the path delay is back at 300 us (" << r.lowestLaterDelayNs << " ns)");
         CHECK(r.state == Servo::State::Locked, name << ": locked at the end (state " << int(r.state) << ")");
         CHECK(r.generation == 1, name << ": no new timeline (generation " << r.generation << ")");
     };
-    check(fewUnqueued, "few unqueued Syncs before it");
-    check(earlyFirst, "an early Sync just after it");
-    check(earlyLater, "an early Sync 8 s after it");
+    // About 1 Sync in 11 was on the line, so it takes about 33 until 3 of them
+    // should have been (smallDownExpected)
+    check(fewUnqueued, "few unqueued Syncs before it", 36.0);
+    check(earlyFirst, "an early Sync just after it", 16.0);
+    check(earlyAbove, "two Syncs above the old line 5 and 8 s after it", 16.0);
+    check(earlyLater, "an early Sync 8 s after it", 16.0);
 }
 
 // #367: every Sync held 300 us for 30 s looks like a step down. It is not one

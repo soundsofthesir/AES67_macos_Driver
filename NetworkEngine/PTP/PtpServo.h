@@ -463,7 +463,7 @@ public:
         // upStepShare of the Syncs, may be above that height.
         //
         // Not followed: a step of smallDownMinNs or less, one that comes while
-        // the line isn't trusted, and any with no Delay_Resps. At 32 Sync/s or
+        // there is no such line, and any with no Delay_Resps. At 32 Sync/s or
         // more, the limit of 512 Syncs is too short for three unqueued
         // Delay_Reqs. Syncs that are
         // held while three Delay_Resps claim the same amount too little pass
