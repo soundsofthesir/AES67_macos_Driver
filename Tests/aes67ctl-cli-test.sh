@@ -214,6 +214,40 @@ for bad in 'not json' '{"dscp": 64}' '{"servo": {"windowSeconds": 1}}'; do
 done
 rm "$AES67_PTP_CONFIG_PATH"
 
+# setup without a group changes only PTP (#590)
+rm -f "$AES67_CONFIG_PATH"
+ptpOnlyRun() { "$CTL" setup --interface lo0 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+ptpOnlyRun --no-ptp
+check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      off$" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+ptpOnlyRun --ptp-domain 5
+check "setup without a group turns PTP on, and writes no streams" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
+check "and says nothing of the default output" '! grep -q "^output" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"
+setupRun --send 239.69.251.70
+check "--no-ptp with a stream leaves ptp.json alone, and names the command that turns PTP off" '[ $? -eq 0 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json" && grep -q "^ptp      still on .*sudo aes67ctl setup --interface lo0 --no-ptp$" "$DIR/out"'
+check "with --no-restart, setup says that the output has to be chosen" 'grep -q "^output   not changed. After the restart, choose AES67 Device" "$DIR/out"'
+setupRun --send 239.69.251.70 --no-default-output
+check "but not with --no-default-output" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out"'
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+"$CTL" setup --interface gone0 --no-ptp --no-restart >"$DIR/out" 2>"$DIR/err"
+check "PTP is turned off without its interface, and its other settings stay" '[ $? -eq 0 ] && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+setupRun --send 239.69.251.70
+check "with PTP off, setup --no-ptp says nothing of it" '[ $? -eq 0 ] && ! grep -q "^ptp" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"
+ptpOnlyRun --port 5006
+check "a stream's option without a stream is a usage error" '[ $? -eq 2 ] && grep -q -e "--port needs --send or --receive" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+ptpOnlyRun --send ""
+check "so is an empty group" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+
+# setup doesn't replace a receive stream of another format (#590)
+"$CTL" add receive 239.69.251.71 --interface lo0 --channels 8 --name "Desk" --no-restart >/dev/null
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+ptpOnlyRun --receive 239.69.251.71
+check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "sudo aes67ctl remove 239.69.251.71 --no-restart" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+setupRun --receive 239.69.251.71 --receive-channels 8
+check "but replaces it with the same format" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out" && [ "$("$CTL" list | grep -c 239.69.251.71)" -eq 1 ]'
+rm -f "$AES67_PTP_CONFIG_PATH"
+
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" add send 239.69.250.5 --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "a corrupt file is left alone" '[ $? -eq 1 ] && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ]'

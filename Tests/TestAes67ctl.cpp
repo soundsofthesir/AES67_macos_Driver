@@ -11,6 +11,7 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/SetupPlan.h"
 #include "RtspTestServer.h"
 #include <algorithm>
 #include <atomic>
@@ -127,6 +128,50 @@ void testNewProblems() {
     CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
     CHECK(log.isNews("a symlink"), "another one is logged");
     CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
+}
+
+void testSetupPlan() {
+    std::cout << "#590: setup changes the default output only for a send stream" << std::endl;
+    const auto setup = [](const std::vector<std::string>& words) {
+        return parseArgs(*optionsOf("setup"), words, nullptr).value_or(Args{});
+    };
+    const std::string send = "239.69.1.2";
+    const std::string receive = "239.69.1.1";
+    CHECK(outputStep(setup({"--send", send})) == OutputStep::Set, "a send stream carries the Mac's sound");
+    CHECK(outputStep(setup({"--send", send, "--receive", receive})) == OutputStep::Set, "also next to a receive stream");
+    CHECK(outputStep(setup({"--receive", receive})) == OutputStep::Leave, "a receive stream doesn't");
+    CHECK(outputStep(setup({})) == OutputStep::Leave, "PTP alone doesn't");
+    CHECK(outputStep(setup({"--send", send, "--no-default-output"})) == OutputStep::Leave, "--no-default-output");
+    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseAfterRestart,
+          "with --no-restart the user has to choose it");
+    CHECK(outputStep(setup({"--receive", receive, "--no-restart"})) == OutputStep::Leave, "but not for a receive stream");
+    CHECK(outputStep(setup({"--send", send, "--no-restart", "--no-default-output"})) == OutputStep::Leave,
+          "nor with --no-default-output");
+
+    std::cout << "#590: setup without a group is only for PTP" << std::endl;
+    CHECK(setupProblem(setup({})).empty() && setupProblem(setup({"--no-ptp"})).empty() &&
+              setupProblem(setup({"--ptp-domain", "5", "--ptp-hybrid", "--no-restart"})).empty(),
+          "PTP on, off, and with its options");
+    CHECK(setupProblem(setup({"--send", ""})) == "give --send, --receive or both", "an empty group is still an error");
+    CHECK(setupProblem(setup({"--send", "", "--receive", receive})).empty(), "unless the other one is there");
+    for (const char* option : {"--send-channels", "--receive-channels", "--port", "--ttl"}) {
+        CHECK(setupProblem(setup({option, "4"})) == std::string(option) + " needs --send or --receive",
+              option << " does nothing without a stream");
+        CHECK(setupProblem(setup({"--send", send, option, "4"})).empty(), option << " is accepted with one");
+    }
+
+    std::cout << "#590: remove says when the Mac plays to a device that sends nothing" << std::endl;
+    const auto entry = [](const std::string& direction, bool isEnabled) {
+        PersistedStreamConfig config;
+        config.sdp.direction = direction;
+        config.enabled = isEnabled;
+        return SavedStreamEntry{config, {}};
+    };
+    CHECK(silentOutputText({}, true).find("System Settings > Sound") != std::string::npos, "no stream left");
+    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true).empty(),
+          "a receive stream and a disabled send stream don't carry the output");
+    CHECK(silentOutputText({entry("sendonly", true)}, true).empty(), "an enabled send stream does");
+    CHECK(silentOutputText({}, false).empty(), "another output is in use");
 }
 
 void testParsers() {
@@ -1173,6 +1218,7 @@ int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
     testNewProblems();
+    testSetupPlan();
     testParsers();
     testHealthyMac();
     testProblems();

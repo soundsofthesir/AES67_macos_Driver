@@ -23,6 +23,7 @@
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
+#include "SetupPlan.h"
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/ConfigLock.h"
@@ -90,6 +91,9 @@ send G with the same --name. add with another --name, or aimed at a later
 part's group, changes only the entry on that group. setup refuses, and
 writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
+
+setup without --send and --receive turns PTP on, or off with --no-ptp, and
+leaves the streams alone. Only --send makes the device the default output.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -492,15 +496,29 @@ bool addSendTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamReques
     return true;
 }
 
+/// False, with a message, if setup would replace a saved receive stream that
+/// has another format or channel count (#590).
+bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive) {
+    const auto stream = Setup::buildStream(receive, "", nullptr);
+    const std::string replaced = stream ? Setup::replacedReceiveFormat(saved, *stream) : "";
+    if (replaced.empty()) return true;
+    std::cerr << replaced << ". Nothing was changed. To keep the saved stream, run setup without --receive, which "
+              << "sets up PTP too. To replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart"
+              << std::endl;
+    return false;
+}
+
 int setup(const Args& args) {
     const std::string name = args.value("--interface");
     const std::string sendGroup = args.value("--send");
     const std::string receiveGroup = args.value("--receive");
     if (!checkInterface(name)) return kUsage;
-    if (sendGroup.empty() && receiveGroup.empty()) {
-        std::cerr << "give --send, --receive or both" << std::endl;
+    if (const std::string problem = setupProblem(args); !problem.empty()) {
+        std::cerr << problem << std::endl;
         return kUsage;
     }
+    const bool ptpOnly = sendGroup.empty() && receiveGroup.empty();
+    const bool ptpOn = !args.has("--no-ptp");
     std::vector<std::string> groups;
     for (const auto& group : {sendGroup, receiveGroup}) {
         if (!group.empty()) groups.push_back(group);
@@ -534,15 +552,19 @@ int setup(const Args& args) {
         std::cerr << error << std::endl;
         return kFailed;
     }
-    const auto findings = diagnose(gatherFacts(name, groups));
-    printFindings(findings);
-    if (hasFailure(findings)) return kFailed;
+    // Only turning PTP off works without the interface, which may be gone
+    if (!ptpOnly || ptpOn) {
+        const auto findings = diagnose(gatherFacts(name, groups));
+        printFindings(findings);
+        if (hasFailure(findings)) return kFailed;
+    }
 
     auto lock = lockStreams();
     if (!lock) return kFailed;
     ClockSourceSetting clockSource;
     const auto saved = loadStreams(std::cerr, &clockSource);
     if (!saved) return kFailed;
+    if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive)) return kFailed;
     auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
     // group. Nothing is printed until both are added: a refused run shows no
@@ -555,11 +577,12 @@ int setup(const Args& args) {
     if (!keepsStreamsPlaying(*saved, *entries)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
-    const bool ptpOn = !args.has("--no-ptp");
-    if (ptpOn) {
-        std::optional<std::string> existing;
-        if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
-        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
+    std::optional<std::string> existing;
+    if ((ptpOn || ptpOnly) && !readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
+    // Without a file PTP is off, so there is nothing to turn off
+    if (ptpOn || existing) {
+        const auto text = ptpOn ? Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error)
+                                : Setup::ptpFileTextOff(*existing, &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
@@ -569,17 +592,32 @@ int setup(const Args& args) {
             return kFailed;
         }
     }
-    if (!saveStreams(*entries, *lock)) {
+    if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
         return kFailed;
     }
     lock.reset();
     for (const auto& request : added) printAdded(request, *entries);
-    if (ptpOn) std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+    if (ptpOn) {
+        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+    } else if (ptpOnly) {
+        std::cout << "ptp      off" << std::endl;
+    } else {
+        std::ostringstream ignored;  // the driver leaves PTP off with a file it can't use
+        if (const auto ptp = loadPtpSettings(ignored); ptp && ptp->enabled) {
+            std::cout << "ptp      still on in " << ptpPath() << ". To turn it off: sudo aes67ctl setup --interface "
+                      << name << " --no-ptp" << std::endl;
+        }
+    }
 
+    const OutputStep output = outputStep(args);
+    if (output == OutputStep::ChooseAfterRestart) {
+        std::cout << "output   not changed. After the restart, choose AES67 Device in System Settings > Sound"
+                  << std::endl;
+    }
     if (args.has("--no-restart")) return kOk;
     if (!restartAndWait()) return kFailed;
-    if (!args.has("--no-default-output")) {
+    if (output == OutputStep::Set) {
         if (!setDefaultOutput(&error)) {
             std::cerr << error << std::endl;
             return kFailed;
@@ -764,7 +802,10 @@ int remove(const Args& args) {
     if (!saveStreams(left, *lock)) return kFailed;
     lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+    if (!args.has("--no-restart") && !restartAndWait()) return kFailed;
+    const std::string silent = silentOutputText(left, isDefaultOutput());
+    if (!silent.empty()) std::cout << "output   " << silent << std::endl;
+    return kOk;
 }
 
 int list() {
