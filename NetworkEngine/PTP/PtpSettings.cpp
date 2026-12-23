@@ -291,7 +291,8 @@ Settings Settings::parse(const std::string& json, std::string* error) {
         if (error) *error = why;
         return Settings{};
     };
-    const auto fields = FlatObjectParser(json).parse(reason);
+    const std::string text(withoutByteOrderMark(json));  // the parser keeps a reference to it
+    const auto fields = FlatObjectParser(text).parse(reason);
     if (!fields) return fail(reason);
 
     Settings s;
