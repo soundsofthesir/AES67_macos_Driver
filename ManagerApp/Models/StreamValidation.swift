@@ -382,7 +382,8 @@ func overlapsToShowAtLaunch(_ streams: [StreamInfo], defaults: UserDefaults = .s
 }
 
 /// A saved configuration with the streams and mappings the driver would
-/// reject taken out, and one line per entry taken out.
+/// reject taken out, and one line per entry taken out. A stream whose ID or
+/// direction can't be read stays, also with one line for each (#630).
 struct ValidatedConfiguration {
     var streams: [StreamConfig]
     var mappings: [ChannelMappingInfo]
@@ -393,9 +394,22 @@ func validateConfiguration(_ config: DriverConfiguration) -> ValidatedConfigurat
     var problems: [String] = []
 
     let streams = config.streams.filter { stream in
-        guard let problem = streamChannelCountProblem(stream.numChannels) else { return true }
-        problems.append(localized("Skipped stream \"%1$@\": %2$@", stream.name, problem))
-        return false
+        if let problem = streamChannelCountProblem(stream.numChannels) {
+            problems.append(localized("Skipped stream \"%1$@\": %2$@", stream.name, problem))
+            return false
+        }
+        // StreamInfo gives the stream a new ID, which no saved mapping has
+        if UUID(uuidString: stream.id) == nil {
+            problems.append(localized("Skipped ID \"%1$@\" of stream \"%2$@\". Check its channel mapping.",
+                                      stream.id, stream.name))
+        }
+        // Files from schema 1 have no direction, so a missing one is fine
+        if let direction = stream.direction, StreamDirection(rawValue: direction) == nil {
+            problems.append(localized(
+                "Skipped direction \"%1$@\" of stream \"%2$@\". It now counts for inputs and outputs.",
+                direction, stream.name))
+        }
+        return true
     }
 
     let mappings = config.mappings.filter { mapping in
