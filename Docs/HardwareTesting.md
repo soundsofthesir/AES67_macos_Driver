@@ -133,8 +133,10 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 
 - `RTP: cannot leave` or `RTP: cannot join`
 - `RTP: nothing from`
+- `RTP: already out of`, which means that macOS had dropped the received stream from its group without the driver seeing a change
 - `Stream counters: sending`, with a number that `failed to send` and the reason after `last:`
-- `every packet of`, which means that the driver opened the send stream's socket again
+- `it has a new socket now`, which means that every packet of the sent stream failed and the driver opened a new socket for it
+- `a new socket could not be opened`, which means that the driver tried that and failed
 - `changed; its streams restarted`, which means that the driver saw the interface change
 
 ## PTP tests
