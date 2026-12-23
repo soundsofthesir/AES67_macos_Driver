@@ -7,6 +7,7 @@
 //
 
 #include "../NetworkEngine/PTP/PtpPeerDelay.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 
@@ -277,6 +278,95 @@ void testAnswerLimit() {
     CHECK(later == PdelayAnswerLimit::kBurst, "no more than one burst after a pause, got " << later);
 }
 
+// #553: the grandmaster's answers to Delay_Req
+void testDelayAnswerLimit() {
+    std::cout << "A flood of Delay_Req from one address leaves the others their answers" << std::endl;
+    using Limit = DelayAnswerLimit;
+    const uint64_t start = 1000 * kSecond;
+    constexpr uint32_t kFlooder = 0xFFFFFFFF;
+    constexpr uint64_t kStepNs = 100000;  // 10,000 a second from the flooder
+    constexpr uint32_t kDevices = 1800;   // each asks once a second
+    constexpr uint64_t kSteps = 3 * kSecond / kStepNs;
+    Limit limit;
+    uint64_t asked = 0, answered = 0, flooded = 0;
+    std::size_t mostShares = 0;
+    for (uint64_t i = 0; i < kSteps; ++i) {
+        const uint64_t now = start + i * kStepNs;
+        flooded += limit.allow(kFlooder, now, now) ? 1 : 0;
+        if (i % 5 == 0 && (i / 5) % 2000 < kDevices) {
+            ++asked;
+            answered += limit.allow(static_cast<uint32_t>((i / 5) % 2000), now, now) ? 1 : 0;
+        }
+        mostShares = std::max(mostShares, limit.shares());
+    }
+    CHECK(asked == 3 * kDevices && answered == asked, "all others are answered: " << answered << " of " << asked);
+    CHECK(flooded <= Limit::Share::kBurst + 3 * Limit::Share::kPerSecond,
+          "the flooder gets its share only, " << flooded);
+    CHECK(mostShares <= Limit::kMaxShares, "the table stays bounded, at " << mostShares);
+
+    std::cout << "Many addresses together get a limited number of answers" << std::endl;
+    Limit common;
+    uint64_t together = 0;
+    mostShares = 0;
+    constexpr uint32_t kRequests = 100000;
+    for (uint32_t i = 0; i < kRequests; ++i) {
+        const uint64_t now = start + i * (kSecond / kRequests);
+        together += common.allow(i, now, now) ? 1 : 0;
+        mostShares = std::max(mostShares, common.shares());
+    }
+    CHECK(together >= Limit::Total::kPerSecond && together <= Limit::Total::kBurst + Limit::Total::kPerSecond,
+          "the common limit holds, " << together << " in a second");
+    CHECK(mostShares <= Limit::kMaxShares, "and the table stays bounded, at " << mostShares);
+}
+
+void testDelayAnswerLimitGoesByReceiveTime() {
+    std::cout << "Delay_Req that waited are answered, and a wrong receive time does no harm" << std::endl;
+    using Limit = DelayAnswerLimit;
+    const uint64_t start = 1000 * kSecond;
+    constexpr uint32_t kDevice = 1;
+    // The answers to `requests` of them, all handled at nowNs, that came from firstNs on
+    const auto answers = [](Limit& limit, uint64_t requests, uint64_t firstNs, uint64_t apartNs, uint64_t nowNs) {
+        uint64_t answered = 0;
+        for (uint64_t i = 0; i < requests; ++i) answered += limit.allow(kDevice, firstNs + i * apartNs, nowNs) ? 1 : 0;
+        return answered;
+    };
+    Limit stalled;
+    const uint64_t waited = answers(stalled, 64, start, kSecond / 128, start + kSecond / 2);
+    CHECK(waited == 64, "all that a device sent in half a second at 128 a second, got " << waited);
+
+    const uint64_t wrongTimes[] = {0, start - 3600 * kSecond, start + 3600 * kSecond};
+    for (const uint64_t wrong : wrongTimes) {
+        Limit limit;
+        answers(limit, 1, start, 0, start);
+        const uint64_t atOnce = answers(limit, 1000, wrong, 0, start);
+        CHECK(atOnce <= Limit::Share::kBurst, "a wrong time lets no more through, got " << atOnce);
+        CHECK(answers(limit, 1, start + kSecond, 0, start + kSecond) == 1, "nor blocks a later request");
+    }
+    Limit stuck;  // every receive time is the same
+    uint64_t answered = 0;
+    for (uint64_t i = 0; i < 100; ++i) answered += answers(stuck, 1, start, 0, start + i * kSecond);
+    CHECK(answered == 100, "nor do receive times that stand still, got " << answered);
+}
+
+void testDroppedDelayReqAreLogged() {
+    std::cout << "Unanswered Delay_Req are logged at once, then at most once a minute" << std::endl;
+    using Limit = DelayAnswerLimit;
+    const uint64_t start = 1000 * kSecond;
+    Limit limit;
+    CHECK(limit.allow(1, start, start) && !limit.droppedToLog(start), "nothing to log when all are answered");
+    for (uint64_t i = 1; i < Limit::Share::kBurst + 3; ++i) limit.allow(1, start, start);
+    auto dropped = limit.droppedToLog(start);
+    CHECK(dropped && dropped->overShare == 3 && dropped->overTotal == 0, "three over one address's share, at once");
+    // The common limit has the rest of its burst left, one for each other address
+    for (uint64_t i = 0; i < Limit::Total::kBurst - Limit::Share::kBurst + 5; ++i) {
+        limit.allow(static_cast<uint32_t>(100 + i), start, start);
+    }
+    CHECK(!limit.droppedToLog(start + Limit::kLogEveryNs - 1), "no second line within a minute");
+    dropped = limit.droppedToLog(start + Limit::kLogEveryNs);
+    CHECK(dropped && dropped->overShare == 0 && dropped->overTotal == 5, "then the five over the common limit");
+    CHECK(!limit.droppedToLog(start + 3 * Limit::kLogEveryNs), "and nothing without new ones");
+}
+
 } // namespace
 
 int main() {
@@ -290,6 +380,9 @@ int main() {
     testNeighbourStopsAnswering();
     testRequestsThatCannotBeSent();
     testAnswerLimit();
+    testDelayAnswerLimit();
+    testDelayAnswerLimitGoesByReceiveTime();
+    testDroppedDelayReqAreLogged();
 
     std::cout << "\nPTP peer delay: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

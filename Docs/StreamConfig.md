@@ -259,7 +259,7 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 ```
 
 - It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
-- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req. The Mac's own streams use its time and name it as their grandmaster.
+- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req: up to 2000 a second, and up to 160 from one address. That is enough for 2000 devices that ask once a second, or 250 that ask 8 times. When it leaves some unanswered, the log says how many and which limit they were over, at most once a minute. The Mac's own streams use its time and name it as their grandmaster.
 - Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
 - Streams get a new time when that happens, and also when the Mac takes over. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
@@ -294,6 +294,7 @@ The driver logs these lines, with or without the list for the first:
 | `PTP: grandmaster changed from A, which is still announced, to B via M` | B took over although A was still there. That is right if B is meant to be the better one, for example a main grandmaster that is back. If you don't know B, find the device. |
 | `PTP: grandmaster changed from A, which is no longer announced, to B via M` | A went away and B took its place, as in a failover. |
 | `PTP: ignoring grandmaster B announced from ADDRESS` | B isn't in the list. Add it if it should be. Otherwise find the device at that address. |
+| `PTP: the list of masters is full` | More than 16 clocks announce themselves on the driver's domain. Few networks have that many, so a device may be sending false Announces. The driver still finds a new master after two Announces, unless all 16 are better. Logged once from each start of PTP. |
 
 M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. Each grandmaster that is ignored is logged once while it keeps announcing, with at least a minute between two lines. At most 16 are logged at a time. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
 

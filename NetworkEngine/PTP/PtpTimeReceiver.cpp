@@ -325,6 +325,14 @@ void TimeReceiver::run() {
             rejoinAfterSilence(now);
             lookAtOtherDomains(now);
             if (const auto line = grandmasterWatch_.changeToLog(now)) AES67_NOTICEF("PTP: %s", line->c_str());
+            if (const auto dropped = delayAnswers_.droppedToLog(now)) {
+                AES67_NOTICEF("PTP: Delay_Req left unanswered since the last such line: %llu over the limit of %llu a "
+                              "second for one address, %llu over the limit of %llu a second in all",
+                              static_cast<unsigned long long>(dropped->overShare),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Share::kPerSecond),
+                              static_cast<unsigned long long>(dropped->overTotal),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Total::kPerSecond));
+            }
             publish();
         });
         if (!passed) {
@@ -498,7 +506,13 @@ void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
         const auto line = grandmasterWatch_.ignored(*message.announce, ipv4Text(sourceAddress), now);
         if (line) AES67_NOTICEF("PTP: %s", line->c_str());
     }
+    const bool wasFull = bestMaster_->wasFull();
     const bool changed = bestMaster_->onAnnounce(message, seconds(now));
+    if (!wasFull && bestMaster_->wasFull()) {  // once from start to stop
+        AES67_NOTICEF("PTP: the list of masters is full: over %zu announce on domain %u. If the network has fewer, a "
+                      "device sends false Announces",
+                      config_.bestMaster.maxForeignMasters, static_cast<unsigned>(config_.domain));
+    }
     addresses_.forgetUntracked(*bestMaster_);
     if (changed) {
         masterChanged();
@@ -1024,7 +1038,7 @@ bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<
 }
 
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
-    if (!ownMaster_.active()) return;
+    if (!ownMaster_.active() || !delayAnswers_.allow(sourceAddress, hostReceiveNs, nowNanos())) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
     // The answer carries the request's correction field (IEEE 1588-2008 11.3).
     // Only one to the group gives an interval (13.3.2.11, table 24)
