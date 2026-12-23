@@ -73,7 +73,9 @@ public:
     // Control
     //
 
-    bool start();
+    /// @param isReopening A new socket because every send failed (#562). That can
+    /// go on for days, so its line isn't kept on disk (#613).
+    bool start(bool isReopening = false);
 
     /// Why the last start() failed, in words for the user. Empty if it didn't,
     /// or if there was no memory for the text. The caller keeps start() from

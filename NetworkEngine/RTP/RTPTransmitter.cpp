@@ -75,7 +75,7 @@ RTPTransmitter::~RTPTransmitter() {
     stop();
 }
 
-bool RTPTransmitter::start() {
+bool RTPTransmitter::start(bool isReopening) {
     startFailure_.clear();
     if (running_ || rtpSocket_.isOpen()) {
         startFailure_ = "The stream is already running";
@@ -184,8 +184,9 @@ bool RTPTransmitter::start() {
         return false;
     }
 
-    AES67_NOTICEF("RTPTransmitter::start: %s:%u, %u frames per packet (stream=%s)",
-               sdp_.connectionAddress.c_str(), sdp_.port, framesPerPacket_, sdp_.sessionName.c_str());
+    const auto log = isReopening ? Debug::LogF : Debug::NoticeF;
+    log("RTPTransmitter::start: %s:%u, %u frames per packet (stream=%s)",
+        sdp_.connectionAddress.c_str(), sdp_.port, framesPerPacket_, sdp_.sessionName.c_str());
     return true;
 }
 
