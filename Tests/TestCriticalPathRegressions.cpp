@@ -65,6 +65,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -75,6 +76,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace AES67 {
@@ -101,6 +103,8 @@ struct PtpClockSourceTestAccess {
 struct AES67DeviceTestAccess {
     /// Core Audio has been told of everything this thread changed
     static bool noticesSent(const AES67Device& d) { return d.halNotifier_.idle(); }
+    /// Calls `held` on PTP's thread in OnPtpChanged(). Before Initialize()
+    static void onPtpChanged(AES67Device& d, std::function<void()> held) { d.ptpChangedForTesting_ = std::move(held); }
 };
 }  // namespace AES67
 
@@ -6009,30 +6013,71 @@ void testRealTimePriorityReportsSuccess() {
     }
 }
 
-// A test host for the device's notifications: the first lock notification
-// waits until the device's destruction has started, then a little longer,
-// so the call is still being made during teardown (#58, #529)
+// Holds one thread until the device's destruction has started, then a little
+// longer, so that the destructor goes on meanwhile if it doesn't wait
+class HeldUntilTeardown {
+public:
+    /// On the thread to hold. Holds the first caller only; returns whether it did.
+    bool hold() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (held_) return false;
+        held_ = true;
+        changed_.notify_all();
+        if (changed_.wait_for(lock, std::chrono::seconds(30), [this] { return tearingDown_; })) {
+            lock.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        return true;
+    }
+    /// Once a thread is held: let it go on. Returns whether one was.
+    bool startTeardown(std::chrono::seconds limit) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool held = changed_.wait_for(lock, limit, [this] { return held_; });
+        tearingDown_ = true;
+        changed_.notify_all();
+        return held;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool held_ = false;
+    bool tearingDown_ = false;
+};
+
+// #58: the device cleared ptpClock_ before PTP's thread had ended, which was
+// null then when OnPtpChanged read it. That thread is held just before.
+void testPtpLockChangeDuringTeardown() {
+    std::cout << "#58: a PTP lock change while the device is destroyed" << std::endl;
+    useEmptyConfig("ptp-teardown");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
+    HeldUntilTeardown held;
+    std::atomic<bool> returned{false};
+    auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+    AES67DeviceTestAccess::onPtpChanged(*device, [&] {
+        if (held.hold()) returned = true;
+    });
+    device->Initialize();
+
+    PtpTest::ScriptedMaster::Settings settings;
+    PtpTest::ScriptedMaster master(settings);
+    CHECK(held.startTeardown(std::chrono::seconds(25)), "the device sees the lock");
+    device.reset();
+    CHECK(returned, "the device waits for PTP's thread before it is gone");
+    noPtpSettings();
+}
+
 namespace teardown {
-std::mutex mutex;
-std::condition_variable changed;
-bool holding = false;
-bool tearingDown = false;
-std::atomic<bool> returned{false};
+HeldUntilTeardown held;
+const AES67Device* device = nullptr;
+size_t ratesRead = 0;  // read once the device is gone
 
 OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
                            const AudioObjectPropertyAddress* addresses) {
-    const bool lockChange = std::any_of(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
-        return a.mSelector == kAudioDevicePropertyClockIsStable;
+    const bool ratesChange = std::any_of(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
+        return a.mSelector == kAudioDevicePropertyAvailableNominalSampleRates;
     });
-    std::unique_lock<std::mutex> lock(mutex);
-    if (!lockChange || holding) return kAudioHardwareNoError;
-    holding = true;
-    changed.notify_all();
-    if (changed.wait_for(lock, std::chrono::seconds(30), [] { return tearingDown; })) {
-        lock.unlock();
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the destructor goes on meanwhile
-    }
-    returned = true;
+    if (ratesChange && held.hold()) ratesRead = device->GetAvailableSampleRates().size();
     return kAudioHardwareNoError;
 }
 OSStatus copyFromStorage(AudioServerPlugInHostRef, CFStringRef, CFPropertyListRef* data) {
@@ -6048,27 +6093,24 @@ const AudioServerPlugInHostInterface host = {propertiesChanged, copyFromStorage,
                                              deleteFromStorage, requestConfigurationChange};
 } // namespace teardown
 
-void testPtpLockChangeDuringTeardown() {
-    std::cout << "PTP: a lock change while the device is destroyed" << std::endl;
-    useEmptyConfig("ptp-teardown");
-    usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
+// #529: Core Audio may read the rates from inside the notice, and they come
+// from the stream manager, so that must stay until the call has returned
+void testRatesNoticeDuringTeardown() {
+    std::cout << "#529: the rates are read from a notice while the device is destroyed" << std::endl;
+    useEmptyConfig("rates-teardown");
     auto context = std::make_shared<aspl::Context>();
     context->Host = &teardown::host;
     auto device = std::make_shared<AES67Device>(context);
     device->Initialize();
+    teardown::device = device.get();
+    CHECK(!device->GetStreamManager()->addStream(makeRxSDP("239.69.99.244", testPort(25432), 2), makeMapping(2, 0))
+               .isNull(), "a stream is added");
 
-    PtpTest::ScriptedMaster::Settings settings;
-    PtpTest::ScriptedMaster master(settings);
-    {
-        std::unique_lock<std::mutex> lock(teardown::mutex);
-        CHECK(teardown::changed.wait_for(lock, std::chrono::seconds(25), [] { return teardown::holding; }),
-              "the device reports the lock");
-        teardown::tearingDown = true;
-    }
-    teardown::changed.notify_all();
+    CHECK(teardown::held.startTeardown(std::chrono::seconds(25)), "Core Audio is told that the rates changed");
     device.reset();
-    CHECK(teardown::returned, "the device waits for the call before it is gone");
-    noPtpSettings();
+    // Every rate if the stream manager had gone, none if the call wasn't waited for
+    CHECK(teardown::ratesRead == 1, "the stream's rate alone is offered until then (read " << teardown::ratesRead
+                                                                                           << ")");
 }
 
 // #529: Core Audio may make a notice wait until StopIO returns. StopIO waits
@@ -6217,6 +6259,7 @@ int main() {
     testTxLagIsJudgedOverRuns();
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
+    testRatesNoticeDuringTeardown();
     testStopIODoesNotWaitForAClockNotice();
     testTxOptionsAreSaved();
     testInterfaceSettingSurvivesReloadAndSave();

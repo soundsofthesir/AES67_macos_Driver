@@ -185,6 +185,12 @@ void AES67Device::Initialize() {
 }
 
 AES67Device::~AES67Device() {
+    // First: Core Audio may read any property from inside a notice, also the
+    // rates, which come from the stream manager. Waits for a call being made,
+    // while everything it reads is in place. No lock is held here, and what
+    // still runs may go on posting: that sends nothing any more
+    halNotifier_.stop();
+
     // The base class keeps the IO handler until after this class's members are
     // gone, and the handler refers to rtInterface_: put libASPL's handler that
     // does nothing in its place (#123). Guarded, as that allocates.
@@ -193,7 +199,7 @@ AES67Device::~AES67Device() {
         return kAudioHardwareNoError;
     });
 
-    // Before the rest: its thread writes the media clock and posts notices. Stopped
+    // Before the streams: its thread writes the media clock and uses them. Stopped
     // before ptpClock_ is cleared, as its listener (OnPtpChanged) reads
     // ptpClock_ (#58); cleared under clockWriteMutex_, as receive threads
     // read it in ApplyRecoveredRate.
@@ -209,10 +215,6 @@ AES67Device::~AES67Device() {
     // Receivers reference mediaClock_, networkTime_ and rxRouting_, which are
     // declared after streamManager_ and so would be destroyed first
     streamManager_.reset();
-
-    // Nothing posts any more. Waits for a call being made, which reads this
-    // device; the HAL needs no more news of it
-    halNotifier_.stop();
 
     // Stream activity (kAudioStreamPropertyIsActive) belongs to the HAL, so it
     // is not touched here: setting it would notify the HAL during teardown.
@@ -549,6 +551,9 @@ void AES67Device::ApplyPtpOffset(uint32_t clockGeneration, int64_t offset) {
 void AES67Device::OnPtpChanged() {
     halNotifier_.post(kNoticeClockIsStable);
     halNotifier_.post(kNoticeClockDomain);
+#ifdef AES67_DEVICE_TEST_HOOK
+    if (ptpChangedForTesting_) ptpChangedForTesting_();
+#endif
 
     // TX timestamps are now the followed grandmaster's time: announce it. On
     // losing lock the last one stays announced until another is followed.

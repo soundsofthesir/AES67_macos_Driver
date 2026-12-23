@@ -25,6 +25,7 @@
 #include <memory>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -319,6 +320,11 @@ private:
     void ApplyPtpRate(uint32_t clockGeneration, double samplesPerTick);
     void ApplyPtpOffset(uint32_t clockGeneration, int64_t offset);
     void OnPtpChanged();
+#ifdef AES67_DEVICE_TEST_HOOK
+    // Tests only: called on PTP's thread before OnPtpChanged() reads ptpClock_.
+    // Set before Initialize(), which starts that thread
+    std::function<void()> ptpChangedForTesting_;
+#endif
 
     // Receive latency: playout reads this far behind now. "latencyMs" in
     // streams.json, read once when the device is made.
