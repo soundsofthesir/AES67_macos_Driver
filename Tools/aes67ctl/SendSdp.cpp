@@ -4,9 +4,9 @@
 #include "SendSdp.h"
 #include "../../NetworkEngine/ChannelAllocator.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/StreamAddress.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <cmath>
 #include <functional>
 #include <sstream>
@@ -43,32 +43,34 @@ std::vector<const PersistedStreamConfig*> findSends(const std::vector<SavedStrea
 }
 
 /// Why the driver refuses `sdp` whatever the other streams are, or "".
-std::string ownProblem(const SDPSession& sdp, const DriverNow& driver) {
-    in_addr destination{};
-    if (inet_pton(AF_INET, sdp.connectionAddress.c_str(), &destination) != 1) {
-        return "its address isn't an IPv4 address";
+std::string ownProblem(const SDPSession& sdp, double deviceRate) {
+    const auto address = parseStreamAddress(sdp.connectionAddress);
+    if (!address) return "its address isn't an IPv4 address";
+    if (!IN_MULTICAST(*address) && !isUnicastHostAddress(*address)) {
+        return "its address is neither a multicast group nor the address of a device";
     }
     const bool isSend = ChannelAllocator::directionOf(sdp) == ChannelAllocator::Direction::Transmit;
     if (isSend && sdp.numChannels > kMaxSendStreamChannels) {
         return "a send stream carries at most " + std::to_string(kMaxSendStreamChannels) + " channels";
     }
     if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) return tooBig;
-    if (driver.sampleRate && std::abs(*driver.sampleRate - sdp.sampleRate) > 0.1) {
+    if (std::abs(deviceRate - sdp.sampleRate) > 0.1) {
         return "the stream is " + Setup::rateText(sdp.sampleRate) + " and the device runs at " +
-               Setup::rateText(static_cast<uint32_t>(std::lround(*driver.sampleRate)));
+               Setup::rateText(static_cast<uint32_t>(std::lround(deviceRate)));
     }
     return "";
 }
 
-/// Why the driver refused `wanted`, an enabled one of `streams`, or "". The
+/// Why the driver doesn't load `wanted`, one of `streams`, or "". The enabled
 /// streams take their IDs, addresses and device channels in file order, as in
 /// StreamManager::loadSavedStreams().
 std::string refusedReason(const PersistedStreamConfig& wanted, const std::vector<SavedStreamEntry>& streams,
-                          const DriverNow& driver) {
+                          double deviceRate) {
+    if (!wanted.enabled) return "it is disabled in streams.json";
     ChannelAllocator channels;
     std::vector<const PersistedStreamConfig*> loaded;
     const auto problem = [&](const PersistedStreamConfig& stream) -> std::string {
-        if (const std::string own = ownProblem(stream.sdp, driver); !own.empty()) return own;
+        if (const std::string own = ownProblem(stream.sdp, deviceRate); !own.empty()) return own;
         const auto direction = ChannelAllocator::directionOf(stream.sdp);
         for (const auto* other : loaded) {
             const std::string name = "'" + forLog(other->sdp.sessionName, kMaxNameText) + "'";
@@ -93,6 +95,12 @@ std::string refusedReason(const PersistedStreamConfig& wanted, const std::vector
     return "";
 }
 
+/// Why the driver may have loaded other streams than those in streams.json now, or "".
+std::string fileDoubt(const DriverNow& driver) {
+    if (!driver.isStartKnown) return "It isn't known whether the file changed after Core Audio started";
+    return driver.isFileNewer ? "The file changed as or after Core Audio started" : "";
+}
+
 /// Why it isn't known which clock the driver's descriptions name, or "".
 std::string unknownClockReason(const DriverNow& driver) {
     if (!driver.isStartKnown) {
@@ -103,7 +111,7 @@ std::string unknownClockReason(const DriverNow& driver) {
         return "can't read the driver's log, which says what clock it follows. Try with sudo";
     }
     // Also with a driver from before it logged the grandmaster it announces
-    if (driver.isLocked && !driver.grandmaster) {
+    if (driver.isLocked.value_or(false) && !driver.grandmaster) {
         return "PTP is locked, but the log doesn't say which grandmaster the driver announces. Try again in a few "
                "seconds, and if it stays so, restart Core Audio with sudo aes67ctl restart";
     }
@@ -168,8 +176,7 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
                                               [](const SavedStreamEntry& entry) { return !entry.config; });
         if (unreadable > 0) {
             err << unreadable << (unreadable == 1 ? " entry" : " entries")
-                << " in streams.json can't be read, so the stream may be there. The driver doesn't load it either"
-                << std::endl;
+                << " in streams.json can't be read, so the stream may be there" << std::endl;
         }
         return kFailed;
     }
@@ -188,11 +195,16 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
         err << "no description printed: " << reason << std::endl;
         return kFailed;
     };
-    if (!stream.enabled) return refuse("the stream is disabled in streams.json, so the driver doesn't send it");
     const DriverNow driver = mac.driver();
     if (!driver.isLoaded) return refuse("the driver isn't loaded, so it doesn't send this stream");
-    if (const std::string reason = refusedReason(stream, streams, driver); !reason.empty()) {
-        return refuse("the driver doesn't send this stream: " + reason);
+    if (!driver.sampleRate) {
+        return refuse("can't read the device's sample rate, so it isn't known which streams the driver loads");
+    }
+    if (const std::string reason = refusedReason(stream, streams, *driver.sampleRate); !reason.empty()) {
+        const std::string doubt = fileDoubt(driver);
+        if (doubt.empty()) return refuse("the driver doesn't send this stream: " + reason);
+        return refuse("the driver wouldn't load this stream from streams.json as it is now: " + reason + ". " + doubt +
+                      ", so the driver may still send the stream as it was before");
     }
     if (const std::string reason = unknownClockReason(driver); !reason.empty()) return refuse(reason);
     const std::string address = mac.address(stream.networkInterface, stream.sdp.connectionAddress);
@@ -218,6 +230,9 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
                "needs one may refuse the stream or play it out of time. Once aes67ctl status shows a lock, run this "
                "again" << std::endl;
     } else if (!driver.isLocked) {
+        err << "warning: the log doesn't say whether PTP is locked now. The description names the grandmaster that "
+               "the driver announces" << std::endl;
+    } else if (!*driver.isLocked) {
         err << "warning: PTP isn't locked now. The description names the last grandmaster, as the driver's own "
                "announcement still does" << std::endl;
     }

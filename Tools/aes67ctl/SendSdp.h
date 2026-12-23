@@ -25,7 +25,7 @@ struct DriverNow {
     bool isLogReadable{false};               ///< false: nothing below is known
     bool isClockKnown{false};                ///< the log says what `grandmaster` is, also if it is none
     std::optional<SdpPtpClock> grandmaster;  ///< the one its descriptions name now
-    bool isLocked{false};                    ///< its last "PTP: locked" or "PTP: not locked" line
+    std::optional<bool> isLocked;            ///< by its last line about the lock; nullopt: the log has none
 };
 
 /// Sets `isClockKnown`, `grandmaster` and `isLocked` from the driver's lines in

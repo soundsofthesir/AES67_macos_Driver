@@ -1230,16 +1230,19 @@ void testClockLog() {
     for (const char* start : {"PTP: off (no ptp.json)", "PTP: off: \"clockSource\" in streams.json is \"mac\"",
                               "PTP: servo window 30 s, lock threshold 1000 ns, holdover limit 10 s"}) {
         const DriverNow started = read(prefix + start + "\n");
-        CHECK(started.isClockKnown && !started.grandmaster && !started.isLocked, "no grandmaster after " << start);
+        CHECK(started.isClockKnown && !started.grandmaster && started.isLocked == false,
+              "no grandmaster after " << start);
         CHECK(!read(prefix + start + "\n" + locked + notLocked).isClockKnown, "a lock came after " << start);
     }
     // The grandmaster can change without a new "PTP: locked" line
     DriverNow driver = read(locked + follows);
-    CHECK(driver.isClockKnown && driver.isLocked && driver.grandmaster &&
+    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster &&
               driver.grandmaster->identity == kGrandmaster && driver.grandmaster->domain == 3,
           "the announced one counts, not the one in the lock line");
     driver = read(locked + follows + notLocked);
-    CHECK(!driver.isLocked && driver.grandmaster, "a short loss of lock keeps it");
+    CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
+    driver = read(follows);
+    CHECK(driver.isClockKnown && driver.grandmaster && !driver.isLocked, "the lock line is gone: the lock isn't known");
     driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");
     CHECK(driver.isClockKnown && !driver.grandmaster, "gone once PTP lets go of the clock");
     CHECK(!read(prefix + "StreamManager: PTP grandmaster nonsense, domain 0: x\n").grandmaster, "not a clock identity");
@@ -1302,6 +1305,11 @@ void testPrintSdp() {
     driver.isLocked = false;
     SdpRun run = runSdp("Desk", streams, driver);
     CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP isn't locked now"), "got: " << run.err);
+    driver.isLocked.reset();
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && !has(run.err, "PTP isn't locked") &&
+              has(run.err, "the log doesn't say whether PTP is locked now"),
+          "got: " << run.err);
     driver.grandmaster.reset();
     run = runSdp("Desk", streams, driver);
     CHECK(run.status == 0 && !has(run.out, "refclk:ptp") && !has(run.out, "mediaclk") &&
@@ -1340,7 +1348,18 @@ void testSdpRefusals() {
     refused(runSdp("Desk", changed, lockedDriver()), "no send stream");
     changed = streams;
     changed[0].config->enabled = false;
-    refused(runSdp("Desk", changed, lockedDriver()), "disabled");
+    refused(runSdp("Desk", changed, lockedDriver()), "the driver doesn't send this stream: it is disabled");
+    // The driver may still have the stream from before the file changed
+    for (const bool isStartKnown : {true, false}) {
+        DriverNow older = lockedDriver();
+        older.isStartKnown = isStartKnown;
+        older.isFileNewer = isStartKnown;
+        const SdpRun run = runSdp("Desk", changed, older);
+        refused(run, "it is disabled in streams.json");
+        refused(run, isStartKnown ? "The file changed as or after Core Audio started, so the driver may still send"
+                                  : "It isn't known whether the file changed after Core Audio started, so the");
+        CHECK(!has(run.err, "doesn't send"), "that isn't known, got: " << run.err);
+    }
     changed[0].config->sdp.sessionName = "Old";
     changed.push_back(streams[0]);
     CHECK(has(runSdp("239.69.1.2", changed, lockedDriver()).out, "s=Desk\r\n"), "a disabled one is no second match");
@@ -1349,12 +1368,17 @@ void testSdpRefusals() {
     changed = streams;
     changed[0].config->sdp.numChannels = 9;
     refused(runSdp("Desk", changed, lockedDriver()), "at most 8 channels");
+    for (const char* address : {"0.1.2.3", "240.0.0.1", "255.255.255.255"}) {
+        refused(runSdp("Desk", {savedSend("Desk", address, "en9")}, lockedDriver()), "its address is neither");
+    }
 
     refused(runSdp("Desk", streams, lockedDriver(), ""), "en9 has no IPv4 address");
     refused(runSdp("Desk", streams, DriverNow{}), "the driver isn't loaded");
     DriverNow driver = lockedDriver();
     driver.sampleRate = 96000;
     refused(runSdp("Desk", streams, driver), "the stream is 48 kHz and the device runs at 96 kHz");
+    driver.sampleRate.reset();
+    refused(runSdp("Desk", streams, driver), "can't read the device's sample rate");
     driver = lockedDriver();
     driver.isLogReadable = false;
     refused(runSdp("Desk", streams, driver), "can't read the driver's log");
@@ -1394,6 +1418,11 @@ void testSdpRefusedStreams() {
     other.config->sdp.direction = "recvonly";
     refused(other, "the same streamID in streams.json as 'Booth'");
     refused(savedSend("Booth", "239.69.1.2", "en9", 2), "'Booth' already uses its address and port");
+    DriverNow older = lockedDriver();
+    older.isFileNewer = true;
+    const SdpRun run = runSdp("Desk", {overlapping, desk}, older);
+    CHECK(run.status == 1 && run.out.empty() && has(run.err, "may still send") && !has(run.err, "doesn't send"),
+          "the file changed, got: " << run.err);
 
     // Streams that the driver doesn't load take nothing
     other = overlapping;
@@ -1402,6 +1431,7 @@ void testSdpRefusedStreams() {
     other = overlapping;
     other.config->sdp.sampleRate = 96000;
     printed({other, desk}, "nor does one at another rate");
+    printed({savedSend("Booth", "240.0.0.1", "en9", 1), desk}, "nor does one to an address that no stream can use");
     other = overlapping;
     other.config->sdp.direction = "recvonly";
     printed({other, desk}, "a receive stream has input channels");
