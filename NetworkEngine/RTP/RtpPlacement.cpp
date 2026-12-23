@@ -2,12 +2,15 @@
 
 #include "RtpPlacement.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace AES67 {
 
 RtpPlacement::RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept
     : config_(config)
+    , copyReachFrames_(std::llround(static_cast<double>(config.sourceSwitchFrames) * kCopyReachSeconds /
+                                    kSourceSwitchSeconds))
     , mapping_(mapping)
 {
 }
@@ -36,9 +39,11 @@ bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) no
     return packets >= kSourceSwitchPackets;
 }
 
-bool RtpPlacement::isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) noexcept {
+bool RtpPlacement::isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) const noexcept {
     const auto advance = static_cast<int32_t>(networkTimestamp - last);
-    return advance <= 0 && advance >= -kRunReachPackets * static_cast<int32_t>(frames);
+    // By time as well: 16 packets of 125 us are only 2 ms (#526)
+    const int64_t oldest = std::max(int64_t{kRunReachPackets} * frames, copyReachFrames_);
+    return advance <= 0 && advance >= -oldest;
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
