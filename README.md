@@ -106,6 +106,8 @@ make -j4
 ctest --output-on-failure
 ```
 
+With the macOS 27 SDK the Manager app needs Xcode, not only the Command Line Tools. That is known from the SDK and hasn't been tried. If you have Xcode, select it with `sudo xcode-select -s /Applications/Xcode.app`. Without it, add `-DBUILD_MANAGER_APP=OFF` to the `cmake ..` line, which still builds the driver, `aes67ctl` and the tests.
+
 Install from the build directory. This copies the driver, `aes67ctl` and the Manager app, gives the driver its config directory, starts the keepalive service (see [Setting up a stream](#setting-up-a-stream)), and restarts Core Audio:
 
 ```bash
@@ -362,7 +364,7 @@ ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how t
 
 ## Contributing
 
-Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. Please write tests for new code and keep the audio thread lock-free.
+Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
 
 ## License
 
