@@ -679,7 +679,13 @@ private func testFailingSends(_ samples: Samples) {
              "counters": {"packetsSent": \(sent), "sendErrors": \(failed), "bytesSent": 1, "packetsSkipped": 0}}]}
             """
         session.readAgain()
-        let stream = data(session.connection)?.streams.first
+        expectLast(expected, name)
+    }
+    var history = FaultHistory()
+    func expectLast(_ expected: StreamActivity?, _ name: String) {
+        guard let reading = data(session.connection) else { return expectTrue(false, "\(name): connected") }
+        history.add(reading, at: date(time))
+        let stream = reading.streams.first
         expectTrue(stream?.activity == expected, "\(name): \(String(describing: stream?.activity))")
         expectTrue((stream?.runningSince == nil) == (expected == .noNetwork), "\(name): since")
     }
@@ -695,9 +701,17 @@ private func testFailingSends(_ samples: Samples) {
     expectActivity(sent: 10_900, failed: 9605, runningFor: 1600, .playing, "a few failures")
     expectActivity(sent: 0, failed: 1000, runningFor: 1000, .noNetwork, "counts from 0 again")
 
+    // The window closes and opens
+    session.setWatched(false)
+    session.setWatched(true)
+    expectLast(nil, "one reading alone")
+    expectTrue(history.records.first?.isOver == false, "the fault isn't over")
+    expectActivity(sent: 0, failed: 2000, runningFor: 2000, .noNetwork, "it goes on")
+    expectTrue(history.records.count == 2, "still the same fault: \(history.records.map(\.text))")
+
     useAddress("10.46.70.20")
     session.handle(.streamListChanged)
-    expectActivity(sent: 0, failed: 2000, runningFor: 2000, .playing, "to one receiver, which can be off")
+    expectActivity(sent: 0, failed: 3000, runningFor: 3000, .playing, "to one receiver, which can be off")
 }
 
 // MARK: - Monitor

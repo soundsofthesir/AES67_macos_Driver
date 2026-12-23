@@ -5,7 +5,7 @@
 import AppKit
 import SwiftUI
 
-guard #available(macOS 14, *), CommandLine.arguments.count == 3,
+guard #available(macOS 14, *), CommandLine.arguments.count >= 3,
       let resources = Bundle(path: CommandLine.arguments[1] + "/en.lproj") else {
     print("Usage: Pictures <ManagerApp/Resources> <folder for the pictures> (macOS 14 or newer)")
     exit(2)
@@ -18,7 +18,7 @@ let folder = URL(fileURLWithPath: CommandLine.arguments[2])
 
 func model(_ connection: DriverConnection, tab: ManagerTab = .streams, selected: String? = nil,
            isAdvanced: Bool = false) -> ManagerModel {
-    let names = ["en0": "Ethernet", "en7": "USB LAN"]
+    let names = ["en0": "Ethernet", "en7": "USB 10/100/1000 LAN"]
     let model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil),
                              interfaceNames: { names },
                              appNames: { appsInUse($0) { appNamesInUse[$0] } }, appVersion: "0.1.0")
@@ -159,6 +159,14 @@ func drawWindow(_ name: String, _ model: ManagerModel, size: CGSize = CGSize(wid
     draw(name, MainWindow(model: model, device: DeviceControl()), size: size, hasToolbar: true)
 }
 
+// Tests/pictures.sh starts the tool a second time for this one, as AppKit reads
+// the setting only once
+if #available(macOS 14, *), NSScroller.preferredScrollerStyle == .legacy, UserDefaults.standard
+    .volatileDomain(forName: UserDefaults.argumentDomain)["AppleShowScrollBars"] != nil {
+    drawWindow("28-smallest-stats-scroll-bars", history(Situation.faultyNow), size: MainWindow.smallestSize)
+    exit(0)
+}
+
 if #available(macOS 14, *) {
     let faulty = now(Situation.faultyNow)
     let running = now(Situation.runningNow)
@@ -185,6 +193,9 @@ if #available(macOS 14, *) {
     drawWindow("19-older-driver", model(.connected(driverData(Situation.faulty)), selected: "Comms Program",
                                         isAdvanced: true))
     drawWindow("26-send-no-network", model(.connected(now(Situation.sendingNowhere)), selected: "Playback", isAdvanced: true))
+    let twoNetworks = [Situation.faultyNow[0], Situation.faultyNow[1].with(interface: "en7", runningFor: 200_000)]
+    drawWindow("27-smallest-two-networks", model(.connected(now(twoNetworks, ptp: noClock)), isAdvanced: true),
+        size: MainWindow.smallestSize)
     draw("20-menu", MenuPanel(model: model(.connected(running))) {})
     draw("21-menu-fault", MenuPanel(model: history(Situation.faultyNow)) {})
     draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})

@@ -92,9 +92,10 @@ func streamActivity(_ stream: DriverMessage.ListedStream, status: DriverMessage.
     case .other: return nil
     case .running: break
     }
-    guard !status.connected, case .receive(let counters) = status.counters else {
-        return hasNoNetwork(stream.entry, change: change) ? .noNetwork : .playing
+    if case .send(let counters) = status.counters {
+        return sendActivity(stream.entry, counters: counters, change: change)
     }
+    guard !status.connected, case .receive(let counters) = status.counters else { return .playing }
 
     if case .receive(let new) = change?.counters {
         if new.packetsReceived == 0 && new.malformedPackets >= fewestBadPackets { return .wrongFormat }
@@ -107,10 +108,13 @@ func streamActivity(_ stream: DriverMessage.ListedStream, status: DriverMessage.
     return counters.lastPacketAgeMs != nil && counters.malformedPackets == 0 ? .noPackets : nil
 }
 
-/// Packets to a single receiver also fail while only that receiver is off
-private func hasNoNetwork(_ entry: DriverMessage.Entry, change: CounterChange?) -> Bool {
-    guard case .send(let new) = change?.counters, entry.isMulticast else { return false }
-    return new.packetsSent == 0 && new.sendErrors >= fewestBadPackets
+private func sendActivity(_ entry: DriverMessage.Entry, counters: DriverMessage.SendCounters,
+                          change: CounterChange?) -> StreamActivity? {
+    // Packets to a single receiver also fail while only that receiver is off
+    guard entry.isMulticast else { return .playing }
+    // One reading alone: any failed packets could be old or new
+    guard case .send(let new) = change?.counters else { return counters.sendErrors == 0 ? .playing : nil }
+    return new.packetsSent == 0 && new.sendErrors >= fewestBadPackets ? .noNetwork : .playing
 }
 
 /// Nil unless `status` is the later reading of the same stream

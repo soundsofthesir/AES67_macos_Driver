@@ -44,6 +44,9 @@ private func testFaultTimes() {
     let unknown = reading("A", first: 1, count: 1, nil)
     expectEqual(records([(0, playing, locked), (1, unknown, locked), (2, silence(1), locked)]),
                 "1 A No packets for 1 s now", "not known in between")
+    let unknownSend = reading("A", .send, first: 1, count: 1, nil)
+    expectEqual(records([(0, playing, locked), (1, offline, locked), (2, unknownSend, locked), (3, offline, locked)]),
+                "1 A No network for 2 s now", "a fault goes on while it isn't known")
 
     var history = FaultHistory()
     for (seconds, stream) in [(0.0, playing), (1, silence(1)), (8, silence(8)), (9, playing)] {
