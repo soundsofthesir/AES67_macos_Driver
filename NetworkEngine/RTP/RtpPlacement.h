@@ -67,9 +67,12 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// Without PTP, one stream placed again moves the shared mapping under all
 /// others (#543). A stream with its own anchor corrects it by the move and
 /// stays where it is. A stream that follows the mapping goes along with a move
-/// of up to two link offsets, as drift makes. A larger move is another stream's
-/// restart: this one goes along if its next packet fits there, and else keeps
-/// its place with an anchor of its own. See isRestart().
+/// of up to two link offsets, as drift makes. If that puts it outside its window
+/// for as long as any run must last, it goes back to its place with an anchor of
+/// its own: moving the mapping back would push the other stream out in turn,
+/// without end. A larger move is another stream's restart: this one goes along
+/// if its next packet fits there, and else keeps its place with an anchor of its
+/// own at once. See isRestart().
 class RtpPlacement {
 public:
     static constexpr int kSourceSwitchPackets = 4;
@@ -211,6 +214,12 @@ private:
     // The shared offset the stream was last placed by. privateAdjust_ is
     // relative to it.
     int64_t placedShared_{NetworkTimeMapping::kUnset};
+    // The shared offset the stream was on before another stream's move put it
+    // outside its window. kUnset again once a packet lands inside.
+    int64_t pushedFrom_{NetworkTimeMapping::kUnset};
+    // Of the last packet of ssrc_ inside the window. A first packet anchored to
+    // its arrival has a margin of one link offset.
+    int64_t lastMargin_;
 
     int candidateCount_{0};
     uint32_t candidateSsrc_{0};

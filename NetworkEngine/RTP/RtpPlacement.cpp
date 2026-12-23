@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <optional>
 
 namespace AES67 {
 
@@ -12,6 +13,7 @@ RtpPlacement::RtpPlacement(Config config, NetworkTimeMapping& mapping) noexcept
     , copyReachFrames_(std::llround(static_cast<double>(config.sourceSwitchFrames) * kCopyReachSeconds /
                                     kSourceSwitchSeconds))
     , mapping_(mapping)
+    , lastMargin_(config.linkOffsetFrames)
 {
 }
 
@@ -23,6 +25,8 @@ void RtpPlacement::reset() noexcept {
     privateAdjust_ = 0;
     followsShared_ = true;
     placedShared_ = NetworkTimeMapping::kUnset;
+    pushedFrom_ = NetworkTimeMapping::kUnset;
+    lastMargin_ = config_.linkOffsetFrames;
     candidateCount_ = 0;
     ptpRunPackets_ = 0;
 }
@@ -72,16 +76,19 @@ bool RtpPlacement::isRestart(int64_t step) const noexcept {
 void RtpPlacement::followSharedMove(uint32_t networkTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival,
                                     int64_t shared) noexcept {
     if (placedShared_ != NetworkTimeMapping::kUnset && shared != placedShared_ && !mapping_.fixed()) {
-        const int64_t move = shared - placedShared_;
-        if (followsShared_) {
-            if (ssrc != ssrc_) {
-                return;  // only the stream's own packets tell where it belongs
-            }
-            const int64_t moved = positionOf(networkTimestamp, localArrival, shared);
-            followsShared_ = !isRestart(move) || inWindow(marginOf(moved, frames, localArrival));
-        }
         if (!followsShared_) {
-            privateAdjust_ -= move;
+            privateAdjust_ -= shared - placedShared_;
+        } else if (ssrc != ssrc_) {
+            return;  // only the stream's own packets tell where it belongs
+        } else if (!inWindow(marginOf(positionOf(networkTimestamp, localArrival, shared), frames, localArrival))) {
+            if (pushedFrom_ == NetworkTimeMapping::kUnset) {
+                pushedFrom_ = placedShared_;
+            }
+            if (isRestart(shared - placedShared_)) {
+                privateAdjust_ = pushedFrom_ - shared;
+                followsShared_ = false;
+                pushedFrom_ = NetworkTimeMapping::kUnset;
+            }
         }
     }
     placedShared_ = shared;
@@ -247,6 +254,8 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
 
     if (ssrc == ssrc_ && inWindow(margin)) {
         candidateCount_ = 0;
+        pushedFrom_ = NetworkTimeMapping::kUnset;
+        lastMargin_ = margin;
         return {Verdict::Accepted, position, false};
     }
 
@@ -301,14 +310,20 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     }
     ssrc_ = ssrc;
     placedShared_ = shared;
+    const int64_t pushedFrom = pushedFrom_;
+    pushedFrom_ = NetworkTimeMapping::kUnset;
     if (inWindow(margin)) {
         // New SSRC on the same timeline (e.g. a PTP-locked sender restarted)
+        lastMargin_ = margin;
         return {Verdict::Accepted, position, false};
     }
 
     Reanchor why = reanchorOf(candidateFirstMargin_, runPackets, marginOf(arrivalAnchor, frames, localArrival));
     why.ptpFixed = mapping_.fixed();
-    why.movedShared = sameSource && followsShared_ && !why.ptpFixed;
+    // Pushed out by another stream's move, it must not move the mapping back:
+    // that would push the other one out in turn, and so on without end
+    why.movedShared = sameSource && followsShared_ && !why.ptpFixed && pushedFrom == NetworkTimeMapping::kUnset;
+    int64_t placedAt = arrivalAnchor;
     if (why.movedShared) {
         // Drift between the local clock and network time: move the shared
         // mapping so every stream on it stays aligned (never PTP's: it is
@@ -326,28 +341,43 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         }
         placedShared_ = shared + (arrivalAnchor - position);
     } else {
-        // A restarted stream follows the shared mapping if it fits there, as
-        // with a first packet: another stream of its sender may have moved it
-        const int64_t onShared = unwrapNear(networkTimestamp, localArrival - shared) + shared;
-        const int64_t sharedMargin = marginOf(onShared, frames, localArrival);
-        if (!followsShared_ && !why.ptpFixed && isRestart(arrivalAnchor - position) && inWindow(sharedMargin)) {
-            why.marginAfter = sharedMargin;
-            why.offsetAfter = shared;
-            privateAdjust_ = 0;
-            followsShared_ = true;
-            ++reanchors_;
-            lastReanchor_ = why;
-            return {Verdict::Accepted, onShared, true};
+        // Where the packet goes by another shared offset, if it can be played there
+        const auto fitsAt = [&](int64_t offset) {
+            const int64_t at = unwrapNear(networkTimestamp, localArrival - offset) + offset;
+            return inWindow(marginOf(at, frames, localArrival)) ? std::optional<int64_t>(at) : std::nullopt;
+        };
+        // Drift moves the margins bit by bit, and a jump of the timestamps at once
+        const bool jumped = std::llabs(candidateFirstMargin_ - lastMargin_) > config_.linkOffsetFrames / 2;
+        std::optional<int64_t> onShared;
+        std::optional<int64_t> asBefore;
+        if (!why.ptpFixed && !followsShared_ && jumped) {
+            // As with a first packet: another stream of its sender may have
+            // moved the shared mapping there
+            onShared = fitsAt(shared);
+        } else if (!why.ptpFixed && pushedFrom != NetworkTimeMapping::kUnset) {
+            // Its sender changed nothing: back where it was. Streams that were
+            // pushed out together stay aligned
+            asBefore = fitsAt(pushedFrom);
         }
-        // This stream's timeline changed on its own (new session offset or an
-        // unrelated clock): adjust only this stream
-        privateAdjust_ += arrivalAnchor - position;
-        followsShared_ = false;
+        followsShared_ = onShared.has_value();
+        if (onShared) {
+            placedAt = *onShared;
+            privateAdjust_ = 0;
+        } else if (asBefore) {
+            placedAt = *asBefore;
+            privateAdjust_ = pushedFrom - shared;
+        } else {
+            // This stream's timeline changed on its own (new session offset or
+            // an unrelated clock): adjust only this stream
+            privateAdjust_ += arrivalAnchor - position;
+        }
     }
     ++reanchors_;
-    why.offsetAfter = why.offsetBefore + (arrivalAnchor - position);
+    why.marginAfter = marginOf(placedAt, frames, localArrival);
+    why.offsetAfter = placedShared_ + privateAdjust_;
+    lastMargin_ = why.marginAfter;
     lastReanchor_ = why;
-    return {Verdict::Accepted, arrivalAnchor, true};
+    return {Verdict::Accepted, placedAt, true};
 }
 
 int64_t RtpPlacement::coveredFrames(uint32_t firstTimestamp, uint32_t timestamp, uint32_t frames) noexcept {
