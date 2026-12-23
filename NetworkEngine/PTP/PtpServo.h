@@ -429,10 +429,13 @@ public:
         // it by the step. So the servo looks for Syncs and Delay_Reqs that
         // moved down by the same amount.
         //
-        // From the first Sync below a line it trusts, right after one on the
-        // line, each Sync is measured against that line, until one is on it
-        // again or smallDownWindows windows have passed. The step is the
-        // height of the highest Sync since some moment, so none is above that.
+        // From the last Sync on a line it trusts, each Sync is measured against
+        // that line, until one is on it again or smallDownWindows windows have
+        // passed. The line may be the servo's own, that of the unqueued Syncs,
+        // or the last trusted one, as for a small step up. When none can be
+        // used just then, the servo tries again with each Sync below the line.
+        // The step is the height of the highest Sync since some moment, so
+        // none is above that.
         // It is followed when all of these hold:
         // - it is more than smallDownMinNs;
         // - there are so many Syncs since that moment that smallDownExpected
@@ -455,8 +458,9 @@ public:
         // With one such Delay_Req the servo stops being Locked. The timeline
         // and the rate are kept, as after a small step up.
         //
-        // Where early timestamps are about, upStepShare of the Syncs may be
-        // above that height.
+        // A Sync above the line itself is an early timestamp, and is not looked
+        // at. Where early timestamps are about, smallDownEarlySyncs more, or
+        // upStepShare of the Syncs, may be above that height.
         //
         // Not followed: a step of smallDownMinNs or less, one that comes while
         // the line isn't trusted, and any with no Delay_Resps. At 32 Sync/s or
@@ -476,6 +480,7 @@ public:
         double smallDownMinNs{120000};
         double smallDownDelayShare{0.5};
         double smallDownWindows{0.75};
+        size_t smallDownEarlySyncs{1};
         // After a gap in the Syncs (#342), from the first lock of a timeline
         // on. A gap is longer than three Sync intervals and than a sixteenth
         // of the window: at 1 Sync/s just over 4 s from one Sync to the next,
@@ -881,7 +886,11 @@ private:
     bool upStepConfirmed() const { return upStepSuspected() && upStep_->heightNs.has_value(); }
     void followUpStep();  // keeps the timeline, or starts a new one over positiveStepThresholdNs
     void trackSmallDownStep(const Sample& sample, double error);
-    // Empty unless the last Sync was on a trusted line and this one is below it
+    // The newest Sync on this line, if it came within smallDownWindows windows
+    // and no long gap came after it. An index into samples_
+    std::optional<size_t> lastOnLine(const LineSnapshot& line) const;
+    // With the Syncs since the last one on a trusted line. Empty unless there
+    // is such a line and this Sync is below it
     std::optional<SmallDownStep> startSmallDownStep(const Sample& sample, double error) const;
     // Those sent before then. Empty when there are too few to tell
     std::optional<UnqueuedDelays> unqueuedDelays(const LineSnapshot& line, uint64_t beforeHostNs) const;
