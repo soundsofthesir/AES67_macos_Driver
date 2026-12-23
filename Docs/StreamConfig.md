@@ -89,7 +89,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
-| `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
+| `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. A receive stream plays only packets sent to its group. If the sender sends straight to the Mac, put the Mac's own IPv4 address here, and a port that no other receive stream uses. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
 | `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so with 1 ms packets of L24 it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. Shorter packets carry more: 8 channels fit at up to 192 kHz with a `ptime` of 0.25, and at up to 384 kHz with 0.125. The receiver must take that packet time too. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
 | `sdp.encoding` | `L24` or `L16`. |
@@ -221,6 +221,14 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
 - The driver misses packets that are sent in the second it is out of the group.
 - If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.
+
+### When a stream can't start
+
+A stream can fail to start because its interface isn't up yet, for example, or because another program has its port. The driver tries it again after about 1 second, then after 2, 4, 8 and 16 seconds, and then every 30 seconds. It also tries when the stream's interface changes. You don't need to restart Core Audio.
+
+- It tries a receive stream only while an app uses the device.
+- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why. Correct the entry, then restart Core Audio.
 
 ## ptp.json
 
