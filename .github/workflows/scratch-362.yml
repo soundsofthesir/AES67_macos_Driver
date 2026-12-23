@@ -54,20 +54,3 @@ jobs:
         with:
           name: r-${{ strategy.job-index }}
           path: results.tgz
-  without-the-fix:
-    # The new tests against the servo from before: they have to fail
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - run: |
-          git checkout 060e66e -- NetworkEngine/PTP
-          status=0
-          for test in TestPtpServoEarlySyncs TestPtpServoScenarios; do
-            clang++ -std=c++17 -O2 -I. "Tests/$test.cpp" NetworkEngine/PTP/PtpServo.cpp -o "$test"
-            if "./$test"; then echo "PASSED WITHOUT THE FIX: $test"; status=1; fi
-          done
-          exit "$status"

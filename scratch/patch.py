@@ -51,7 +51,7 @@ void trace(Simulation& sim, double t, const Run& m) {
     for (const auto& d : v.delays_) if (d.twiceDelay && *d.twiceDelay < 530e3) key += std::to_string(d.hostSend) + ":" + std::to_string(int(*d.twiceDelay / 20e3)) + (d.confirmedTwiceDelay ? "c" : "");
     if (key == last && t > lastT && t - lastT < 10) return;
     last = key; lastT = t;
-    std::printf("T %.3f %s phase %.1f rate %.2f delay %.1f lone %.1f n %zu |", t, stateName(m.state), off, m.rateErrorPpm, m.pathDelayNs / 1e3 - 300, v.lonePullNs_ / 1e3, v.samples_.size());
+    std::printf("T %.3f %s phase %.1f rate %.2f delay %.1f n %zu |", t, stateName(m.state), off, m.rateErrorPpm, m.pathDelayNs / 1e3 - 300, v.samples_.size());
     const auto age = [&](uint64_t host) { return double(host) / 1e9; };
     const auto height = [&](const auto& s) { return 300 - double(int64_t(sim.master().at(s.host) - s.master)) / 1e3; };
     size_t out = 0, in = 0;
