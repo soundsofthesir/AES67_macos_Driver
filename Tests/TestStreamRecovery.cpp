@@ -310,7 +310,8 @@ void testAChosenAddressIsSentFrom() {
             sdp.connectionAddress = destination;
             sdp.port = testPort(17014);
             sdp.numChannels = 2;
-            sdp.ttl = 0;
+            // Multicast stays on this machine. Linux has no unicast TTL of 0
+            sdp.ttl = IN_MULTICAST(ntohl(addressOf(destination).s_addr)) ? 0 : 1;
             ChannelMapping mapping;
             mapping.streamID = StreamID::generate();
             mapping.streamChannelCount = mapping.deviceChannelCount = 2;
@@ -326,6 +327,7 @@ void testAChosenAddressIsSentFrom() {
             stream.address = destination;
             stream.port = sdp.port;
             stream.networkInterface = c.setting;
+            stream.ttl = sdp.ttl;
             stream.rtpBytesPerSecond = 1000.0;
             stream.counters = [](uint64_t) { return RtcpReporter::Counters{}; };
             lastWithTtl = -1;
@@ -335,7 +337,7 @@ void testAChosenAddressIsSentFrom() {
     }
 
     RTP::RTPSocket socket;
-    CHECK(!socket.openTransmitter("127.0.0.1", 9, 0, 0, addressOf("192.0.2.1")) && !socket.isOpen(),
+    CHECK(!socket.openTransmitter("127.0.0.1", 9, 0, 1, addressOf("192.0.2.1")) && !socket.isOpen(),
           "an address this machine doesn't have can't be sent from");
     CHECK(socket.openFailure().find("the address to send from can't be used") == 0,
           "and the reason says so (" << socket.openFailure() << ")");

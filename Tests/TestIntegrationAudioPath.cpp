@@ -1145,8 +1145,8 @@ bool testReceiverAppliesTheSourceFilter() {
     }
 
     // #603: real packets to two addresses of this Mac, of which one is the stream's
-    const std::string other = NetworkInterfaceDetection::resolveIPv4Address("auto");
-    if (other.empty() || other == "127.0.0.1") {
+    const std::string otherAddress = NetworkInterfaceDetection::resolveIPv4Address("auto");
+    if (otherAddress.empty() || otherAddress == "127.0.0.1") {
         std::cout << "(no second address to send to) ";
     } else {
         RTPSocket socket;
@@ -1161,9 +1161,9 @@ bool testReceiverAppliesTheSourceFilter() {
             uint8_t buffer[2048];
             return socket.receive(packet, buffer, sizeof(buffer)) > 0 ? 1 : 0;
         };
-        TEST_ASSERT(takes(other.c_str()) == 1, "Without the check a packet to " << other << " is taken");
+        TEST_ASSERT(takes(otherAddress.c_str()) == 1, "Without the check a packet to " << otherAddress << " is taken");
         socket.setOnlyItsAddress(true);
-        TEST_ASSERT(takes(other.c_str()) == 0, "With it a packet to " << other << " is not");
+        TEST_ASSERT(takes(otherAddress.c_str()) == 0, "With it a packet to " << otherAddress << " is not");
         TEST_ASSERT(takes("127.0.0.1") == 1, "And one to the stream's address is");
     }
 

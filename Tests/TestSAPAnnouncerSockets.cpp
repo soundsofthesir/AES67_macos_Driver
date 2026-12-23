@@ -2,8 +2,9 @@
 // TestSAPAnnouncerSockets.cpp
 // AES67 macOS Driver
 // When SAPAnnouncer opens its socket again (#518), and which address it sends
-// from (#603). setsockopt(), bind() and sendto() here take the place of the system's and only record the call, so nothing is
-// sent and the test needs no network.
+// from (#603). setsockopt(), bind() and sendto() here take the place of the
+// system's and only record the call, so nothing is sent and the test needs no
+// network.
 //
 
 #include "../NetworkEngine/Discovery/SAPAnnouncer.h"
