@@ -267,11 +267,11 @@ After a change to the streams, `add`, `remove` and `setup` have the driver reloa
 
 - `setup` changed `ptp.json`.
 - No stream runs, and the new ones have another sample rate than the device.
-- The driver can't reload, or gives no result within 10 seconds. A `reload` line says why. Releases up to 0.1.0-alpha.6 can't.
+- The driver can't reload, or gives no result within 10 seconds. A `reload` line says why, as it does in the case above. Releases up to 0.1.0-alpha.6 can't.
 
 If a new or changed send stream has longer packets than the output latency that the device reports, the device's sound can stop for a moment at the reload. A `warning` line says so first.
 
-`reload` also applies what you changed in `streams.json` by hand. If the driver can't use the file, it says why, nothing changes and it exits with 1. It never restarts Core Audio. Changes to `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need `restart`, and `reload` names those that wait for one.
+`reload` also applies what you changed in `streams.json` by hand. If the driver can't use the file, it says why, nothing changes and it exits with 1. If only some streams can't be loaded, or an entry can't be read, the others run, and it says how many and also exits with 1. A stream whose entry can't be read after an edit stops. It never restarts Core Audio. Changes to `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need `restart`, and `reload` names those that wait for one.
 
 Pass `--no-restart` to make several changes without a reload or a restart, then run `reload` once, or `restart` if you changed PTP. Neither changes the default output, so after `setup --send` with `--no-restart`, choose "AES67 Device" in System Settings > Sound yourself. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 

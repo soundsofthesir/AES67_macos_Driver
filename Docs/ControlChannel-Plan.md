@@ -28,7 +28,7 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 | `aes67ctl add`, `remove`, `setup` | Write the files as root, then stop `coreaudiod` so that launchd starts it again. |
 | Manager app | Keeps its own list in the user's `config.json`, which the driver never reads. From the driver it gets only the device and its sample rate. |
 
-That was before step 3. So `aes67ctl status` showed what is on the network and in the file, not what the driver does with it. It couldn't show lost or late packets, a stream that failed to start, or the PTP offset now.
+That was before steps 3 and 6. So `aes67ctl status` showed what is on the network and in the file, not what the driver does with it. It couldn't show lost or late packets, a stream that failed to start, or the PTP offset now.
 
 ## Limits of the driver host
 
@@ -127,7 +127,7 @@ Status and list are separate because the list changes seldom. The driver notifie
 
 ### Reading status
 
-The getter must not wait for `streamsMutex_`, which is held while streams start and stop. A getter that waits can stop the device's sound ([Limits](#custom-device-properties)). So a control thread builds the text and the getter returns a copy of the last one, under a lock held only for that copy. The control thread never holds that lock while it builds a text or waits.
+No getter may wait for `streamsMutex_`, which is held while streams start and stop. The one for the available sample rates reads an atomic instead. A getter that waits can stop the device's sound ([Limits](#custom-device-properties)). So a control thread builds the text and the getter returns a copy of the last one, under a lock held only for that copy. The control thread never holds that lock while it builds a text or waits.
 
 The control thread sleeps unless someone reads. A read wakes it, and it refreshes the text once a second until 10 seconds after the last read. Every status has the time it was made, so an app can tell that the first one after a pause is old and read again. The driver makes the first texts while it loads, so there is a text from the first read on.
 
@@ -194,7 +194,7 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 - A send stream with packets longer than the output latency that the device reports raises that latency (`UpdateOutputLatency`). The header puts latency among the changes that need [`RequestDeviceConfigurationChange`](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/requestdeviceconfigurationchange), and Core Audio may stop and restart IO for it. All apps on the device could then have a short gap. The call must be made without `streamsMutex_`, because Core Audio may call `StopIO` meanwhile.
 - The owner [allows that gap](#decisions) only for a new send stream with longer packets, with a warning first. The app gives the warning before it sends `add`, and `aes67ctl` before a `reload` that adds such a stream. A `reload` that gives an existing send stream longer packets counts as adding one.
 - To know whether to warn, the app and `aes67ctl` compare the new packet length, in samples, with the output latency that the device reports now. They don't compare it with the streams in the list. Core Audio gives that latency as the output stream's latency ([`kAudioStreamPropertyLatency`](https://developer.apple.com/documentation/coreaudio/kaudiostreampropertylatency)). No `aesi`, `aess` or `aesl` message has it.
-- Removing a stream must not cause a gap. So when the send stream with the longest packets goes, the driver keeps reporting the longer latency until Core Audio restarts or the sample rate changes. The cost: until then, apps are told a delay that is too long by the difference in packet length. No removal calls `UpdateOutputLatency` today. It would lower the latency once one does, so step 6 has to change it.
+- Removing a stream must not cause a gap. So when the send stream with the longest packets goes, the driver keeps reporting the longer latency until Core Audio restarts or the sample rate changes. The cost: until then, apps are told a delay that is too long by the difference in packet length. So a `reload` only ever raises the latency.
 
 ### `streams.json` stays the saved state
 
@@ -202,7 +202,8 @@ Step 0 tried a wrong directory in several ways ([results](Spikes/S5-Control-Chan
 - If the file can't be saved over (damaged, or from a newer version), the driver refuses the change before it applies it. If the write itself fails, the stream runs, and the result says that it isn't saved.
 - The driver remembers what the file held when it last read or wrote it. If someone has edited it since, a change is refused until a `reload`, so no hand edit is lost.
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
-- `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
+- `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing. An entry that can't be read stops its stream, and the result counts it.
+- `reload` lets go of `streamsMutex_` for a moment between two streams, so `StartIO` and `StopIO` wait for one stream at most ([#71](https://github.com/soundsofthesir/AES67_macos_Driver/issues/71)). Until it is done, nothing saves the file, and the device keeps the sample rate that its streams had.
 - `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
 - Once the app can change streams, it no longer saves to its `config.json`. It reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
 
@@ -243,9 +244,8 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 Where the steps stand on 23 December 2026:
 
-- **Built:** steps 1, 2, 3, 5 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
-- **Can start now:** the views of step 4, and step 6.
-- **No longer wait for step 0:** step 6 and step 8a. Both layouts of the key file (item 6) passed with SIP on. Step 8a can start once step 6 is in. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more.
+- **Built:** steps 1, 2, 3, 5, 6 and 7, and the part of step 4 that reads the driver (`ManagerApp/Models/DriverMonitor.swift`). Step 2 is in `NetworkEngine/Control/ControlChannel.h`, and step 3 in `Tools/aes67ctl/LiveStatus.h` and `StatusReport.h`. Step 6 is in `NetworkEngine/Control/ControlKey.h` and `ControlRequests.h`, `NetworkEngine/StreamManagerReload.cpp` and `Tools/aes67ctl/Reload.h`. It hasn't run in Core Audio yet, only in the tests. Two facts of `status` are in no message, so it still looks for them in the log, and only when they matter: why PTP can't start, and that this Mac fails to send as the grandmaster. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once.
+- **Can start now:** the views of step 4, step 8a and step 10. Both layouts of the key file (item 6) passed with SIP on, so step 8a doesn't wait for step 0. Steps 8b and 9 come after step 8a. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 
