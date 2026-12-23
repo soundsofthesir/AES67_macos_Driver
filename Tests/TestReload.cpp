@@ -47,8 +47,8 @@ using TestWait::waitUntil;
 
 namespace {
 
-int checksPassed = 0;
-int checksFailed = 0;
+std::atomic<int> checksPassed{0};  // checks run on several threads
+std::atomic<int> checksFailed{0};
 
 #define CHECK(condition, message)                                              \
     do {                                                                       \
