@@ -61,6 +61,7 @@ MANAGER_APP="/Applications/AES67Manager.app"
 KEEPALIVE_PLIST="/Library/LaunchDaemons/com.aes67driver.keepalive.plist"
 KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"  # from versions up to 0.1.0 alpha 5
 CTL_PATH="/usr/local/bin/aes67ctl"
+REPORT_PATH="/usr/local/bin/aes67driver-report"
 UNINSTALLER_PATH="/usr/local/bin/aes67driver-uninstall"
 INSTALL_LOG="/var/log/aes67driver_install.log"
 DOC_DIR="/usr/local/share/doc/AES67Driver"  # from cmake --install
@@ -86,6 +87,7 @@ HAS_CONFIG=false; [ -d "$CONFIG_DIR" ] && HAS_CONFIG=true
 HAS_MANAGER=false; [ -d "$MANAGER_APP" ] && HAS_MANAGER=true
 HAS_KEEPALIVE=false; [ -f "$KEEPALIVE_PLIST" ] && HAS_KEEPALIVE=true
 HAS_CTL=false; [ -f "$CTL_PATH" ] && HAS_CTL=true
+HAS_REPORT=false; [ -f "$REPORT_PATH" ] && HAS_REPORT=true
 HAS_UNINSTALLER=false; [ -f "$UNINSTALLER_PATH" ] && HAS_UNINSTALLER=true
 HAS_DOCS=false; [ -d "$DOC_DIR" ] && HAS_DOCS=true
 HAS_LOGS=false; { [ -f "$KEEPALIVE_LOG" ] || [ -f "$INSTALL_LOG" ]; } && HAS_LOGS=true
@@ -100,7 +102,7 @@ if [ -n "$USER_HOME" ]; then
 fi
 HAS_RECEIPT=false; pkgutil --pkg-info "$PKG_ID" >/dev/null 2>&1 && HAS_RECEIPT=true
 
-case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_UNINSTALLER$HAS_DOCS$HAS_LOGS$HAS_SETTINGS$HAS_RECEIPT" in
+case "$HAS_DRIVER$HAS_CONFIG$HAS_MANAGER$HAS_KEEPALIVE$HAS_CTL$HAS_REPORT$HAS_UNINSTALLER$HAS_DOCS$HAS_LOGS$HAS_SETTINGS$HAS_RECEIPT" in
 *true*) ;;
 *)
     echo "AES67 Driver is not installed."
@@ -130,6 +132,7 @@ echo "This will remove:"
 [ "$HAS_DRIVER" = true ] && echo "  - Audio driver: $DRIVER_PATH"
 [ "$HAS_KEEPALIVE" = true ] && echo "  - Keepalive service: $KEEPALIVE_PLIST"
 [ "$HAS_CTL" = true ] && echo "  - Command-line tool: $CTL_PATH"
+[ "$HAS_REPORT" = true ] && echo "  - Report command: $REPORT_PATH"
 [ "$HAS_UNINSTALLER" = true ] && echo "  - Uninstaller: $UNINSTALLER_PATH"
 [ "$HAS_DOCS" = true ] && echo "  - Documentation: $DOC_DIR"
 [ -f "$KEEPALIVE_LOG" ] && echo "  - Log: $KEEPALIVE_LOG"
@@ -180,6 +183,10 @@ fi
 # Remove the command-line tool
 if [ "$HAS_CTL" = true ]; then
     remove "aes67ctl" -f "$CTL_PATH"
+fi
+
+if [ "$HAS_REPORT" = true ]; then
+    remove "aes67driver-report" -f "$REPORT_PATH"
 fi
 
 if [ "$HAS_DOCS" = true ]; then

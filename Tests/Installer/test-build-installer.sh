@@ -46,6 +46,8 @@ cat > "$WORK/elsewhere/AES67Driver.driver/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 cp -R "$ROOT/Installer" "$ROOT/LICENSE" "$WORK/src/"
+mkdir "$WORK/src/Tools"
+cp "$ROOT/Tools/hardware-report.sh" "$WORK/src/Tools/"
 echo "9.8.7-build.65" > "$WORK/src/VERSION.txt"
 
 build() {
@@ -58,6 +60,8 @@ echo "It packages the driver and aes67ctl it is given"
 build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
 [ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
 CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1) || fail "the package is wrong" "$CHECK"
+cmp -s "$ROOT/Tools/hardware-report.sh" "$WORK/src/Installer/payload/usr/local/bin/aes67driver-report" ||
+    fail "aes67driver-report is not the report script"
 LEFT=$(ls "$WORK/src/Installer/output")
 [ "$LEFT" = "AES67Driver-9.8.7-universal.pkg" ] || fail "output/ has more or less than the package" "$LEFT"
 

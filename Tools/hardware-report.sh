@@ -1,12 +1,14 @@
 #!/bin/bash
 #
 # hardware-report.sh
-# Collects what a hardware test report needs into a new folder on the Desktop.
-# Docs/HardwareTesting.md says when to run it.
+# Collects what a hardware test report or a bug report needs into a new folder
+# on the Desktop. The package installs it as aes67driver-report, and it can be
+# run from any folder. Docs/HardwareTesting.md in the repository says when to
+# run it.
 #
-#   hardware-report.sh --interface en7
-#   hardware-report.sh --interface en7 --minutes 120
-#   hardware-report.sh --interface en7 --capture 60 --group 239.69.1.2
+#   aes67driver-report --interface en7
+#   aes67driver-report --interface en7 --minutes 120
+#   aes67driver-report --interface en7 --capture 60 --group 239.69.1.2
 #
 # It only reads: no setting changes and nothing is uploaded. Only --capture
 # needs an administrator password, because tcpdump does. It then also runs
@@ -16,7 +18,7 @@ set -u
 
 usage() {
     cat <<'TEXT'
-usage: hardware-report.sh --interface IF [options]
+usage: aes67driver-report --interface IF [options]
 
   --interface IF   the network interface the AES67 network is on, such as en7
   --minutes N      how far back to read all of the driver's log, 1 to 1440

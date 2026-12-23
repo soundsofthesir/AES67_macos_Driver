@@ -80,6 +80,7 @@ EOF
         -e "s|^KEEPALIVE_PLIST=.*|KEEPALIVE_PLIST=\"$WORK/LaunchDaemons/com.aes67driver.keepalive.plist\"|" \
         -e "s|^KEEPALIVE_LOG=.*|KEEPALIVE_LOG=\"$WORK/log/aes67driver-keepalive.log\"|" \
         -e "s|^CTL_PATH=.*|CTL_PATH=\"$WORK/usrbin/aes67ctl\"|" \
+        -e "s|^REPORT_PATH=.*|REPORT_PATH=\"$WORK/usrbin/aes67driver-report\"|" \
         -e "s|^UNINSTALLER_PATH=.*|UNINSTALLER_PATH=\"$WORK/usrbin/aes67driver-uninstall\"|" \
         -e "s|^INSTALL_LOG=.*|INSTALL_LOG=\"$WORK/log/aes67driver_install.log\"|" \
         -e "s|^DOC_DIR=.*|DOC_DIR=\"$WORK/doc/AES67Driver\"|" \
@@ -101,6 +102,7 @@ install_config()    { mkdir -p "$WORK/Support/AES67Driver"; }
 install_manager()   { mkdir -p "$WORK/Apps/AES67Manager.app"; }
 install_keepalive() { touch "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" "$WORK/log/aes67driver-keepalive.log"; }
 install_ctl()       { touch "$WORK/usrbin/aes67ctl"; }
+install_report()    { touch "$WORK/usrbin/aes67driver-report"; }
 install_receipt()   { touch "$WORK/receipt"; }
 install_uninstaller() { touch "$WORK/usrbin/aes67driver-uninstall" "$WORK/log/aes67driver_install.log"; }
 install_docs()      { mkdir -p "$WORK/doc/AES67Driver/examples"; }
@@ -140,13 +142,14 @@ teardown
 echo "Case: everything present"
 setup
 install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
-install_uninstaller; install_docs; install_settings
+install_uninstaller; install_docs; install_settings; install_report
 run_uninstall
 [ ! -d "$WORK/HAL/AES67Driver.driver" ] || fail "driver not removed"
 [ ! -d "$WORK/Support/AES67Driver" ] || fail "configuration not removed"
 [ ! -d "$WORK/Apps/AES67Manager.app" ] || fail "Manager app not removed"
 [ ! -e "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" ] || fail "keepalive service not removed"
 [ ! -e "$WORK/usrbin/aes67ctl" ] || fail "aes67ctl not removed"
+[ ! -e "$WORK/usrbin/aes67driver-report" ] || fail "the report command not removed"
 [ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the installed uninstaller not removed"
 [ ! -e "$WORK/log/aes67driver_install.log" ] || fail "install log not removed"
 [ ! -e "$WORK/doc/AES67Driver" ] || fail "documentation not removed"
@@ -256,6 +259,13 @@ run_uninstall
 [ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller not removed by the second run"
 teardown
 
+echo "Case: only the report command left"
+setup
+install_report
+run_uninstall
+[ ! -e "$WORK/usrbin/aes67driver-report" ] || fail "the report command not removed when it is all that is left"
+teardown
+
 echo "Case: only the keepalive log left"
 setup
 install_keepalive
@@ -282,7 +292,7 @@ teardown
 
 install_everything() {
     install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
-    install_uninstaller; install_docs; install_settings
+    install_uninstaller; install_docs; install_settings; install_report
     touch "$WORK/Support/AES67Driver/streams.json"
 }
 # What is there of all that the uninstaller can remove

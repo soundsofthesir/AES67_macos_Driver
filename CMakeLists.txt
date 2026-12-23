@@ -298,10 +298,14 @@ if(APPLE)
     )
     add_dependencies(installer AES67Driver aes67ctl)
 
-    # The .pkg installs it here too
+    # The .pkg installs both here too
     install(PROGRAMS Installer/uninstall.sh
         DESTINATION "/usr/local/bin"
         RENAME aes67driver-uninstall
+    )
+    install(PROGRAMS Tools/hardware-report.sh
+        DESTINATION "/usr/local/bin"
+        RENAME aes67driver-report
     )
 endif()
 

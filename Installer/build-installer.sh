@@ -93,6 +93,7 @@ mkdir -p "$OUTPUT_DIR" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL" "$PAYLOAD_DIR/u
 cp -R "$DRIVER_BUILD_PATH" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"
 cp "$CTL_BUILD_PATH" "$PAYLOAD_DIR/usr/local/bin/aes67ctl"
 cp "$SCRIPT_DIR/uninstall.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-uninstall"
+install -m 755 "$PROJECT_ROOT/Tools/hardware-report.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-report"
 # Drop quarantine and other extended attributes. com.apple.provenance is
 # protected and stays; pkgutil lists it as ._ entries, which install as
 # attributes, not files.

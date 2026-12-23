@@ -27,7 +27,8 @@ files="$(pkgutil --payload-files "$pkg")"
 for expected in \
     "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" \
     "/usr/local/bin/aes67ctl" \
-    "/usr/local/bin/aes67driver-uninstall"; do
+    "/usr/local/bin/aes67driver-uninstall" \
+    "/usr/local/bin/aes67driver-report"; do
     grep -Fq -- "$expected" <<<"$files" || fail "package payload is missing $expected"
 done
 
@@ -35,6 +36,14 @@ done
 expanded="$(mktemp -d "${TMPDIR:-/tmp}/aes67-pkg.XXXXXX")"
 trap 'rm -rf "$expanded"' EXIT
 pkgutil --expand "$pkg" "$expanded/pkg"
+# Every user can run the commands, and only root can change them
+bom="$(find "$expanded/pkg" -maxdepth 2 -name Bom | head -1)"
+[ -n "$bom" ] || fail "expanded package has no list of files"
+modes="$(lsbom -p fmug "$bom")"
+for command in aes67ctl aes67driver-uninstall aes67driver-report; do
+    grep -Fxq -- "./usr/local/bin/$command"$'\t100755\t0\t0' <<<"$modes" ||
+        fail "$command is not owned by root:wheel with mode 755"
+done
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
 # Without it Installer asks for Rosetta on Apple Silicon
 grep -q 'hostArchitectures="arm64,x86_64"' "$expanded/pkg/Distribution" ||
@@ -56,4 +65,4 @@ if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; th
     fail "the keepalive service names an output file, so it can't start when that file is missing"
 fi
 
-echo "package $pkg contains the driver, aes67ctl, the uninstaller, the install scripts and the licenses"
+echo "package $pkg contains the driver, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"
