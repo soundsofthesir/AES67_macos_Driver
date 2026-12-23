@@ -111,11 +111,11 @@ public:
     void deliver(RTP::RTPPacket packet, std::vector<uint8_t> payload, int64_t arrival) {
         deliver(packet, std::move(payload), arrival, arrival);
     }
-    /// As if it then waited in the socket until `read`.
-    void deliver(RTP::RTPPacket packet, std::vector<uint8_t> payload, int64_t arrival, int64_t read) {
+    /// As if the receive thread was held up, and looks at it at `seenAt`.
+    void deliver(RTP::RTPPacket packet, std::vector<uint8_t> payload, int64_t arrival, int64_t seenAt) {
         packet.payload = payload.data();
         packet.payloadSize = payload.size();
-        RTPReceiverTestAccess::deliver(receiver, packet, hostAt(arrival), hostAt(read));
+        RTPReceiverTestAccess::deliver(receiver, packet, hostAt(arrival), hostAt(seenAt));
     }
 
     static uint64_t hostAt(int64_t position) { return kStartHost + static_cast<uint64_t>(position) * kTicksPerSample; }

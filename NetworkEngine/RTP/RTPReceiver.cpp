@@ -431,8 +431,7 @@ void RTPReceiver::receiveLoop() {
             if (bytesReceived > 0) {
                 // The kernel timestamp is when the packet reached the host,
                 // regardless of how late this thread was scheduled
-                const uint64_t now = hostTimeNow();
-                processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : now, now);
+                processPacket(packet, arrivalHostTime != 0 ? arrivalHostTime : hostTimeNow());
             } else if (bytesReceived == RTP::RTPSocket::kUnreadable) {
                 countMalformed({MalformedReason::Unreadable});
             } else if (bytesReceived < 0) {
@@ -462,7 +461,7 @@ void RTPReceiver::checkClockSilence() {
                   context_.clockStream.c_str(), kClockSilenceSeconds);
 }
 
-void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime, uint64_t readHostTime) {
+void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
     arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
@@ -529,8 +528,10 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
             // PTP set a new offset: network time's true place. Start over
             // against it, dropping any anchor of this stream's own. A sender on
             // this Mac moves its timestamps at the same moment: packets still
-            // waiting in the socket can be from before that (#315)
-            placement_->resetOntoPtp(clock.sampleAt(readHostTime));
+            // waiting in the socket can be from before that (#315). The time is
+            // read here, after the offset, so it covers all of them, wherever
+            // this thread was held up
+            placement_->resetOntoPtp(clock.sampleAt(hostNow_()));
             marginsJumped = true;
         } else if (networkOffset == NetworkTimeMapping::kUnset || previousOffset == NetworkTimeMapping::kUnset) {
             marginsJumped = true;

@@ -7,6 +7,7 @@
 #include "../../Driver/SDPParser.h"
 #include "../StreamChannelMapper.h"
 #include "../NetworkInterfaceDetection.h"
+#include "../Clock/HostTime.h"
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
 #include "ReanchorLog.h"
@@ -197,9 +198,7 @@ private:
     void cleanupFailedStart() noexcept;
 
     void receiveLoop();
-    /// @param readHostTime When this thread took the packet from the socket:
-    ///        later than its arrival if the thread was held up.
-    void processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime, uint64_t readHostTime);
+    void processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHostTime);
     bool validatePacket(const RTP::RTPPacket& packet);
 
     /// Count a packet this stream cannot use. Never logs: anyone on the
@@ -282,6 +281,7 @@ private:
     std::atomic<bool> connected_{false};
     static int64_t steadyNowNs();
     int64_t (*nowNs_)(){steadyNowNs};  // tests set their own, before any packet
+    uint64_t (*hostNow_)() noexcept {hostTimeNow};  // likewise; when PTP's new offset was seen
 
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)
