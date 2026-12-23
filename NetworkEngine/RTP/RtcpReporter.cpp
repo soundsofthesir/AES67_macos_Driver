@@ -283,7 +283,9 @@ bool RtcpReporter::setInGroup(unsigned interfaceIndex, in_addr group, bool isInG
         if (entry->interfaceIndex != interfaceIndex && entry->interfaceIndex != 0) continue;
         const sockaddr_in address = rtcpAddress(entry->stream);
         if (address.sin_addr.s_addr != group.s_addr) continue;
-        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup)) {
+        // As in RTPSocket: the socket can already be out of the group, or in it
+        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup) ||
+            errno == (isInGroup ? EADDRINUSE : EADDRNOTAVAIL)) {
             entry->isInGroup = isInGroup;
         } else {
             error = errno;

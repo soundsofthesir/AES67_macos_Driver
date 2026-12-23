@@ -201,6 +201,9 @@ bool RTPSocket::joinGroup() {
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
         inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     }
+    if (!inGroup_ && errno == EADDRINUSE) {
+        inGroup_ = true;  // already in the group
+    }
     return inGroup_;
 }
 
@@ -224,7 +227,9 @@ bool RTPSocket::leaveGroup() {
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
         left = setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
     }
-    inGroup_ = left != 0;
+    // EADDRNOTAVAIL: not in the group any more, or the interface is gone. The
+    // system can drop a membership without telling the socket (#562)
+    inGroup_ = left != 0 && errno != EADDRNOTAVAIL;
     return !inGroup_;
 }
 
