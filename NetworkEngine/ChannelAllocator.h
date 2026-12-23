@@ -31,9 +31,8 @@ struct KeptStream {
 /// running holds its channels while no other stream does.
 ///
 /// It doesn't lock: StreamManager's streamsMutex_ guards it, because a change
-/// here goes with one to the streams or the kept entries. Only
-/// createDefaultMapping() may be called without it. The mapper's own lock is
-/// enough for that one, which reserves nothing.
+/// here goes with one to the streams or the kept entries. Hold it from
+/// createDefaultMapping(), which reserves nothing, to addMapping().
 class ChannelAllocator {
 public:
     /// Receive streams map to the device's input channels and transmit streams
