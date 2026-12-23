@@ -17,7 +17,8 @@ func areFree(_ channels: DeviceChannels, among streams: [StreamReading], except:
 /// a name such as "en0". The one of PTP comes first, as the audio is on the
 /// network of its clock, then those of the other streams.
 func chosenInterface(_ data: DriverData?, local: [String]) -> String? {
-    let used = [data?.status?.ptp?.networkInterface, data?.ptpInterface].compactMap { $0 } + (data?.usedInterfaces ?? [])
+    let clock = [data?.status?.ptp?.networkInterface, data?.ptpInterface].compactMap { $0 }
+    let used = clock + (data?.usedInterfaces ?? [])
     let ethernetFirst = local.filter { $0.hasPrefix("en") } + local.filter { !$0.hasPrefix("en") }
     return (used + ethernetFirst).first(where: isInterfaceName)
 }
@@ -88,7 +89,8 @@ struct StreamAddress: Equatable {
         var parsed = in_addr()
         guard let first = parts.first, parts.count <= 2, inet_pton(AF_INET, String(first), &parsed) == 1,
               parsed.s_addr != 0 else { return nil }
-        guard let port = parts.count == 1 ? Self.usualPort : Int(parts[1]), (1...65535).contains(port) else { return nil }
+        guard let port = parts.count == 1 ? Self.usualPort : Int(parts[1]),
+              (1...65535).contains(port) else { return nil }
         self.init(address: String(first), port: port)
     }
 }
@@ -100,8 +102,9 @@ func sdpText(for entry: DriverMessage.Entry) -> String? {
     let type = entry.payloadType ?? 97
     // Only a multicast address has a TTL
     let group = entry.isMulticast ? "\(address)/32" : address
-    var lines = ["v=0", "o=- 1 1 IN IP4 \(entry.originAddress ?? unknownSender)", "s=\(singleLine(entry.name ?? address))",
-                 "c=IN IP4 \(group)", "t=0 0", "m=audio \(entry.port ?? StreamAddress.usualPort) RTP/AVP \(type)",
+    var lines = ["v=0", "o=- 1 1 IN IP4 \(entry.originAddress ?? unknownSender)",
+                 "s=\(singleLine(entry.name ?? address))", "c=IN IP4 \(group)", "t=0 0",
+                 "m=audio \(entry.port ?? StreamAddress.usualPort) RTP/AVP \(type)",
                  "a=rtpmap:\(type) \(entry.encoding ?? "L24")/\(rate)/\(channels)",
                  "a=ptime:\(String(format: "%g", entry.packetTimeMs ?? 1))", "a=recvonly"]
     if let source = entry.sourceAddress { lines.append("a=source-filter: incl IN IP4 \(address) \(source)") }

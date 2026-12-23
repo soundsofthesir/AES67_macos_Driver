@@ -78,17 +78,17 @@ final class StreamChanges: ObservableObject {
 
     func add(_ stream: FoundStream) {
         guard let sdp = stream.sdp else { return }
-        change(at: .found(stream.id), receive(sdp)) { [self] _ in
+        change(at: .found(stream.id), receive(sdp), done: { [self] _ in
             // The next one that can be added, as the button has gone
             let place = search.streams.drop { $0.id != stream.id }.first { state(of: $0) == .canBeAdded }
                 ?? search.streams.first { state(of: $0) == .canBeAdded }
             focus = place.map { .add($0.id) } ?? .otherStream
-        }
+        })
     }
 
     /// Adds the stream of an SDP and shows it
     func add(sdp: String) {
-        change(at: .other, receive(sdp)) { [self] added in showAdded(added) }
+        change(at: .other, receive(sdp), done: { [self] added in showAdded(added) })
     }
 
     func add(_ address: StreamAddress, channels: Int) {
@@ -100,11 +100,11 @@ final class StreamChanges: ObservableObject {
 
     func remove(_ stream: StreamReading) {
         guard let id = stream.driverID else { return }
-        change(at: .stream(stream.id), { _ in .remove([id]) }) { [self] _ in
+        change(at: .stream(stream.id), { _ in .remove([id]) }, done: { [self] _ in
             askedStream = nil
             if model.selectedStream == nil { model.pane = .network }
             focus = .heading
-        }
+        })
     }
 
     /// Receives the stream as it is announced now, on the same inputs if they
@@ -115,12 +115,12 @@ final class StreamChanges: ObservableObject {
         let first = stream.channels.flatMap { DeviceChannels(first: $0.first, count: channels) }
             .flatMap { areFree($0, among: model.data?.streams ?? [], except: stream.id) ? $0.first : nil }
         let place = ChangePlace.stream(stream.id)
-        change(at: place, { _ in .remove([id]) }) { [self] _ in
+        change(at: place, { _ in .remove([id]) }, done: { [self] _ in
             replacedStream = stream
             change(at: place, receive(sdp, first: first), refused: { [self] reason in
                 putBack(stream, reason: reason)
             }, done: { [self] added in showAdded(added) })
-        }
+        })
     }
 
     private func putBack(_ stream: StreamReading, reason: String) {
@@ -130,11 +130,11 @@ final class StreamChanges: ObservableObject {
         }
         change(at: .stream(stream.id), receive(sdp, first: stream.channels?.first), refused: { [self] _ in
             replacedStream = nil
-        }) { [self] added in
+        }, done: { [self] added in
             showAdded(added)
             // It has another ID now
             if let id = added.first { refusal = Refusal(place: .stream(id.uuidString), reason: reason) }
-        }
+        })
     }
 
     private func showAdded(_ added: [UUID]) {

@@ -23,7 +23,8 @@ enum StreamChange: Equatable {
             if let firstInput { fields.append(("deviceChannelStart", "\(firstInput - 1)")) }
             fields.append(("sdp", jsonText(sdp)))
         case .remove(let ids):
-            fields.append(("streamIDs", "[" + ids.map { jsonText($0.uuidString.lowercased()) }.joined(separator: ", ") + "]"))
+            let list = ids.map { jsonText($0.uuidString.lowercased()) }.joined(separator: ", ")
+            fields.append(("streamIDs", "[\(list)]"))
         }
         return "{\n" + fields.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ",\n") + "\n}"
     }
@@ -34,7 +35,7 @@ private func jsonText(_ text: String) -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .withoutEscapingSlashes
     // A String can always be encoded
-    return (try? encoder.encode(text)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+    return (try? encoder.encode(text)).flatMap { String(bytes: $0, encoding: .utf8) } ?? "\"\""
 }
 
 /// What is written to "aesq"
