@@ -4,15 +4,20 @@ import CoreAudio
 import Foundation
 
 private func model(_ monitor: DriverMonitor? = nil, longestLiveAge: TimeInterval = 5,
-                   names: @escaping () -> [String: String] = { ["en0": "Ethernet"] }) -> ManagerModel {
+                   names: @escaping () -> [String: String] = { ["en0": "Ethernet"] },
+                   apps: @escaping ([DeviceUser]) -> AppsInUse = { _ in AppsInUse() }) -> ManagerModel {
     ManagerModel(monitor: monitor, settings: AppSettings(defaults: nil),
-                 interfaceNames: names, appVersion: "1.0", longestLiveAge: longestLiveAge)
+                 interfaceNames: names, appNames: apps, appVersion: "1.0", longestLiveAge: longestLiveAge)
 }
 
 func testModel() {
     testSelection()
     testStates()
     testInterfaceNames()
+    testAddressNames()
+    testApps()
+    testUserReads()
+    testDescriptionReads()
     testWarningStays()
     testInstalledLater()
     testWatches()
@@ -45,7 +50,7 @@ private func testStates() {
     expectTrue(model.faultCount == 4 && model.faults.records.count == 4, "three streams and the clock")
     expectEqual(model.faultyStreams.map(\.name).joined(separator: ", "), "FOH Mix, Comms Program, Reaper stems",
         "order")
-    expectTrue(model.interfaceNames == ["en0": "Ethernet"], "names of the networks")
+    waitUntil("names of the networks") { model.interfaceNames == ["en0": "Ethernet"] }
 
     // A Core Audio call hangs: what was true once isn't shown for ever
     model.forgetStatus()
@@ -58,19 +63,165 @@ private func testStates() {
     expectTrue(model.groups.all.isEmpty && model.report.isEmpty, "nothing else to show")
 }
 
+/// What the model reads on its own queue, and whether that was the main thread
+private final class NameReads {
+    private let lock = NSLock()
+    private var names = ["en0": "Ethernet"]
+    private var count = 0
+    private var onMainThread = false
+
+    var reads: Int { lock.withLock { count } }
+    var wasOnMainThread: Bool { lock.withLock { onMainThread } }
+    func set(_ name: String?, for interface: String) { lock.withLock { names[interface] = name } }
+    func read() -> [String: String] {
+        lock.withLock {
+            count += 1
+            onMainThread = onMainThread || Thread.isMainThread
+            return names
+        }
+    }
+}
+
 private func testInterfaceNames() {
-    var names = ["en0": "Ethernet"]
-    var reads = 0
-    let model = model(names: { reads += 1; return names })
+    let source = NameReads()
+    let model = model(names: source.read)
     let data = driverData([reading("A", first: 1, count: 1, interface: "en7")])
+    func take(_ data: DriverData, after seconds: Double) {
+        model.take(.connected(data), at: situationTime.addingTimeInterval(seconds))
+    }
+    take(data, after: 0)
+    waitUntil("names are read") { model.interfaceNames["en0"] != nil }
+    source.set("USB LAN", for: "en7")
+    take(data, after: 1)
+    run(0.05)
+    expectTrue(model.interfaces == ["en7"] && source.reads == 1, "not at every reading")
+    take(data, after: 6)
+    waitUntil("an adapter that was plugged in later") { model.interfaces == ["USB LAN"] }
+    take(data, after: 60)
+    run(0.05)
+    expectTrue(source.reads == 2, "all names are known")
+    expectTrue(!source.wasOnMainThread, "names are never read on the main thread")
+
+    // Unplugged: PTP can't use it, and macOS has no name for it any more
+    source.set(nil, for: "en7")
+    take(driverData([reading("B", first: 1, count: 1, interface: "en8")], ptp: noNetwork, ptpInterface: "en7"), after: 70)
+    waitUntil("the new one is looked up") { source.reads == 3 }
+    run(0.05)
+    expectEqual(model.networkFault?.text ?? "nil", "PTP can't use USB LAN.", "an adapter that has gone keeps its name")
+
+    // Another adapter gets the same BSD name while no stream uses it
+    source.set("Dock LAN", for: "en7")
+    take(driverData([reading("B", first: 1, count: 1, interface: "en0")]), after: 71)
+    waitUntil("read again when other interfaces are used") { source.reads == 4 && model.interfaceNames["en7"] == "Dock LAN" }
+    take(driverData([reading("A", first: 1, count: 1, interface: "en7")]), after: 72)
+    waitUntil("also when each has a name") { source.reads == 5 && model.interfaces == ["Dock LAN"] }
+}
+
+/// Streams of a driver before protocol 1.2 can be known by an address only
+private func testAddressNames() {
+    let source = NameReads()
+    source.set("Ethernet", for: "10.0.0.5")
+    let model = model(names: source.read)
+    let data = driverData([reading("A", first: 1, count: 1, interface: "10.0.0.5")])
     model.take(.connected(data), at: situationTime)
-    names["en7"] = "USB LAN"
-    model.take(.connected(data), at: situationTime.addingTimeInterval(1))
-    expectTrue(model.interfaces == ["en7"] && reads == 1, "not at every reading")
+    waitUntil("the adapter with the address") { model.interfaces == ["Ethernet"] }
+    source.set("USB LAN", for: "10.0.0.5")
     model.take(.connected(data), at: situationTime.addingTimeInterval(6))
-    expectTrue(model.interfaces == ["USB LAN"], "an adapter that was plugged in later")
-    model.take(.connected(data), at: situationTime.addingTimeInterval(60))
-    expectTrue(reads == 2, "all names are known")
+    waitUntil("the address has moved to another one") { model.interfaces == ["USB LAN"] }
+    source.set(nil, for: "10.0.0.5")
+    model.take(.connected(data), at: situationTime.addingTimeInterval(12))
+    waitUntil("no adapter has it") { model.interfaces == ["10.0.0.5"] }
+}
+
+private func testApps() {
+    let lock = NSLock()
+    var asked: [[DeviceUser]] = []
+    var wasOnMainThread = false
+    let model = model(apps: { users in
+        lock.withLock {
+            asked.append(users)
+            wasOnMainThread = wasOnMainThread || Thread.isMainThread
+        }
+        return appsInUse(users) { appNamesInUse[$0] }
+    })
+    let service = DeviceUser(object: 92, processID: 99, isRecording: false, isPlaying: true)
+    let onlyPlaying = DeviceUser(object: 90, processID: 501, isRecording: false, isPlaying: true)
+    func expectApps(_ users: [DeviceUser]?, _ recording: [String], _ playing: [String], _ name: String) {
+        model.take(.connected(driverData(Situation.running, users: users)), at: situationTime)
+        waitUntil(name) { model.apps == AppsInUse(recording: recording, playing: playing) }
+    }
+    let safari = "Safari Graphics and Media"
+    expectApps(nil, [], [], "a macOS that can't tell")
+    expectApps([], [], [], "no app")
+    expectApps([browser, reaper], ["REAPER"], ["REAPER", safari], "two apps")
+    expectApps([browser, reaper], ["REAPER"], ["REAPER", safari], "the same two")
+    expectApps([reaper], ["REAPER"], ["REAPER"], "the first has stopped")
+    expectApps([onlyPlaying], [], ["REAPER"], "it no longer records")
+    expectApps([service], [], [], "only the keepalive service")
+    expectTrue(lock.withLock { asked } == [[browser, reaper], [reaper], [onlyPlaying], [service]], "asked only after a change")
+    expectTrue(!lock.withLock { wasOnMainThread }, "app names are never read on the main thread")
+    expectApps([reaper], ["REAPER"], ["REAPER"], "an app again")
+    model.forgetStatus()
+    expectTrue(model.apps == AppsInUse(), "not known without a status")
+}
+
+/// Core Audio is asked only while a view shows the apps
+private func testUserReads() {
+    let driver = CountingDriver()
+    let monitor = DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 0.02, retryInterval: 0.01)
+    let model = model(monitor, apps: { users in appsInUse(users) { appNamesInUse[$0] } })
+    waitUntil("the menu bar symbol reads the status") { driver.statusReads > 3 }
+    expectTrue(driver.userReads == 0, "but not the apps")
+    let window = UUID()
+    model.setVisible(window, true)
+    waitUntil("apps in the window") { model.apps.playing == ["REAPER"] }
+    model.setVisible(window, false)
+    waitUntil("none without a window") { model.apps == AppsInUse() }
+    run(0.05)
+    let before = (users: driver.userReads, status: driver.statusReads)
+    waitUntil("the symbol goes on") { driver.statusReads > before.status + 3 }
+    expectTrue(driver.userReads == before.users, "without the apps")
+}
+
+/// The SDPs are read only while the window can offer one
+private func testDescriptionReads() {
+    let id = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+    let driver = CountingDriver(streams: """
+        {"entry": {"sdp": {"direction": "sendonly"}, "mapping": {"streamID": "\(id)"}}, "readable": true}
+        """, status: """
+        {"id": "\(id)", "direction": "send", "state": "running", "connected": true,
+         "counters": {"packetsSent": 1, "sendErrors": 0, "bytesSent": 1, "packetsSkipped": 0}}
+        """)
+    let model = model(DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 600, retryInterval: 0.01))
+    func expectNoReads(_ name: String) {
+        run(0.1)
+        let before = driver.descriptionReads
+        run(0.1)
+        expectTrue(driver.descriptionReads == before && model.selectedSDP == nil, name)
+    }
+    let window = UUID()
+    model.setVisible(window, true)
+    waitUntil("the stream is there") { model.selectedStream?.status != nil }
+    expectNoReads("not in the usual view")
+    model.isAdvanced = true
+    waitUntil("whole, with its line ends") { model.selectedSDP == "v=0\r\n" }
+    let first = driver.descriptionReads
+    waitUntil("read again with each status") { driver.descriptionReads > first + 1 }
+    model.tab = .channels
+    expectNoReads("another tab")
+    model.tab = .streams
+    waitUntil("back again") { model.selectedSDP != nil }
+    driver.setDescriptions("[]")
+    waitUntil("the stream isn't announced any more") { model.selectedSDP == nil }
+    model.setVisible(window, false)
+    expectNoReads("nobody looks")
+}
+
+/// For what comes from another queue, however busy the Mac is
+private func waitUntil(_ name: String, _ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(10)
+    while !condition() && Date() < deadline { run(0.005) }
+    expectTrue(condition(), name)
 }
 
 private func run(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
@@ -109,9 +260,22 @@ private final class CountingDriver: DriverSource {
     private let lock = NSLock()
     private var reads = 0
     private var installed = false
+    private var descriptions = #"[{"id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "sdp": "v=0\r\n"}]"#
+    private var descriptionCount = 0
+    private var userCount = 0
     let hasDevice: Bool
+    let streams: String
+    let status: String
 
-    init(hasDevice: Bool = true) { self.hasDevice = hasDevice }
+    init(hasDevice: Bool = true, streams: String = "", status: String = "") {
+        self.hasDevice = hasDevice
+        self.streams = streams
+        self.status = status
+    }
+
+    func setDescriptions(_ text: String) { lock.withLock { descriptions = text } }
+    var descriptionReads: Int { lock.withLock { descriptionCount } }
+    var userReads: Int { lock.withLock { userCount } }
 
     func install() { lock.withLock { installed = true } }
     var statusReads: Int { lock.withLock { reads } }
@@ -121,16 +285,27 @@ private final class CountingDriver: DriverSource {
     func listenToStreamList(of device: AudioObjectID) {}
     func findDevice() -> AudioObjectID? { hasDevice ? 7 : nil }
     func isInstalled() -> Bool { lock.withLock { installed } }
+    func users(of device: AudioObjectID) -> [DeviceUser]? {
+        lock.withLock {
+            userCount += 1
+            return [reaper]
+        }
+    }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         switch property {
         case .version: return .text("1")
-        case .info: return .text(#"{"protocolMajor": 1, "protocolMinor": 1, "commands": [], "loadID": "a"}"#)
-        case .streams: return .text(#"{"revision": 1, "streams": []}"#)
+        case .info: return .text(#"{"protocolMajor": 1, "protocolMinor": 2, "commands": [], "loadID": "a"}"#)
+        case .streams: return .text(#"{"revision": 1, "streams": [\#(streams)]}"#)
+        case .descriptions:
+            return lock.withLock {
+                descriptionCount += 1
+                return .text(#"{"descriptions": \#(descriptions)}"#)
+            }
         case .status:
             lock.withLock { reads += 1 }
             return .text("""
-                {"madeAtMs": \(madeAt(Date())), "streams": [],
+                {"madeAtMs": \(madeAt(Date())), "streams": [\(status)],
                  "clock": {"source": "internal", "stable": true, "domain": 0}}
                 """)
         }

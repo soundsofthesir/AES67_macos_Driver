@@ -222,6 +222,15 @@ void testJsonDumpLayout() {
 // streams.json
 // ---------------------------------------------------------------------------
 
+void testJsonSorted() {
+    std::cout << "JSON objects compare without the order of their members" << std::endl;
+    const auto sorted = [](const char* text) { return JsonValue::parse(text)->sorted().dump(0); };
+    CHECK(sorted(R"({"b": [{"d": 1, "c": 2}], "a": null})") == sorted(R"({"a": null, "b": [{"c": 2, "d": 1}]})"),
+          "the order of members doesn't count, also deeper");
+    CHECK(sorted("[1, 2]") != sorted("[2, 1]"), "the order in a list does");
+    CHECK(sorted(R"({"a": 1, "a": 2})") == sorted(R"({"a": 2})"), "of a repeated key the last one counts, as for find()");
+}
+
 void testAwkwardNamesRoundTrip() {
     std::cout << "#67: brackets, braces, quotes and backslashes in names survive save and load" << std::endl;
     const std::string path = testDir() + "/streams.json";
@@ -1097,6 +1106,7 @@ int main() {
     testJsonStrings();
     testJsonNumbers();
     testJsonDumpLayout();
+    testJsonSorted();
     testAwkwardNamesRoundTrip();
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();

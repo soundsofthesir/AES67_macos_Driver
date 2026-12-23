@@ -129,6 +129,21 @@ void testLeavesTheClockAloneWithoutAMaster() {
     source->stop();
 }
 
+// The app names PTP's interface after it has gone only if PTP can't choose
+void testTellsAFixedInterface() {
+    std::cout << "Whether its interface is fixed" << std::endl;
+    Device device;
+    const auto isFixed = [&](const std::string& interface) {
+        PtpClockSource::Config config;
+        config.receiver = receiverConfig();
+        config.receiver.networkInterface = interface;
+        return PtpClockSource(config, device.clock, device.sampleRate, [](uint32_t, double) {}).hasFixedInterface();
+    };
+    CHECK(!isFixed(""), "not without a setting");
+    CHECK(!isFixed("auto"), "not on auto");
+    CHECK(isFixed("en0"), "an interface of its own");
+}
+
 void testKeepsTryingWithoutItsInterface() {
     std::cout << "Its interface missing: keeps trying, touches nothing" << std::endl;
     Device device;
@@ -580,6 +595,7 @@ void testARestartKeepsTheOwnTime() {
 
 int main() {
     testLeavesTheClockAloneWithoutAMaster();
+    testTellsAFixedInterface();
     testKeepsTryingWithoutItsInterface();
     testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();

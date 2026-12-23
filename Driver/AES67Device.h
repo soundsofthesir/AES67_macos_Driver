@@ -9,6 +9,7 @@
 
 #include "ClientRoutes.h"
 #include "HalNotifier.h"
+#include "RestartSettings.h"
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -103,6 +104,12 @@ public:
     OSStatus GetPropertyData(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
                              UInt32 qualifierDataSize, const void* qualifierData, UInt32 inDataSize,
                              UInt32* outDataSize, void* outData) const override;
+
+    // A write to "aesq" (#27), which libASPL's own setter can't answer with an
+    // error. Everything else goes to libASPL.
+    OSStatus SetPropertyData(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                             UInt32 qualifierDataSize, const void* qualifierData, UInt32 inDataSize,
+                             const void* inData) override;
 
     //
     // Stream Access
@@ -312,6 +319,7 @@ private:
         kNoticeClockDomain,
         kNoticeAvailableRates,
         kNoticeStreamList,  // "aesl"
+        kNoticeResults,     // "aesq"
         kNoticeInputNames,  // one for each channel
         kNoticeOutputNames = kNoticeInputNames + kNumChannels,
         kNoticeCount = kNoticeOutputNames + kNumChannels
@@ -362,8 +370,10 @@ private:
     // when its packet is full, one packet time after the packet's first
     // sample. The longest packet counts. What the network and the receiver
     // add isn't known here. Called once the saved streams are loaded, before
-    // the HAL has the device or inside a rate change.
-    void UpdateOutputLatency();
+    // the HAL has the device or inside a rate change, and with onlyLonger set
+    // after a reload: Core Audio stops the sound for a moment for each change,
+    // which only a longer packet is worth.
+    void UpdateOutputLatency(bool onlyLonger = false);
 
     // IO cycles in which a receive stream had no audio for part of the buffer
     std::atomic<uint64_t> inputUnderruns_{0};
@@ -373,8 +383,14 @@ private:
     // which run only between the two
     std::unique_ptr<PtpClockSource> ptpClock_;
 
+    // Requests that change the driver (#27). Both run on the control channel's thread
+    void TakeRequests();
+    Control::CommandResult RunRequest(const std::string& json);
+    Control::CommandResult ReloadStreams();
+    const RestartSettings settingsAtLoad_{RestartSettings::read()};
+
     // What apps read from the driver (#27, Docs/ControlChannel-Plan.md):
-    // "aesi", "aess", "aesl" and "aesd". Started last and stopped first, as its thread
+    // "aesi", "aess", "aesl", "aesd" and "aesq". Started last and stopped first, as its thread
     // asks everything above.
     Control::DriverStatus MakeDriverStatus() const;
     Control::ControlChannel controlChannel_{

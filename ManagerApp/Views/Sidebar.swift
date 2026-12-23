@@ -2,16 +2,24 @@ import SwiftUI
 
 struct Sidebar: View {
     let groups: StreamGroups
+    let apps: AppsInUse
     @Binding var selection: String?
 
     var body: some View {
         List(selection: $selection) {
-            section(localized("Receive"), groups.receive,
-                    note: groups.isWaitingForApp ? localized("Waiting for an app to use AES67 Device") : nil)
-            section(localized("Send"), groups.send)
+            section(localized("Receive"), groups.receive, note: receiveNote)
+            section(localized("Send"), groups.send,
+                    note: apps.playing.isEmpty ? nil : localized("Playing: %@", apps.playing.joined(separator: ", ")))
             section(localized("Other"), groups.other)
         }
         .listStyle(.sidebar)
+    }
+
+    private var receiveNote: String? {
+        guard apps.recording.isEmpty else {
+            return localized("Recording: %@", apps.recording.joined(separator: ", "))
+        }
+        return groups.isWaitingForApp ? localized("Waiting for an app to use AES67 Device") : nil
     }
 
     @ViewBuilder

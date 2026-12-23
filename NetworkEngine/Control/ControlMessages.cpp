@@ -178,6 +178,7 @@ JsonValue toJSON(const PtpStatus& ptp) {
     }
     addSentence("pathDelayReport", ptp.pathDelayReport);
     if (ptp.networkInterface) json.add("networkInterface", textValue(*ptp.networkInterface));
+    json.add("fixedInterface", JsonValue::boolean(ptp.fixedInterface));
     return json;
 }
 
@@ -266,6 +267,8 @@ std::string toText(const StreamList& list) {
                        .add("revision", JsonValue::number(list.revision))
                        .add("streams", toJSON(list.streams)));
 }
+
+std::string safeReason(const std::string& text) { return safeText(text, kMaxReasonBytes); }
 
 std::string toText(const StreamDescriptions& descriptions) {
     JsonValue json = JsonValue::array();

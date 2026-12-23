@@ -14,11 +14,35 @@ namespace AES67 {
 
 LoadedStreamConfig StreamsFile::load() {
     LoadedStreamConfig saved = config_.loadConfig();
+    use(saved);
+    return saved;
+}
+
+std::optional<LoadedStreamConfig> StreamsFile::reload(std::string* problem) {
+    const auto text = config_.readText();
+    if (!text) {
+        *problem = "can't be read";
+        return std::nullopt;
+    }
+    // Asked first: loadConfig() logs that no streams are loaded, which isn't so here
+    if (const auto why = StreamConfigManager::whyNotLoad(*text)) {
+        *problem = *why;
+        return std::nullopt;
+    }
+    LoadedStreamConfig saved = config_.loadConfig();
+    if (saved.status != LoadedStreamConfig::Status::Missing && saved.status != LoadedStreamConfig::Status::Loaded) {
+        *problem = "was changed while it was read";
+        return std::nullopt;
+    }
+    use(saved);
+    return saved;
+}
+
+void StreamsFile::use(LoadedStreamConfig& saved) {
     notLoaded_ = saved.status != LoadedStreamConfig::Status::Missing &&
                  saved.status != LoadedStreamConfig::Status::Loaded;
     isOurs_ = !notLoaded_;
     heldText_ = std::exchange(saved.text, std::nullopt);
-    return saved;
 }
 
 bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
@@ -41,7 +65,7 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
 
         if (notLoaded_ && !config_.isFileMissingOrEmpty()) {
             const std::string problem = config_.getConfigPath() + " could not be loaded and may hold others. Fix or "
-                                                                  "remove it, then restart Core Audio";
+                                                                  "remove it, then run \"sudo aes67ctl reload\"";
             AES67_NOTICEF("WARNING: streams are not saved, because %s", problem.c_str());
             return saveFailed(problem);
         }

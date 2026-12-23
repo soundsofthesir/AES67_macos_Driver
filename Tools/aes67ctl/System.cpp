@@ -3,12 +3,15 @@
 
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/Control/ControlKey.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpLogLines.h"
+#include "../../NetworkEngine/ReadFile.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -174,6 +177,62 @@ PropertyText readMessage(UInt32 selector) {
     return text ? PropertyText{PropertyText::State::Read, *text} : PropertyText{PropertyText::State::Failed, ""};
 }
 
+PropertyText readMessageInTime(uint32_t selector) {
+    return inTime([selector] { return readMessage(selector); })
+        .value_or(PropertyText{PropertyText::State::Failed, ""});
+}
+
+/// Writes a request to the driver, without a time limit.
+RequestAnswer writeRequest(const std::string& request) {
+    const auto device = findDevice();
+    const AudioObjectPropertyAddress address{Control::kRequestsPropertySelector, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    const CFStringRef text =
+        device ? CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(request.data()),
+                                         static_cast<CFIndex>(request.size()), kCFStringEncodingUTF8, false)
+               : nullptr;
+    if (!text) return RequestAnswer::Failed;
+    const OSStatus status = AudioObjectSetPropertyData(*device, &address, 0, nullptr, sizeof(text), &text);
+    CFRelease(text);
+    if (status == noErr) return RequestAnswer::Taken;
+    return status == kAudioDevicePermissionsError ? RequestAnswer::WrongKey : RequestAnswer::Failed;
+}
+
+/// The driver's key file, which only root can read. Never through a link.
+std::optional<std::string> readKeyFile(std::string* problem) {
+    std::string text;
+    const int error = readFileUpTo(Control::keyDirectory() + "/" + Control::kKeyFileName, Control::kKeyCharacters, text,
+                                   O_NOFOLLOW | O_NONBLOCK);
+    if (error == 0) return text;
+    *problem = readErrorText(error, Control::kKeyCharacters);
+    return std::nullopt;
+}
+
+/// outputLatency() without its time limit.
+std::optional<OutputLatency> readOutputLatency() {
+    const auto device = findDevice();
+    if (!device) return std::nullopt;
+    const AudioObjectPropertyAddress streams{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
+                                             kAudioObjectPropertyElementMain};
+    // The device has one output stream
+    AudioObjectID stream = kAudioObjectUnknown;
+    UInt32 size = sizeof(stream);
+    if (AudioObjectGetPropertyData(*device, &streams, 0, nullptr, &size, &stream) != noErr || size != sizeof(stream)) {
+        return std::nullopt;
+    }
+    const AudioObjectPropertyAddress latency{kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    UInt32 frames = 0;
+    size = sizeof(frames);
+    if (AudioObjectGetPropertyData(stream, &latency, 0, nullptr, &size, &frames) != noErr) return std::nullopt;
+    const AudioObjectPropertyAddress nominal{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                                             kAudioObjectPropertyElementMain};
+    Float64 rate = 0.0;
+    size = sizeof(rate);
+    if (AudioObjectGetPropertyData(*device, &nominal, 0, nullptr, &size, &rate) != noErr) return std::nullopt;
+    return OutputLatency{frames, rate};
+}
+
 }  // namespace
 
 DriverState driverState() {
@@ -185,12 +244,27 @@ LiveAnswer liveStatus() {
     // The driver's streams come from the system's files, not from those
     if (!usingSystemPaths() || hangs) return {};
     LiveSources sources;
-    sources.read = [](uint32_t selector) {
-        return inTime([selector] { return readMessage(selector); })
-            .value_or(PropertyText{PropertyText::State::Failed, ""});
-    };
+    sources.read = readMessageInTime;
     sources.sleep = [](std::chrono::milliseconds time) { std::this_thread::sleep_for(time); };
     return readLiveStatus(sources);
+}
+
+ReloadAnswer reloadDriver() {
+    if (!usingSystemPaths()) return {ReloadAnswer::State::Unavailable, "the driver doesn't use these files", {}};
+    ReloadSources sources;
+    sources.read = readMessageInTime;
+    sources.readKey = readKeyFile;
+    sources.write = [](const std::string& request) {
+        return inTime([request] { return writeRequest(request); }).value_or(RequestAnswer::Failed);
+    };
+    sources.newID = [] { return StreamID::generate().toString(); };
+    sources.sleep = [](std::chrono::milliseconds time) { std::this_thread::sleep_for(time); };
+    return reloadStreams(sources);
+}
+
+std::optional<OutputLatency> outputLatency() {
+    if (!usingSystemPaths()) return std::nullopt;
+    return inTime(readOutputLatency).value_or(std::nullopt);
 }
 
 bool coreAudioHangs() { return hangs; }

@@ -24,7 +24,7 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 
 1. Checks the driver and the interface you give it, as `doctor` does, and stops on a failure. It doesn't check the other interfaces that `ptp.json` and `streams.json` use.
 2. Writes a 2-channel send stream carrying the Mac's stereo output, and turns PTP on for that interface.
-3. Restarts Core Audio once.
+3. Restarts Core Audio once, or only [reloads the streams](#restarts-and-the-background-service) if PTP was already set like this.
 4. Makes "AES67 Device" the default output. It does this only with `--send`, because without a send stream the Mac's sound would go nowhere. `--no-default-output` leaves the output as it is.
 5. Waits up to 30 seconds for PTP to lock, then reports packets and level for each stream. Without a lock, it says what to do next, if the driver's log shows enough. The stream runs either way.
 
@@ -45,7 +45,7 @@ Most AES67 devices play a stream only if they share a PTP clock with its sender,
 sudo aes67ctl setup --interface en0 --ptp-grandmaster
 ```
 
-The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which most `aes67ctl` changes cause, interrupts the clock of the whole network. The Mac takes over again after 6 seconds without a master, and the time doesn't jump. While the Mac sleeps, the network has no clock, so keep it awake. [StreamConfig.md](StreamConfig.md#when-there-is-no-grandmaster) has the details.
+The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which a change to PTP needs, interrupts the clock of the whole network. The Mac takes over again after 6 seconds without a master, and the time doesn't jump. While the Mac sleeps, the network has no clock, so keep it awake. [StreamConfig.md](StreamConfig.md#when-there-is-no-grandmaster) has the details.
 
 Without `--send` and `--receive`, `setup` changes only PTP. The streams and the default output stay as they are:
 
@@ -60,7 +60,7 @@ If PTP is already off, the second one changes and restarts nothing. Turning PTP 
 
 Running `setup` again with the same group replaces that stream; other streams stay. If the stream was on another interface, `setup` and `add` name that interface: one group can't be used on two networks at once. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
-When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
+When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`.
 
 ## More than 8 channels
 
@@ -175,7 +175,7 @@ sudo aes67ctl setup --interface en0 \
 
 If you ran the stereo example first, remove its receive stream before this one, with `sudo aes67ctl remove 239.69.1.1 --no-restart`. `setup` refuses to change its channel count.
 
-32 channels both ways, with no streams saved yet and one restart of Core Audio at the end:
+32 channels both ways, with no streams saved yet and at most one restart of Core Audio, at the end:
 
 ```bash
 sudo aes67ctl add receive 239.69.2.1 --interface en0 --channels 8 --name "Desk 1-8" --no-restart
@@ -226,7 +226,7 @@ receive  239.69.1.1  2 ch  inputs 1-2  en0  1000 packets/s, peak -20.0 dBFS
          running, 360000 packets received, 3 lost, 4 late
 ```
 
-The numbers count from when the stream last started, and those that are 0 are left out. [HardwareTesting.md](HardwareTesting.md#receive-test-device-to-mac) says what each means. `timing restarts` counts how often the driver lined the stream up with the clock again, for example after the sender restarted. `not running:` is followed by the reason. `waiting for an app to use the device` is no fault: a receive stream runs only while an app uses the device. The row also says if the stream's addresses, interface, format, channels, trim, TTL or DSCP in `streams.json`, or whether it is enabled, have changed since the driver loaded it.
+The numbers count from when the stream last started, and those that are 0 are left out. [HardwareTesting.md](HardwareTesting.md#receive-test-device-to-mac) says what each means. `timing restarts` counts how often the driver lined the stream up with the clock again, for example after the sender restarted. `not running:` is followed by the reason. `waiting for an app to use the device` is no fault: a receive stream runs only while an app uses the device. The row also says if the stream's addresses, interface, format, channels, trim, TTL or DSCP in `streams.json`, or whether it is enabled, have changed since the driver loaded it. `sudo aes67ctl reload` then has the driver use them.
 
 The `ptp` and `clock` rows then show the state now, with the offset from PTP, instead of the last line in the log. That needs no administrator account. If `status` can't use what the driver reports, a `driver` row says why, and the `ptp` row comes from the log. This also happens if `aes67ctl` and the driver are too far apart in version.
 
@@ -245,7 +245,8 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. For a receive stream, `--payload-type`, `--encoding`, `--rate` and `--packet-time` set the format (default 97, L24, 48000 and 1). |
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream with that name, as its sender describes it over SAP, RTSP or NMOS. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
-| `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
+| `sudo aes67ctl reload` | Has the driver read `streams.json` again without a restart. Only streams that were changed or removed stop. |
+| `sudo aes67ctl restart` | Restarts Core Audio so the driver reads both files again. |
 | `aes67ctl version` | Versions of `aes67ctl`, the installed driver, the driver Core Audio is running and the package installed last. For `aes67ctl` and the running driver it also names the git commit and, in a release after 0.1.0-alpha.6, the release: `0.1.0 build 25 (abc1234, v0.1.0-alpha.7)`. The package has the build number at the end, as in `0.1.0.25`. It says so if `aes67ctl` and the installed driver have different builds, and so does `doctor`. Include it in bug reports. |
 
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate, and `add receive --rate`. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
@@ -262,7 +263,17 @@ For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and
 
 ## Restarts and the background service
 
-`add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. `restart` doesn't change the default output, so after `setup --send` with `--no-restart`, choose "AES67 Device" in System Settings > Sound yourself. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
+After a change to the streams, `add`, `remove` and `setup` have the driver reload `streams.json`. Streams that didn't change play on, and other apps' sound isn't interrupted. The commands print how many streams started, stopped and stayed. They restart Core Audio, which stops all sound on the Mac for a moment, in these cases:
+
+- `setup` changed `ptp.json`.
+- No stream runs, and the new ones have another sample rate than the device.
+- The driver can't reload, or gives no result within 10 seconds. A `reload` line says why, as it does in the case above. Releases up to 0.1.0-alpha.6 can't.
+
+If a new or changed send stream has longer packets than the output latency that the device reports, the device's sound can stop for a moment at the reload. A `warning` line says so first.
+
+`reload` also applies what you changed in `streams.json` by hand. If the driver can't use the file, it says why, nothing changes and it exits with 1. If only some streams can't be loaded, or an entry can't be read, the others run, and it says how many and also exits with 1. A stream whose entry can't be read after an edit stops. It never restarts Core Audio. Changes to `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need `restart`, and `reload` names those that wait for one.
+
+Pass `--no-restart` to make several changes without a reload or a restart, then run `reload` once, or `restart` if you changed PTP. Neither changes the default output, so after `setup --send` with `--no-restart`, choose "AES67 Device" in System Settings > Sound yourself. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
 While a send stream is configured, a background service (`com.aes67driver.keepalive`, which runs `aes67ctl keepalive`) keeps the device running and plays silence to it. Without a running client, macOS throttles the driver and send streams skip packets ([#201](https://github.com/soundsofthesir/AES67_macos_Driver/issues/201)). While it runs, the Mac doesn't go to sleep on its own, and receive streams stay joined. macOS lets you switch off background services in System Settings > General > Login Items (Login Items & Extensions on newer macOS). Leave this one on. `aes67ctl doctor` warns if a send stream is enabled and the installed service isn't running. Its messages go to the unified log. An administrator can read them with `/usr/bin/log show --last 1d --predicate 'subsystem == "com.aes67driver" AND category == "keepalive"'`.
 
@@ -270,7 +281,7 @@ Receive streams join their multicast group only while an app is using the device
 
 ## Files and log messages
 
-The driver reads `streams.json` and `ptp.json` from `/Library/Application Support/AES67Driver/` when Core Audio loads it. [StreamConfig.md](StreamConfig.md) describes both files, for editing by hand. `ptp.json` also takes optional [servo settings](StreamConfig.md#servo-settings), for networks where PTP doesn't lock or keeps losing lock.
+The driver reads `streams.json` and `ptp.json` from `/Library/Application Support/AES67Driver/` when Core Audio loads it, and `streams.json` again at a `reload`. [StreamConfig.md](StreamConfig.md) describes both files, for editing by hand. `ptp.json` also takes optional [servo settings](StreamConfig.md#servo-settings), for networks where PTP doesn't lock or keeps losing lock.
 
 With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it logs `PTP: no PTP multicast from the network`, nothing has come for 10 seconds or more and the driver is joining the PTP group again. If that line comes back every few minutes, something keeps stopping PTP on its way to the Mac, most likely the switch (see [Known limitations](TestStatus.md#known-limitations)); [StreamConfig.md](StreamConfig.md#when-ptp-goes-quiet) says what to check. `PTP: no master on domain 0; Announces on domain 1` means that the master uses another domain than `ptp.json`; [StreamConfig.md](StreamConfig.md#when-the-master-is-on-another-domain) says more. Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [StreamConfig.md](StreamConfig.md#path-delay-messages) says what to check for each.
 
@@ -301,7 +312,7 @@ jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 With JACK 1.9.22:
 
 - The first start waits, without a message, until you answer the microphone question.
-- After Core Audio restarts, for example after `sudo aes67ctl add`, stop `jackd` and start it again. It either quits or keeps running without sound.
+- After Core Audio restarts, for example after `sudo aes67ctl setup`, stop `jackd` and start it again. It either quits or keeps running without sound.
 - If it stops with `Did not get buffer size notification...` or hangs while it starts, Core Audio may be overloaded after [many restarts](#restarts-and-the-background-service). This also happens with other audio devices. If Activity Monitor shows `coreaudiod` using a lot of CPU, restart the Mac.
 
 ## Updating from 0.1.0-alpha.5 or earlier
@@ -311,4 +322,4 @@ A new package replaces the installed driver and keeps your streams and PTP setti
 - Run `sudo aes67ctl list`. If it shows "Test AES67 Stream" on 239.1.1.1 and you don't use that group, run `sudo aes67ctl remove 239.1.1.1`. Those versions added the stream themselves.
 - If you have edited `streams.json` by hand, run `grep sampleRate "/Library/Application Support/AES67Driver/streams.json"`. Streams at other rates than 48000 didn't run before, and now they can. If no 48 kHz stream loads, the device starts at the other rate and its send streams go on air at once. Set `enabled` to `false` for each stream you don't want to run.
 - The driver starts at 0 dB and not muted each time Core Audio restarts, also at the end of the update, and now asks Core Audio not to restore an earlier volume or mute. If you turned the output of "AES67 Device" down or muted it, turn down the receiving equipment first. If you did that to its input, recordings get louder, so lower the level in the recording app. For a level that stays, set [`trimDb`](StreamConfig.md#level-trim) on the stream after the update. If you set it before, 0.1.0-alpha.5 deletes it at its next save.
-- If a receive stream goes silent after the update, check its `sourceAddress` and `connectionAddress` under `sdp` in `streams.json`. The driver now ignores packets that come from another sender or were sent to another address. [StreamConfig.md](StreamConfig.md) has the exact rules. After you correct a field, run `sudo aes67ctl restart`. Adding the stream again by its group doesn't correct a wrong `sourceAddress`, because the new stream keeps it.
+- If a receive stream goes silent after the update, check its `sourceAddress` and `connectionAddress` under `sdp` in `streams.json`. The driver now ignores packets that come from another sender or were sent to another address. [StreamConfig.md](StreamConfig.md) has the exact rules. After you correct a field, run `sudo aes67ctl reload`. Adding the stream again by its group doesn't correct a wrong `sourceAddress`, because the new stream keeps it.

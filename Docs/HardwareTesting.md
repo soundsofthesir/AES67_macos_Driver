@@ -215,6 +215,15 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
    ```
 
 3. **The driver's own status.** Only for a release after 0.1.0-alpha.6. Add a receive stream too, as in the [receive test](#receive-test-device-to-mac), with or without a sender. Quit the apps that use the device, switch off the keepalive service as in item 1, and run `aes67ctl status`. There should be a `clock` row and no `driver` row, and the row below the receive stream should say `waiting for an app to use the device`. Start a recording from "AES67 Device" and run it twice, some seconds apart. The row should say `running`, and with a sender the number of packets should grow. Do the same from an account that isn't an administrator: the `ptp` row should be the same. Switch the service on again. Report the output if anything differs, and your macOS version.
+4. **Reloading streams.** Only for a release after 0.1.0-alpha.6. Keep the send stream and the receive stream from item 3, with a sender. Play a steady tone to "AES67 Device" and record from it during all of this.
+
+   ```bash
+   sudo aes67ctl add receive 239.69.9.1 --interface en7 --channels 2
+   sudo aes67ctl remove 239.69.9.1
+   sudo aes67ctl reload
+   ```
+
+   The first command should print `1 stream started, 0 stopped, 2 unchanged`, the second `0 streams started, 1 stopped, 2 unchanged`, and the last `0 streams started, 0 stopped, 2 unchanged`. None should print `restarting coreaudiod`. The recording, and the tone on the receiving device, should have no gap. While they play, open and quit a few apps that use sound, and run the first two commands again. Then run `aes67ctl reload` without `sudo`: it should print `run with sudo`, and change nothing. Report each gap and what you did at that moment, the output if it differs, and your macOS version.
 
 The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
 
@@ -223,6 +232,8 @@ The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#buil
 3. Turn on VoiceOver and go through the window. Report what it leaves out or says twice.
 4. In System Settings > Displays, choose the largest text. Report any text in the window that is cut off.
 5. Choose Driver > System Checks and click Firewall Settings. Report which pane opens, and your macOS version.
+6. Play through AES67 Device from an app, then from a browser, and stop each again. Do the same with a recording. Report if a name after Playing or Recording in the sidebar is wrong or stays, or is there while no app uses the device. A browser can show the name of its helper, such as "Safari Graphics and Media".
+7. In Settings, turn on Advanced view, choose a send stream and click Copy SDP. Report if another device can't use the copied text.
 
 ## PTP tests
 

@@ -181,6 +181,10 @@ std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::strin
                                                   const std::string& networkInterface, std::optional<uint8_t> domain,
                                                   bool hybrid, bool isOn, std::string* error);
 
+/// Whether two texts of a ptp.json have the same members. Their order and the
+/// spaces don't count. False if there was no file or it isn't JSON.
+bool isSamePtpFile(const std::optional<std::string>& existing, const std::string& text);
+
 /// `existing`, the text of a ptp.json, with "enabled" false and every other
 /// field as it is, also those this version doesn't know (#590). nullopt with
 /// `error` set if it isn't a JSON object.

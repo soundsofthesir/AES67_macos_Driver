@@ -275,7 +275,8 @@ public:
     /// order) that is at another rate than the device. nullopt if none is.
     std::optional<double> otherRateOfSavedStreams() const;
 
-    /// True if every active stream runs at this rate (always true with no streams).
+    /// True if every active stream runs at this rate (always true with no
+    /// streams). Never waits. During a reload it gives the answer from before.
     bool isSampleRateCompatible(double sampleRate) const;
 
     // Get current device sample rate
@@ -294,6 +295,24 @@ public:
     /// kept and written back on every save.
     /// @return true if at least one stream was loaded.
     bool loadSavedStreams();
+
+    /// What reloadSavedStreams() did.
+    struct ReloadResult {
+        std::optional<std::string> problem;  ///< why the file can't be used, in words for the user. Nothing changed then
+        size_t kept{0};       ///< streams that are the same in the file, and weren't touched
+        size_t stopped{0};    ///< streams that are gone from the file, turned off or different in it
+        size_t started{0};    ///< streams loaded from the file, waiting for IO or for a retry too
+        size_t notLoaded{0};  ///< streams turned on in the file that couldn't be loaded, and entries that can't be read
+        size_t unreadable{0};  ///< how many of those can't be read
+    };
+
+    /// Read streams.json again and run what it has now. Only streams that are
+    /// gone or different stop, before the others start, so that a new stream
+    /// can have an old one's channels or port. All others play on, also when
+    /// only a description or a date changed. A file that can't be used changes
+    /// nothing. The device's settings in the file aren't read here. Other calls
+    /// get their turn between two streams, but no save.
+    ReloadResult reloadSavedStreams();
 
     /// A saved stream that isn't running: disabled, failed to start, or
     /// unreadable. An unreadable entry has whatever could be read (the ID
@@ -483,10 +502,13 @@ private:
         StreamsEditLock(const StreamsEditLock&) = delete;
         StreamsEditLock& operator=(const StreamsEditLock&) = delete;
 
+        // Unlocks for a moment, for StartIO and the rest (#71). What the caller
+        // knows of the streams can be wrong afterwards.
+        void letOthersIn();
+
     private:
         StreamManager& manager_;
         std::unique_lock<std::mutex> lock_;
-        const std::optional<uint32_t> rateBefore_;
     };
 
     // What every addStream() does. Without a mapping it takes the first free
@@ -587,6 +609,19 @@ private:
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
+    // Load `entries` and keep those that aren't loaded
+    struct LoadCounts {
+        int loaded{0};
+        int failed{0};
+    };
+    LoadCounts loadEntries(std::vector<SavedStreamEntry> entries);
+    void loadEntry(SavedStreamEntry entry, LoadCounts& counts);  // one of them
+    void reserveChannelsOfKept();                                // after the last one
+    void dropKeptStreams();
+    // Stop a stream and forget it, with its channels and its announcement
+    void stopAndErase(std::map<StreamID, ManagedStream>::iterator stream);
+    // Whether `config` is the stream that runs, apart from what doesn't change its packets or its sound
+    static bool isUnchanged(const ManagedStream& managed, const PersistedStreamConfig& config);
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking
@@ -620,6 +655,10 @@ private:
     bool autoSaveEnabled_{true};
     std::vector<KeptStream> keptEntries_;  // saved entries not loaded, in file order; guarded by streamsMutex_
     bool loadingSavedStreams_{false};     // guarded by streamsMutex_
+    bool reloading_{false};               // guarded by streamsMutex_
+    // The rate the device is held to by its streams, 0 for none. A
+    // StreamsEditLock sets it before it unlocks; a reload holds it until its end
+    std::atomic<uint32_t> streamsRate_{0};
     bool savePending_{false};             // an edit no save has copied yet; guarded by streamsMutex_
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)

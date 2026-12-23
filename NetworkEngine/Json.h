@@ -64,6 +64,10 @@ public:
     /// arrays or objects stay on one line.
     std::string dump(int indent = 2) const;
 
+    /// A copy in which every object has its members by key, and of a repeated
+    /// key only the last, which find() gives: to compare two values.
+    JsonValue sorted() const;
+
     /// Strict JSON, with two allowances so one odd string can't lose a whole
     /// file: raw control characters inside strings are accepted (older
     /// streams.json files were written with them unescaped), and a \u escape

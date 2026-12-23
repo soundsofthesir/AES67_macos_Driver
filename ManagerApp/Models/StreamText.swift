@@ -10,6 +10,7 @@ enum StreamFault: Equatable {
     case noPackets(seconds: Int?)
     case wrongFormat
     case couldNotStart(reason: String?)
+    case noNetwork
 
     /// The reason has a line of its own
     var text: String {
@@ -18,6 +19,7 @@ enum StreamFault: Equatable {
         case .noPackets(nil): return localized("No packets")
         case .wrongFormat: return localized("Wrong format")
         case .couldNotStart: return localized("Could not start")
+        case .noNetwork: return localized("No network")
         }
     }
 }
@@ -75,6 +77,7 @@ extension StreamReading {
             return .noPackets(seconds: counters.lastPacketAgeMs.map { Int(min($0, UInt64(Int32.max)) / 1000) })
         case .wrongFormat: return .wrongFormat
         case .failedToStart(let reason): return .couldNotStart(reason: reason.map(singleLine))
+        case .noNetwork: return .noNetwork
         case .playing, .waitingForApp, .turnedOff, nil: return nil
         }
     }
@@ -104,10 +107,44 @@ extension StreamReading {
             return others.contains(.noPackets)
                 ? [Fact(label: localized("Other streams"), value: localized("Not arriving"))] : []
         case .wrongFormat:
-            return entry.channels.map { [Fact(label: localized("Set up as"), value: localized("%lld ch", $0))] } ?? []
-        case .couldNotStart(let reason?): return [Fact(label: localized("Reason"), value: reason)]
-        case .couldNotStart(nil), nil: return []
+            return formatFacts
+        case .couldNotStart(let reason):
+            return [reason.map { Fact(label: localized("Reason"), value: $0) },
+                    nextTryText.map { Fact(label: localized("Next try"), value: $0) }].compactMap { $0 }
+        case .noNetwork, nil: return []
         }
+    }
+
+    /// The time counts down to 0 and stays there until the driver has tried
+    private var nextTryText: String? {
+        guard let wait = status?.nextTryInMs else { return nil }
+        let seconds = Int(min(wait, UInt64(Int32.max)) + 999) / 1000
+        return seconds == 0 ? localized("Now") : localized("In %@", durationText(seconds))
+    }
+
+    /// What the stream expects and what arrives, only where they are known to
+    /// differ. The size of a packet doesn't say how many channels it has:
+    /// 2 channels for 1 ms are as many bytes as 1 channel for 2 ms. So the
+    /// channels are there with the size.
+    private var formatFacts: [Fact] {
+        guard case .receive(let counters) = status?.counters, let wrong = counters.wrongFormat else { return [] }
+        var expected: [String] = []
+        var sent: [String] = []
+        let bytes = entry.bytesPerPacket
+        let isOtherType = wrong.payloadType != entry.payloadType
+        if isOtherType {
+            let type = wrong.payloadType
+            sent.append(localized("payload type %@", "\(type)"))
+            if let own = entry.payloadType { expected.append(localized("payload type %@", "\(own)")) }
+        }
+        // Without a size to compare with, it is wrong if nothing else is
+        if bytes.map({ $0 != wrong.payloadBytes }) ?? !(isOtherType && entry.payloadType != nil) {
+            sent.append(localized("%@ bytes per packet", countText(UInt64(clamping: wrong.payloadBytes))))
+            if let channels = entry.channels { expected.append(localized("%lld ch", channels)) }
+            if let bytes { expected.append(localized("%@ bytes per packet", countText(UInt64(clamping: bytes)))) }
+        }
+        return [Fact(label: localized("Set up as"), value: expected.joined(separator: ", ")),
+                Fact(label: localized("Sent as"), value: sent.joined(separator: ", "))].filter { !$0.value.isEmpty }
     }
 
     /// Address, sender and format, for the advanced view
@@ -124,6 +161,19 @@ extension StreamReading {
                       entry.packetTimeMs.map { localized("%@ ms", String(format: "%g", $0)) }].compactMap { $0 }
         if !format.isEmpty { facts.append(Fact(label: localized("Format"), value: format.joined(separator: ", "))) }
         return facts
+    }
+}
+
+private extension DriverMessage.Entry {
+    /// Bytes of audio in each packet. Nil if the driver takes more than one
+    /// size: at 44.1 kHz, or if the packet time isn't a whole number of
+    /// samples. See packetFrameRange() in Driver/SDPParser.h.
+    var bytesPerPacket: Int? {
+        guard let sampleRate, sampleRate != 44100, let packetTimeMs, let channels, channels > 0,
+              let bytesPerSample = ["L16": 2, "L24": 3][encoding ?? ""] else { return nil }
+        let samples = sampleRate * packetTimeMs / 1000
+        guard samples >= 1, abs(samples - samples.rounded()) < 0.05 else { return nil }
+        return Int(exactly: samples.rounded() * Double(channels) * Double(bytesPerSample))
     }
 }
 

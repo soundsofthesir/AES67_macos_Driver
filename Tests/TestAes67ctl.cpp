@@ -161,7 +161,7 @@ void testSetupPlan() {
     CHECK(outputStep(setup({"--receive", receive})) == OutputStep::Leave, "a receive stream doesn't");
     CHECK(outputStep(setup({})) == OutputStep::Leave, "PTP alone doesn't");
     CHECK(outputStep(setup({"--send", send, "--no-default-output"})) == OutputStep::Leave, "--no-default-output");
-    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseAfterRestart,
+    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseLater,
           "with --no-restart the user has to choose it");
     CHECK(outputStep(setup({"--receive", receive, "--no-restart"})) == OutputStep::Leave, "but not for a receive stream");
     CHECK(outputStep(setup({"--send", send, "--no-restart", "--no-default-output"})) == OutputStep::Leave,
@@ -232,9 +232,9 @@ void testSetupPlan() {
         return SavedStreamEntry{config, {}};
     };
     const std::string now = silentOutputText({}, true, true);
-    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the reload") == std::string::npos,
           "no stream left: " << now);
-    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+    CHECK(silentOutputText({}, true, false).find("after the reload no send stream") != std::string::npos,
           "with --no-restart the driver still sends");
     CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
           "a receive stream and a disabled send stream don't carry the output");

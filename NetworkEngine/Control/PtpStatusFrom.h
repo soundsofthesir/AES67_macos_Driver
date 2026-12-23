@@ -11,12 +11,14 @@ namespace AES67::Control {
 
 /// @param receiving PtpClockSource::receiving()
 /// @param peerDelay Whether the path delay is measured to the neighbour. PathDelayMonitor doesn't watch that.
+/// @param fixedInterface PtpClockSource::hasFixedInterface()
 /// @param nowNs Host time in ns
 inline PtpStatus ptpStatusFrom(const PtpClockSource::Status& status, uint8_t domain, bool receiving, bool peerDelay,
-                               uint64_t nowNs) {
+                               bool fixedInterface, uint64_t nowNs) {
     PtpStatus result;
     result.domain = domain;
     result.receiving = receiving;
+    result.fixedInterface = fixedInterface;
     if (!receiving) return result;  // `status` has what was true before the interface went
 
     const Ptp::TimeReceiver::Status& received = status.receiver;
