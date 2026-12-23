@@ -1,16 +1,28 @@
 /// @file TestStreamsFile.cpp
-/// @brief What StreamManager knows about streams.json between loads and saves (#141).
+/// @brief What StreamManager knows about streams.json between loads and saves (#141),
+/// and the lock between processes that change it (#515).
 
+#include "../NetworkEngine/ConfigLock.h"
 #include "../NetworkEngine/StreamsFile.h"
 #include "TestPorts.h"
 #include "TestReport.h"
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <new>
+#include <optional>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 
 using namespace AES67;
 
@@ -163,6 +175,213 @@ void testChangeByOthersIsSeen() {
     check(file.changedSinceUse(), "so its repair is seen");
 }
 
+/// Another process that runs `work`, which returns whether it went well and
+/// calls the function it is given once this process may go on.
+class OtherProcess {
+public:
+    using Work = std::function<bool(const std::function<void()>& ready)>;
+
+    explicit OtherProcess(const Work& work) {
+        int ends[2];
+        if (pipe(ends) != 0) return;
+        pid_ = fork();
+        if (pid_ == 0) {
+            close(ends[0]);
+            const bool ok = work([&] { (void)!write(ends[1], "r", 1); });
+            _exit(ok ? 0 : 1);
+        }
+        close(ends[1]);
+        char byte = 0;
+        ready_ = read(ends[0], &byte, 1) == 1;
+        close(ends[0]);
+    }
+    ~OtherProcess() { kill(); }
+    OtherProcess(const OtherProcess&) = delete;
+    OtherProcess& operator=(const OtherProcess&) = delete;
+
+    bool ready() const { return ready_; }
+
+    /// Waits for its end. Whether `work` went well.
+    bool finish() {
+        int status = 1;
+        if (pid_ <= 0) return false;
+        while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+        }
+        pid_ = -1;
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    void kill() {
+        if (pid_ <= 0) return;
+        ::kill(pid_, SIGKILL);
+        finish();
+    }
+
+private:
+    pid_t pid_{-1};
+    bool ready_{false};
+};
+
+/// Holds the lock on `path` until it is killed.
+bool holdForever(const std::string& path, const std::function<void()>& ready) {
+    const ConfigLock lock(path, std::chrono::seconds(30));
+    if (lock.state() != ConfigLock::State::Held) return false;
+    ready();
+    for (;;) pause();
+}
+
+/// Adds an entry as aes67ctl does: lock, read, change, replace.
+bool addEntry(const std::string& path, const std::string& name) {
+    const ConfigLock lock(path, std::chrono::seconds(60));
+    if (lock.state() != ConfigLock::State::Held) return false;
+    const std::string text = readFile(path);
+    std::vector<JsonValue> entries;
+    for (const auto& entry : StreamConfigManager::fromJSON(text).value_or(std::vector<SavedStreamEntry>{})) {
+        entries.push_back(entry.raw);
+    }
+    entries.push_back(JsonValue::object().add("note", JsonValue::string(name)));
+    // Long enough for the other process to read the old file, if it could
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return StreamConfigManager::writeFileAtomically(
+        path, StreamConfigManager::toJSON({}, entries, StreamConfigManager::fileSettings(text)));
+}
+
+void testTwoProcessesKeepEachOthersStreams() {
+    std::cout << "Two processes that add streams at the same time keep each other's" << std::endl;
+    constexpr int kEach = 10;
+    const std::string path = newPath();
+    const auto addAll = [&path](const std::string& prefix) {
+        bool ok = true;
+        for (int i = 0; i < kEach; ++i) ok = addEntry(path, prefix + std::to_string(i)) && ok;
+        return ok;
+    };
+    OtherProcess other([&](const std::function<void()>& ready) {
+        ready();
+        return addAll("other-");
+    });
+    check(other.ready(), "the other process runs");
+    check(addAll("own-"), "every add works here");
+    check(other.finish(), "and there");
+
+    const std::string text = readFile(path);
+    for (int i = 0; i < kEach; ++i) {
+        for (const char* prefix : {"own-", "other-"}) {
+            const std::string name = prefix + std::to_string(i);
+            check(text.find('"' + name + '"') != std::string::npos, name + " is kept");
+        }
+    }
+}
+
+void testSaveWaitsForAnotherProcess() {
+    std::cout << "A save waits for a process that is changing the file, and keeps its settings" << std::endl;
+    const std::string path = newPath();
+    // Far longer than the other process needs, also on a busy machine. A save
+    // that didn't wait would be replaced by the other process's file
+    StreamsFile file(std::chrono::minutes(2));
+    check(save(file, "Before"), "the first save works");
+    OtherProcess other([&path](const std::function<void()>& ready) {
+        const ConfigLock lock(path, std::chrono::seconds(30));
+        if (lock.state() != ConfigLock::State::Held) return false;
+        ready();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        return StreamConfigManager::writeFileAtomically(path,
+                                                        R"({"version": "1.0", "latencyMs": 4.5, "streams": []})");
+    });
+    check(other.ready(), "the other process has the lock");
+    check(save(file, "Ours"), "the save works: " + file.lastSave().problem);
+    check(other.finish(), "and so does the other process's");
+    const std::string text = readFile(path);
+    check(text.find("Ours") != std::string::npos, "the file has what was saved last");
+    check(text.find("4.5") != std::string::npos, "and the setting the other process wrote");
+}
+
+void testLockOfDeadProcessIsFree() {
+    std::cout << "A process that dies with the lock doesn't keep it" << std::endl;
+    const std::string path = newPath();
+    OtherProcess other([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    check(other.ready(), "the other process has the lock");
+    check(ConfigLock(path, std::chrono::milliseconds(0)).state() == ConfigLock::State::Busy, "nobody else gets it");
+    other.kill();
+    check(ConfigLock(path, std::chrono::milliseconds(0)).state() == ConfigLock::State::Held, "until it is dead");
+    StreamsFile file;
+    check(save(file, "After"), "then a save works: " + file.lastSave().problem);
+}
+
+/// How many lines `work` logs that contain `text`. Only the stand-in for
+/// os_log that Linux uses writes to stderr: nullopt on macOS.
+std::optional<int> linesLogged(const std::string& text, const std::function<void()>& work) {
+#ifdef __APPLE__
+    (void)text;
+    work();
+    return std::nullopt;
+#else
+    const std::string path = TestSupport::laneTempPath("aes67_streamsfile_", "log");
+    std::fflush(stderr);
+    const int before = dup(STDERR_FILENO);
+    const int log = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    dup2(log, STDERR_FILENO);
+    close(log);
+    work();
+    std::fflush(stderr);
+    dup2(before, STDERR_FILENO);
+    close(before);
+
+    const std::string logged = readFile(path);
+    std::filesystem::remove(path);
+    std::cerr << logged;
+    int lines = 0;
+    for (size_t at = logged.find(text); at != std::string::npos; at = logged.find(text, at + text.size())) ++lines;
+    return lines;
+#endif
+}
+
+void testSaveGoesOnWithoutLockOfStuckProcess() {
+    std::cout << "A save goes on without the lock if a process never lets go" << std::endl;
+    constexpr std::chrono::milliseconds kWait{200};
+    const std::string path = newPath();
+    writeFile(path, fileWithEntry("Before"));
+    OtherProcess other([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    check(other.ready(), "the other process has the lock");
+
+    StreamsFile file(kWait);
+    check(file.load().entries.size() == 1 && file.isOurs(), "the streams still load");
+    const std::string warning = "streams are saved without a lock: another program is changing " + path;
+    const auto whileHeld = linesLogged(warning, [&] {
+        const auto start = std::chrono::steady_clock::now();
+        check(save(file, "First"), "the save works: " + file.lastSave().problem);
+        check(std::chrono::steady_clock::now() - start >= kWait, "after the whole wait");
+        check(readFile(path).find("First") != std::string::npos, "and the file has it");
+        check(save(file, "Second") && readFile(path).find("Second") != std::string::npos, "so does the next");
+    });
+    check(whileHeld.value_or(1) == 1, "two saves without the lock are logged once");
+
+    other.kill();
+    const auto onceFree = linesLogged(warning, [&] { check(save(file, "Third"), "a save with the lock works"); });
+    check(onceFree.value_or(0) == 0, "and logs nothing");
+
+    OtherProcess next([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    check(next.ready(), "another process has the lock");
+    const auto heldAgain = linesLogged(warning, [&] { check(save(file, "Fourth"), "a save works again"); });
+    check(heldAgain.value_or(1) == 1, "and is logged, as it is a new problem");
+}
+
+void testDirectoryThatCannotBeLocked() {
+    std::cout << "A directory that isn't there can't be locked, and a save makes it" << std::endl;
+    const std::string path = newPath();
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+    const ConfigLock lock(path, std::chrono::seconds(30));
+    check(lock.state() == ConfigLock::State::Unavailable && lock.problem().find("can't open ") == 0,
+          "the reason is known at once: " + lock.problem());
+    StreamsFile file;
+    check(save(file, "First"), "the first save works: " + file.lastSave().problem);
+    size_t files = 0;
+    for ([[maybe_unused]] const auto& entry :
+         std::filesystem::directory_iterator(std::filesystem::path(path).parent_path())) {
+        ++files;
+    }
+    check(files == 1, "and leaves only streams.json");
+}
+
 } // namespace
 
 int main() {
@@ -170,6 +389,11 @@ int main() {
     testExceptionCountsAsFailedSave();
     testFileThatDidNotLoadIsNotSavedOver();
     testChangeByOthersIsSeen();
+    testTwoProcessesKeepEachOthersStreams();
+    testSaveWaitsForAnotherProcess();
+    testLockOfDeadProcessIsFree();
+    testSaveGoesOnWithoutLockOfStuckProcess();
+    testDirectoryThatCannotBeLocked();
 
     std::filesystem::remove_all(TestSupport::laneTempPath("aes67_streamsfile_", "test"));
     return TestReport::finish();
