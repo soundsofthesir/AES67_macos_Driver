@@ -128,6 +128,15 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         NetworkEngine/PTP/PtpMessages.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
+EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
+run TestAes67ctlStatus Tests/TestAes67ctlStatus.cpp \
+                        Tools/aes67ctl/Args.cpp Tools/aes67ctl/Checks.cpp Tools/aes67ctl/LiveStatus.cpp \
+                        Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp Tools/aes67ctl/StatusReport.cpp \
+                        NetworkEngine/ChannelAllocator.cpp NetworkEngine/NetworkInterfaceDetection.cpp NetworkEngine/StreamSetup.cpp \
+                        NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
+                        NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp Driver/SDPParser.cpp \
+                        Shared/Types.cpp
+EXTRA_DEFS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
 run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)

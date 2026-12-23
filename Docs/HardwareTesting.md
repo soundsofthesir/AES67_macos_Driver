@@ -214,6 +214,8 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
    /usr/bin/log show --last 14d --style compact --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: locked"' | head -n 3
    ```
 
+3. **The driver's own status.** Only for a release after 0.1.0-alpha.6. Add a receive stream too, as in the [receive test](#receive-test-device-to-mac), with or without a sender. Quit the apps that use the device, switch off the keepalive service as in item 1, and run `aes67ctl status`. There should be a `clock` row and no `driver` row, and the row below the receive stream should say `waiting for an app to use the device`. Start a recording from "AES67 Device" and run it twice, some seconds apart. The row should say `running`, and with a sender the number of packets should grow. Do the same from an account that isn't an administrator: the `ptp` row should be the same. Switch the service on again. Report the output if anything differs, and your macOS version.
+
 The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
 
 1. Click Open Firewall Settings in the PTP panel. Report which pane opens, and your macOS version.

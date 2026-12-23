@@ -13,7 +13,7 @@ namespace AES67 {
 inline constexpr const char* kDefaultDeviceName = "AES67 Device";
 
 /// Apps remember a device by its UID: this one must never change.
-/// ManagerApp/Models/DriverManager.swift has a copy.
+/// ManagerApp/Models/CoreAudioDriverSource.swift has a copy.
 inline constexpr const char* kDefaultDeviceUID = "com.aes67.driver.device";
 
 /// The UID of a device with this name in streams.json (empty: none set).

@@ -63,7 +63,7 @@ A new `Tests/TestName.cpp` runs only if it is in two lists:
 
 The Lint job fails if one is missing. A test that uses multicast groups or fixed ports also needs a row in the table in `Tests/CMakeLists.txt`, its name in `AES67_NETWORK_TESTS` there, and a row for its ports in `kPortRows` in `Tests/TestPorts.h`.
 
-Checks for the Manager app's models go in `ManagerApp/Tests/main.swift`, which `ctest` runs as `ManagerAppHelpers`.
+Checks for the Manager app's models go in `ManagerApp/Tests`, which `ctest` runs as `ManagerAppHelpers`.
 
 ## The audio thread
 
