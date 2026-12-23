@@ -26,7 +26,29 @@ if grep -Eq '/(usr/)?s?bin/(tcpdump|log)' "$SCRIPT"; then echo "  FAIL: a real t
 fake() { printf '#!/bin/bash\n%s\n' "$2" >"$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
 export CALLS="$WORK/calls"
 mkdir -p "$WORK/driver" "$WORK/crashes/Retired"
-echo '{"payloadType": 98}' >"$WORK/driver/streams.json"
+cat >"$WORK/driver/streams.json" <<'JSON'
+{
+  "version": "1.0",
+  "streams": [
+    {
+      "description": "Private \"note\", with } and ] in it",
+      "networkInterface": "en7",
+      "sdp": {
+        "sessionName": "Stage Box 1-8",
+        "sessionInfo": "Private info",
+        "sessionID": 18446744073709551615,
+        "origin\u0055sername" : "Private Person",
+        "originAddress": "10.0.0.5",
+        "connectionAddress": "239.69.1.1",
+        "payloadType": 98,
+        "customAttributes": {"tool": "Private {tool}", "keywds": ["Private", {"a": 1}]},
+        "direction": "recvonly"
+      }
+    },
+    {"description": "", "sdp": {"originUsername": "-", "customAttributes": {}, "sessionName": "Private is fine as a name"}}
+  ]
+}
+JSON
 echo '{"domain": 0}' >"$WORK/driver/ptp.json"
 seq -f "keepalive line %g." 1 60 >"$WORK/keepalive.log"
 echo "private contents" | tee "$WORK/crashes/coreaudiod-2026-12-20-101112.ips" \
@@ -49,12 +71,14 @@ case "$1" in
     list) echo "send     239.69.1.2:5004  2 ch  outputs 1-2  en7  Mac out"
         echo "receive  239.69.1.1:5004  2 ch  inputs 1-2  en7  send me"
         echo "send     239.69.1.3:5004  2 ch  outputs 3-4  en7  Mac out 2" ;;
-    sdp) printf "a=ts-refclk:localmac=02-00-00-00-00-01\\r\\na=recvonly\\r\\n"
+    sdp) printf "o=Private Person 7 1 IN IP4 10.0.0.9\\r\\ns=Mac out\\r\\ni=Private info\\r\\n"
+        printf "a=ts-refclk:localmac=02-00-00-00-00-01\\r\\na=recvonly\\r\\na=tool:Private tool\\r\\na=private\\r\\n"
         [ -z "${SLOW:-}" ] || sleep 60
         exit 3 ;;
     status) [ -z "${STUBBORN:-}" ] || { trap "" TERM; sleep 60; }
         [ -z "${SLOW:-}" ] || sleep 60 ;;
-    browse) exit "${BROWSE_FAILS:-0}" ;;
+    browse) echo "    its description can'"'"'t be read: its line o=Private Person 1"; echo "    its description can'"'"'t be read: its line c=IN IP4"
+        exit "${BROWSE_FAILS:-0}" ;;
 esac'
     fake sudo 'echo "sudo $1" >>"$CALLS"; [ "$1" = -v ] && exit "${SUDO_FAILS:-0}"; exec "$@"'
     fake tcpdump 'echo "tcpdump $*" >>"$CALLS"; [ -z "${TCPDUMP_FAILS:-}" ] || exit 1
@@ -114,6 +138,12 @@ check "with the driver's notices since Core Audio started" 'about "$(ago --end)"
 check "the report says when Core Audio started" 'grep -q "^Core Audio started $(date -r "$STARTED" "+%Y-%m-%d %H:%M:%S")$" "$first/report.txt"'
 check "the report says what the log covers" 'grep -Eq "^driver.log has only the driver.s notices from [-0-9]+ [:0-9]+ to [-0-9]+ [:0-9]+$" "$first/report.txt" && grep -Eq "^driver.log has all lines that macOS kept from [-0-9]+ [:0-9]+ to [-0-9]+ [:0-9]+$" "$first/report.txt"'
 check "both settings files are in the report" 'grep -q "payloadType.*98" "$first/report.txt" && grep -q "domain" "$first/report.txt"'
+left_out() { grep -Eq "^ *\"$1\" ?: \"\(left out\)\",?$" "$first/report.txt"; }
+check "the user name, descriptions and attributes in streams.json are left out" 'left_out description && left_out sessionInfo && left_out customAttributes && left_out "origin.u0055sername"'
+check "they are nowhere in the report" '! grep -i private "$first/report.txt" | grep -qv "Private is fine as a name"'
+check "the names, addresses and numbers stay as they are" 'grep -q "\"sessionName\": \"Stage Box 1-8\"" "$first/report.txt" && grep -q "\"connectionAddress\": \"239.69.1.1\"" "$first/report.txt" && grep -q "\"originAddress\": \"10.0.0.5\"" "$first/report.txt" && grep -q "\"sessionID\": 18446744073709551615," "$first/report.txt" && grep -q "\"originUsername\": \"-\"" "$first/report.txt"'
+check "the file itself is not changed" 'grep -q "Private Person" "$WORK/driver/streams.json"'
+check "a description (SDP) leaves out the same, and keeps the name and address" 'grep -q "^o=(left out) 7 1 IN IP4 10.0.0.9$" "$first/report.txt" && grep -q "^i=(left out)$" "$first/report.txt" && [ "$(grep -c "^a=(left out)$" "$first/report.txt")" = 4 ] && grep -q "^s=Mac out$" "$first/report.txt"'
 check "each send stream is described, and no receive stream" '[ "$(grep -c "^aes67ctl sdp" "$CALLS")" = 2 ] && grep -q "^aes67ctl sdp 239.69.1.2:5004$" "$CALLS" && grep -q "^aes67ctl sdp 239.69.1.3:5004$" "$CALLS"'
 check "with the reason if there is no description" 'grep -q "^a=recvonly$" "$first/report.txt" && grep -q "(exit code 3)" "$first/report.txt"'
 check "a description leaves out the hardware address" 'grep -q "localmac=(left out)" "$first/report.txt" && ! grep -q 02-00-00 "$first/report.txt"'
@@ -135,6 +165,7 @@ check "both captures are kept" 'grep -q packets "$folder/ptp-sap.pcap" && grep -
 check "PTP and SAP are captured whole" 'grep -q "tcpdump -i en7 -n -s 0 -w - udp port 319 or udp port 320 or udp port 9875" "$CALLS"'
 check "a stream is captured without its audio" 'grep -q "tcpdump -i en7 -n -s 54 -w - udp and dst host 239.69.1.2 and dst port 5006" "$CALLS"'
 check "browse listens during the capture" 'grep -q "browse --interface en7 --seconds 1" "$CALLS" && [ -s "$folder/browse.txt" ]'
+check "browse.txt has no user name from a line that can't be read" 'grep -q "its line o=(left out)$" "$folder/browse.txt" && grep -q "its line c=IN IP4$" "$folder/browse.txt" && ! grep -q Private "$folder/browse.txt"'
 check "--minutes sets how much log is read" 'about "$(ago --info)" 300'
 
 mv "$WORK/crashes" "$WORK/crashes.kept"
@@ -170,10 +201,22 @@ check "a command that ignores the first signal is killed" '[ $status -eq 0 ] && 
 check "bash doesn't report the killed command either" no_job_line
 check "without a stopped search no smaller --minutes is suggested" '! grep -q "smaller --minutes" "$WORK/err"'
 cp "$WORK/driver/streams.json" "$WORK/short.json"
-seq 1 12000 >>"$WORK/driver/streams.json"
+{ echo '{"long": ['; seq -f "%g," 1 12000; echo '0]}'; } >"$WORK/driver/streams.json"
 run --interface en7
 check "a report too long to paste is to be attached" 'grep -q "^report.txt is too long" "$WORK/out"'
+for damaged in '{"description": "Private", }' '{"description": "Private"' '"Private" {}' "$(printf '{"description": "Private \377"}')"; do
+    printf '%s\n' "$damaged" >"$WORK/driver/streams.json"
+    run --interface en7
+    check "a damaged file is left out, and the report says why: $damaged" '[ $status -eq 0 ] && ! grep -q Private "$folder/report.txt" && grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^Left out, because it can.t be read as JSON" && grep -q "domain" "$folder/report.txt"'
+done
+: >"$WORK/driver/streams.json"
+run --interface en7
+check "an empty file is called empty" 'grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^The file is empty"'
 mv "$WORK/short.json" "$WORK/driver/streams.json"
+chmod 000 "$WORK/driver/streams.json"
+run --interface en7
+check "a file this account can't read is said to be left out" 'grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^Left out, because this account"'
+chmod 644 "$WORK/driver/streams.json"
 mv "$WORK/driver" "$WORK/crashes" "$WORK/keepalive.log" "$WORK/home"
 run --interface en7
 check "missing files don't stop the rest" '[ $status -eq 0 ] && grep -q "crashes can.t be read" "$folder/report.txt" && ! grep -qi keepalive "$folder/report.txt" && [ -s "$folder/driver.log" ]'
