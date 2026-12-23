@@ -172,6 +172,7 @@ RTP_COMMON=(NetworkEngine/RTP/SimpleRTP.cpp NetworkEngine/RTP/RtpPacket.cpp
             Driver/SDPParser.cpp Shared/Types.cpp)
 RTP_RECEIVE=(NetworkEngine/RTP/RTPReceiver.cpp NetworkEngine/RTP/RtpPlacement.cpp
              NetworkEngine/Clock/RecoveredClockSource.cpp "${RTP_COMMON[@]}")
+run TestPcmCodes        Tests/TestPcmCodes.cpp NetworkEngine/RTP/SimpleRTP.cpp NetworkEngine/RTP/RtpPacket.cpp
 run TestRTPReceiverPackets Tests/TestRTPReceiverPackets.cpp "${RTP_RECEIVE[@]}"
 run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
