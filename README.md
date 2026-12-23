@@ -75,7 +75,7 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
-This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
+This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse`, `aes67ctl sdp` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
 
 ### Updating
 
@@ -188,6 +188,16 @@ In Dante Controller, AES67 mode is on the AES67 Config tab of the device's Devic
 
 `add receive --session` adds the stream with that name as announced: its group, port, channel count, format and PTP clock, on the first free device inputs. It makes the same check and prints the result, but adds the stream even if PTP doesn't match or no packets arrive. `--first-channel` places it elsewhere. It listens for 45 s, so it can tell whether another device announces the same name, and then asks for the group. Given the group as well, it stops as soon as it hears the stream: `add receive 239.69.12.1 --session "Stage Box 1-8"`. It hears only streams announced over SAP. Add one that `browse` found only over RTSP or NMOS by its group, as in `add receive 239.69.12.1 --channels 8`.
 
+### Giving a send stream's description to other equipment
+
+Some equipment doesn't list announced streams and wants the description (SDP) pasted in. `aes67ctl sdp` prints it for a send stream, given by its name, its address or `address:port`. A unicast stream isn't announced, so this is the only way to get its description.
+
+```bash
+aes67ctl sdp "Studio-Mac out" | pbcopy
+```
+
+It is the text the driver announces, except for the version number in the `o=` line, which is the time now. It names the PTP grandmaster that the driver follows, which it reads from the driver's log, so use an administrator account. Without PTP it names no grandmaster and warns. If the driver isn't loaded or doesn't send the stream, or its clock or the Mac's address isn't known, it prints only the reason and exits with 1. Reasons and warnings go to stderr. Paste the description again after a change of grandmaster, address or format. This hasn't been tried with real equipment yet.
+
 ### Sending and receiving at once
 
 "AES67 Device" always has 128 inputs and 128 outputs. Only channels mapped to a stream carry audio. Unmapped inputs are silent, and audio sent to unmapped outputs is dropped. Inputs and outputs are numbered separately, so a send stream and a receive stream can both start at channel 1.
@@ -245,6 +255,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `aes67ctl status` | PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log), another PTP domain that has a master if the driver's own has none, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
+| `aes67ctl sdp <name or address>` | The description of a send stream, to paste into other equipment. |
 | `sudo aes67ctl add send\|receive <group> --interface en0` | Adds one stream. `--channels` sets its size (default 2). It goes on the first free device channels in its direction, or from `--first-channel` if given. |
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream announced with that name, as announced. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
