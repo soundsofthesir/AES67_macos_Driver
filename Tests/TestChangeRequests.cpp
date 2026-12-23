@@ -78,6 +78,14 @@ AddRequest sampleReceive() {
     return request;
 }
 
+// The interface and the channels are left as they are
+AddRequest sampleReplace() {
+    AddRequest request = sampleReceive();
+    request.networkInterface.clear();
+    std::get<NewReceive>(request.stream).replaced = kFirst;
+    return request;
+}
+
 AddRequest sampleSend() {
     AddRequest request;
     request.revision = 7;
@@ -97,9 +105,10 @@ void testSamples() {
     std::cout << "Each request and result has exactly the text of its sample" << std::endl;
     checkSample("aesq-add-receive", toJSON(sampleReceive()).dump(0));
     checkSample("aesq-add-send", toJSON(sampleSend()).dump(0));
+    checkSample("aesq-add-replace", toJSON(sampleReplace()).dump(0));
     checkSample("aesq-remove", toJSON(RemoveRequest{8, {kFirst, kThird}}).dump(0));
     // And read, each gives the same request again
-    for (const char* name : {"aesq-add-receive", "aesq-add-send"}) {
+    for (const char* name : {"aesq-add-receive", "aesq-add-send", "aesq-add-replace"}) {
         const auto parsed = parseAdd(sample(name));
         const auto* const request = std::get_if<AddRequest>(&parsed);
         CHECK(request && toJSON(*request).dump(0) == sample(name), name << " can't be read: " << reasonOf(parsed));
@@ -179,6 +188,44 @@ void testRemapResults() {
     checkSample("aesq-remap-results", queue.resultsText());
 }
 
+void testReplaceResults() {
+    std::cout << "The results of an \"add\" that replaces a stream have exactly the text of their sample" << std::endl;
+    RequestQueue queue;
+    CommandResult result;
+    result.applied = true;
+    result.saved = true;
+    result.added = {{kFirst, "B\xC3\xBChne \"Links\"", "239.69.1.1", 5004, 4, 2}};
+    result.streams = CommandResult::Streams{3, 1, 1, 0, 0};
+    queue.finish("replaced", result);
+    // More channels than there is room for where it was
+    result.added[0].firstDeviceChannel = 16;
+    result.added[0].channels = 8;
+    queue.finish("replaced-on-other-inputs", result);
+    result.saved = false;
+    result.saveProblem = "Failed to replace streams.json: No space left on device";
+    queue.finish("replaced-not-saved", result);
+    // It was turned off, and still is
+    result.saved = true;
+    result.saveProblem.clear();
+    result.streams = CommandResult::Streams{3, 0, 0, 0, 0};
+    queue.finish("replaced-while-off", result);
+    const auto refused = [&queue](const char* id, const char* code, const char* reason) {
+        queue.finish(id, CommandResult::refused(Refusal{code, reason}));
+    };
+    refused("not-found", RefusalCode::kNotFound,
+            "There is no stream with the ID 11111111-2222-3333-4444-555555555555");
+    refused("another-address", RefusalCode::kStream,
+            "The SDP is for 239.69.1.2:5004, and \"Stage box\" is on 239.69.1.1:5004");
+    refused("a-send-stream", RefusalCode::kStream, "\"Mac to desk\" can't be replaced: it is a send stream");
+    refused("not-readable", RefusalCode::kStream,
+            "\"Stage box\" can't be replaced: its entry in streams.json can't be read");
+    refused("no-room", RefusalCode::kChannels,
+            "The stream needs 8 inputs in a row, and the free ones aren't next to each other");
+    refused("not-started", RefusalCode::kNotStarted,
+            "\"Stage box\" is as it was before. The new one didn't start: The driver couldn't start the stream");
+    checkSample("aesq-add-replace-results", queue.resultsText());
+}
+
 // ---------------------------------------------------------------------------
 // What a request may have in it
 // ---------------------------------------------------------------------------
@@ -254,6 +301,19 @@ void testFieldsOfAdd() {
         CHECK(has(reasonOf(parseAdd(without("aesq-add-send", field))), field), "it needs " << field);
     }
     CHECK(has(reasonOf(parseAdd(without("aesq-add-receive", "sdp"))), "sdp"), "it needs an SDP");
+
+    // An interface can only stay if there is one
+    CHECK(has(reasonOf(parseAdd(without("aesq-add-receive", "networkInterface"))), "networkInterface"),
+          "a new receive stream needs an interface");
+    for (const Change& change : std::vector<Change>{
+             {"replacesStreamID", text("")}, {"replacesStreamID", text("no ID")}, {"replacesStreamID", number(1)},
+             {"replacesStreamID", text("00000000-0000-0000-0000-000000000000")}, {"networkInterface", text("")},
+             {"networkInterface", text("192.168.1.2")}, {"deviceChannelStart", number(128)}}) {
+        const auto reason = reasonOf(parseAdd(with("aesq-add-replace", change)));
+        CHECK(has(reason, change.first), change.first << " should be refused by name, got: '" << reason << "'");
+    }
+    CHECK(has(reasonOf(parseAdd(with("aesq-add-send", {"replacesStreamID", text(kFirst.toString())}))), "replacesStreamID"),
+          "a send stream replaces none");
 
     // The limits themselves are allowed, and so is what the driver can choose itself
     const std::vector<std::pair<const char*, std::vector<Change>>> taken = {
@@ -371,6 +431,7 @@ int main() {
     testFieldsOfAdd();
     testTextThatIsNoRequest();
     testRemapResults();
+    testReplaceResults();
     testRemove();
     testRemap();
     testNoKeyInReasons();

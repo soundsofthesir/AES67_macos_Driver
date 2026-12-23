@@ -157,11 +157,11 @@ A request with the right key is refused, with a reason a user can read, if:
 
 #### Add, remove and remap
 
-`NetworkEngine/Control/ChangeRequests.h` has the fields of the requests. `Tests/ControlMessages` has a sample of each, `aesq-add-receive`, `aesq-add-send`, `aesq-remove` and `aesq-remap`, and `aesq-results` and `aesq-remap-results` with each kind of result. The names and numbers are those of `aesl`, so channels count from 0.
+`NetworkEngine/Control/ChangeRequests.h` has the fields of the requests. `Tests/ControlMessages` has a sample of each, `aesq-add-receive`, `aesq-add-replace`, `aesq-add-send`, `aesq-remove` and `aesq-remap`, and `aesq-results`, `aesq-add-replace-results` and `aesq-remap-results` with each kind of result. The names and numbers are those of `aesl`, so channels count from 0.
 
 | Request | Fields |
 |---|---|
-| `add`, receive | `revision`, `direction` `"receive"`, `networkInterface`, `sdp`. Can have `deviceChannelStart` |
+| `add`, receive | `revision`, `direction` `"receive"`, `networkInterface`, `sdp`. Can have `deviceChannelStart`, and `replacesStreamID`: the receive stream whose place it takes. With that, `networkInterface` can be left out |
 | `add`, send | `revision`, `direction` `"send"`, `networkInterface`, `sessionName`, `numChannels` (1 to 128). Can have `deviceChannelStart`, `connectionAddress`, `port` (5004 without it), `ptime` in ms, `sampleRate` and `ttl` (32) |
 | `remove` | `revision`, `streamIDs` with 1 to 256 IDs from `aesl`. All of them go, or none |
 | `remap` | `revision`, `streamID`, and `deviceChannelStart`: its new first channel, 0 to 127. It keeps its number of channels |
@@ -172,9 +172,17 @@ A request with the right key is refused, with a reason a user can read, if:
 - **Address.** Without `connectionAddress` the driver takes a free one from 239.69.0.0/16. The third number is the last number of the interface's address, so Macs on one network start in different places. Free means that no stream of this driver has the address, on any port, sent or received. The driver doesn't know what other devices send. The app can look at the announcements and choose an address itself.
 - **More than 8 channels to send** make one stream for each 8, on addresses in a row, as with `aes67ctl setup`. If one of them can't be added or doesn't start, none is.
 - **Packet time and rate.** Without them the driver takes the device's rate and the standard packet time for it, 1 ms at 48 kHz.
-- **Nothing is replaced.** A stream that is there already, with the same address, port and direction, refuses the request. To replace it, remove it first.
+- **Nothing is replaced unasked.** A stream that is there already, with the same address, port and direction, refuses the request, unless `replacesStreamID` names it.
 - **A stream that isn't loaded** (off, failed, or with an entry that can't be read) keeps its channels, address and port. `remove` takes it out of `streams.json` and frees them. An entry without an ID that can be read can only be removed by hand.
 - **A new stream that doesn't start** is refused and leaves nothing, so the user hears of it at once. A saved one is tried again, as before.
+
+For `add` with `replacesStreamID`, which is for a corrected description:
+
+- **One step.** The driver checks all it can first, then stops the old stream, starts the new one and saves once. If the new one doesn't start, the driver starts the old one again and refuses with `notStarted`. After any other refusal the old one has played on.
+- **What can be replaced.** Only a receive stream, by one with the same address and port. Anything else is refused with `stream`.
+- **What stays.** The ID, because after a `reload` an entry with another format keeps its ID too, and an app can keep the stream selected. Also the trim, the description, whether it is turned on, the creation time and the fields that this driver doesn't know. The interface stays unless the request names one. A source filter stays by the same rule as in `aes67ctl add`: not if the new SDP has one or comes from another sender, or the interface is another.
+- **Inputs.** Without `deviceChannelStart` it stays on its first input if its new channels fit there. Otherwise it goes to the first free ones in a row. Its own old ones count as free. `added` in the result has the place.
+- **The counts.** A stream that ran counts in `stopped` and in `started`, as after a `reload`. One that is turned off stays off, and counts in neither.
 
 For `remap`:
 
@@ -207,7 +215,7 @@ A result has these fields:
 | `rate` | The stream has another sample rate than the device |
 | `channels` | The channels are in use, go past the last one, or too few are free in a row |
 | `exists` | A stream has the address and port already |
-| `stream` | The driver can't send or receive such a stream, or can't read the entry of the one to move |
+| `stream` | The driver can't send or receive such a stream, can't read the entry of the one to move or replace, or can't replace that one with this |
 | `notStarted` | The stream didn't start |
 | `notFound` | No stream has the ID |
 
