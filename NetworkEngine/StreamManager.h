@@ -489,13 +489,13 @@ public:
     /// Tests only, not compiled into the driver: replace the interface
     /// address lookup TX announcements use (empty: no address) and the NTP
     /// clock their versions use, stop a transmitter or make its starts (or
-    /// those of transmitters made from now on) fail, and report an interface
-    /// change.
+    /// those of transmitters made from now on, after the next `after`) fail,
+    /// and report an interface change.
     void setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve);
     void setNtpSecondsForTesting(std::function<uint64_t()> now);
     bool stopTransmitterForTesting(const StreamID& id);
     bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
-    void failNewTransmitterStartsForTesting(bool fail);
+    void failNewTransmitterStartsForTesting(bool fail, size_t after = 0);
     void setRejoinTimesForTesting(const GroupRejoin::Times& times) {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         groupRejoin_ = GroupRejoin(times);
@@ -506,7 +506,8 @@ public:
 
 private:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    bool failNewTransmitterStartsForTesting_{false};  // guarded by streamsMutex_
+    // Transmitters that still start before the starts of new ones fail. Guarded by streamsMutex_
+    std::optional<size_t> transmittersBeforeFailingForTesting_;
 #endif
     using Lifecycle = StreamLifecycle<RTPReceiver, RTPTransmitter>;
 

@@ -29,6 +29,11 @@ struct SDPSession {
     std::string sessionInfo;        // i=
     uint64_t sessionID{0};          // o= (session ID)
     uint64_t sessionVersion{0};     // o= (version)
+    // RFC 8866 sets no limit on either number, and a Riedel Artist writes up
+    // to 128 bits. One above 64 bits is here, digit for digit, and the number
+    // above is then 0. Compare versions with isNewerSessionVersion().
+    std::string sessionIDText;
+    std::string sessionVersionText;
 
     // Origin
     std::string originUsername{"-"};       // o= (username, usually "-")
@@ -95,6 +100,12 @@ struct SdpPtpClock {
     std::string identity;  // dash-separated EUI-64, or the 6-byte MAC some senders write
     int domain{0};
 };
+
+/// The version of `session`'s o= line in digits, without leading zeros.
+std::string sessionVersionDigits(const SDPSession& session);
+
+/// Whether version `a` is above `b`, both from sessionVersionDigits().
+bool isNewerSessionVersion(const std::string& a, const std::string& b);
 
 /// The first SDP field of `session` holding CR, LF or NUL, or nullptr if
 /// none does. generate() writes fields as they are, so a line break in one

@@ -52,7 +52,7 @@ struct NewSend {
 
 struct AddRequest {
     uint64_t revision{0};  ///< of the "aesl" that the asker decided by
-    std::string networkInterface;
+    std::string networkInterface;  ///< its name, or "auto" as in streams.json: the one the routing table gives
     /// The first device channel, from 0 as in "aesl". Without it the driver picks free ones.
     std::optional<uint16_t> firstDeviceChannel;
     std::variant<NewReceive, NewSend> stream;
@@ -76,7 +76,7 @@ JsonValue toJSON(const RemapRequest& request);
 
 /// The request in `json`, or why it can't be used. A field that this driver
 /// doesn't know refuses it: ignoring it could do something else than was asked.
-/// So do control characters, text that isn't UTF-8, and a number that isn't
+/// So do control characters, marks in a name that hide or reorder text, text that isn't UTF-8, and a number that isn't
 /// one or doesn't fit. The reasons quote at most a part of a field's name.
 std::variant<AddRequest, Refusal> parseAdd(std::string_view json);
 std::variant<RemoveRequest, Refusal> parseRemove(std::string_view json);

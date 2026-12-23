@@ -224,6 +224,9 @@ void testFieldsOfAdd() {
           {"deviceChannelStart", number(65536)}, {"deviceChannelStart", JsonValue::boolean(false)},
           {"sessionName", text("")}, {"sessionName", text("  ")}, {"sessionName", text("a\nb")},
           {"sessionName", text("a\x1b[2J")}, {"sessionName", text("a\x7f")}, {"sessionName", text("a\xC2\x9B" "2J")},
+          // Line and paragraph separators, and the first and last mark for the text direction of each kind
+          {"sessionName", text("a\u2028b")}, {"sessionName", text("a\u2029")}, {"sessionName", text("\u202Aab")},
+          {"sessionName", text("a\u202Egpj.b")}, {"sessionName", text("a\u2066b")}, {"sessionName", text("\u2013\u2069")},
           {"sessionName", text(std::string("a\0b", 3))}, {"sessionName", text(std::string(kMaxNewNameBytes + 1, 'n'))},
           {"numChannels", number(0)}, {"numChannels", number(129)}, {"numChannels", number(65537)},
           {"numChannels", number(2.5)},
@@ -258,6 +261,9 @@ void testFieldsOfAdd() {
          {{"revision", number(uint64_t{UINT64_MAX})}, {"networkInterface", text(std::string(kMaxInterfaceBytes, 'e'))},
           {"deviceChannelStart", number(127)}, {"sessionName", text(std::string(kMaxNewNameBytes, 'n'))},
           {"sessionName", text("\xE6\x97\xA5\xE6\x9C\xAC \"1\" \\")}, {"numChannels", number(128)},
+          // The characters next to the marks, and right-to-left text as it is
+          {"sessionName", text("\u2027\u202F\u2065\u206A")}, {"sessionName", text("\u05D0\u05D1 1")},
+          {"networkInterface", text("auto")},
           {"connectionAddress", text("239.255.255.255")}, {"port", number(65535)}, {"ttl", number(0)}}},
         {"aesq-add-receive",
          {{"sdp", text(std::string(kMaxNewSdpBytes, 's'))}, {"sdp", text("v=0\ns=\ta\n")}, {"deviceChannelStart", number(0)}}},

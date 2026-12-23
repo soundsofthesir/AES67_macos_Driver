@@ -1161,9 +1161,9 @@ bool StreamManager::failTransmitterStartsForTesting(const StreamID& id, bool fai
     return true;
 }
 
-void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
+void StreamManager::failNewTransmitterStartsForTesting(bool fail, size_t after) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
-    failNewTransmitterStartsForTesting_ = fail;
+    transmittersBeforeFailingForTesting_ = fail ? std::make_optional(after) : std::nullopt;
 }
 #endif
 
@@ -1389,7 +1389,9 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
     auto transmitter = std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp, trimDb);
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    transmitter->failStartsForTesting = failNewTransmitterStartsForTesting_;
+    auto& before = transmittersBeforeFailingForTesting_;
+    transmitter->failStartsForTesting = before && *before == 0;
+    if (before && *before > 0) --*before;
 #endif
     return transmitter;
 }

@@ -167,6 +167,7 @@ A request with the right key is refused, with a reason a user can read, if:
 | `remap` | `revision`, `streamID`, and `deviceChannelStart`: its new first channel, 0 to 127. It keeps its number of channels |
 
 - **The SDP.** The driver's `SDPParser` decides, so only one parser counts. The app's own parser is then only for showing a preview. The stream can be unicast.
+- **Interface.** `networkInterface` is a name such as `en0`, or `auto` if the user chose none. `auto` means the same as in `streams.json`: the interface that the routing table gives for the stream's address, and the stream moves when that route does. The driver saves it as `auto`. An address as the name is refused.
 - **Channels.** Without `deviceChannelStart` the driver takes the first free ones in a row.
 - **Address.** Without `connectionAddress` the driver takes a free one from 239.69.0.0/16. The third number is the last number of the interface's address, so Macs on one network start in different places. Free means that no stream of this driver has the address, on any port, sent or received. The driver doesn't know what other devices send. The app can look at the announcements and choose an address itself.
 - **More than 8 channels to send** make one stream for each 8, on addresses in a row, as with `aes67ctl setup`. If one of them can't be added or doesn't start, none is.
@@ -183,7 +184,7 @@ For `remap`:
 - **A stream that isn't loaded** can move too. If it is turned off, only its entry changes. If it is turned on, the driver then tries to load it, as its old channels can be why it wasn't. A send stream that starts this way counts as [adding one](#no-work-on-audio-threads): the app warns first if its packets are longer than the output latency. If it can't be loaded, it stays on the new channels, and `aesl` says why. An entry that can't be read is refused with `stream`.
 - **The counts.** `kept` has every stream that plays on, with the one that moved. `started` is 1 if the driver could load the stream, else 0.
 
-The driver refuses a request with a field that it doesn't know, or that is there twice. Ignoring one could add another stream than the user asked for. The other limits: a name of 64 bytes without control characters, an SDP of 8 KB, an interface name of 15 letters and digits, and valid UTF-8 in all of it.
+The driver refuses a request with a field that it doesn't know, or that is there twice. Ignoring one could add another stream than the user asked for. The other limits: a name of 64 bytes, an SDP of 8 KB, an interface name of 15 letters and digits, and valid UTF-8 in all of it. The name of a send stream must not have control characters, line separators (U+2028, U+2029) or marks for the text direction (U+202A to U+202E, U+2066 to U+2069). A receive stream's name comes from its SDP, and the driver keeps it as the sender wrote it. So an app must make names from `aesl` safe before it shows them.
 
 A result has these fields:
 

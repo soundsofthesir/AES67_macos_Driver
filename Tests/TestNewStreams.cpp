@@ -36,7 +36,10 @@ int checksFailed = 0;
 
 using Entries = std::vector<SavedStreamEntry>;
 
-const AddSite kSite{48000, "192.168.1.20"};
+AddSite siteWith(uint32_t rate, const std::string& address) {
+    return {rate, [address](const std::string&) { return address; }};
+}
+const AddSite kSite = siteWith(48000, "192.168.1.20");
 
 SavedStreamEntry entry(Setup::Direction direction, const std::string& group, uint16_t first, uint16_t channels,
                        uint16_t port = 5004) {
@@ -218,12 +221,14 @@ void testMoves() {
 void testRefusals() {
     std::cout << "What can't be added, each with its reason" << std::endl;
     const Entries existing = {receives("239.69.9.1", 0, 2), sends("239.69.9.2", 0, 2)};
-    expectRefused("no interface", send(2), existing, Code::kInterface, "en0 isn't there", {48000, ""});
+    expectRefused("no interface", send(2), existing, Code::kInterface, "en0 isn't there", siteWith(48000, ""));
+    expectRefused("nor for a receive stream", receiveFrom("239.69.1.1", 2), existing, Code::kInterface, "en0 isn't there",
+                  siteWith(48000, ""));
     expectRefused("a receive stream at another rate", receiveFrom("239.69.1.1", 2, 96000), existing, Code::kRate, "96");
     auto fast = send(2);
     std::get<Control::NewSend>(fast.stream).sampleRate = 44100;
     expectRefused("a send stream at another rate", fast, existing, Code::kRate, "44.1");
-    CHECK(places(planned(receiveFrom("239.69.1.1", 2, 96000), {}, {96000, "192.168.1.20"})) == "239.69.1.1:5004 0+2",
+    CHECK(places(planned(receiveFrom("239.69.1.1", 2, 96000), {}, siteWith(96000, "192.168.1.20"))) == "239.69.1.1:5004 0+2",
           "the device's rate counts");
     expectRefused("a receive stream that is there", receiveFrom("239.69.9.1", 2), existing, Code::kExists,
                   "239.69.9.1:5004 already has the receive stream \"Old 1\"");
@@ -270,9 +275,33 @@ void testSend() {
           "named and numbered as aes67ctl does it");
     CHECK(places(planned(sendTo("239.1.2.3", 9, 6000), {})) == "239.1.2.3:6000 0+8, 239.1.2.4:6000 8+1",
           "at the address it asks for");
-    const auto at96 = planned(send(2), {}, {96000, "192.168.1.20"});
+    const auto at96 = planned(send(2), {}, siteWith(96000, "192.168.1.20"));
     CHECK(at96.size() == 1 && at96[0].sdp.sampleRate == 96000 && at96[0].sdp.ptime == standardPacketTimeMs(96000),
           "the device's rate, with its standard packet time");
+}
+
+void testAuto() {
+    std::cout << "\"auto\" is saved as it is, and means the interface with the route to the stream" << std::endl;
+    // As on a Mac with a route of its own for one group
+    const AddSite site{48000, [](const std::string& destination) -> std::string {
+        if (destination == "239.69.1.9") return "10.0.0.9";
+        return destination == "239.69.1.10" ? "" : "192.168.1.20";
+    }};
+    const auto onAuto = [](Control::AddRequest request) {
+        request.networkInterface = "auto";
+        return request;
+    };
+    const auto chosen = planned(onAuto(send(2)), {}, site);
+    CHECK(places(chosen) == "239.69.20.1:5004 0+2" && chosen.size() == 1 && chosen[0].networkInterface == "auto" &&
+              chosen[0].sdp.originAddress == "192.168.1.20",
+          "a send stream without an address: " << places(chosen));
+    const auto routed = planned(onAuto(sendTo("239.69.1.9")), {}, site);
+    CHECK(routed.size() == 1 && routed[0].sdp.originAddress == "10.0.0.9", "one whose group has another route");
+    const auto received = planned(onAuto(receiveFrom("239.69.1.1", 2)), {}, site);
+    CHECK(received.size() == 1 && received[0].networkInterface == "auto", "a receive stream");
+    for (const auto& request : {sendTo("239.69.1.10"), receiveFrom("239.69.1.10", 2)}) {
+        expectRefused("no interface for it", onAuto(request), {}, Code::kInterface, "no network interface with an IPv4", site);
+    }
 }
 
 void testFreeAddresses() {
@@ -299,6 +328,7 @@ int main() {
     testMoves();
     testRefusals();
     testSend();
+    testAuto();
     testFreeAddresses();
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

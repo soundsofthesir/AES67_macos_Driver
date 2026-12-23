@@ -9,6 +9,7 @@
 #include "Control/ChangeRequests.h"
 #include "StreamConfig.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <variant>
@@ -19,7 +20,9 @@ namespace AES67 {
 /// What planStreams() has to know of the Mac.
 struct AddSite {
     uint32_t deviceRate{48000};
-    std::string interfaceAddress;  ///< the IPv4 address of the request's interface, "" without one
+    /// The IPv4 address of the request's interface for a stream to `destination`,
+    /// "" without one. Only for "auto" does it depend on the destination
+    std::function<std::string(const std::string& destination)> addressFor;
 };
 
 /// The streams that `request` adds beside `existing`, all streams that run or

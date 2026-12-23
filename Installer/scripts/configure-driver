@@ -52,10 +52,11 @@ fi
 # Mac's administrators (the group admin), root and the driver may read it,
 # guests and standard users may not (#27). It writes none if the owner, the
 # group or the mode is another one, or if there is an access control list, so
-# set all of them on every install. An older build had wheel and 700. The driver's user owns $CONFIG_DIR and could swap
-# what is in it, so the new directory is made ready one level up, where only
-# root can write, and then moved in. What was there goes first, a link too: rm
-# removes the link itself, and mv -h doesn't follow one put there in between.
+# set all of them on every install. An older build had wheel and 700. The
+# driver's user owns $CONFIG_DIR and could swap what is in it, so the new
+# directory is made ready one level up, where only root can write, and then
+# moved in. What was there goes first, a link too: rm removes the link itself,
+# and mv -h doesn't follow one put there in between.
 # An installer that was stopped halfway can have left its new directory.
 CONTROL_DIR="$CONFIG_DIR/control"
 # ls -e prints a line for each entry of the list, below the directory's own

@@ -16,6 +16,7 @@
 // Uses a non-aborting CHECK so every failure is reported, and works under NDEBUG.
 //
 
+#include "ArtistSdp.h"
 #include "NoticeCount.h"
 #include "RxTestSupport.h"
 #include "SocketFaults.h"
@@ -3623,6 +3624,64 @@ void testSavedTrimIsApplied() {
                                                                << countNonSilent(heard) << " samples)");
 }
 
+// The description is added, saved, loaded and played. On loopback the sender
+// is 127.0.0.1, so the source filter names that; the rest is as exported
+void testArtistStreamPlays() {
+    std::cout << "A Riedel Artist's stream, with an o= line above 64 bits, is saved, loaded and played" << std::endl;
+    const std::string path = useEmptyConfig("artist");
+    TestSupport::ArtistStream artist;
+    artist.group = "239.69.99.114";
+    artist.source = "127.0.0.1";
+    const uint16_t port = testPort(25454);
+    artist.port = std::to_string(port);
+    const auto sdp = SDPParser::parseString(artistSdp(artist));
+    CHECK(sdp.has_value(), "the description should be read");
+    if (!sdp) return;
+
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    {
+        StreamManager manager(harness.context(), txContext, testSap());
+        CHECK(!manager.addStream(*sdp, makeMapping(8, 0), "lo0").isNull(), "it should be added");
+    }
+    StreamManager manager(harness.context(), txContext, testSap());
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "it should load again");
+    CHECK(manager.saveAllStreams(), "and save");
+    const auto saved = savedEntries(path);
+    CHECK(saved.size() == 1 && saved[0].config && SDPParser::generate(saved[0].config->sdp) == SDPParser::generate(*sdp),
+          "with the same description");
+
+    // Channel n holds n/16, in packets of 48 frames with payload type 96
+    std::vector<uint8_t> packet(12 + kFramesPerPacket * 8 * 3);
+    packet[0] = 0x80;
+    packet[1] = 96;
+    for (size_t sample = 0; sample < kFramesPerPacket * 8; ++sample) {
+        packet[12 + sample * 3] = static_cast<uint8_t>((sample % 8 + 1) * 8);
+    }
+    manager.setIOActive(true);
+    PlayoutReader reader(harness, {0, 1, 2, 3, 4, 5, 6, 7});
+    LoopbackSender sender(artist.group.c_str(), port, "lo0");
+    SendPacer pacer;
+    for (uint16_t i = 0; i < 200; ++i) {
+        const uint32_t timestamp = i * kFramesPerPacket;
+        packet[3] = static_cast<uint8_t>(i);
+        packet[6] = static_cast<uint8_t>(timestamp >> 8);
+        packet[7] = static_cast<uint8_t>(timestamp);
+        sender.sendRaw(packet.data(), packet.size());
+        pacer.wait();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // let playout pass the last packet
+    const auto heard = reader.stopAll();
+    manager.setIOActive(false);
+    for (size_t channel = 0; channel < heard.size(); ++channel) {
+        const size_t right = countNear(heard[channel], static_cast<float>(channel + 1) / 16.0f);
+        CHECK(right > 0 && right == countNonSilent(heard[channel]),
+              "channel " << channel + 1 << " should have its own level (" << right << " of "
+                         << countNonSilent(heard[channel]) << " samples)");
+    }
+}
+
 // #157: a save used to replace a running stream's description with its SDP's
 // i= line, set both timestamps to now and drop every field it didn't know
 void testRunningStreamKeepsItsSavedFields() {
@@ -7033,6 +7092,7 @@ int main() {
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
     testSavedTrimIsApplied();
+    testArtistStreamPlays();
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();

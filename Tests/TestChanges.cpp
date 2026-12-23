@@ -291,24 +291,12 @@ void testPartsThatDoNotStart() {
     Rig rig;
     StreamManager& manager = rig.manager();
     Before before(rig);
-    // The first parts start, and a later one doesn't
-    std::atomic<bool> done{false};
-    std::atomic<size_t> started{0};
-    std::thread trouble([&] {
-        while (!done) {
-            const size_t count = manager.getStreamCount();
-            if (count < 3) continue;
-            manager.failNewTransmitterStartsForTesting(true);
-            started = count - 1;
-            return;
-        }
-    });
+    // 120 channels are 15 parts. The last one doesn't start
+    manager.failNewTransmitterStartsForTesting(true, 14);
     before.expectRefused("a part that doesn't start", Control::toJSON(addSend(rig, nullptr, 120)), Code::kNotStarted, "");
-    done = true;
-    trouble.join();
-    CHECK(started >= 2, "some parts should have run before");
+    manager.failNewTransmitterStartsForTesting(true);
     before.expectRefused("a stream that doesn't start", Control::toJSON(addSend(rig, kExtra)), Code::kNotStarted, "");
-    manager.failNewTransmitterStartsForTesting(false);
+    manager.failNewTransmitterStartsForTesting(true, 15);
     const JsonValue result = rig.ask(Control::toJSON(addSend(rig, nullptr, 120)));
     CHECK(wasApplied(result) && idsIn(result).size() == 15 && placesIn(result).rfind("239.69.1.1 2+8, ", 0) == 0,
           "and their channels and addresses are free again: " << result.dump(0).substr(0, 300));
