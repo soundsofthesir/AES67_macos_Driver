@@ -75,6 +75,7 @@ pr "an unknown path" "$all" true A Control/Channel.mm
 pr "an unknown path beside a known one" "$all" true M ManagerApp/build.sh A Makefile
 pr "the workflow" "$all" true M .github/workflows/ci.yml
 pr "another workflow" "" false M .github/workflows/fuzz.yml
+pr "the runner names for actionlint" "" false M .github/actionlint.yaml
 pr "clang-tidy's script" "" true M .github/scripts/clang-tidy-changed.py
 pr "the release and fuzz report scripts" "" false M .github/scripts/check-release-tag.sh M .github/scripts/report-fuzz-failure.sh M .github/scripts/test-workflow-scripts.sh
 pr "the check of the test lists" "" false M .github/scripts/check-test-lists.sh

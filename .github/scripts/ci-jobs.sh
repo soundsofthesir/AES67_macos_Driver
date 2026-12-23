@@ -84,7 +84,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
 
         # Nothing in a macOS job reads these. The Linux jobs run Tests/Linux
         # and replay Tests/Fuzz; CMake builds neither.
-        .github/workflows/* | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .gitignore | \
+        .github/workflows/* | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .github/actionlint.yaml | .gitignore | \
         .github/scripts/load-test-summary.py | .github/scripts/test-ci-jobs.sh | \
         .github/scripts/check-release-tag.sh | .github/scripts/report-fuzz-failure.sh | \
         .github/scripts/test-workflow-scripts.sh | .github/scripts/check-test-lists.sh | \
