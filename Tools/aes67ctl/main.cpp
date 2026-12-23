@@ -8,7 +8,6 @@
 ///   aes67ctl remove  G
 ///   aes67ctl browse  --interface IF [--seconds N]
 ///   aes67ctl list
-  aes67ctl sdp     NAME|G[:P]
 ///   aes67ctl sdp     NAME|G[:P]
 ///   aes67ctl restart
 ///   aes67ctl status
@@ -72,6 +71,7 @@ const char* kUsageText = R"(usage:
   aes67ctl remove  G [--no-restart]
   aes67ctl browse  --interface IF [--seconds N]
   aes67ctl list
+  aes67ctl sdp     NAME|G[:P]
   aes67ctl restart
   aes67ctl status
   aes67ctl keepalive

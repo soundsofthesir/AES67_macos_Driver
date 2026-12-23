@@ -260,6 +260,7 @@ check "list shows a receive stream's source address" '"$CTL" list | grep -q "  f
 check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
 # sdp (#581): a reason goes to stderr, so that stdout can be pasted
+check "the help has sdp" '"$CTL" help | grep -q "^  aes67ctl sdp "'
 "$CTL" sdp >/dev/null 2>"$DIR/err"
 check "sdp needs a stream" '[ $? -eq 2 ] && grep -q "usage: aes67ctl sdp" "$DIR/err"'
 "$CTL" sdp 239.69.252.1 >"$DIR/out" 2>"$DIR/err"
