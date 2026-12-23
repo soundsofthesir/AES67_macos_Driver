@@ -531,6 +531,34 @@ bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup:
     return false;
 }
 
+/// setup --no-ptp without a stream. It needs neither the interface, which may
+/// be gone, nor streams.json. Without a change it doesn't restart Core Audio.
+int turnPtpOff(bool restarts) {
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    std::optional<std::string> existing;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
+    std::string error;
+    // With a file the driver refuses PTP is off too, but it would start once
+    // the file is put right, so that one is changed
+    if (!existing || (!Ptp::Settings::parse(*existing, &error).enabled && error.empty())) {
+        std::cout << "ptp      already off in the settings, so nothing was changed or restarted" << std::endl;
+        return kOk;
+    }
+    const auto text = Setup::ptpFileTextOff(*existing, &error);
+    if (!text) {
+        std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
+        return kFailed;
+    }
+    if (!writeFile(ptpPath(), *text, &error)) {
+        std::cerr << error << std::endl;
+        return kFailed;
+    }
+    lock.reset();
+    std::cout << "ptp      off" << std::endl;
+    return !restarts || restartAndWait() ? kOk : kFailed;
+}
+
 int setup(const Args& args) {
     const std::string name = args.value("--interface");
     const std::string sendGroup = args.value("--send");
@@ -568,6 +596,7 @@ int setup(const Args& args) {
         for (size_t i = 1; i < parts->size(); ++i) groups.push_back((*parts)[i].group);
     }
     if (needsRoot()) return kFailed;
+    if (ptpOnly && !ptpOn) return turnPtpOff(!args.has("--no-restart"));
 
     // Fix the directory's owner first, so doctor doesn't warn about what setup fixes
     std::string error;
@@ -575,12 +604,9 @@ int setup(const Args& args) {
         std::cerr << error << std::endl;
         return kFailed;
     }
-    // Only turning PTP off works without the interface, which may be gone
-    if (!ptpOnly || ptpOn) {
-        const auto findings = diagnose(gatherFacts(name, groups));
-        printFindings(findings);
-        if (hasFailure(findings)) return kFailed;
-    }
+    const auto findings = diagnose(gatherFacts(name, groups));
+    printFindings(findings);
+    if (hasFailure(findings)) return kFailed;
 
     auto lock = lockStreams();
     if (!lock) return kFailed;
@@ -601,12 +627,10 @@ int setup(const Args& args) {
     if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive, send, args)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
-    std::optional<std::string> existing;
-    if ((ptpOn || ptpOnly) && !readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
-    // Without a file PTP is off, so there is nothing to turn off
-    if (ptpOn || existing) {
-        const auto text = ptpOn ? Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error)
-                                : Setup::ptpFileTextOff(*existing, &error);
+    if (ptpOn) {
+        std::optional<std::string> existing;
+        if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
+        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
@@ -624,9 +648,10 @@ int setup(const Args& args) {
     for (const auto& request : added) printAdded(request, *entries);
     if (ptpOn) {
         std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
-    } else if (ptpOnly) {
-        std::cout << "ptp      off" << std::endl;
     } else {
+        if (const std::string useless = ignoredPtpOptions(args); !useless.empty()) {
+            std::cout << "ptp      " << useless << std::endl;
+        }
         std::ostringstream ignored;  // the driver leaves PTP off with a file it can't use
         if (const auto ptp = loadPtpSettings(ignored); ptp && ptp->enabled) {
             std::cout << "ptp      still on in " << ptpPath() << ". To turn it off: sudo aes67ctl setup --interface "

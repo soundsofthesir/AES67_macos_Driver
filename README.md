@@ -155,7 +155,7 @@ sudo aes67ctl setup --interface en0            # turns PTP on
 sudo aes67ctl setup --interface en0 --no-ptp   # turns PTP off
 ```
 
-Use the first one after `add receive --session`, which doesn't turn PTP on.
+If PTP is already off, the second one changes and restarts nothing. Use the first one after `add receive --session`, which doesn't turn PTP on.
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 

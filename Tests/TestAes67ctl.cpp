@@ -160,6 +160,15 @@ void testSetupPlan() {
         CHECK(setupProblem(setup({"--send", send, option, "4"})).empty(), option << " is accepted with one");
     }
 
+    const std::string both = "--ptp-domain and --ptp-hybrid are ignored with --no-ptp";
+    CHECK(setupProblem(setup({"--no-ptp", "--ptp-domain", "5"})) == "--ptp-domain is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-hybrid"})) == "--ptp-hybrid is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"})) == both,
+          "PTP's options are an error when it is only turned off");
+    const Args withStream = setup({"--send", send, "--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"});
+    CHECK(setupProblem(withStream).empty() && ignoredPtpOptions(withStream) == both, "with a stream setup only says it");
+    CHECK(ignoredPtpOptions(setup({"--ptp-domain", "5", "--ptp-hybrid"})).empty(), "without --no-ptp they count");
+
     std::cout << "#590: the command that keeps a saved receive stream" << std::endl;
     const auto keep = [&setup](const std::vector<std::string>& words) { return commandWithoutReceive(setup(words)); };
     CHECK(keep({"--interface", "en0", "--receive", receive, "--receive-channels", "2", "--port", "5006", "--ttl", "8",

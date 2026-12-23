@@ -12,6 +12,16 @@
 namespace AES67 {
 namespace Ctl {
 
+/// Which of setup's options --no-ptp makes useless, or "".
+inline std::string ignoredPtpOptions(const Args& args) {
+    if (!args.has("--no-ptp")) return "";
+    const bool domain = !args.all("--ptp-domain").empty();
+    const bool hybrid = args.has("--ptp-hybrid");
+    if (domain && hybrid) return "--ptp-domain and --ptp-hybrid are ignored with --no-ptp";
+    if (domain) return "--ptp-domain is ignored with --no-ptp";
+    return hybrid ? "--ptp-hybrid is ignored with --no-ptp" : "";
+}
+
 /// What is wrong with setup's options, or "". Without --send and --receive it
 /// sets up only PTP, so options for a stream would do nothing. A group that is
 /// given but empty, as from a script's unset variable, is still an error.
@@ -21,7 +31,7 @@ inline std::string setupProblem(const Args& args) {
     for (const char* option : {"--send-channels", "--receive-channels", "--port", "--ttl"}) {
         if (!args.all(option).empty()) return std::string(option) + " needs --send or --receive";
     }
-    return "";
+    return ignoredPtpOptions(args);
 }
 
 /// The setup command `args` gave, without its receive stream: what to run to

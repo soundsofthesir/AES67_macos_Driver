@@ -218,7 +218,9 @@ rm "$AES67_PTP_CONFIG_PATH"
 rm -f "$AES67_CONFIG_PATH"
 ptpOnlyRun() { "$CTL" setup --interface lo0 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
 ptpOnlyRun --no-ptp
-check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      off$" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      already off" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" setup --interface lo0 --no-ptp >"$DIR/out" 2>"$DIR/err"
+check "and restarts nothing" '[ $? -eq 0 ] && ! grep -q "restarting" "$DIR/out"'
 ptpOnlyRun --ptp-domain 5
 check "setup without a group turns PTP on, and writes no streams" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
 check "and says nothing of the default output" '! grep -q "^output" "$DIR/out"'
@@ -226,11 +228,17 @@ cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"
 setupRun --send 239.69.251.70
 check "--no-ptp with a stream leaves ptp.json alone, and names the command that turns PTP off" '[ $? -eq 0 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json" && grep -q "^ptp      still on .*sudo aes67ctl setup --interface lo0 --no-ptp$" "$DIR/out"'
 check "with --no-restart, setup says that the output has to be chosen" 'grep -q "^output   not changed. After the restart, choose AES67 Device" "$DIR/out"'
+setupRun --send 239.69.251.70 --ptp-domain 7
+check "setup says that --no-ptp makes --ptp-domain useless" '[ $? -eq 0 ] && grep -q "^ptp      --ptp-domain is ignored with --no-ptp$" "$DIR/out" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
+ptpOnlyRun --no-ptp --ptp-domain 7
+check "and refuses the two without a stream" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
 setupRun --send 239.69.251.70 --no-default-output
 check "but not with --no-default-output" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out"'
 cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" setup --interface gone0 --no-ptp --no-restart >"$DIR/out" 2>"$DIR/err"
-check "PTP is turned off without its interface, and its other settings stay" '[ $? -eq 0 ] && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+check "PTP is turned off without its interface or a good streams.json, and its other settings stay" '[ $? -eq 0 ] && grep -q "^ptp      off$" "$DIR/out" && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ]'
+cp "$DIR/before.json" "$AES67_CONFIG_PATH"
 setupRun --send 239.69.251.70
 check "with PTP off, setup --no-ptp says nothing of it" '[ $? -eq 0 ] && ! grep -q "^ptp" "$DIR/out"'
 cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"
