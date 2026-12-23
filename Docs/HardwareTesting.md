@@ -19,9 +19,11 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
    cd ~/Downloads
    curl -fLO https://raw.githubusercontent.com/soundsofthesir/AES67_macos_Driver/main/Tools/hardware-report.sh
    ```
+
+   If you want to [read packet captures](#reading-a-capture-in-wireshark) yourself, download [Wireshark](https://www.wireshark.org) now too. It is optional.
 3. Connect the Mac to the AES67 network by cable. Turn Wi-Fi off for the test.
 4. Find the name of the network interface: run `networksetup -listallhardwareports` in Terminal and look for the `Device:` line under your Ethernet adapter. This guide uses `en7`. Put your own name in its place.
-5. On macOS 15 or later, if you use a terminal app other than Terminal and it is listed in System Settings > Privacy & Security > Local Network, turn it on there. macOS allows Terminal without asking.
+5. On macOS 15 or later, if you use a terminal app other than Terminal, turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. macOS allows Terminal without asking.
 6. Run the checks, and fix anything marked `FAIL`:
 
    ```bash
