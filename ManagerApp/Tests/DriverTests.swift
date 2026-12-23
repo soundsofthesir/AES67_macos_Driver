@@ -720,8 +720,10 @@ private func testMonitor(_ samples: Samples) {
     let driver = samples.driver()
     let lock = NSLock()
     var statusReads = 0
+    var listReads = 0
     // The first status is old, as after a pause
     driver.onRead = { property in
+        if property == .streams { lock.withLock { listReads += 1 } }
         guard property == .status else { return }
         lock.withLock { statusReads += 1 }
         let old = driver.reads[.status] == 1
@@ -748,12 +750,13 @@ private func testMonitor(_ samples: Samples) {
     // The menu bar symbol alone
     var symbol = monitor?.watch(.background)
     menu = nil
-    wait("the symbol needs few reads") {
-        let before = count()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        return count() == before && data(monitor!.connection)?.status != nil
-    }
+    // It reads the list only after it has changed its pace
+    let lists = lock.withLock { listReads }
+    driver.handler(.streamListChanged)
+    wait("the pace has changed") { lock.withLock { listReads } > lists }
     let slow = count()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expectTrue(count() == slow && data(monitor!.connection)?.status != nil, "the symbol needs few reads")
     window = monitor?.watch(.live)
     wait("a window is live at once") { count() > slow + 3 }
     window = nil

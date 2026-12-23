@@ -355,6 +355,7 @@ private func testWatches() {
     model.isInMenuBar = true
     waitUntil("the symbol is back") { model.data?.status != nil }
     expectTrue(driver.statusReads == before + 1, "with one reading")
+    expectNoReads("and seldom again")
 }
 
 /// MenuBarExtra writes back what it has. An update for that never ends.
