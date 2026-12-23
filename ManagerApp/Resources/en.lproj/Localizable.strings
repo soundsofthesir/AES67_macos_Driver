@@ -351,7 +351,7 @@
 "Export SDP..." = "Export SDP...";
 "View Details" = "View Details";
 "Remove \"%@\"" = "Remove \"%@\"";
-"Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream." = "Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream.";
+"The stream will be removed from the app." = "The stream will be removed from the app.";
 "PTP Diagnostics" = "PTP Diagnostics";
 "Audio signal detected" = "Audio signal detected";
 "No audio signal" = "No audio signal";

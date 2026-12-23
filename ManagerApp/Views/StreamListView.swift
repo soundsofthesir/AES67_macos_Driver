@@ -79,9 +79,8 @@ struct StreamListView: View {
                 }
             }
             Button("Cancel", role: .cancel) { }
-        } message: { stream in
-            Text(localized("Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream.",
-                           stream.name))
+        } message: { _ in
+            Text("The stream will be removed from the app.")
         }
     }
 }
