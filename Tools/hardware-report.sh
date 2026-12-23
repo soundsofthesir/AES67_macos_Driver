@@ -327,11 +327,21 @@ capture() {
 browse="" refresh=""
 end_background() { kill $browse $refresh 2>/dev/null; }
 
+# The captures are kept as recorded, so what report.txt leaves out is in them
+capture_warning() {
+    [ -e "$folder/ptp-sap.pcap" ] || return 0
+    echo
+    echo "Don't post ptp-sap.pcap. It holds the full description of each stream that was"
+    echo "announced, with the user name, the description and the attributes. Don't post"
+    echo "other .pcap files either."
+}
+
 stop() {
     trap - INT
     end_background
     echo
     echo "Stopped. $folder has only what was saved so far."
+    capture_warning
     exit 130
 }
 
@@ -440,7 +450,8 @@ if [ "$(wc -c <"$folder/report.txt")" -gt 50000 ]; then
     echo "driver.log field, and write \"attached\" in the field for report.txt."
     echo
 fi
-echo "Nothing was uploaded. The user names, descriptions and attributes of streams"
-echo "are left out. The files still hold network addresses, device and stream names,"
-echo "and PTP clock names, which contain hardware addresses. Read the files before"
-echo "you post them, and don't post .pcap files."
+echo "Nothing was uploaded. report.txt and browse.txt leave out the user names,"
+echo "descriptions and attributes of streams. The files still hold network addresses,"
+echo "device and stream names, and PTP clock names, which contain hardware addresses."
+echo "Read the files before you post them."
+capture_warning

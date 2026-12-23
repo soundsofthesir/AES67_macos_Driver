@@ -21,7 +21,7 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the `aes67ctl` command, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
+The package installs the driver, the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
 
 ### Updating
 

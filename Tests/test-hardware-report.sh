@@ -153,6 +153,8 @@ check "also those of the other helper, and in Retired" 'grep -q "^com.apple.audi
 check "each says whether it mentions the driver" '[ "$(grep -c "  mentions AES67Driver: yes$" "$first/report.txt")" = 2 ] && [ "$(grep -c "  mentions AES67Driver: no$" "$first/report.txt")" = 4 ] && grep -q "^Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips  mentions AES67Driver: yes$" "$first/report.txt" && grep -q "^Retired/.*: yes$" "$first/report.txt"'
 check "without their contents, the Mac's name or other apps" '! grep -Eq "private contents|Toms-Mac|home|Safari" "$first/report.txt"'
 check "the last lines name the hardware addresses" 'grep -q "hardware addresses" "$WORK/out"'
+check "they say which files leave out the private parts" 'grep -q "report.txt and browse.txt leave out the user names" "$WORK/out"'
+check "without a capture they don't mention one" '! grep -q pcap "$WORK/out"'
 check "a short report can be pasted" '! grep -q "too long" "$WORK/out"'
 check "without --capture there is no sudo, tcpdump or browse" '! grep -Eq "sudo|tcpdump|browse" "$CALLS"'
 check "only the user can read the folder" '[ "$(ls -ld "$first" | cut -c1-10)" = drwx------ ]'
@@ -161,6 +163,7 @@ before=$(cat "$first/"*)
 run --interface en7 --minutes 5 --capture 1 --group 239.69.1.2 --port 5006
 check "a second run makes its own folder" '[ $status -eq 0 ] && [ "$folder" != "$first" ] && [ "$(folders)" = 2 ]'
 check "and leaves the first as it was" '[ "$(cat "$first/"*)" = "$before" ]'
+check "the last lines say not to post ptp-sap.pcap, and why" 'grep -q "^Don.t post ptp-sap.pcap. It holds the full description" "$WORK/out"'
 check "both captures are kept" 'grep -q packets "$folder/ptp-sap.pcap" && grep -q packets "$folder/rtp-headers.pcap"'
 check "PTP and SAP are captured whole" 'grep -q "tcpdump -i en7 -n -s 0 -w - udp port 319 or udp port 320 or udp port 9875" "$CALLS"'
 check "a stream is captured without its audio" 'grep -q "tcpdump -i en7 -n -s 54 -w - udp and dst host 239.69.1.2 and dst port 5006" "$CALLS"'
@@ -232,7 +235,7 @@ OLD_VERSION=1 run --interface en7 --capture 1
 check "a version without browse still makes a capture" '[ $status -eq 0 ] && grep -q packets "$folder/ptp-sap.pcap" && ! grep -Eq "aes67ctl (browse|sdp)" "$CALLS"'
 check "and the report says what it lacks" 'grep -q "no aes67ctl browse" "$folder/report.txt"'
 CTRL_C=1 run --interface en7 --capture 30 --group 239.69.1.2
-check "Ctrl-C in the first capture stops the run" '[ $status -eq 130 ] && grep -q "^Stopped" "$WORK/out" && ! grep -Eq "tcpdump.*-s 54|^log" "$CALLS"'
+check "Ctrl-C in the first capture stops the run" '[ $status -eq 130 ] && grep -q "^Stopped" "$WORK/out" && grep -q "^Don.t post ptp-sap.pcap" "$WORK/out" && ! grep -Eq "tcpdump.*-s 54|^log" "$CALLS"'
 
 [ "$failures" -eq 0 ] && echo "hardware-report.sh tests passed"
 exit "$((failures > 0))"

@@ -1,8 +1,9 @@
 #!/bin/bash
 #
 # build-installer.sh
-# Builds the .pkg that installs the driver, aes67ctl, the uninstaller and the
-# keepalive LaunchDaemon (the daemon is written by scripts/configure-driver).
+# Builds the .pkg that installs the driver, aes67ctl, aes67driver-report, the
+# uninstaller and the keepalive LaunchDaemon (the daemon is written by
+# scripts/configure-driver).
 #
 #   ./build-installer.sh            package what is already built
 #   ./build-installer.sh --build    rebuild first (incrementally)
