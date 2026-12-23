@@ -332,7 +332,7 @@ void PtpClockSource::step() {
         // logged it when it was told, in publishLock()
         if (grandmaster) {
             const SdpPtpClock announced{SDPSession{}.ptpVersion, grandmaster->toString(), config_.receiver.domain};
-            AES67_NOTICEF("%s", grandmasterLogLine(announced).c_str());
+            AES67_NOTICEF("%s", grandmasterLogLine(announced, true).c_str());
         }
     }
 }

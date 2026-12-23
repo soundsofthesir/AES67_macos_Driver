@@ -398,7 +398,7 @@ When PTP is on, the driver logs the four values it uses, on the line that starts
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
 ```
 
-While PTP stays locked, the driver logs its `PTP: locked` line again once a day, because macOS drops old lines and `aes67ctl` reads the lock from the log. So such a line isn't always a new lock. `aes67ctl status` says `lock unknown` when the log has neither a lock line nor the lines from the driver's start.
+While PTP stays locked, the driver logs its `PTP: locked` line again once a day, and after it the `StreamManager: PTP grandmaster` line, which names the grandmaster in the descriptions of the send streams. macOS drops old lines, and `aes67ctl` reads both from the log. So a `PTP: locked` line isn't always a new lock. `aes67ctl status` says `lock unknown` when the log has neither a lock line nor the lines from the driver's start.
 
 ### Path delay messages
 

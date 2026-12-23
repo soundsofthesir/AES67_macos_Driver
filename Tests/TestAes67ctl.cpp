@@ -2340,8 +2340,13 @@ void testClockLog() {
     driver = read(locked + follows + notLocked);
     CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
     // #613: both lines again a day later, and only those are still in the log
-    driver = read(locked + follows + locked + follows);
-    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster, "a lock that is logged again");
+    const std::string repeated =
+        prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}, true) + "\n";
+    CHECK(repeated.find("re-announcing") == std::string::npos, "the line that is logged again announces nothing");
+    driver = read(locked + repeated);
+    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster &&
+              driver.grandmaster->identity == kGrandmaster && driver.grandmaster->domain == 3,
+          "a lock that is logged again");
     driver = read(follows);
     CHECK(driver.isClockKnown && driver.grandmaster && !driver.isLocked, "the lock line is gone: the lock isn't known");
     driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");

@@ -30,7 +30,8 @@ uint64_t ntpSeconds();
 
 /// What the driver logs when the grandmaster in its descriptions changes, or
 /// goes (nullopt). `aes67ctl sdp` reads it back.
-std::string grandmasterLogLine(const std::optional<SdpPtpClock>& grandmaster);
+/// @param isRepeat Nothing changed, and the line is only logged again (#613).
+std::string grandmasterLogLine(const std::optional<SdpPtpClock>& grandmaster, bool isRepeat = false);
 
 /// Reads a line of the log that holds a grandmasterLogLine().
 /// @return false, with `grandmaster` unchanged, if `line` holds none.
