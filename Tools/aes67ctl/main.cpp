@@ -339,6 +339,12 @@ PtpFile readPtpFile() {
     return {isUnknown ? PtpFile::State::Unknown : PtpFile::State::Unusable, {}};
 }
 
+/// The line for a Mac that can hear itself, if it can (#637)
+void printOwnSound(const std::vector<SavedStreamEntry>& entries, const std::vector<Setup::StreamRequest>& added = {}) {
+    const std::string own = ownSoundText(entries, added);
+    if (!own.empty()) std::cout << "own      " << own << std::endl;
+}
+
 int status() {
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(std::cerr, &clockSource);
@@ -386,6 +392,7 @@ int status() {
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << statusText(s, results[i], kProbeTime, driver.loaded.value_or(true)) << std::endl;
     }
+    printOwnSound(*entries);
     if (unreadable > 0) {
         std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
                   << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
@@ -762,6 +769,8 @@ int setup(const Args& args) {
     }
     lock.reset();
     for (const auto& request : added) printAdded(request, *saved, *entries);
+    // With a restart, the status at the end says it
+    if (!ptpOnly && args.has("--no-restart")) printOwnSound(*entries, added);
     if (ptp) {
         std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain)
                   << (ptp->unicastDelayRequests ? ", hybrid" : "") << std::endl;
@@ -893,6 +902,7 @@ int addAnnounced(const Args& args) {
     if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
     lock.reset();
     printAdded(request, *entries, *result);
+    printOwnSound(*result, {request});
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -968,6 +978,7 @@ int add(const Args& args) {
     if (!saveStreams(*entries, *lock)) return kFailed;
     lock.reset();
     for (const auto& part : added) printAdded(part, *saved, *entries);
+    printOwnSound(*entries, added);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
 
