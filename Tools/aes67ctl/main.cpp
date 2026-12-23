@@ -8,6 +8,7 @@
 ///   aes67ctl remove  G
 ///   aes67ctl browse  --interface IF [--seconds N]
 ///   aes67ctl list
+///   aes67ctl sdp     NAME|G[:P]
 ///   aes67ctl restart
 ///   aes67ctl status
 ///   aes67ctl keepalive   (run by a LaunchDaemon, see KeepAlive.h)
@@ -23,6 +24,7 @@
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
+#include "SendSdp.h"
 #include "SetupPlan.h"
 #include "System.h"
 #include "Version.h"
@@ -74,6 +76,7 @@ const char* kUsageText = R"(usage:
   aes67ctl remove  G [--no-restart]
   aes67ctl browse  --interface IF [--seconds N]
   aes67ctl list
+  aes67ctl sdp     NAME|G[:P]
   aes67ctl restart
   aes67ctl status
   aes67ctl keepalive
@@ -124,6 +127,9 @@ it listens at least 3 s and stops at the first description it finds on G. One
 that differs and comes later isn't seen; leave out G to compare all it hears.
 If it finds descriptions that differ, it lists them and adds nothing.
 It then makes the same check as browse.
+
+sdp prints the description (SDP) of a send stream, to paste into equipment
+that asks for one. The stream is given by its name or its address.
 )";
 
 std::optional<unsigned long> number(const std::string& text, unsigned long max) {
@@ -1046,6 +1052,10 @@ int main(int argc, char** argv) {
     if (command == "add") return add(*args);
     if (command == "remove") return remove(*args);
     if (command == "list") return list();
+    if (command == "sdp") {
+        const auto entries = loadStreams();
+        return leave(entries ? printSdp(*args, *entries, sdpSources(), std::cout, std::cerr) : kFailed);
+    }
     if (command == "browse") return browseCommand(*args);
     if (command == "status") return leave(status());
     if (command == "version" || command == "--version") return version();

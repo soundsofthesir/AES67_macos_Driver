@@ -473,7 +473,8 @@ void AES67Device::StartPtp() {
         AES67_NOTICEF("PTP: unknown settings in %s are ignored: %s", path.c_str(), forLog(unknown, 256).c_str());
     }
     if (!settings.enabled) {
-        AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
+        // A notice, so that it stays in the log: aes67ctl sdp reads it
+        AES67_NOTICEF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
         return;
     }
     if (!clockSource_.usesPtp()) {

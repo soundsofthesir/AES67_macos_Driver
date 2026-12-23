@@ -170,6 +170,7 @@ set(NETWORK_SOURCES
     NetworkEngine/ChannelAllocator.cpp
     NetworkEngine/StreamChannelMapper.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/SendDescription.cpp
     NetworkEngine/StreamsFile.cpp
     NetworkEngine/StreamConfig.cpp
     NetworkEngine/Json.cpp

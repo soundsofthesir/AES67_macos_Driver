@@ -22,6 +22,7 @@ std::optional<CommandOptions> optionsOf(const std::string& command) {
         {"remove", {1, {}, {"--no-restart"}}},
         {"browse", {0, {"--interface", "--seconds"}, {}}},
         {"list", {}},
+        {"sdp", {1, {}, {}}},
         {"restart", {}},
         {"status", {}},
         {"keepalive", {}},
