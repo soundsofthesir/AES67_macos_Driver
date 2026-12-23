@@ -516,6 +516,29 @@ target_link_libraries(TestControlChannel PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: requests to a running device, and the reload of streams.json (#27)
+add_executable(TestReload
+    TestReload.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestReload PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestReload PRIVATE cxx_std_17)
+
+# To hold the streams lock while the test writes
+target_compile_definitions(TestReload PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+
+target_link_libraries(TestReload PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
 # What ControlRequests.cpp needs
 set(CONTROL_REQUEST_SOURCES
     ../NetworkEngine/Control/ControlRequests.cpp
@@ -1055,6 +1078,7 @@ add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME ControlChannel COMMAND TestControlChannel)
 add_test(NAME ControlKey COMMAND TestControlKey)
 add_test(NAME ControlRequests COMMAND TestControlRequests)
+add_test(NAME Reload COMMAND TestReload)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
@@ -1143,12 +1167,13 @@ endif()
 #   LoadTest                     239.69.95.x                 16000-16299
 #   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestControlChannel           239.69.93.x                 18000-18299           9875 (lo0)
+#   TestReload                   239.69.92.x                 14000-14299           9875 (lo0)
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
-# TestHalExceptions and TestControlChannel run the whole device, which announces
-# its send stream over SAP on the real port, 9875. They do so on lo0 only, so no
+# TestHalExceptions, TestControlChannel and TestReload run the whole device, which
+# announces its send streams over SAP on the real port, 9875. They do so on lo0 only, so no
 # other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
@@ -1185,6 +1210,7 @@ set(AES67_NETWORK_TESTS
     IntegrationAudioPath
     HalExceptions
     ControlChannel
+    Reload
     SAPAnnouncer
     Aes67ctl
     PtpTimeReceiver
