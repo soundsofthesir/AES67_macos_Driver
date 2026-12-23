@@ -1,13 +1,13 @@
 # Step 2: Clocking Redesign Plan
 
-| Clock | Drives | Source today |
+| Clock | Drives | Source before step 2 |
 |---|---|---|
 | Core Audio device clock | When Core Audio reads and writes the device | libASPL default `GetZeroTimeStampImpl`: the Mac's host clock at the nominal rate |
-| RX consume thread | When received packets move into the ring buffers | `steady_clock` timer, now steered to the sender's packet rate (step 1) |
+| RX consume thread | When received packets move into the ring buffers | `steady_clock` timer, steered to the sender's packet rate (step 1) |
 | TX thread | When packets are sent | `steady_clock` timer at a fixed 1 ms |
 | Remote sender | When packets arrive | Its PTP-locked media clock |
 
-Consequences: sender-versus-Mac drift accumulates in the ring buffers until they under- or overflow; received RTP timestamps are ignored, so latency is not fixed and streams are not sample-aligned with each other; transmitted RTP timestamps start at 0, so PTP-aligned receivers (Dante in AES67 mode, RAVENNA) cannot play them; two apps recording at once drain each other's input.
+Consequences before step 2: sender-versus-Mac drift accumulates in the ring buffers until they under- or overflow; received RTP timestamps are ignored, so latency is not fixed and streams are not sample-aligned with each other; transmitted RTP timestamps start at 0, so PTP-aligned receivers (Dante in AES67 mode, RAVENNA) cannot play them; two apps recording at once drain each other's input.
 
 ## Goal
 
@@ -337,8 +337,6 @@ Each phase is a separate PR, test-first, and leaves the driver working.
     - the stream is stable across driver restarts
   - **`ts-refclk` must follow the live grandmaster.** Bump the SDP version and re-announce when the grandmaster changes.
 - Pending:
-  - **The real HAL.** In particular, measure the background coalescing above while no client is running.
-  - **PTP-derived timestamps**, with `ts-refclk:ptp=` and a real `mediaclk` offset (phase 4).
   - **Criterion 4** with a Dante or RAVENNA receiver.
 
 ### Phase 6 (optional): ASRC for foreign-clock streams
