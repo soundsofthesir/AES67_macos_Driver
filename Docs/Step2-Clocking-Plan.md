@@ -83,7 +83,7 @@ Override `GetZeroTimeStampImpl`:
 
 - At `StartIO`, choose `mediaBase` (a multiple of the period near the current media position), so device sample time `T = M - mediaBase` starts near 0.
 - Zero timestamp: `k = floor((media(now) - mediaBase) / P)`, return `sampleTime = k * P`, `hostTime = host(mediaBase + k * P)`, `seed = generation`.
-- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, on an interface restart, or when no master is selected outside holdover (#110).
+- `GetClockAlgorithm` returns Raw. `GetClockIsStable` reflects lock state: with PTP, whether it is followed; without, false while a received stream's servo is settling or re-learning after a re-anchor (#153). `GetClockDomain` returns a non-zero ID derived from the grandmaster identity and domain, so other devices on the same PTP domain are reported as synchronised. It is set on the first lock and follows the selected grandmaster. It is kept through loss of lock and holdover, and cleared on stop, when the interface is gone or can't be opened, or when no master is selected outside holdover (#110). An interface change that the receiver can reopen its sockets after keeps it (#139).
 - Sample rate changes rebase `mediaBase`.
 
 ### RX: playout by timestamp
@@ -262,7 +262,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
   - Key tests were checked by mutation (no median filter, non-bumpless reacquire, takeover without the silence check, takeover resetting the rate, time-weighted integral), and the suites run clean under ThreadSanitizer.
   - Real HAL (2026-10-03): with two host-only streams from a real-time priority sender 200 ppm fast, Core Audio's measured device rate converged on +200 ppm. It peaked at +228 ppm around 17 s, paying back the phase error built up during acquisition, then decayed (+204 ppm by 55 s). Audio was continuous: 0 re-anchors and 0 breaks in 2.88 M samples. In a first run, every 3 s window from 25 s on was within 8.3 ppm of +200 (most within 3 ppm). Only one coreaudiod restart was used for the whole session.
   - Pending: criterion 3 on the Riedel.
-  - Limitation: one reference clock. A second sender on an unrelated clock still drifts against the device and re-anchors; its re-anchors of the shared mapping make the reference re-learn its margin rather than kick the rate. PTP (phase 4) or ASRC (phase 6) handles it.
+  - Limitation: one reference clock. A second sender on an unrelated clock still drifts against the device and re-anchors; if the reference follows the shared mapping, the second sender's drift re-anchors move it too, and it re-learns its margin rather than kick the rate. A reference with its own anchor stays where it is, and so does every stream when another sender restarts (#543). PTP (phase 4) or ASRC (phase 6) handles it.
 
 ### Phase 4: PTP
 
