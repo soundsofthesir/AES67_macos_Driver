@@ -331,7 +331,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(waitFor([&] { return !source.status().announcedGrandmaster; }, 1), "and its grandmaster is not announced");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // a few tries
     const int notices = TestSupport::noticesLogged - noticesBefore;
-    CHECK(notices <= 1, "a loss while locked isn't logged twice (" << notices << ", #577)");
+    CHECK(notices == 1, "a loss while locked is logged once (" << notices << ", #563, #577)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
