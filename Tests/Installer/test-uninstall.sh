@@ -22,6 +22,9 @@
 #   - keepalive log left without its plist: removed (#403)
 #   - only the package receipt left: the receipt is forgotten
 #   - nothing installed: nothing to do, receipt not touched
+#   - --yes without input: removes what the answers y, n, n, n remove (#175)
+#   - --yes --remove-settings: the settings go too, the Manager app stays
+#   - an unknown option, or --remove-settings alone: nothing changes
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -77,6 +80,7 @@ EOF
         -e "s|^KEEPALIVE_PLIST=.*|KEEPALIVE_PLIST=\"$WORK/LaunchDaemons/com.aes67driver.keepalive.plist\"|" \
         -e "s|^KEEPALIVE_LOG=.*|KEEPALIVE_LOG=\"$WORK/log/aes67driver-keepalive.log\"|" \
         -e "s|^CTL_PATH=.*|CTL_PATH=\"$WORK/usrbin/aes67ctl\"|" \
+        -e "s|^REPORT_PATH=.*|REPORT_PATH=\"$WORK/usrbin/aes67driver-report\"|" \
         -e "s|^UNINSTALLER_PATH=.*|UNINSTALLER_PATH=\"$WORK/usrbin/aes67driver-uninstall\"|" \
         -e "s|^INSTALL_LOG=.*|INSTALL_LOG=\"$WORK/log/aes67driver_install.log\"|" \
         -e "s|^DOC_DIR=.*|DOC_DIR=\"$WORK/doc/AES67Driver\"|" \
@@ -98,6 +102,7 @@ install_config()    { mkdir -p "$WORK/Support/AES67Driver"; }
 install_manager()   { mkdir -p "$WORK/Apps/AES67Manager.app"; }
 install_keepalive() { touch "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" "$WORK/log/aes67driver-keepalive.log"; }
 install_ctl()       { touch "$WORK/usrbin/aes67ctl"; }
+install_report()    { touch "$WORK/usrbin/aes67driver-report"; }
 install_receipt()   { touch "$WORK/receipt"; }
 install_uninstaller() { touch "$WORK/usrbin/aes67driver-uninstall" "$WORK/log/aes67driver_install.log"; }
 install_docs()      { mkdir -p "$WORK/doc/AES67Driver/examples"; }
@@ -111,8 +116,9 @@ install_settings() {
 # Runs the copy and answers "y" to each of its prompts. $AS is the user who
 # runs sudo; empty is a root shell. $ANSWERS replaces the answers; the script
 # stops at the first question without one. $WANT is the expected exit status.
+# The arguments are passed on.
 run_uninstall() {
-    printf '%s' "${ANSWERS-yyyy}" | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" > "$WORK/output.txt" 2>&1
+    printf '%s' "${ANSWERS-yyyy}" | SUDO_USER="${AS-tester}" PATH="$WORK/bin:$PATH" bash "$WORK/uninstall.sh" "$@" > "$WORK/output.txt" 2>&1
     status=$?
     if [ "$status" -ne "${WANT-0}" ]; then
         fail "uninstall.sh exited with $status, not ${WANT-0}"
@@ -136,13 +142,14 @@ teardown
 echo "Case: everything present"
 setup
 install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
-install_uninstaller; install_docs; install_settings
+install_uninstaller; install_docs; install_settings; install_report
 run_uninstall
 [ ! -d "$WORK/HAL/AES67Driver.driver" ] || fail "driver not removed"
 [ ! -d "$WORK/Support/AES67Driver" ] || fail "configuration not removed"
 [ ! -d "$WORK/Apps/AES67Manager.app" ] || fail "Manager app not removed"
 [ ! -e "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" ] || fail "keepalive service not removed"
 [ ! -e "$WORK/usrbin/aes67ctl" ] || fail "aes67ctl not removed"
+[ ! -e "$WORK/usrbin/aes67driver-report" ] || fail "the report command not removed"
 [ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the installed uninstaller not removed"
 [ ! -e "$WORK/log/aes67driver_install.log" ] || fail "install log not removed"
 [ ! -e "$WORK/doc/AES67Driver" ] || fail "documentation not removed"
@@ -252,6 +259,13 @@ run_uninstall
 [ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller not removed by the second run"
 teardown
 
+echo "Case: only the report command left"
+setup
+install_report
+run_uninstall
+[ ! -e "$WORK/usrbin/aes67driver-report" ] || fail "the report command not removed when it is all that is left"
+teardown
+
 echo "Case: only the keepalive log left"
 setup
 install_keepalive
@@ -275,6 +289,67 @@ run_uninstall
 grep -q "Nothing to uninstall" "$WORK/output.txt" || fail "did not report nothing to uninstall"
 ! forgot_receipt || fail "pkgutil --forget run with nothing installed"
 teardown
+
+install_everything() {
+    install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
+    install_uninstaller; install_docs; install_settings; install_report
+    touch "$WORK/Support/AES67Driver/streams.json"
+}
+# What is there of all that the uninstaller can remove
+left() { (cd "$WORK" && find HAL Support Apps LaunchDaemons log usrbin doc home receipt 2>/dev/null | sort); }
+
+echo "Case: --yes without any input"
+setup
+install_everything
+ANSWERS=ynnn run_uninstall
+after_answers=$(left)
+teardown
+setup
+install_everything
+ANSWERS="" run_uninstall --yes
+[ "$(left)" = "$after_answers" ] || fail "--yes left something else than the answers y, n, n, n"
+[ -e "$WORK/Support/AES67Driver/streams.json" ] || fail "--yes removed the configuration"
+[ -e "$WORK/$USER_CONFIG/config.json" ] || fail "--yes removed the Manager settings"
+[ -d "$WORK/Apps/AES67Manager.app" ] || fail "--yes removed the Manager app"
+[ ! -e "$WORK/HAL/AES67Driver.driver" ] || fail "--yes kept the driver"
+[ ! -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "--yes kept the uninstaller"
+! grep -Eq "asks first|y/N|  - (Configuration|Manager)" "$WORK/output.txt" || fail "--yes lists or asks about what it keeps"
+teardown
+
+echo "Case: --yes --remove-settings"
+for options in "--yes --remove-settings" "--remove-settings --yes"; do
+    setup
+    install_everything
+    # shellcheck disable=SC2086  # split into arguments
+    ANSWERS="" run_uninstall $options
+    [ ! -e "$WORK/Support/AES67Driver" ] || fail "$options kept the configuration"
+    [ ! -e "$WORK/$USER_CONFIG" ] || fail "$options kept the Manager settings"
+    [ -d "$WORK/Apps/AES67Manager.app" ] || fail "$options removed the Manager app"
+    grep -q "  - Configuration: " "$WORK/output.txt" || fail "$options doesn't list the configuration"
+    teardown
+done
+
+echo "Case: --yes when something can't be removed"
+setup
+install_everything
+echo "$WORK/HAL/AES67Driver.driver" > "$WORK/rm-fails"
+ANSWERS="" WANT=1 run_uninstall --yes
+[ -e "$WORK/usrbin/aes67driver-uninstall" ] || fail "the uninstaller is gone, so it can't be run again"
+teardown
+
+echo "Case: options it doesn't take"
+for options in "--Yes" "--yes --remove-setting" "--yes extra" "-y" "--help" "--remove-settings"; do
+    setup
+    install_everything
+    before=$(left)
+    # shellcheck disable=SC2086  # split into arguments
+    WANT=2 run_uninstall $options
+    [ "$(left)" = "$before" ] || fail "'$options' removed something"
+    for log in launchctl killall pkgutil sudo defaults; do
+        [ ! -e "$WORK/$log.log" ] || fail "'$options' ran $log"
+    done
+    teardown
+done
 
 if [ "$failures" -gt 0 ]; then
     echo "uninstall tests: $failures failure(s)"

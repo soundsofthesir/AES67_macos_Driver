@@ -14,6 +14,7 @@
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/Control/PtpStatusFrom.h"
 #include "../NetworkEngine/LogText.h"
+#include "../NetworkEngine/PTP/PtpLogLines.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "../Shared/DeviceIdentity.h"
 #include "Version.h"
@@ -475,7 +476,7 @@ void AES67Device::StartPtp() {
     }
     if (!error.empty()) {
         // At notice level, as the settings below, so the log still has them later
-        AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
+        AES67_NOTICEF("%s: %s is not valid (%s)", Ptp::LogLines::kOff, path.c_str(), error.c_str());
         return;
     }
     if (!settings.unknownKeys.empty()) {
@@ -486,11 +487,11 @@ void AES67Device::StartPtp() {
     }
     if (!settings.enabled) {
         // A notice, so that it stays in the log: aes67ctl sdp reads it
-        AES67_NOTICEF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
+        AES67_NOTICEF("%s (%s)", Ptp::LogLines::kOff, path.empty() ? "no ptp.json" : path.c_str());
         return;
     }
     if (!clockSource_.usesPtp()) {
-        AES67_NOTICEF("PTP: off: \"clockSource\" in streams.json is \"%s\"",
+        AES67_NOTICEF("%s: \"clockSource\" in streams.json is \"%s\"", Ptp::LogLines::kOff,
                       clockSource_.stream.empty() ? "mac" : clockSource_.stream.c_str());
         return;
     }
@@ -536,9 +537,9 @@ void AES67Device::StartPtp() {
                                                : "multicast Delay_Req",
                static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space",
                settings.grandmaster ? ", the grandmaster if there is none" : "");
-    AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
-                  settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
-                  settings.servo.maxRateErrorPpm);
+    AES67_NOTICEF("%s %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
+                  Ptp::LogLines::kServoWindow, settings.servo.windowSeconds, settings.servo.lockThresholdNs,
+                  settings.servo.holdoverLimitSeconds, settings.servo.maxRateErrorPpm);
     if (!settings.expectedGrandmasters.empty()) {
         std::string expected;
         for (const auto& grandmaster : settings.expectedGrandmasters) expected += " " + grandmaster.toString();

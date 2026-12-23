@@ -67,6 +67,10 @@ bool coreAudioHangs();
 /// driver isn't installed.
 std::string installedDriverVersion();
 
+/// The version of the package that was installed last, "0.1.0.25" ("0.1.0" up
+/// to 0.1.0-alpha.6), or "" if macOS has no receipt for one.
+std::string installedPackageVersion();
+
 /// The version the driver running in coreaudiod reports, "0.1.0 build 19
 /// (abc1234)"; "" if it reports none (drivers before 0.1.0), nullopt if
 /// Core Audio has no AES67 device.

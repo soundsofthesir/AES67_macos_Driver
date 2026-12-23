@@ -35,4 +35,12 @@ body:
       description: |
         Run this soon after the problem, and paste the part from that time:
         `sudo log show --last 10m --info --predicate 'subsystem == "com.aes67driver"'`
+
+        Or run `aes67driver-report --interface en0` with your own interface, and add its files below. Up to 0.1.0-alpha.6, [download the script](https://github.com/soundsofthesir/AES67_macos_Driver/blob/main/Docs/HardwareTesting.md#before-you-start) first.
       render: text
+  - type: textarea
+    id: files
+    attributes:
+      label: Report files and crash report
+      description: |
+        Optional. Drag `report.txt` and `driver.log` here. If Core Audio crashed, [find its crash report](https://github.com/soundsofthesir/AES67_macos_Driver/blob/main/Docs/StreamSetup.md#if-core-audio-crashes), compress it in Finder and drag the `.zip` here. Read all files first, and remove what you don't want public.

@@ -4,6 +4,7 @@
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include "../../Shared/DeviceIdentity.h"
 #include <CoreAudio/CoreAudio.h>
@@ -36,6 +37,7 @@ constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.d
 constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
 constexpr auto kProcessLookupLimit = std::chrono::seconds(5);  // for pgrep and ps
+constexpr auto kReceiptLimit = std::chrono::seconds(5);
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
@@ -198,6 +200,12 @@ std::string installedDriverVersion() {
     CFRelease(info);
     if (version.empty()) return "";
     return build.empty() ? version : version + " build " + build;
+}
+
+std::string installedPackageVersion() {
+    std::string output;
+    const bool isFound = run({"/usr/sbin/pkgutil", "--pkg-info", "com.aes67.driver"}, &output, kReceiptLimit) == 0;
+    return isFound ? receiptVersion(output) : "";
 }
 
 std::optional<std::string> runningDriverVersion() {
@@ -451,15 +459,15 @@ static DriverNow driverNow() {
     // Both are whole seconds: a change in the second of the start may have come after it
     struct stat file {};
     driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) >= start;
+    std::string predicate = "subsystem == \"com.aes67driver\" AND (composedMessage BEGINSWITH \"StreamManager: PTP \"";
+    for (const char* words : {Ptp::LogLines::kOff, Ptp::LogLines::kServoWindow, Ptp::LogLines::kLocked,
+                              Ptp::LogLines::kNotLocked}) {
+        predicate += std::string(" OR composedMessage BEGINSWITH \"") + words + "\"";
+    }
+    predicate += ")";
     std::string output;
-    const int status = run({logTool(), "show", "--start", start, "--style", "compact", "--predicate",
-                            "subsystem == \"com.aes67driver\" AND "
-                            "(composedMessage BEGINSWITH \"StreamManager: PTP \" OR "
-                            "composedMessage BEGINSWITH \"PTP: off\" OR "
-                            "composedMessage BEGINSWITH \"PTP: servo window\" OR "
-                            "composedMessage BEGINSWITH \"PTP: locked\" OR "
-                            "composedMessage BEGINSWITH \"PTP: not locked\")"},
-                           &output);
+    const int status =
+        run({logTool(), "show", "--start", start, "--style", "compact", "--predicate", predicate}, &output);
     driver.isLogReadable = status == 0;  // 77 for an account that isn't an administrator
     if (driver.isLogReadable) readClockLog(output, driver);
     return driver;

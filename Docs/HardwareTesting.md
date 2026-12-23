@@ -13,7 +13,13 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
    ```
 
    If that prints a line, you have them, as with 0.1.0-alpha.6. If it prints nothing, you have an older version, such as 0.1.0-alpha.5. You can still do most of the tests with it. The parts marked **Newer version:** say what to do instead. The version number doesn't tell you, because it can be the same for both.
-2. Download the report script. It is short, so you can read it before you run it. The repository has it in `Tools`.
+2. See whether you have the report script. Releases after 0.1.0-alpha.6 install it as a command:
+
+   ```bash
+   command -v aes67driver-report
+   ```
+
+   If that prints nothing, download the script. You can read it before you run it. Then type `bash ~/Downloads/hardware-report.sh` wherever this guide says `aes67driver-report`.
 
    ```bash
    cd ~/Downloads
@@ -43,17 +49,17 @@ Write these down for the report:
 Run it after each test, while the log is fresh. macOS drops part of the driver's log within hours.
 
 ```bash
-bash ~/Downloads/hardware-report.sh --interface en7
+aes67driver-report --interface en7
 ```
 
 It makes a new folder on your Desktop each time, with:
 
-- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the names of Core Audio's crash reports, but not what is in them, and the last lines of the keepalive service's log file, which versions up to 0.1.0 alpha 5 write. **Newer version:** the description (SDP) of each stream you send.
+- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the names of Core Audio's crash reports and whether each mentions this driver, but not what is in them ([what to do with one](StreamSetup.md#if-core-audio-crashes)), and the last lines of the keepalive service's log file, which versions up to 0.1.0 alpha 5 write. **Newer version:** the description (SDP) of each stream you send.
 - `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440. **Newer version:** the keepalive service's messages are in it too.
 
 The script can take a few minutes if Core Audio has run for days. It stops a search of the log that takes too long, and `report.txt` says so. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
 
-**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address, and the Mac's own if it is the grandmaster. `streams.json` holds what other devices say about their streams, such as a user name, a description, attributes and clocks. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
+**Read the files before you post them.** They hold network addresses, and device and stream names. PTP clock names contain a device's hardware address, and the Mac's own if it is the grandmaster. The script leaves out the user names, descriptions and attributes in `streams.json` and in the descriptions of your streams, and the whole file if it can't be read as JSON. The clocks that other devices name for their streams stay in. The streams that `setup` makes are named after the Mac, which often has a person's name in it. Other devices on the network see that name too.
 
 ## Receive test: device to Mac
 
@@ -243,18 +249,18 @@ Restart Core Audio as little as you can. About 20 restarts in one session have l
 This helps when a stream doesn't play or PTP doesn't lock.
 
 ```bash
-bash ~/Downloads/hardware-report.sh --interface en7 --capture 60 --group 239.69.1.2
+aes67driver-report --interface en7 --capture 60 --group 239.69.1.2
 ```
 
 It asks for your password, because macOS lets only an administrator record packets. It adds these files to the folder:
 
-- `ptp-sap.pcap`: 60 seconds of PTP (UDP ports 319 and 320) and stream announcements (SAP, UDP port 9875)
+- `ptp-sap.pcap`: 60 seconds of PTP (UDP ports 319 and 320) and stream announcements (SAP, UDP port 9875). Don't post this file. It holds the full description of each announced stream, with the user name, the description and the attributes that `report.txt` and `browse.txt` leave out.
 - `rtp-headers.pcap`: 60 more seconds, with only the packet headers of the stream on the `--group` address. Add `--port` if it isn't 5004. For a stream you receive, keep your recording app running, or the switch may not send it.
 - **Newer version:** `browse.txt`, the streams `aes67ctl browse` found meanwhile. Without `browse`, a switch with IGMP snooping may not send the Mac any stream announcements, so `ptp-sap.pcap` can lack them.
 
 Ctrl-C stops the script. The folder then has only what was saved so far.
 
-**Don't post packet captures in public without checking them.** They hold the network and hardware addresses of every device in them. The script leaves the audio out, but a capture made any other way, for example in Wireshark or with plain `tcpdump`, contains the audio itself, and anyone who has the file can play it. Say in your report that you have a capture, and we will agree on how to share it.
+**Don't post packet captures in public.** They hold the network and hardware addresses of every device in them. The script leaves the audio out, but a capture made any other way, for example in Wireshark or with plain `tcpdump`, contains the audio itself, and anyone who has the file can play it. Say in your report that you have a capture, and we will agree on how to share it.
 
 To make the same PTP and SAP capture by hand:
 

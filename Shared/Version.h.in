@@ -13,8 +13,10 @@ inline constexpr const char* kVersion = "@VERSION@";
 inline constexpr const char* kBuildNumber = "@BUILD@";
 /// Short git commit, with "-modified" if the tree had uncommitted changes
 inline constexpr const char* kCommit = "@COMMIT@";
-/// "0.1.0 build 19 (abc1234)": what the driver reports and aes67ctl prints
-inline constexpr const char* kVersionString = "@VERSION@ build @BUILD@ (@COMMIT@)";
+/// "0.1.0 build 19 (abc1234)", or "0.1.0 build 25 (abc1234, v0.1.0-alpha.7)" for
+/// a release: what the driver reports and aes67ctl prints. Readers compare it up
+/// to the bracket, so what is in the brackets can change.
+inline constexpr const char* kVersionString = "@VERSION@ build @BUILD@ (@COMMIT@@RELEASE@)";
 
 /// The AES67 device's custom Core Audio property holding kVersionString as a
 /// CFString ('aesv'). aes67ctl version reads it.

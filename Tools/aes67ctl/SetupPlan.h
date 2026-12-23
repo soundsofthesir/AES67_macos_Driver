@@ -9,6 +9,7 @@
 #include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <functional>
 #include <string>
@@ -196,16 +197,17 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 /// then (#602).
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile, const std::string& fileProblem) {
-    const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
+    const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
     const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
-    if (!log.readable || (startsWith("locked") && !hasOtherDomain) || startsWith("not locked (interface not usable)")) {
+    if (!log.readable || (startsWith(Ptp::LogLines::kLocked) && !hasOtherDomain) ||
+        startsWith(Ptp::LogLines::kInterfaceNotUsable)) {
         return {};
     }
     // Then the driver may never have listened, so the log says nothing about a
     // master. The ptp and start rows have the reason
     if (!log.cannotStart.empty() || !fileProblem.empty()) return {};
     // The driver measures the path delay only to a master it hears
-    if (!log.pathDelay.empty() || startsWith("not locked (acquiring)")) {
+    if (!log.pathDelay.empty() || startsWith(Ptp::LogLines::kAcquiring)) {
         return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};
     }
     const std::string setup = "sudo aes67ctl setup --interface " + settings.networkInterface;

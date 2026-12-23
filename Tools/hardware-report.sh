@@ -1,12 +1,14 @@
 #!/bin/bash
 #
 # hardware-report.sh
-# Collects what a hardware test report needs into a new folder on the Desktop.
-# Docs/HardwareTesting.md says when to run it.
+# Collects what a hardware test report or a bug report needs into a new folder
+# on the Desktop. The package installs it as aes67driver-report, and it can be
+# run from any folder. Docs/HardwareTesting.md in the repository says when to
+# run it.
 #
-#   hardware-report.sh --interface en7
-#   hardware-report.sh --interface en7 --minutes 120
-#   hardware-report.sh --interface en7 --capture 60 --group 239.69.1.2
+#   aes67driver-report --interface en7
+#   aes67driver-report --interface en7 --minutes 120
+#   aes67driver-report --interface en7 --capture 60 --group 239.69.1.2
 #
 # It only reads: no setting changes and nothing is uploaded. Only --capture
 # needs an administrator password, because tcpdump does. It then also runs
@@ -16,7 +18,7 @@ set -u
 
 usage() {
     cat <<'TEXT'
-usage: hardware-report.sh --interface IF [options]
+usage: aes67driver-report --interface IF [options]
 
   --interface IF   the network interface the AES67 network is on, such as en7
   --minutes N      how far back to read all of the driver's log, 1 to 1440
@@ -151,6 +153,78 @@ run_limited() {
     wait "$pid" 2>/dev/null
 }
 
+# without_private_fields FILE: prints a JSON file with the user names,
+# descriptions and attributes of its streams left out, and all else as it is
+# written. Fails, printing nothing, if the file isn't UTF-8 text or valid JSON.
+without_private_fields() {
+    # osascript is on every Mac. Its reason for a failure can quote the file
+    osascript -l JavaScript - "$1" 2>/dev/null <<'JS'
+const PRIVATE = ["originUsername", "sessionInfo", "description", "customAttributes"];
+function run(argv) {
+    const file = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+    if (file.isNil()) throw new Error("not UTF-8 text");
+    const text = file.js.replace(/^\uFEFF/, "");
+    JSON.parse(text);
+    // It is valid, so these are all its parts, in order
+    const parts = text.match(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\],:]|\s+|[^\s{}\[\],:"]+/g);
+    const afterSpace = (at) => (/^\s/.test(parts[at] || "") ? at + 1 : at);
+    const out = [];
+    for (let at = 0; at < parts.length;) {
+        const colon = afterSpace(at + 1);
+        const isKey = parts[at][0] === "\"" && parts[colon] === ":";
+        if (!isKey || !PRIVATE.includes(JSON.parse(parts[at]))) {
+            out.push(parts[at++]);
+            continue;
+        }
+        const start = afterSpace(colon + 1);
+        let end = start;
+        let depth = 0;
+        do {
+            if ("{[".includes(parts[end])) depth++;
+            if ("}]".includes(parts[end])) depth--;
+            end++;
+        } while (depth > 0);
+        const value = parts.slice(start, end).join("");
+        const isUnset = value === "\"\"" || value === "\"-\"";
+        out.push(...parts.slice(at, start), isUnset ? value : "\"(left out)\"");
+        at = end;
+    }
+    return out.join("").trimEnd();
+}
+JS
+}
+
+# settings FILE: one of the driver's files, never as it is
+settings() {
+    [ -e "$1" ] || { echo "There is no such file."; return; }
+    [ -s "$1" ] || { echo "The file is empty."; return; }
+    [ -r "$1" ] || { echo "Left out, because this account can't read the file."; return 1; }
+    without_private_fields "$1" && return
+    echo "Left out, because it can't be read as JSON, so the private parts can't be found in it."
+    return 1
+}
+
+# Leaves the user name, the description and the attributes that the driver
+# doesn't use out of a stream's description (SDP). The driver reads a user name
+# with a space in it from streams.json, so the o= line is taken from its end.
+without_private_lines() {
+    LC_ALL=C awk '
+        /^i=/ { print "i=(left out)"; next }
+        /^o=/ && !($1 == "o=-" && NF == 6) {
+            if (NF >= 6 && $(NF - 4) ~ /^[0-9]+$/ && $(NF - 3) ~ /^[0-9]+$/)
+                print "o=(left out)", $(NF - 4), $(NF - 3), $(NF - 2), $(NF - 1), $NF
+            else
+                print "o=(left out)"
+            next
+        }
+        /^a=/ && !/^a=(rtpmap|ptime|framecount|source-filter|ts-refclk|mediaclk):/ &&
+            !/^a=(sendonly|recvonly|sendrecv|inactive)$/ { print "a=(left out)"; next }
+        { print }'
+}
+
+# aes67ctl browse quotes the line of a description that it can't read
+without_quoted_origin() { LC_ALL=C sed -l "s/\(can't be read: its line o=\).*/\1(left out)/"; }
+
 # The description of each send stream, without the Mac's hardware address.
 descriptions() {
     local end=$((SECONDS + sdp_seconds)) address
@@ -162,18 +236,39 @@ descriptions() {
                 continue
             fi
             limited $((end - SECONDS)) aes67ctl sdp "$address" 2>&1 || echo "(exit code $?)"
-        done | tr -d '\r' | sed 's/localmac=.*/localmac=(left out)/'
+        done | tr -d '\r' | without_private_lines | sed 's/localmac=.*/localmac=(left out)/'
 }
 
-# Names only, because the contents can be private. Some names end with the
-# Mac's name, which can have dots in it and is cut off.
+# mentions_driver FILE: other makers' drivers run in processes with the same
+# name, so the name alone doesn't show whose crash it was
+mentions_driver() {
+    LC_ALL=C grep -qF AES67Driver "$1" 2>/dev/null
+    case $? in
+        0) echo "yes" ;;
+        1) echo "no" ;;
+        *) echo "can't be read" ;;
+    esac
+}
+
+# Names, and whether each file mentions the driver, but no contents, because
+# they can be private. Some names end with the Mac's name, which can have dots
+# in it and is cut off. macOS moves older files to Retired.
 crash_reports() {
-    local reports="/Library/Logs/DiagnosticReports" names
+    local reports="/Library/Logs/DiagnosticReports" folder file name found=""
     [ -r "$reports" ] || { echo "$reports can't be read with this account"; return 1; }
-    names=$(find "$reports" -maxdepth 1 \( -iname '*coreaudiod*' -o -iname '*core*audio*driver*' \) |
-        sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
-            -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/')
-    echo "${names:-none}"
+    for folder in "$reports" "$reports/Retired"; do
+        [ -d "$folder" ] || continue
+        [ -r "$folder" ] || { echo "$folder can't be read with this account"; continue; }
+        while IFS= read -r file; do
+            name=$(sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
+                -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/' <<<"$file")
+            [ "$folder" = "$reports" ] || name="Retired/$name"
+            echo "$name  mentions AES67Driver: $(mentions_driver "$file")"
+            found=1
+        done < <(find "$folder" -maxdepth 1 -type f \( -iname '*coreaudiod*' -o \
+            -iname '*core*audio*driver*' -o -iname '*audio*driverhelper*' \))
+    done
+    [ -n "$found" ] || echo "none"
 }
 
 echo "Collecting. This can take a few minutes if Core Audio has run for days."
@@ -191,14 +286,14 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     else
         echo "This version has no aes67ctl sdp."
     fi
-    section "streams.json" cat "/Library/Application Support/AES67Driver/streams.json"
-    section "ptp.json" cat "/Library/Application Support/AES67Driver/ptp.json"
+    section "streams.json" settings "/Library/Application Support/AES67Driver/streams.json"
+    section "ptp.json" settings "/Library/Application Support/AES67Driver/ptp.json"
     # Versions up to 0.1.0 alpha 5 write this file. Newer ones write to the
     # unified log, so driver.log has the service's messages (#648)
     keepalive_log=/var/log/aes67driver-keepalive.log
     [ ! -f "$keepalive_log" ] ||
         section "Keepalive log file of versions up to 0.1.0 alpha 5, last 50 lines" tail -n 50 "$keepalive_log"
-    section "Crash reports of Core Audio, names only" crash_reports
+    section "Crash reports of Core Audio, without their contents" crash_reports
 } >"$folder/report.txt"
 
 # capture FILE SNAPLEN FILTER: packets for $seconds. Root only runs tcpdump:
@@ -232,11 +327,21 @@ capture() {
 browse="" refresh=""
 end_background() { kill $browse $refresh 2>/dev/null; }
 
+# The captures are kept as recorded, so what report.txt leaves out is in them
+capture_warning() {
+    [ -e "$folder/ptp-sap.pcap" ] || return 0
+    echo
+    echo "Don't post ptp-sap.pcap. It holds the full description of each stream that was"
+    echo "announced, with the user name, the description and the attributes. Don't post"
+    echo "other .pcap files either."
+}
+
 stop() {
     trap - INT
     end_background
     echo
     echo "Stopped. $folder has only what was saved so far."
+    capture_warning
     exit 130
 }
 
@@ -252,7 +357,8 @@ if [ -n "$seconds" ]; then
         fi
         if has browse; then
             # It joins the announcement group: a switch may not send it otherwise
-            aes67ctl browse --interface "$interface" --seconds "$seconds" >"$folder/browse.txt" 2>&1 &
+            aes67ctl browse --interface "$interface" --seconds "$seconds" \
+                > >(without_quoted_origin >"$folder/browse.txt") 2>&1 &
             browse=$!
         else
             echo "This version has no aes67ctl browse, so stream announcements may be missing."
@@ -344,8 +450,8 @@ if [ "$(wc -c <"$folder/report.txt")" -gt 50000 ]; then
     echo "driver.log field, and write \"attached\" in the field for report.txt."
     echo
 fi
-echo "Nothing was uploaded. The files hold network addresses, device and stream"
-echo "names, and PTP clock names, which contain hardware addresses. report.txt"
-echo "also has what other devices say about their streams, such as a user name, a"
-echo "description, attributes and clocks. Read the files before you post them, and"
-echo "don't post .pcap files."
+echo "Nothing was uploaded. report.txt and browse.txt leave out the user names,"
+echo "descriptions and attributes of streams. The files still hold network addresses,"
+echo "device and stream names, and PTP clock names, which contain hardware addresses."
+echo "Read the files before you post them."
+capture_warning

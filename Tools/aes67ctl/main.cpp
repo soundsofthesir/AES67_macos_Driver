@@ -31,6 +31,7 @@
 #include "../../NetworkEngine/ConfigLock.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/ReadFile.h"
 #include "../../NetworkEngine/StreamSetup.h"
@@ -430,7 +431,7 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
         while (std::chrono::steady_clock::now() < deadline) {
-            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
+            if (Ptp::LogLines::startsWith(lastPtpLog(started).lock, Ptp::LogLines::kLocked)) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
@@ -451,8 +452,8 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
 // commands
 // ---------------------------------------------------------------------------
 
-/// Prints this tool's version, the installed driver's, and the one coreaudiod
-/// is running. Installed and running differ until coreaudiod restarts.
+/// Prints this tool's version, the installed driver's, the one coreaudiod is
+/// running, and the package's. Installed and running differ until coreaudiod restarts.
 int version() {
     const std::string installed = installedDriverVersion();
     const auto running = runningDriverVersion();
@@ -462,6 +463,11 @@ int version() {
         std::cout << "running    not loaded" << std::endl;
     } else {
         std::cout << "running    " << (running->empty() ? "not reported (before 0.1.0)" : *running) << std::endl;
+    }
+    const std::string package = installedPackageVersion();
+    std::cout << "package    " << (package.empty() ? "none" : package) << std::endl;
+    if (const std::string problem = toolProblem(installed, kVersionString); !problem.empty()) {
+        std::cout << problem << std::endl;
     }
     if (running && runsOtherVersion(installed, *running)) {
         std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
@@ -507,6 +513,7 @@ int doctor(const Args& args) {
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
     Facts facts = gatherFacts(name, groups, configured);
     facts.driver = driverState();
+    facts.toolVersion = kVersionString;
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
     facts.hasEnabledSend = Setup::hasEnabledSend(entries);
     if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
