@@ -198,7 +198,7 @@ listening on en0
     no packets in 1 s: check the sender and the address, then the switch's IGMP querier, the firewall and this terminal's Local Network permission
 ```
 
-Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play.
+Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play. A sender without PTP names its own clock, as `localmac=`. That gets a line only if this Mac has a PTP lock, may have one, or may follow another clock than that stream's.
 
 A Dante device announces a stream only when its AES67 mode is on and it has a multicast flow with AES67 on. `browse` also looks for Dante devices over mDNS, and lists each one that announces no stream for 40 s:
 
@@ -218,6 +218,37 @@ sudo aes67ctl add receive 239.69.12.1 --interface en0 --channels 8 --payload-typ
 ```
 
 `--encoding` takes `L16` or `L24`, `--rate` the sample rate in Hz, and `--packet-time` the packet time in ms, such as `0.125`. `aes67ctl` refuses values the driver can't play.
+
+### From one Mac to another
+
+Two Macs with this driver need no other device. The commands follow from the code, and no two real Macs have been tried with them yet. Use each Mac's own interface name in place of `en0`.
+
+On Mac A, which sends its sound and is the PTP master:
+
+```bash
+sudo aes67ctl setup --interface en0 --send 239.69.1.2 --ptp-grandmaster
+```
+
+On Mac B, with the name that `browse` shows for A's stream:
+
+```bash
+sudo aes67ctl setup --interface en0
+aes67ctl browse --interface en0 --seconds 45
+sudo aes67ctl add receive --session "Mac-A out" --interface en0
+```
+
+A's sound is then on inputs 1 and 2 of "AES67 Device" on B. You hear it only when an app on B plays those inputs to the speakers. The app needs System Settings > Privacy & Security > Microphone turned on.
+
+For the other direction as well, B sends to another group:
+
+```bash
+# Mac B
+sudo aes67ctl setup --interface en0 --send 239.69.1.1
+# Mac A
+sudo aes67ctl add receive --session "Mac-B out" --interface en0
+```
+
+"AES67 Device" is now the default output on both Macs. Set the app that plays the inputs to your speakers, or the sound goes back to the other Mac. Give `--ptp-grandmaster` to one Mac only. The other one follows its clock, and streams both ways need that shared clock.
 
 ### Giving a send stream's description to other equipment
 
@@ -269,7 +300,7 @@ To add a receive stream to an existing setup without changing the send stream:
 sudo aes67ctl add receive 239.69.1.1 --interface en0 --channels 4
 ```
 
-Use your receiver's group for `--send` and your sender's group for `--receive`. `aes67ctl list` shows the resulting channel mapping.
+Use your receiver's group for `--send` and your sender's group for `--receive`. Between two Macs, the groups are therefore swapped on the second one. With one group for both, a Mac can receive its own sound, and `setup`, `add` and `status` say so. `aes67ctl list` shows the resulting channel mapping.
 
 To use the 4 channels in REAPER:
 
