@@ -12,6 +12,7 @@
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include "../NetworkEngine/Control/ControlKey.h"
 #include "../NetworkEngine/Control/PtpStatusFrom.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/PTP/PtpLogLines.h"
@@ -21,6 +22,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <unistd.h>
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -53,6 +55,21 @@ CFStringRef CopyMessage(Text&& text) {
         return kAudioHardwareNoError;
     });
     return message ? message : CFSTR("{}");
+}
+
+// `value` as UTF-8, or nullopt if it can't be written so. Asks for its length
+// first, so that a huge text isn't converted.
+std::optional<std::string> RequestText(CFStringRef value) {
+    const CFIndex length = CFStringGetLength(value);
+    if (static_cast<size_t>(length) > Control::kMaxRequestBytes) return std::nullopt;
+    std::string text(static_cast<size_t>(length) * 3, '\0');  // the most that UTF-8 needs for UTF-16
+    CFIndex used = 0;
+    const CFIndex converted =
+        CFStringGetBytes(value, CFRangeMake(0, length), kCFStringEncodingUTF8, 0, false,
+                         reinterpret_cast<UInt8*>(text.data()), static_cast<CFIndex>(text.size()), &used);
+    if (converted != length) return std::nullopt;
+    text.resize(static_cast<size_t>(used));
+    return text;
 }
 
 // "deviceName" in streams.json, read once when the device is made. Empty if
@@ -114,6 +131,10 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
                            [this] { return CopyMessage([this] { return controlChannel_.statusText(); }); });
     RegisterCustomProperty(Control::kStreamsPropertySelector,
                            [this] { return CopyMessage([this] { return controlChannel_.streamsText(); }); });
+    // With a setter, so that the HAL lets it be written. SetPropertyData() takes the writes
+    RegisterCustomProperty(Control::kRequestsPropertySelector,
+                           [this] { return CopyMessage([this] { return controlChannel_.resultsText(); }); },
+                           [](CFStringRef) {});
     RegisterCustomProperty(Control::kDescriptionsPropertySelector,
                            [this] { return CopyMessage([this] { return controlChannel_.descriptionsText(); }); });
 
@@ -189,10 +210,13 @@ void AES67Device::Initialize() {
 
     // Makes the first texts here, before Core Audio has the device and can
     // read them. Guarded: the device plays without it
-    RunHalCallback("control channel start", [this]() -> OSStatus {
+    const OSStatus started = RunHalCallback("control channel start", [this]() -> OSStatus {
+        TakeRequests();
         controlChannel_.start();
         return kAudioHardwareNoError;
     });
+    // Without its thread nothing would answer a request
+    if (started != kAudioHardwareNoError) controlChannel_.stop();
 
     AES67_LOG("AES67Device::Initialize() complete");
 }
@@ -598,6 +622,8 @@ void AES67Device::SendNotice(size_t notice) {
                               static_cast<AudioObjectPropertyElement>(channel + 1));
     } else if (notice == kNoticeStreamList) {
         NotifyPropertyChanged(Control::kStreamsPropertySelector);
+    } else if (notice == kNoticeResults) {
+        NotifyPropertyChanged(Control::kRequestsPropertySelector);
     } else if (notice == kNoticeAvailableRates) {
         NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
     } else if (notice == kNoticeClockIsStable) {
@@ -676,11 +702,51 @@ int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) const {
     return static_cast<int64_t>(std::llround(sampleRate * latencyMs_ / 1000.0));
 }
 
-void AES67Device::UpdateOutputLatency() {
+void AES67Device::UpdateOutputLatency(bool onlyLonger) {
     const UInt32 frames = streamManager_->longestSendPacketFrames();
-    if (outputStream_ && outputStream_->GetLatency() != frames) {
+    if (!outputStream_) return;
+    const UInt32 told = outputStream_->GetLatency();
+    if (onlyLonger ? frames > told : frames != told) {
         outputStream_->SetLatencyAsync(frames);
     }
+}
+
+void AES67Device::TakeRequests() {
+    Control::NewKey made = Control::writeNewKey(Control::keyDirectory(), Control::kKeyAccess, geteuid());
+    if (made.key.empty()) {
+        AES67_NOTICEF("Control channel: read only, there is no key for changes: %s", made.problem.c_str());
+        return;
+    }
+    controlChannel_.takeRequests({std::move(made.key), {Control::kReloadCommand},
+                                  [this](const std::string& json) { return RunRequest(json); },
+                                  [this] { halNotifier_.post(kNoticeResults); }});
+}
+
+Control::CommandResult AES67Device::RunRequest(const std::string& json) {
+    const auto command = Control::commandOf(json);
+    if (!command) return Control::CommandResult::refused("The request isn't valid JSON with a command");
+    if (*command == Control::kReloadCommand) return ReloadStreams();
+    return Control::CommandResult::refused("This driver doesn't know the command \"" + *command + "\"");
+}
+
+Control::CommandResult AES67Device::ReloadStreams() {
+    // No lock is held here: Core Audio may read any property from inside SetLatencyAsync()
+    const StreamManager::ReloadResult reloaded = streamManager_->reloadSavedStreams();
+    if (reloaded.problem) return Control::CommandResult::refused(*reloaded.problem);
+    UpdateOutputLatency(true);
+
+    Control::CommandResult result;
+    result.applied = true;
+    result.streams =
+        Control::CommandResult::Streams{reloaded.kept, reloaded.stopped, reloaded.started, reloaded.notLoaded,
+                                        reloaded.unreadable};
+    result.needsRestart = settingsAtLoad_.changedIn(RestartSettings::read());
+    if (streamManager_->getStreamCount() == 0) {
+        // As at a load, when the device takes the rate of its streams (StartAtSavedStreamsRate())
+        const std::optional<double> rate = streamManager_->otherRateOfSavedStreams();
+        if (rate && IsSupportedSampleRate(*rate)) result.needsRestart.push_back("sampleRate");
+    }
+    return result;
 }
 
 OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,
@@ -835,6 +901,33 @@ OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
         *static_cast<CFStringRef*>(outData) = text;  // the caller releases it
         *outDataSize = sizeof(CFStringRef);
         return kAudioHardwareNoError;
+    });
+}
+
+OSStatus AES67Device::SetPropertyData(AudioObjectID objectID, pid_t clientPID,
+                                      const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
+                                      const void* qualifierData, UInt32 inDataSize, const void* inData) {
+    if (!address || objectID != GetID() || address->mSelector != Control::kRequestsPropertySelector) {
+        return aspl::Device::SetPropertyData(objectID, clientPID, address, qualifierDataSize, qualifierData, inDataSize,
+                                             inData);
+    }
+    if (inDataSize != sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+    const CFTypeRef value = inData ? *static_cast<const CFTypeRef*>(inData) : nullptr;
+    if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return kAudioHardwareIllegalOperationError;
+
+    // It only checks the key and queues the request: see RequestQueue::submit()
+    return RunHalCallback("control channel write", [&]() -> OSStatus {
+        const auto text = RequestText(static_cast<CFStringRef>(value));
+        if (!text) return kAudioHardwareIllegalOperationError;
+        switch (controlChannel_.request(*text)) {
+            case Control::RequestQueue::Answer::Queued:
+            case Control::RequestQueue::Answer::Answered:
+            case Control::RequestQueue::Answer::Repeated: return kAudioHardwareNoError;
+            case Control::RequestQueue::Answer::WrongKey: return kAudioDevicePermissionsError;
+            case Control::RequestQueue::Answer::TooLong:
+            case Control::RequestQueue::Answer::Malformed: break;
+        }
+        return kAudioHardwareIllegalOperationError;
     });
 }
 

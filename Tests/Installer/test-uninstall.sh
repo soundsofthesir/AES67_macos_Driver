@@ -25,6 +25,8 @@
 #   - --yes without input: removes what the answers y, n, n, n remove (#175)
 #   - --yes --remove-settings: the settings go too, the Manager app stays
 #   - an unknown option, or --remove-settings alone: nothing changes
+#   - the settings are kept: the driver's key goes all the same, and a link in
+#     its place without what it points to (#27)
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -99,6 +101,7 @@ EOF
 
 install_driver()    { mkdir -p "$WORK/HAL/AES67Driver.driver"; }
 install_config()    { mkdir -p "$WORK/Support/AES67Driver"; }
+install_control()   { mkdir -p "$WORK/Support/AES67Driver/control"; touch "$WORK/Support/AES67Driver/control/key"; }
 install_manager()   { mkdir -p "$WORK/Apps/AES67Manager.app"; }
 install_keepalive() { touch "$WORK/LaunchDaemons/com.aes67driver.keepalive.plist" "$WORK/log/aes67driver-keepalive.log"; }
 install_ctl()       { touch "$WORK/usrbin/aes67ctl"; }
@@ -292,11 +295,28 @@ teardown
 
 install_everything() {
     install_driver; install_config; install_manager; install_keepalive; install_ctl; install_receipt
-    install_uninstaller; install_docs; install_settings; install_report
+    install_uninstaller; install_docs; install_settings; install_report; install_control
     touch "$WORK/Support/AES67Driver/streams.json"
 }
 # What is there of all that the uninstaller can remove
 left() { (cd "$WORK" && find HAL Support Apps LaunchDaemons log usrbin doc home receipt 2>/dev/null | sort); }
+
+echo "Case: the settings are kept, and the driver's key goes"
+setup
+install_driver; install_control
+touch "$WORK/Support/AES67Driver/streams.json"
+ANSWERS=yn run_uninstall
+[ ! -e "$WORK/Support/AES67Driver/control" ] || fail "the key not removed"
+[ -e "$WORK/Support/AES67Driver/streams.json" ] || fail "the configuration removed after a no"
+teardown
+setup
+install_config
+mkdir "$WORK/victim"; touch "$WORK/victim/file"
+ln -s "$WORK/victim" "$WORK/Support/AES67Driver/control"
+ANSWERS=yn run_uninstall
+[ ! -L "$WORK/Support/AES67Driver/control" ] || fail "a link in place of the key's directory not removed"
+[ -e "$WORK/victim/file" ] || fail "what the link pointed to was removed"
+teardown
 
 echo "Case: --yes without any input"
 setup

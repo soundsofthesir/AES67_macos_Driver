@@ -2,7 +2,9 @@
 /// @brief Reads the running driver's own status over its control channel.
 
 #include "LiveStatus.h"
+#include "../../NetworkEngine/Control/ControlRequests.h"
 #include "../../NetworkEngine/Json.h"
+#include <algorithm>
 #include <initializer_list>
 #include <limits>
 #include <utility>
@@ -187,6 +189,14 @@ LiveAnswer cannotUse(const std::string& why) { return {std::nullopt, why + kUses
 
 }  // namespace
 
+bool hasReload(const JsonValue& info) {
+    const JsonValue* const commands = info.find("commands");
+    if (!commands || !commands->asArray()) return false;
+    return std::any_of(commands->asArray()->begin(), commands->asArray()->end(), [](const JsonValue& command) {
+        return command.asString() && *command.asString() == Control::kReloadCommand;
+    });
+}
+
 LiveAnswer readLiveStatus(const LiveSources& sources) {
     using State = PropertyText::State;
     const PropertyText info = sources.read(Control::kInfoPropertySelector);
@@ -216,7 +226,8 @@ LiveAnswer readLiveStatus(const LiveSources& sources) {
         if (listText.state != State::Read) return cannotUse(noAnswer);
         auto list = parseList(listText.text);
         if (!list) return cannotUse(damaged);
-        return {LiveStatus{std::move(*status), std::move(*list)}, ""};
+        const bool canReload = hasReload(*JsonValue::parse(info.text));
+        return {LiveStatus{std::move(*status), std::move(*list), canReload}, ""};
     }
     return cannotUse("its status is old, and it makes no new one");
 }

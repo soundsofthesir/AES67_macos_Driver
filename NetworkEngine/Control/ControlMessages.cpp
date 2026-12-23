@@ -268,6 +268,8 @@ std::string toText(const StreamList& list) {
                        .add("streams", toJSON(list.streams)));
 }
 
+std::string safeReason(const std::string& text) { return safeText(text, kMaxReasonBytes); }
+
 std::string toText(const StreamDescriptions& descriptions) {
     JsonValue json = JsonValue::array();
     for (const auto& description : descriptions.descriptions) {

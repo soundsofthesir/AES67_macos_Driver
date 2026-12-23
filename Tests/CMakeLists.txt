@@ -336,6 +336,29 @@ target_compile_features(TestAes67ctlStatus PRIVATE cxx_std_17)
 target_compile_definitions(TestAes67ctlStatus PRIVATE
     "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
 
+# Test: how aes67ctl asks the driver for a reload (#27)
+add_executable(TestAes67ctlReload
+    TestAes67ctlReload.cpp
+    ../Tools/aes67ctl/LiveStatus.cpp
+    ../Tools/aes67ctl/Reload.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Control/ControlRequests.cpp
+    ../NetworkEngine/StreamSetup.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpSettings.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAes67ctlReload PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAes67ctlReload PRIVATE cxx_std_17)
+
 # Test: the test tools' option checks, packet sizing and pacing (#134, #168)
 add_executable(TestToolChecks
     TestToolChecks.cpp
@@ -515,6 +538,62 @@ target_link_libraries(TestControlChannel PRIVATE
     "-framework CoreFoundation"
     "-framework AudioToolbox"
 )
+
+# Test: requests to a running device, and the reload of streams.json (#27)
+add_executable(TestReload
+    TestReload.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestReload PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestReload PRIVATE cxx_std_17)
+
+# To hold the streams lock while the test writes
+target_compile_definitions(TestReload PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+
+target_link_libraries(TestReload PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
+# What ControlRequests.cpp needs
+set(CONTROL_REQUEST_SOURCES
+    ../NetworkEngine/Control/ControlRequests.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
+    ../NetworkEngine/Json.cpp
+    ../Shared/Types.cpp
+)
+
+# Test: which requests the driver takes, and their results (#27)
+add_executable(TestControlRequests
+    TestControlRequests.cpp
+    ${CONTROL_REQUEST_SOURCES}
+)
+
+target_include_directories(TestControlRequests PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlRequests PRIVATE cxx_std_17)
+
+# Test: the key file and the directories that get none (#27)
+add_executable(TestControlKey
+    TestControlKey.cpp
+    ../NetworkEngine/Control/ControlKey.cpp
+    ${CONTROL_REQUEST_SOURCES}
+)
+
+target_include_directories(TestControlKey PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestControlKey PRIVATE cxx_std_17)
 
 # Test: Core Audio is told of changes from a thread of its own (#529)
 add_executable(TestHalNotifier
@@ -1020,6 +1099,9 @@ add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME HalNotifier COMMAND TestHalNotifier)
 add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME ControlChannel COMMAND TestControlChannel)
+add_test(NAME ControlKey COMMAND TestControlKey)
+add_test(NAME ControlRequests COMMAND TestControlRequests)
+add_test(NAME Reload COMMAND TestReload)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
@@ -1038,6 +1120,7 @@ add_test(NAME StreamAnnouncer COMMAND TestStreamAnnouncer)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
+add_test(NAME Aes67ctlReload COMMAND TestAes67ctlReload)
 add_test(NAME Aes67ctlStatus COMMAND TestAes67ctlStatus)
 add_test(NAME ToolChecks COMMAND TestToolChecks)
 if(TARGET aes67ctl)
@@ -1108,12 +1191,13 @@ endif()
 #   LoadTest                     239.69.95.x                 16000-16299
 #   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestControlChannel           239.69.93.x                 18000-18299           9875 (lo0)
+#   TestReload                   239.69.92.x                 14000-14299           9875 (lo0)
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
-# TestHalExceptions and TestControlChannel run the whole device, which announces
-# its send stream over SAP on the real port, 9875. They do so on lo0 only, so no
+# TestHalExceptions, TestControlChannel and TestReload run the whole device, which
+# announces its send streams over SAP on the real port, 9875. They do so on lo0 only, so no
 # other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
@@ -1150,6 +1234,7 @@ set(AES67_NETWORK_TESTS
     IntegrationAudioPath
     HalExceptions
     ControlChannel
+    Reload
     SAPAnnouncer
     Aes67ctl
     PtpTimeReceiver

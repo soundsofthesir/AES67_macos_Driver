@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <xlocale.h>
 
 namespace AES67 {
@@ -417,6 +418,16 @@ std::string JsonValue::dump(int indent) const {
     std::string out;
     dumpTo(out, indent, 0);
     return out;
+}
+
+JsonValue JsonValue::sorted() const {
+    JsonValue result = *this;
+    for (auto& item : result.array_) item = item.sorted();
+    std::map<std::string, JsonValue> members;
+    for (const auto& member : object_) members.insert_or_assign(member.key, member.value.sorted());
+    result.object_.clear();
+    for (auto& [key, value] : members) result.object_.push_back({key, std::move(value)});
+    return result;
 }
 
 void JsonValue::dumpTo(std::string& out, int indent, int level) const {

@@ -680,6 +680,14 @@ void testPtpFileGrandmaster() {
     const auto later = ptpFileText(on, "en9", 5, true, &error);
     CHECK(later && Ptp::Settings::parse(*later).grandmaster, "a later setup leaves it on (" << error << ")");
 
+    // setup without the option writes the members in another order
+    const auto first = ptpFileTextGrandmaster(ptpFileText(std::nullopt, "en9", 0, false, &error), "en9", std::nullopt,
+                                              false, true, &error);
+    const auto again = first ? ptpFileText(first, "en9", 0, false, &error) : std::nullopt;
+    CHECK(first && again && first != again && isSamePtpFile(first, *again), "the same settings need no restart");
+    CHECK(!isSamePtpFile(first, *ptpFileText(first, "en9", 1, false, &error)), "another domain does");
+    CHECK(!isSamePtpFile(std::nullopt, *again) && !isSamePtpFile("{", *again), "no file or a damaged one isn't the same");
+
     const auto off = ptpFileTextGrandmaster(on, "en9", 3, false, false, &error);
     CHECK(off.has_value(), "text to turn it off (" << error << ")");
     if (!off) return;

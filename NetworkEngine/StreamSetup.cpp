@@ -727,6 +727,12 @@ std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::strin
     return acceptedPtpText(settings, error);
 }
 
+bool isSamePtpFile(const std::optional<std::string>& existing, const std::string& text) {
+    const auto before = existing ? JsonValue::parse(withoutByteOrderMark(*existing)) : std::nullopt;
+    const auto after = JsonValue::parse(text);
+    return before && after && before->sorted().dump(0) == after->sorted().dump(0);
+}
+
 std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error) {
     const auto old = ptpObject(existing, error);
     if (!old) return std::nullopt;

@@ -511,7 +511,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         }
         // There but unreadable (permissions, sandbox): still the user's
         // config, which must not be saved over
-        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
+        AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Fix it, then run \"sudo aes67ctl reload\"",
                       configPath_.c_str(), whyNotRead(errno).c_str());
         result.text.reset();
         result.status = LoadedStreamConfig::Status::Corrupt;
@@ -524,7 +524,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
 
     if (const auto version = unknownVersion(json)) {
         AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
-                      "the file is left as it is. Restart Core Audio after replacing it",
+                      "the file is left as it is. Replace it, then run \"sudo aes67ctl reload\"",
                       configPath_.c_str(), version->c_str());
         result.status = LoadedStreamConfig::Status::UnknownVersion;
         return result;
@@ -542,8 +542,8 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
     // Corrupt. The file stays as it is, and saveConfig() refuses to replace it
     // (#157), so it needs no copy (#629)
     result.status = LoadedStreamConfig::Status::Corrupt;
-    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Restart Core Audio after "
-                  "fixing it", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
+    AES67_NOTICEF("WARNING: %s %s: no streams are loaded, and the file is left as it is. Fix it, then run "
+                  "\"sudo aes67ctl reload\"", configPath_.c_str(), whyNotLoad(json).value_or("can't be used").c_str());
     return result;
 }
 
@@ -589,6 +589,8 @@ void addAll(JsonValue& json, const JsonValue::Object& members) {
 /// SDP text that is the same for nearly every stream: written only when it
 /// isn't, and read back if it is there.
 constexpr std::pair<const char*, std::string SDPSession::*> kRarelySetSdpText[] = {
+    {"sessionIDText", &SDPSession::sessionIDText},
+    {"sessionVersionText", &SDPSession::sessionVersionText},
     {"originNetworkType", &SDPSession::originNetworkType},
     {"originAddressType", &SDPSession::originAddressType},
     {"connectionType", &SDPSession::connectionType},
@@ -905,6 +907,24 @@ std::optional<std::vector<SavedStreamEntry>> StreamConfigManager::fromJSON(const
     return entries;
 }
 
+namespace {
+
+/// Gives a send stream a session ID of its own if its entry has none, or has
+/// another sender's as text, copied from a receive stream. It is made from the
+/// stream's UUID, so the driver and aes67ctl get the same one at every load.
+void takeOwnSession(PersistedStreamConfig& config) {
+    SDPSession& sdp = config.sdp;
+    if (sdp.direction != "sendonly" && sdp.direction != "sendrecv") return;
+    sdp.sessionIDText.clear();
+    sdp.sessionVersionText.clear();
+    if (sdp.sessionID != 0) return;
+    uint32_t hash = 2166136261u;  // FNV-1a
+    for (const char c : config.mapping.streamID.toString()) hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
+    sdp.sessionID = std::max(hash, 1u);
+}
+
+} // namespace
+
 std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const JsonValue& json) {
     if (!json.asObject()) {
         AES67_LOG("StreamConfigManager: Stream entry is not an object");
@@ -945,6 +965,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const J
         AES67_LOG("StreamConfigManager: Parsed config is invalid");
         return std::nullopt;
     }
+    takeOwnSession(config);
 
     return config;
 }

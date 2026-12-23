@@ -33,6 +33,7 @@ struct LiveSources {
 struct LiveStatus {
     Control::DriverStatus status;
     Control::StreamList list;
+    bool canReload{false};  ///< the driver takes `aes67ctl reload`
 };
 
 /// Neither is set for a driver from before the control channel. `problem` says
@@ -50,6 +51,9 @@ struct LiveAnswer {
 /// wrong type isn't used at all: guessed values could hide a fault. Unknown
 /// fields are ignored.
 LiveAnswer readLiveStatus(const LiveSources& sources);
+
+/// Whether "aesi" lists the command that reloads the streams.
+bool hasReload(const JsonValue& info);
 
 }  // namespace Ctl
 }  // namespace AES67

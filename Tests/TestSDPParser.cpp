@@ -4,6 +4,7 @@
 // Unit tests for SDP Parser
 //
 
+#include "ArtistSdp.h"
 #include "../Driver/SDPParser.h"
 #include <iostream>
 #include <fstream>
@@ -720,7 +721,7 @@ void testNumericRanges() {
         {"PTP domain 999", with("domain-nmbr=0", "domain-nmbr=999")},
         {"PTP domain 256", with("domain-nmbr=0", "domain-nmbr=256")},
         {"session ID -1", with("- 1311768467 1 ", "- -1 1 ")},
-        {"session ID 2^64", with("- 1311768467 1 ", "- 18446744073709551616 1 ")},
+        {"session ID 2^64 and a letter", with("- 1311768467 1 ", "- 18446744073709551616a 1 ")},
         {"session version -5", with("- 1311768467 1 ", "- 1311768467 -5 ")},
         {"start time -1", with("t=0 0", "t=-1 0")},
         {"only a start time, -1", with("t=0 0", "t=-1")},
@@ -748,7 +749,9 @@ void testNumericRanges() {
         {"128 channels", with("48000/8", "48000/128"), [](const SDPSession& s) { return s.numChannels == 128; }},
         {"PTP domain 255", with("domain-nmbr=0", "domain-nmbr=255"), [](const SDPSession& s) { return s.ptpDomain == 255; }},
         {"session ID 2^64-1", with("- 1311768467 1 ", "- 18446744073709551615 1 "),
-         [](const SDPSession& s) { return s.sessionID == UINT64_MAX; }},
+         [](const SDPSession& s) { return s.sessionID == UINT64_MAX && s.sessionIDText.empty(); }},
+        {"session ID 2^64", with("- 1311768467 1 ", "- 18446744073709551616 1 "),
+         [](const SDPSession& s) { return s.sessionID == 0 && s.sessionIDText == "18446744073709551616"; }},
     };
     int wronglyRefused = 0;
     for (const auto& c : accepted) {
@@ -760,6 +763,53 @@ void testNumericRanges() {
     }
     if (wronglyAccepted || wronglyRefused) std::cerr << "\n";
     assert(wronglyAccepted == 0 && wronglyRefused == 0);
+
+    std::cout << "PASSED\n";
+}
+
+// A Riedel Artist writes a session ID and version of up to 128 bits. RFC 8866
+// sets no limit, so the description is read and both are kept to the digit
+void testArtistDescription() {
+    std::cout << "Test: a Riedel Artist's description, with an o= line above 64 bits... ";
+
+    const auto read = SDPParser::parseString(TestSupport::artistSdp());
+    assert(read && read->isValid());
+    assert(read->originUsername == "TEST_AES67" && read->originAddress == "192.0.2.120");
+    assert(read->sessionIDText == TestSupport::kArtistID && read->sessionID == 0);
+    assert(read->sessionVersionText == TestSupport::kArtistVersion && read->sessionVersion == 0);
+    assert(read->sessionName == "Test stream 1");
+    assert(read->connectionAddress == "239.192.144.71" && read->ttl == 10 && read->port == 5004);
+    assert(read->payloadType == 96 && read->encoding == "L24" && read->sampleRate == 48000);
+    assert(read->numChannels == 8 && read->ptime == 1.0 && read->framecount == 48);
+    assert(read->sourceAddress == "192.0.2.120" && read->direction == "recvonly");
+    assert(read->ptpMasterMAC == "02-00-5E-FF-FE-10-20-30" && read->ptpDomain == 0);
+    assert(read->ptpVersion == "IEEE1588-2008" && read->mediaClockType == "direct=0");
+    assert(read->otherRefClocks.empty() && read->customAttributes.empty());
+
+    const std::string written = SDPParser::generate(*read);
+    assert(written.find("o=TEST_AES67 " + TestSupport::kArtistID + " " + TestSupport::kArtistVersion +
+                        " IN IP4 192.0.2.120\r\n") != std::string::npos);
+
+    const auto newer = [](const std::string& a, const std::string& b) {
+        const auto digits = [](const std::string& version) {
+            TestSupport::ArtistStream stream;
+            stream.version = version;
+            const auto session = SDPParser::parseString(TestSupport::artistSdp(stream));
+            assert(session);
+            return sessionVersionDigits(*session);
+        };
+        return isNewerSessionVersion(digits(a), digits(b));
+    };
+    assert(newer("246802468024680246802468024680246802469", TestSupport::kArtistVersion));
+    assert(!newer(TestSupport::kArtistVersion, TestSupport::kArtistVersion));
+    assert(newer("18446744073709551616", "18446744073709551615") && !newer("18446744073709551615", "18446744073709551616"));
+    assert(newer("10", "9") && newer("100000000000000000000", "99999999999999999999"));
+    assert(!newer("0000000000000000000000000000018446744073709551616", "18446744073709551616"));
+
+    // streams.json can hold any text there
+    SDPSession edited = *read;
+    edited.sessionVersionText = "1 IN IP4";
+    assert(!edited.isValid());
 
     std::cout << "PASSED\n";
 }
@@ -1205,6 +1255,14 @@ void testLineBreakInFieldInvalid() {
         assert(!info.isValid());
         assert(std::string(fieldWithLineBreak(info)) == "sessionInfo");
 
+        SDPSession id = good;
+        id.sessionIDText = bad;
+        assert(!id.isValid() && std::string(fieldWithLineBreak(id)) == "sessionIDText");
+
+        SDPSession version = good;
+        version.sessionVersionText = bad;
+        assert(!version.isValid() && std::string(fieldWithLineBreak(version)) == "sessionVersionText");
+
         SDPSession address = good;
         address.connectionAddress = bad;
         assert(!address.isValid());
@@ -1311,6 +1369,7 @@ void runAllTests() {
     testPacketsAt44100();
     testShorterPacketsCarryMoreChannels();
     testNumericRanges();
+    testArtistDescription();
     testFrameCountRange();
     testPacketTimeWithRange();
     testProblemGiven();

@@ -18,6 +18,7 @@
 #include "../Tools/aes67ctl/RunCommand.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
+#include "ArtistSdp.h"
 #include "FakeInterfaces.h"
 #include "RtspTestServer.h"
 #include <algorithm>
@@ -160,7 +161,7 @@ void testSetupPlan() {
     CHECK(outputStep(setup({"--receive", receive})) == OutputStep::Leave, "a receive stream doesn't");
     CHECK(outputStep(setup({})) == OutputStep::Leave, "PTP alone doesn't");
     CHECK(outputStep(setup({"--send", send, "--no-default-output"})) == OutputStep::Leave, "--no-default-output");
-    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseAfterRestart,
+    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseLater,
           "with --no-restart the user has to choose it");
     CHECK(outputStep(setup({"--receive", receive, "--no-restart"})) == OutputStep::Leave, "but not for a receive stream");
     CHECK(outputStep(setup({"--send", send, "--no-restart", "--no-default-output"})) == OutputStep::Leave,
@@ -231,9 +232,9 @@ void testSetupPlan() {
         return SavedStreamEntry{config, {}};
     };
     const std::string now = silentOutputText({}, true, true);
-    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the reload") == std::string::npos,
           "no stream left: " << now);
-    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+    CHECK(silentOutputText({}, true, false).find("after the reload no send stream") != std::string::npos,
           "with --no-restart the driver still sends");
     CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
           "a receive stream and a disabled send stream don't carry the output");
@@ -2392,6 +2393,40 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+void testLongVersions() {
+    std::cout << "Versions above 64 bits: browse and add see which is newer" << std::endl;
+    using Over = ListedStreams::Over;
+    const auto stream = [](const std::string& version, const std::string& id = TestSupport::kArtistID) {
+        DiscoveredSession session;
+        TestSupport::ArtistStream artist;
+        artist.version = version;
+        artist.id = id;
+        session.sdpText = TestSupport::artistSdp(artist);
+        session.sdp = SDPParser::parseString(session.sdpText).value_or(SDPSession{});
+        session.sourceAddress = artist.source;
+        return session;
+    };
+    const auto first = stream(TestSupport::kArtistVersion);
+    auto next = stream("246802468024680246802468024680246802469");
+    ListedStreams listed;
+    CHECK(listed.isNews(first, Over::Sap) && !listed.isNews(first, Over::Rtsp), "listed once");
+    CHECK(listed.isNews(next, Over::Nmos), "a version one higher is news, though only its last digit differs");
+    CHECK(!listed.isNews(next, Over::Nmos), "and is then the known one");
+
+    next.sdp.payloadType = 98;
+    const std::string name = first.sdp.sessionName;
+    std::string error;
+    for (const auto& offers : {std::vector<Offer>{{first, Over::Sap}, {next, Over::Rtsp}},
+                               std::vector<Offer>{{next, Over::Rtsp}, {first, Over::Sap}}}) {
+        const auto picked = pickOffer(offers, name, &error);
+        CHECK(picked && picked->session.sdp.payloadType == 98, "the newer description is added: " << error);
+    }
+    auto other = stream("246802468024680246802468024680246802469", "2357913579135791357913579135791357913");
+    other.sdp.payloadType = 98;
+    CHECK(!pickOffer({{first, Over::Sap}, {other, Over::Rtsp}}, name, &error),
+          "versions of session IDs that differ in the first digit aren't compared");
+}
+
 // "Stage" with payload type 98, as another device might describe it
 std::string stage98() {
     std::string sdp = RtspTest::sdpNamed("Stage");
@@ -2606,6 +2641,12 @@ void testDescribeSend() {
     CHECK(text == start + filter + "a=ts-refclk:localmac=00-11-22-33-44-55\r\n", "without one, got: " << text);
     text = SDPParser::generate(describeSend(saved, "auto", "192.0.2.10", std::nullopt, ""));
     CHECK(text == start, "auto has no source filter, got: " << text);
+    // Copied by hand from a received stream, whose numbers are above 64 bits
+    SDPSession copied = saved;
+    copied.sessionIDText = TestSupport::kArtistID;
+    copied.sessionVersionText = TestSupport::kArtistVersion;
+    text = SDPParser::generate(describeSend(copied, "auto", "192.0.2.10", std::nullopt, ""));
+    CHECK(text == start, "the session ID and version are this Mac's own, got: " << text);
 }
 
 void testClockLog() {
@@ -2930,6 +2971,7 @@ int main() {
     testBrowseOwnStream();
     testBrowseUnreadable();
     testListedOnce();
+    testLongVersions();
     testPickOffer();
     testFindSession();
     testDescribeSend();

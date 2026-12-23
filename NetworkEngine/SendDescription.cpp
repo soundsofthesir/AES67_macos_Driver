@@ -18,6 +18,9 @@ SDPSession describeSend(const SDPSession& saved, const std::string& networkInter
                         const std::optional<SdpPtpClock>& grandmaster, const std::string& localMac) {
     SDPSession sdp = saved;
     sdp.direction = "recvonly";  // AES67: what a receiver does with the stream
+    // Only another sender's are text. Ours are numbers
+    sdp.sessionIDText.clear();
+    sdp.sessionVersionText.clear();
     sdp.originNetworkType = "IN";
     sdp.originAddressType = "IP4";
     sdp.originAddress = address;

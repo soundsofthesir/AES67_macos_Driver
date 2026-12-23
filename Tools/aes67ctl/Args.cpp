@@ -23,6 +23,7 @@ std::optional<CommandOptions> optionsOf(const std::string& command) {
         {"browse", {0, {"--interface", "--seconds"}, {}}},
         {"list", {}},
         {"sdp", {1, {}, {}}},
+        {"reload", {}},
         {"restart", {}},
         {"status", {}},
         {"keepalive", {}},
