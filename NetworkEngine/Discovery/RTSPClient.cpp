@@ -6,6 +6,7 @@
 //
 
 #include "RTSPClient.h"
+#include "../NetworkUtils.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -419,6 +420,11 @@ bool RTSPClient::connect() {
     // Create socket
     socket_ = socket(AF_INET, SOCK_STREAM, 0);
     if (socket_ < 0) {
+        return false;
+    }
+
+    if (!interfaceAddress_.empty() && !NetworkUtils::bindToInterfaceWithAddress(socket_, interfaceAddress_)) {
+        closeSocket();
         return false;
     }
 

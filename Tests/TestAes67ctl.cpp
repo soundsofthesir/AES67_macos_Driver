@@ -1350,7 +1350,7 @@ void testRavennaStreams() {
 
     {
         std::vector<MdnsService> services{{"Stage", here, server.port()}, {"Unresolved", {}, 0}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const auto found = readUntil(streams, 1, start);
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "one session read");
         if (!found.sessions.empty()) {
@@ -1368,15 +1368,24 @@ void testRavennaStreams() {
     {
         // Nothing answers on 127.0.0.2
         const std::vector<MdnsService> services{{"Stage", {"127.0.0.2", "127.0.0.1"}, server.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const auto found = readUntil(streams, 1, start);
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "a device's other address is tried at once");
+    }
+    {
+        // No interface here has this address, so nothing may be asked, though the server can be reached
+        const std::vector<MdnsService> services{{"Stage", here, server.port()}};
+        RavennaStreams streams([&services] { return services; }, "192.0.2.10");
+        const auto found = readUntil(streams, 0, start);
+        CHECK(found.sessions.empty() &&
+                  found.failures == "RAVENNA stream  127.0.0.1  Stage\n    no stream description over RTSP\n",
+              "a session is read only over the interface given (#605): " << found.failures);
     }
     {
         // More sessions than are asked at once, on a device that never answers
         std::vector<MdnsService> services;
         for (int i = 0; i < 40; ++i) services.push_back({"A" + std::to_string(i), {"127.0.0.1"}, silent.port()});
-        RavennaStreams streams([&services] { return services; }, std::chrono::seconds(2));
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1", std::chrono::seconds(2));
         const auto before = RavennaClock::now();
         streams.take(start);
         CHECK(RavennaClock::now() - before < std::chrono::seconds(1), "take() doesn't wait for a silent device");
@@ -1392,7 +1401,7 @@ void testRavennaStreams() {
         // The end comes when only the first few sessions have been asked
         std::vector<MdnsService> services;
         for (int i = 0; i < 20; ++i) services.push_back({"A" + std::to_string(i), here, server.port()});
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const size_t early = streams.take(start).sessions.size();
         const auto found = streams.finish(std::chrono::seconds(20));
         CHECK(early + found.sessions.size() == 20 && found.failures.empty(),
@@ -1400,11 +1409,11 @@ void testRavennaStreams() {
     }
     {
         const std::vector<MdnsService> services{{"Stage", {"127.0.0.2", "127.0.0.1"}, server.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         streams.take(start);
         const auto found = streams.finish(std::chrono::seconds(20));
         CHECK(found.sessions.size() == 1 && found.failures.empty(), "finish() tries a device's other address too");
-        RavennaStreams brief([&services] { return services; }, std::chrono::milliseconds(500));
+        RavennaStreams brief([&services] { return services; }, "127.0.0.1", std::chrono::milliseconds(500));
         brief.take(start);
         const std::string failures = brief.finish(std::chrono::seconds(0)).failures;
         CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
@@ -1416,7 +1425,7 @@ void testRavennaStreams() {
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         const std::string expected =
             "RAVENNA stream  127.0.0.1  Evil?[2J\n    no stream description over RTSP\n"
             "RAVENNA stream  127.0.0.1  Junk\n    no stream description over RTSP\n";
@@ -1437,7 +1446,7 @@ void testRavennaStreams() {
             [](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
         // Nothing answers on 127.0.0.2, which is tried last
         const std::vector<MdnsService> services{{"Odd", {"127.0.0.1", "127.0.0.2"}, unreadable.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         RavennaStreams::Found all;
         const auto before = RavennaClock::now();
         while (all.unreadable.empty() && all.failures.empty() &&
@@ -1460,7 +1469,7 @@ void testRavennaStreams() {
         sdp.replace(sdp.find("m=audio"), 7, "m=video");
         RtspTest::TestServer video([&sdp](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
         const std::vector<MdnsService> services{{"Camera", here, video.port()}};
-        RavennaStreams streams([&services] { return services; });
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1");
         auto found = readUntil(streams, 0, start);
         CHECK(found.sessions.empty() && found.unreadable.empty() && found.failures.empty(),
               "a session without audio is left out (#579): " << found.failures);
@@ -1474,7 +1483,7 @@ void testRavennaStreams() {
         std::vector<MdnsService> services;
         for (int i = 0; i < 40; ++i) services.push_back({"A" + std::to_string(i), here, silent.port()});
         services.push_back({"Stage", {"localhost"}, server.port()});  // so its address isn't the silent one's
-        RavennaStreams streams([&services] { return services; }, std::chrono::seconds(5));
+        RavennaStreams streams([&services] { return services; }, "127.0.0.1", std::chrono::seconds(5));
         const auto before = RavennaClock::now();
         std::vector<DiscoveredSession> sessions;
         while (sessions.empty() && RavennaClock::now() - before < std::chrono::seconds(4)) {

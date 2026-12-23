@@ -322,7 +322,7 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     Clock::time_point looked;
     size_t printed = 0;
     bool anyUnreadable = false;
-    RavennaStreams ravennaStreams(ravenna);
+    RavennaStreams ravennaStreams(ravenna, interfaceAddress);
     NmosStreams nmosStreams(nmos, interfaceAddress);
     SilentDante silentDante;
     std::string lastDante;
@@ -456,7 +456,7 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
         if (!why.empty()) unreadable = why;
     });
     if (!startListening(listener, error)) return std::nullopt;
-    RavennaStreams ravennaStreams(ravenna);
+    RavennaStreams ravennaStreams(ravenna, interfaceAddress);
     NmosStreams nmosStreams(nmos, interfaceAddress);
     std::vector<Offer> read;  // over RTSP and NMOS
     const auto keep = [&](const RavennaStreams::Found& found, ListedStreams::Over over) {

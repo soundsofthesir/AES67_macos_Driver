@@ -82,6 +82,10 @@ public:
     // byte of its reply (milliseconds)
     void setTimeout(int timeoutMs) { timeoutMs_ = timeoutMs; }
 
+    // Connect only over the interface that has this IPv4 address. Without it
+    // the routing table chooses, which can be another network (#605).
+    void setInterfaceAddress(const std::string& address) { interfaceAddress_ = address; }
+
     // Set user agent string
     void setUserAgent(const std::string& userAgent) { userAgent_ = userAgent; }
 
@@ -149,6 +153,7 @@ private:
     // Connection
     int socket_{-1};
     int timeoutMs_{5000};
+    std::string interfaceAddress_;  // empty: any interface
     std::chrono::steady_clock::time_point deadline_;  // of the current request
 
     // RTSP state

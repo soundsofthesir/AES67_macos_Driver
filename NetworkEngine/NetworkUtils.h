@@ -38,6 +38,16 @@ public:
      * @return True on success, false on failure
      */
     static bool bindToInterface(int sockfd, const std::string& interfaceName);
+
+    /**
+     * Keep a socket on the interface that has an address, whatever the
+     * routing table says. Only checks the address where the system can't do
+     * that without root (Linux), and for loopback binds nothing
+     * @param sockfd Socket file descriptor
+     * @param ipAddress IPv4 address of one of our interfaces
+     * @return False if no interface that is up has the address, or on failure
+     */
+    static bool bindToInterfaceWithAddress(int sockfd, const std::string& ipAddress);
     
     /**
      * Get available network interfaces

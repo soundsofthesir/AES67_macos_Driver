@@ -125,6 +125,20 @@ bool NetworkUtils::bindToInterface(int sockfd, const std::string& interfaceName)
 #endif
 }
 
+bool NetworkUtils::bindToInterfaceWithAddress(int sockfd, const std::string& ipAddress) {
+    if (ipAddress.rfind("127.", 0) == 0) return true;
+    for (const auto& [name, ip] : getActiveInterfacesWithIPs()) {
+        if (ip != ipAddress) continue;
+#ifdef __APPLE__
+        return bindToInterface(sockfd, name);
+#else
+        (void)sockfd;
+        return true;
+#endif
+    }
+    return false;
+}
+
 std::vector<std::string> NetworkUtils::getNetworkInterfaces() {
     std::vector<std::string> interfaces;
     struct ifaddrs *ifaddrs_ptr, *ifa;
