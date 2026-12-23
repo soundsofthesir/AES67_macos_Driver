@@ -130,6 +130,24 @@ void testAnHourOfDrift() {
     CHECK(std::fabs(device.ppm() - kPtpPpm - 20.0) < 0.5, "the sender's rate in the end (" << device.ppm() << " ppm)");
 }
 
+void testASenderFarFromPtpsRate() {
+    std::cout << "#514: a sender 600 ppm from PTP's rate is still followed once PTP lets go" << std::endl;
+    for (const double away : {600.0, -600.0}) {
+        Device device;
+        const int stream = 0;
+        const double senderPpm = kPtpPpm + away;
+        device.ptpTakes(kPtpPpm);
+        device.playSender(&stream, 60.0, senderPpm);
+        device.ptpLetsGo(kPtpPpm);
+        const double early = device.playSender(&stream, 0.5, senderPpm);
+        CHECK(early < 50.0, away << " ppm: it starts from the clock's rate (moved " << early << " ppm in half a second)");
+        const double moved = device.playSender(&stream, 300.0, senderPpm);
+        CHECK(moved < 700.0, away << " ppm: and goes little further than the sender's rate (moved " << moved << " ppm)");
+        CHECK(std::fabs(device.ppm() - senderPpm) < 0.5,
+              away << " ppm: the sender's rate in the end (" << device.ppm() << " ppm)");
+    }
+}
+
 void testStreamThatReportedNothingMeanwhile() {
     std::cout << "#514: a stream that wasn't heard while PTP had the clock starts from the clock's rate" << std::endl;
     const int stream = 0;
@@ -188,8 +206,11 @@ void testReferenceChangesUnderPtp() {
     device.playSender(&second, 60.0, -50.0);
     CHECK(device.source.reference() == &second, "the second stream took over");
     device.ptpLetsGo(kPtpPpm);
-    double moved = device.play(&second, 60.0);
-    CHECK(moved < kNoStepPpm, "the rate must not step (moved " << moved << " ppm)");
+    // Its sender is 80 ppm slower than the clock, so the rate starts to follow at once
+    double moved = device.playSender(&second, 0.5, -50.0);
+    CHECK(moved < 5.0, "it starts from the clock's rate (moved " << moved << " ppm in half a second)");
+    device.playSender(&second, 300.0, -50.0);
+    CHECK(std::fabs(device.ppm() + 50.0) < 0.5, "the second sender's rate in the end (" << device.ppm() << " ppm)");
 
     // A timeline restart that keeps PTP's time keeps its rate too (#103)
     device.ptpTakes(kPtpPpm);
@@ -197,7 +218,7 @@ void testReferenceChangesUnderPtp() {
     device.play(&second, 1.0);
     device.ptpLetsGo(kPtpPpm);
     moved = device.play(&second, 60.0);
-    CHECK(moved < kNoStepPpm, "nor after a timeline restart under PTP (moved " << moved << " ppm)");
+    CHECK(moved < kNoStepPpm, "no step after a timeline restart under PTP (moved " << moved << " ppm)");
 }
 
 } // namespace
@@ -205,6 +226,7 @@ void testReferenceChangesUnderPtp() {
 int main() {
     testAnHourOfConstantError();
     testAnHourOfDrift();
+    testASenderFarFromPtpsRate();
     testStreamThatReportedNothingMeanwhile();
     testPtpTakesTheClockBack();
     testReferenceChangesUnderPtp();
