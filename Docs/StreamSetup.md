@@ -292,11 +292,17 @@ To report the crash, open the file in a text editor and read it first. It can ha
 
 ## Choosing the device by its UID
 
-Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
+Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID. With anything else (including the name "AES67 Device") it uses the system default device without saying so, or stops with `Cannot open default device` if the default input and output are different devices.
 
 ```bash
 jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 ```
+
+With JACK 1.9.22:
+
+- The first start waits, without a message, until you answer the microphone question.
+- After Core Audio restarts, for example after `sudo aes67ctl add`, stop `jackd` and start it again. It either quits or keeps running without sound.
+- If it stops with `Did not get buffer size notification...` or hangs while it starts, Core Audio may be overloaded after [many restarts](#restarts-and-the-background-service). This also happens with other audio devices. If Activity Monitor shows `coreaudiod` using a lot of CPU, restart the Mac.
 
 ## Updating from 0.1.0-alpha.5 or earlier
 
