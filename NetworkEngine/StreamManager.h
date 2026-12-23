@@ -8,13 +8,13 @@
 #include "ChannelAllocator.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "StreamLifecycle.h"
 #include "StreamsFile.h"
 #include "Control/ControlMessages.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RtcpReporter.h"
 #include "RTP/RxContext.h"
-#include "RTP/SendFailureWatch.h"
 #include "RTP/TxContext.h"
 #include "Discovery/SAPAnnouncer.h"
 #include "NetworkMonitor.h"
@@ -423,12 +423,15 @@ private:
     std::function<uint64_t()> ntpSecondsForTesting_;                            // guarded by streamsMutex_
     bool failNewTransmitterStartsForTesting_{false};                            // guarded by streamsMutex_
 #endif
+    using Lifecycle = StreamLifecycle<RTPReceiver, RTPTransmitter>;
+
     // Internal stream state
     struct ManagedStream {
         SDPSession sdp;
         ChannelMapping mapping;
-        std::unique_ptr<RTPReceiver> receiver;
-        std::unique_ptr<RTPTransmitter> transmitter;
+        Lifecycle lifecycle;           // starts and stops its receiver or transmitter
+        RTPReceiver* receiver() const { return lifecycle.receiver(); }
+        RTPTransmitter* transmitter() const { return lifecycle.transmitter(); }
         StreamInfo info;
         bool isTransmit{false};
         std::string networkInterface;  // as configured (saved with the stream)
@@ -436,16 +439,10 @@ private:
         PersistedStreamConfig saved;   // the stream's entry in the file: its description, times and unknown fields
         std::string announcedSdp;      // the SDP last announced, without its version
         std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
-        // After a failed start: when it is tried again, and the wait before
-        // that try (zero while the stream runs)
-        std::chrono::steady_clock::time_point retryAt{};
-        std::chrono::milliseconds retryDelay{0};
-        std::string startFailure;      // why the last start failed; empty while the stream runs
         // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
         // reports of packets that never came.
         // TX: send errors, skipped
         TroubleLog<7> troubleLog;
-        SendFailureWatch sendFailures;  // TX only
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
@@ -512,9 +509,7 @@ private:
     // calls deliverStreamEvents() after unlocking; StreamsEditLock does)
     void notifyStreamAdded(const StreamInfo& info);
     void notifyStreamRemoved(const StreamInfo& info);
-    void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
-    static void scheduleStartRetry(ManagedStream& managed);
-    static std::string startFailureOf(const ManagedStream& managed);  // after a start that failed; never empty
+    void reportLastStart(ManagedStream& managed);  // caller holds streamsMutex_
     static StreamInfo liveInfo(const ManagedStream& managed);  // caller holds streamsMutex_
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_

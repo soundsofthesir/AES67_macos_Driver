@@ -8,7 +8,6 @@
 #include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
-#include "RTP/StartFailure.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
@@ -259,8 +258,8 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
     managed.saved = StreamConfigManager::createConfig(sdp, completeMapping, sdp.sessionInfo);
 
     // Create RTP receiver
-    managed.receiver = createReceiver(sdp, completeMapping, networkInterface);
-    if (!managed.receiver) {
+    managed.lifecycle = Lifecycle(createReceiver(sdp, completeMapping, networkInterface));
+    if (!managed.receiver()) {
         AES67_LOGF("StreamManager::addStream: failed to create RTP receiver for '%s'",
                    sdp.sessionName.c_str());
         channels_.removeMapping(Direction::Receive, id);
@@ -277,14 +276,12 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
     // A start that fails here refuses the new stream, so the caller hears of
     // it. A stream that already exists and fails at a later IO start is kept
     // and reported inactive instead (setIOActive).
-    if (ioActive_.load()) {
-        if (!managed.receiver->start()) {
-            AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
-                       sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
-            channels_.removeMapping(Direction::Receive, id);
-            followRtcpBefore(sdp.port);
-            return StreamID::null();
-        }
+    if (!managed.lifecycle.startNew(ioActive_.load())) {
+        AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
+                   sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
+        channels_.removeMapping(Direction::Receive, id);
+        followRtcpBefore(sdp.port);
+        return StreamID::null();
     }
 
     // Build stream info
@@ -363,11 +360,8 @@ bool StreamManager::removeStream(const StreamID& id) {
     StreamInfo info = it->second.info;
 
     // Stop receiver/transmitter
-    if (it->second.receiver) {
-        it->second.receiver->stop();
-    }
-    if (it->second.transmitter) {
-        it->second.transmitter->stop();
+    it->second.lifecycle.stop();
+    if (it->second.transmitter()) {
         announcer_.withdraw(id);
     }
     stopRtcp(id);
@@ -396,11 +390,8 @@ void StreamManager::removeAllStreams() {
 
     // Stop all streams
     for (auto& pair : streams_) {
-        if (pair.second.receiver) {
-            pair.second.receiver->stop();
-        }
-        if (pair.second.transmitter) {
-            pair.second.transmitter->stop();
+        pair.second.lifecycle.stop();
+        if (pair.second.transmitter()) {
             announcer_.withdraw(pair.first);
         }
         stopRtcp(pair.first);
@@ -505,8 +496,8 @@ StreamID StreamManager::createTxStream(
     managed.saved = StreamConfigManager::createConfig(sdp, completeMapping);
 
     // Create RTP transmitter
-    managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp);
-    if (!managed.transmitter) {
+    managed.lifecycle = Lifecycle(createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp));
+    if (!managed.transmitter()) {
         AES67_LOGF("StreamManager::createTxStream: failed to create RTP transmitter for '%s'",
                    name.c_str());
         channels_.removeMapping(Direction::Transmit, id);
@@ -519,7 +510,7 @@ StreamID StreamManager::createTxStream(
     UndoOnExit unwatch([&] { networkMonitor_->unwatch(options.networkInterface, sdp.connectionAddress); });
 
     // Transmit continuously from now on, whether or not Core Audio IO runs
-    if (!managed.transmitter->start()) {
+    if (!managed.lifecycle.startNew(ioActive_.load())) {
         AES67_LOGF("StreamManager::createTxStream: failed to start RTP transmitter for '%s' (%s:%u)",
                    name.c_str(), multicastIP.c_str(), port);
         channels_.removeMapping(Direction::Transmit, id);
@@ -574,7 +565,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return false;
     }
     ManagedStream& managed = it->second;
-    if (!managed.receiver && !managed.transmitter) {
+    if (!managed.receiver() && !managed.transmitter()) {
         return false;
     }
 
@@ -584,13 +575,9 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     completeMapping.streamName = previous.streamName;
 
     // Move the receiver or transmitter, running again afterwards if it ran before
-    const bool wasRunning = managed.receiver ? managed.receiver->isRunning() : managed.transmitter->isRunning();
+    const bool wasRunning = managed.lifecycle.isRunning();
     const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
-        managed.sendFailures.restarted();
-        const auto route = [&](auto& endpoint) {
-            return endpoint.updateMapping(mapping) && (!wasRunning || endpoint.isRunning() || endpoint.start());
-        };
-        return managed.receiver ? route(*managed.receiver) : route(*managed.transmitter);
+        return managed.lifecycle.routeTo(mapping, wasRunning);
     };
 
     const auto moved = channels_.moveMapping(directionOf(managed), previous, completeMapping, routeTo);
@@ -601,9 +588,10 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         if (moved == ChannelAllocator::MoveResult::NotRestored) {
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
-            setStreamRunning(managed, false);
+            managed.lifecycle.noteFailedMove();
+            reportLastStart(managed);
         }
-        if (managed.transmitter) {
+        if (managed.transmitter()) {
             announceTx(id, managed);  // withdrawn if it did not restart
         } else {
             followRtcp(id, managed);
@@ -611,17 +599,12 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return false;
     }
 
-    // Not started on its new channels yet, so a reason naming the old ones no
-    // longer holds. Any other reason (no interface, say) still does
-    if (managed.startFailure == StartFailure::noRoute(managed.isTransmit ? "output" : "input",
-                                                      previous.deviceChannelStart, managed.sdp.numChannels)) {
-        managed.startFailure = "The stream was moved to other channels and hasn't been started on them yet";
-    }
+    managed.lifecycle.noteMoved(previous, managed.sdp.numChannels);
 
     // A saved stream may take the channels it left
     managed.mapping = completeMapping;
     managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
-    if (managed.transmitter) {
+    if (managed.transmitter()) {
         announceTx(id, managed);  // withdrawn if it did not restart
     } else {
         followRtcp(id, managed);
@@ -813,21 +796,20 @@ void StreamManager::setIOActive(bool active) {
     if (active) {
         AES67_LOGF("StreamManager::setIOActive: Starting receivers (%zu stream(s))", streams_.size());
         for (auto& [id, managed] : streams_) {
-            if (!managed.receiver) continue;
-            const bool started = managed.receiver->start();
-            if (!started) {
+            if (!managed.receiver()) continue;
+            if (!managed.lifecycle.start()) {
                 AES67_LOGF("StreamManager::setIOActive: failed to start the receiver for '%s'; it is tried again "
                            "on a timer, when IO next starts and when its interface changes",
                            managed.sdp.sessionName.c_str());
             }
             followRtcp(id, managed);
-            setStreamRunning(managed, started);
+            reportLastStart(managed);
         }
     } else {
         AES67_LOGF("StreamManager::setIOActive: Stopping receivers (%zu stream(s))", streams_.size());
         for (auto& [id, managed] : streams_) {
-            if (managed.receiver) {
-                managed.receiver->stop();
+            if (managed.receiver()) {
+                managed.lifecycle.stop();
                 stopRtcp(id);
             }
         }
@@ -920,7 +902,7 @@ uint32_t StreamManager::longestSendPacketFrames() const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     uint32_t longest = 0;
     for (const auto& pair : streams_) {
-        if (pair.second.transmitter) longest = std::max(longest, pair.second.transmitter->framesPerPacket());
+        if (pair.second.transmitter()) longest = std::max(longest, pair.second.transmitter()->framesPerPacket());
     }
     return longest;
 }
@@ -1086,8 +1068,8 @@ void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed)
     if (!rtcp_) {
         return;
     }
-    const RTPTransmitter* transmitter = managed.transmitter.get();
-    const RTPReceiver* receiver = managed.receiver.get();
+    const RTPTransmitter* transmitter = managed.transmitter();
+    const RTPReceiver* receiver = managed.receiver();
     if (!(transmitter && transmitter->isRunning()) && !(receiver && receiver->isRunning())) {
         stopRtcp(id);
         return;
@@ -1151,7 +1133,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
         return;
     }
     // A transmitter that failed to start sends nothing
-    if (!managed.transmitter || !managed.transmitter->isRunning()) {
+    if (!managed.transmitter() || !managed.transmitter()->isRunning()) {
         announcer_.withdraw(id);
         return;
     }
@@ -1182,7 +1164,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
     // route does, and a filter would cut off receivers that still have the
     // old description, so there is none.
     sdp.sourceAddress = NetworkInterfaceDetection::isAuto(managed.networkInterface) ? std::string{} : address;
-    sdp.framecount = managed.transmitter->framesPerPacket();
+    sdp.framecount = managed.transmitter()->framesPerPacket();
 
     // Our own clock reference only, whatever the saved stream held
     sdp.customAttributes.erase("ts-refclk");
@@ -1247,20 +1229,20 @@ void StreamManager::setNtpSecondsForTesting(std::function<uint64_t()> now) {
 bool StreamManager::stopTransmitterForTesting(const StreamID& id) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     auto it = streams_.find(id);
-    if (it == streams_.end() || !it->second.transmitter) {
+    if (it == streams_.end() || !it->second.transmitter()) {
         return false;
     }
-    it->second.transmitter->stop();
+    it->second.transmitter()->stop();
     return true;
 }
 
 bool StreamManager::failTransmitterStartsForTesting(const StreamID& id, bool fail) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     auto it = streams_.find(id);
-    if (it == streams_.end() || !it->second.transmitter) {
+    if (it == streams_.end() || !it->second.transmitter()) {
         return false;
     }
-    it->second.transmitter->failStartsForTesting = fail;
+    it->second.transmitter()->failStartsForTesting = fail;
     return true;
 }
 
@@ -1284,7 +1266,7 @@ void StreamManager::setPtpGrandmaster(const std::optional<PtpGrandmaster>& grand
     }
     for (auto& [id, managed] : streams_) {
         // One that failed to restart stays withdrawn
-        if (managed.transmitter && managed.transmitter->isRunning()) {
+        if (managed.transmitter() && managed.transmitter()->isRunning()) {
             announceTx(id, managed);  // with a new version
         }
         checkRefClock(managed);
@@ -1404,9 +1386,8 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
         }
         ManagedStream& managed = it->second;
         // Join and send on the interface as it is now
-        if (managed.receiver && ioActive_.load()) {
-            managed.receiver->stop();
-            const bool started = managed.receiver->start();
+        if (managed.receiver() && ioActive_.load()) {
+            const bool started = managed.lifecycle.restart();
             if (!started) {
                 AES67_LOGF("StreamManager: '%s' could not rejoin on interface '%s'; it is tried again",
                            managed.sdp.sessionName.c_str(), networkInterface.c_str());
@@ -1414,14 +1395,13 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             followRtcp(id, managed);
             // The restart alone may send no report, for one because an RTCP
             // socket stayed in the group (#489)
-            if (started) groupRejoin_.interfaceChanged(managed.receiver->socket());
-            setStreamRunning(managed, started);
+            if (started) groupRejoin_.interfaceChanged(managed.receiver()->socket());
+            reportLastStart(managed);
             networkRestarts_.fetch_add(1);
         }
-        if (managed.transmitter) {
-            managed.transmitter->stop();
-            const bool started = managed.transmitter->start();
-            setStreamRunning(managed, started);
+        if (managed.transmitter()) {
+            const bool started = managed.lifecycle.restart();
+            reportLastStart(managed);
             if (started) {
                 announceTx(id, managed, true);  // its address may have changed
             } else {
@@ -1444,9 +1424,7 @@ void StreamManager::reopenFailingSenders() {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         const auto now = std::chrono::steady_clock::now();
         for (auto& [id, managed] : streams_) {
-            if (!managed.transmitter || !managed.info.isActive) continue;
-            const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            if (managed.sendFailures.shouldReopen(stats.packetsSent, stats.sendErrors, now)) failing.push_back(id);
+            if (managed.lifecycle.shouldReopenSender(now)) failing.push_back(id);
         }
     }
 
@@ -1456,14 +1434,13 @@ void StreamManager::reopenFailingSenders() {
         UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
-        if (it == streams_.end() || !it->second.info.isActive) {
+        if (it == streams_.end() || !it->second.lifecycle.isActive()) {
             continue;  // removed meanwhile, or waiting for its next start
         }
         ManagedStream& managed = it->second;
         // The same transmitter, so its SSRC, packet numbers and timeline go on
-        managed.transmitter->stop();
-        const bool started = managed.transmitter->start();
-        setStreamRunning(managed, started);
+        const bool started = managed.lifecycle.restart();
+        reportLastStart(managed);
         if (!started) {
             announcer_.withdraw(id);
             stopRtcp(id);
@@ -1480,11 +1457,11 @@ std::optional<StatisticsSnapshot> StreamManager::getStreamStatistics(const Strea
     if (it == streams_.end()) {
         return std::nullopt;
     }
-    if (it->second.receiver) {
-        return it->second.receiver->getStatistics();
+    if (it->second.receiver()) {
+        return it->second.receiver()->getStatistics();
     }
-    if (it->second.transmitter) {
-        return it->second.transmitter->getStatistics();
+    if (it->second.transmitter()) {
+        return it->second.transmitter()->getStatistics();
     }
     return std::nullopt;
 }
@@ -1582,57 +1559,23 @@ void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
     queueStreamEvent(&StreamManager::streamRemovedCallback_, info);
 }
 
-void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
-    // isActive says the stream is configured and its last start did not
-    // fail. It stays true for a receiver that is stopped because IO is, or
-    // that was added while IO was stopped. A stream that could not start is
-    // kept (and saved), but is not reported as active (#151)
-    if (running) {
-        managed.sendFailures.restarted();
-        managed.retryDelay = std::chrono::milliseconds(0);
-        managed.startFailure.clear();
-    } else {
-        managed.startFailure = startFailureOf(managed);
-        scheduleStartRetry(managed);
-    }
-    if (managed.info.isActive == running) return;
-    managed.info.isActive = running;
+void StreamManager::reportLastStart(ManagedStream& managed) {
+    // A stream that could not start is kept (and saved), but is not reported
+    // as active (#151)
+    if (managed.info.isActive == managed.lifecycle.isActive()) return;
+    managed.info.isActive = managed.lifecycle.isActive();
     notifyStreamStatusChanged(liveInfo(managed));
-}
-
-namespace {
-constexpr std::chrono::milliseconds kFirstStartRetry{1000};
-constexpr std::chrono::milliseconds kMaxStartRetry{30000};
-} // namespace
-
-void StreamManager::scheduleStartRetry(ManagedStream& managed) {
-    // A transient failure (a busy port, no free route, an interface not up
-    // yet) must not stop the stream for good, and one that keeps failing
-    // must not be tried every second
-    managed.retryDelay = managed.retryDelay.count() == 0 ? kFirstStartRetry
-                                                         : std::min(managed.retryDelay * 2, kMaxStartRetry);
-    managed.retryAt = std::chrono::steady_clock::now() + managed.retryDelay;
-}
-
-std::string StreamManager::startFailureOf(const ManagedStream& managed) {
-    std::string reason;
-    if (managed.receiver) {
-        reason = managed.receiver->startFailure();
-    } else if (managed.transmitter) {
-        reason = managed.transmitter->startFailure();
-    }
-    return reason.empty() ? "The driver couldn't start the stream" : reason;
 }
 
 StreamInfo StreamManager::liveInfo(const ManagedStream& managed) {
     // Connection and statistics as the receiver or transmitter has them now
     StreamInfo info = managed.info;
-    if (managed.receiver) {
-        info.isConnected = managed.receiver->isConnected();
-        info.stats = managed.receiver->getStatistics();
-    } else if (managed.transmitter) {
-        info.isConnected = managed.transmitter->isRunning();
-        info.stats = managed.transmitter->getStatistics();
+    if (managed.receiver()) {
+        info.isConnected = managed.receiver()->isConnected();
+        info.stats = managed.receiver()->getStatistics();
+    } else if (managed.transmitter()) {
+        info.isConnected = managed.transmitter()->isRunning();
+        info.stats = managed.transmitter()->getStatistics();
     }
     return info;
 }
@@ -1641,11 +1584,11 @@ void StreamManager::rejoinSilentGroups() {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     std::vector<GroupRejoin::Member> members;
     for (auto& [id, managed] : streams_) {
-        if (!managed.receiver || !managed.receiver->isRunning()) continue;
-        const StatisticsSnapshot stats = managed.receiver->getStatistics();
+        if (!managed.receiver() || !managed.receiver()->isRunning()) continue;
+        const StatisticsSnapshot stats = managed.receiver()->getStatistics();
         // Packets the stream cannot use still show that the network sends the group
-        const uint64_t unusable = stats.malformedPackets + managed.receiver->getPlacementStatistics().foreignDrops;
-        members.push_back({&managed.receiver->socket(), stats.packetsReceived, unusable});
+        const uint64_t unusable = stats.malformedPackets + managed.receiver()->getPlacementStatistics().foreignDrops;
+        members.push_back({&managed.receiver()->socket(), stats.packetsReceived, unusable});
     }
     groupRejoin_.poll(members, HostTimebase::current().ticksToNanos(hostTimeNow()), rtcp_.get());
 }
@@ -1655,28 +1598,22 @@ void StreamManager::retryFailedStarts() {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, managed] : streams_) {
-        if (managed.info.isActive || now < managed.retryAt) continue;
-        bool started = false;
-        if (managed.transmitter) {
-            managed.transmitter->stop();
-            started = managed.transmitter->start();
-            if (started) {
-                announceTx(id, managed);
-            }
-        } else if (managed.receiver && ioActive_.load()) {
-            managed.receiver->stop();
-            started = managed.receiver->start();
+        // Without IO a receiver is tried when IO next starts
+        if (!managed.lifecycle.retryDue(now, ioActive_.load())) continue;
+        const bool started = managed.lifecycle.restart();
+        if (managed.receiver()) {
             followRtcp(id, managed);
-        } else {
-            continue;  // a receiver is tried when IO next starts
+        } else if (started) {
+            announceTx(id, managed);
         }
         startRetries_.fetch_add(1);
-        setStreamRunning(managed, started);
+        reportLastStart(managed);
         if (started) {
             AES67_LOGF("StreamManager: '%s' started on a retry", managed.sdp.sessionName.c_str());
         } else {
             AES67_LOGF("StreamManager: '%s' still could not start; tried again in %lld s",
-                       managed.sdp.sessionName.c_str(), static_cast<long long>(managed.retryDelay.count() / 1000));
+                       managed.sdp.sessionName.c_str(),
+                       static_cast<long long>(managed.lifecycle.retryDelay().count() / 1000));
         }
     }
 }
@@ -1687,14 +1624,14 @@ void StreamManager::logTroubledStreams() {
     const auto now = std::chrono::steady_clock::now();
     for (auto& [id, managed] : streams_) {
         // Notices: kept on disk, so a dropout can be explained afterwards
-        if (managed.receiver) {
-            const StatisticsSnapshot stats = managed.receiver->getStatistics();
-            const auto placed = managed.receiver->getPlacementStatistics();
+        if (managed.receiver()) {
+            const StatisticsSnapshot stats = managed.receiver()->getStatistics();
+            const auto placed = managed.receiver()->getPlacementStatistics();
             const auto rtcp = getRtcpStatus(id);
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,
                                           rtcp ? rtcp->unheardReports : 0}, now)) {
-                const std::string malformed = managed.receiver->lastMalformedText();
+                const std::string malformed = managed.receiver()->lastMalformedText();
                 AES67_NOTICEF("Stream counters: receiving '%s': %llu received, %llu lost, %llu late, "
                               "%llu read too late to play, %llu early, %llu from another sender, %llu malformed%s, "
                               "%llu out of order, %s%s",
@@ -1703,13 +1640,13 @@ void StreamManager::logTroubledStreams() {
                               count(placed.earlyDrops), count(placed.foreignDrops), count(stats.malformedPackets),
                               malformed.empty() ? "" : (" (last: " + malformed + ")").c_str(),
                               count(stats.outOfOrderPackets),
-                              marginText(managed.receiver->takeMargins(),
-                                         managed.receiver->getMarginsLastSecond()).c_str(),
+                              marginText(managed.receiver()->takeMargins(),
+                                         managed.receiver()->getMarginsLastSecond()).c_str(),
                               senderText(rtcp).c_str());
             }
-        } else if (managed.transmitter) {
-            const StatisticsSnapshot stats = managed.transmitter->getStatistics();
-            const auto transmit = managed.transmitter->getTransmitStatistics();
+        } else if (managed.transmitter()) {
+            const StatisticsSnapshot stats = managed.transmitter()->getStatistics();
+            const auto transmit = managed.transmitter()->getTransmitStatistics();
             const uint64_t skipped = transmit.packetsSkipped;
             const std::string lastError =
                 transmit.lastSendError == 0 ? "" : std::string(" (last: ") + std::strerror(transmit.lastSendError) + ")";
@@ -1717,8 +1654,8 @@ void StreamManager::logTroubledStreams() {
                 AES67_NOTICEF("Stream counters: sending '%s': %llu sent, %llu failed to send%s, %llu skipped, %s",
                               forLog(managed.sdp.sessionName, kMaxLoggedName).c_str(), count(stats.packetsSent),
                               count(stats.sendErrors), lastError.c_str(), count(skipped),
-                              latenessText(managed.transmitter->takeLateness(),
-                                           managed.transmitter->getLatenessLastSecond()).c_str());
+                              latenessText(managed.transmitter()->takeLateness(),
+                                           managed.transmitter()->getLatenessLastSecond()).c_str());
             }
         }
     }
@@ -1893,12 +1830,7 @@ std::vector<Control::ListedStream> StreamManager::listStreams() const {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         loaded.reserve(streams_.size());
         for (const auto& [id, managed] : streams_) {
-            // Without IO a receiver only waits for it. Nothing tries its
-            // start again until then, so an earlier failure may no longer hold
-            const bool waitsForIO = managed.receiver && !ioActive_.load();
-            loaded.emplace_back(persistedConfig(managed), managed.info.isActive || waitsForIO
-                                                              ? std::nullopt
-                                                              : std::optional<std::string>(managed.startFailure));
+            loaded.emplace_back(persistedConfig(managed), managed.lifecycle.notRunningReason(ioActive_.load()));
         }
         kept.reserve(keptEntries_.size());
         for (const auto& entry : keptEntries_) {
@@ -2004,21 +1936,21 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     // stopped, and a retry or its interface's next change starts it (#102, #158)
     bool started = true;
     if (managed.isTransmit) {
-        managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
-        if (!managed.transmitter) {
+        managed.lifecycle = Lifecycle(createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp));
+        if (!managed.transmitter()) {
             channels_.removeMapping(direction, id);
             return false;
         }
-        started = managed.transmitter->start();
+        started = managed.lifecycle.startNew(ioActive_.load());
         if (!started) {
             AES67_LOGF("StreamManager: '%s' could not start on interface '%s'; it is tried again",
                        config.sdp.sessionName.c_str(), config.networkInterface.c_str());
         }
     } else {
-        managed.receiver = createReceiver(config.sdp, mapping, config.networkInterface);
-        if (!managed.receiver || (ioActive_.load() && !managed.receiver->start())) {
+        managed.lifecycle = Lifecycle(createReceiver(config.sdp, mapping, config.networkInterface));
+        if (!managed.receiver() || !managed.lifecycle.startNew(ioActive_.load())) {
             if (reasonOut) {
-                *reasonOut = startFailureOf(managed);
+                *reasonOut = managed.lifecycle.startFailure();
             }
             channels_.removeMapping(direction, id);
             followRtcpBefore(config.sdp.port);
@@ -2053,15 +1985,11 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.info.isActive = started;
     managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
-    if (!started) {
-        managed.startFailure = startFailureOf(managed);
-        scheduleStartRetry(managed);
-    }
 
     // Store stream
     streams_[id] = std::move(managed);
     unwatch.dismiss();
-    if (streams_[id].transmitter) {
+    if (streams_[id].transmitter()) {
         announceTx(id, streams_[id]);
     } else {
         followRtcp(id, streams_[id]);
