@@ -496,15 +496,38 @@ bool addSendTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamReques
     return true;
 }
 
+/// Whether `after`, made by adding a stream to `before`, is there and stops no saved stream
+bool canAdd(const std::vector<SavedStreamEntry>& before, const std::optional<std::vector<SavedStreamEntry>>& after) {
+    return after && Setup::silencedByRate(before, *after).empty();
+}
+
 /// False, with a message, if setup would replace a saved receive stream that
-/// has another format or channel count (#590).
-bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive) {
+/// has another format or channel count (#590). The message names only
+/// commands that would work.
+bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive,
+                        const Setup::StreamRequest& send, const Args& args) {
     const auto stream = Setup::buildStream(receive, "", nullptr);
     const std::string replaced = stream ? Setup::replacedReceiveFormat(saved, *stream) : "";
     if (replaced.empty()) return true;
-    std::cerr << replaced << ". Nothing was changed. To keep the saved stream, run setup without --receive, which "
-              << "sets up PTP too. To replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart"
-              << std::endl;
+    std::cerr << replaced << ". Nothing was changed";
+    const std::string keep = commandWithoutReceive(args);
+    if (keep.empty()) {
+        std::cerr << ". To keep the saved stream, nothing has to be run";
+    } else if (send.group.empty() ||
+               canAdd(saved, Setup::addSendStream(saved, send, interfaceInfo(send.networkInterface).ipv4, nullptr))) {
+        std::cerr << ". To keep the saved stream, run instead: " << keep;
+    }
+    size_t removed = 0;
+    const auto left = Setup::removeStreams(saved, receive.group, &removed);
+    if (canAdd(left, Setup::addStream(left, *stream, nullptr))) {
+        std::cerr << ". To replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart";
+        if (removed > 1) {
+            std::cerr << ". That also removes " << removed - 1 << (removed == 2 ? " other stream" : " other streams")
+                      << ": it takes all on the group, sent or received and on any port, and every part of a split "
+                      << "send stream";
+        }
+    }
+    std::cerr << std::endl;
     return false;
 }
 
@@ -564,7 +587,6 @@ int setup(const Args& args) {
     ClockSourceSetting clockSource;
     const auto saved = loadStreams(std::cerr, &clockSource);
     if (!saved) return kFailed;
-    if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive)) return kFailed;
     auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
     // group. Nothing is printed until both are added: a refused run shows no
@@ -575,6 +597,8 @@ int setup(const Args& args) {
         return kFailed;
     }
     if (!keepsStreamsPlaying(*saved, *entries)) return kFailed;
+    // After the channels: replacing the stream is no way on if they are in use
+    if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive, send, args)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
     std::optional<std::string> existing;

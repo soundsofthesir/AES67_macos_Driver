@@ -24,6 +24,33 @@ inline std::string setupProblem(const Args& args) {
     return "";
 }
 
+/// The setup command `args` gave, without its receive stream: what to run to
+/// keep the saved one. "" if nothing is left for it to do.
+inline std::string commandWithoutReceive(const Args& args) {
+    const bool sends = !args.value("--send").empty();
+    const bool ptpOn = !args.has("--no-ptp");
+    if (!sends && !ptpOn) return "";
+    std::string command = "sudo aes67ctl setup";
+    const auto addValue = [&](const char* option) {
+        if (const std::string value = args.value(option); !value.empty()) command += std::string(" ") + option + " " + value;
+    };
+    const auto addFlag = [&](const char* option) {
+        if (args.has(option)) command += std::string(" ") + option;
+    };
+    addValue("--interface");
+    if (sends) {
+        for (const char* option : {"--send", "--send-channels", "--port", "--ttl"}) addValue(option);
+        addFlag("--no-default-output");
+    }
+    if (ptpOn) {
+        addValue("--ptp-domain");
+        addFlag("--ptp-hybrid");
+    }
+    addFlag("--no-ptp");
+    addFlag("--no-restart");
+    return command;
+}
+
 /// What setup does with the Mac's default output.
 enum class OutputStep {
     Leave,

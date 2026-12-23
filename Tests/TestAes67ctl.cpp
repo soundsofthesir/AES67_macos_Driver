@@ -160,6 +160,20 @@ void testSetupPlan() {
         CHECK(setupProblem(setup({"--send", send, option, "4"})).empty(), option << " is accepted with one");
     }
 
+    std::cout << "#590: the command that keeps a saved receive stream" << std::endl;
+    const auto keep = [&setup](const std::vector<std::string>& words) { return commandWithoutReceive(setup(words)); };
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--receive-channels", "2", "--port", "5006", "--ttl", "8",
+                "--no-default-output"}) == "sudo aes67ctl setup --interface en0",
+          "only PTP is left, and it takes no option of a stream");
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", "--ptp-hybrid", "--no-restart"}) ==
+              "sudo aes67ctl setup --interface en0 --ptp-domain 5 --ptp-hybrid --no-restart",
+          "PTP's options stay");
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--no-ptp", "--no-restart"}).empty(),
+          "with --no-ptp nothing is left, and PTP isn't turned off");
+    CHECK(keep({"--interface", "en0", "--send", send, "--receive", receive, "--receive-channels", "2", "--port", "5006",
+                "--no-ptp"}) == "sudo aes67ctl setup --interface en0 --send 239.69.1.2 --port 5006 --no-ptp",
+          "the send stream stays, with its options");
+
     std::cout << "#590: remove says when the Mac plays to a device that sends nothing" << std::endl;
     const auto entry = [](const std::string& direction, bool isEnabled) {
         PersistedStreamConfig config;

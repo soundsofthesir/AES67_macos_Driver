@@ -243,9 +243,18 @@ check "so is an empty group" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$
 "$CTL" add receive 239.69.251.71 --interface lo0 --channels 8 --name "Desk" --no-restart >/dev/null
 cp "$AES67_CONFIG_PATH" "$DIR/before.json"
 ptpOnlyRun --receive 239.69.251.71
-check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "sudo aes67ctl remove 239.69.251.71 --no-restart" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "run instead: sudo aes67ctl setup --interface lo0 --no-restart\. .*sudo aes67ctl remove 239.69.251.71 --no-restart$" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+setupRun --receive 239.69.251.71
+check "with --no-ptp nothing has to be run to keep the stream" '[ $? -eq 1 ] && grep -q "nothing has to be run" "$DIR/err" && ! grep -q "aes67ctl setup" "$DIR/err"'
+"$CTL" add send 239.69.251.71 --interface lo0 --no-restart >/dev/null
+setupRun --receive 239.69.251.71
+check "the refusal says that remove takes another stream too" '[ $? -eq 1 ] && grep -q "also removes 1 other stream:" "$DIR/err"'
+cp "$DIR/before.json" "$AES67_CONFIG_PATH"
 setupRun --receive 239.69.251.71 --receive-channels 8
 check "but replaces it with the same format" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out" && [ "$("$CTL" list | grep -c 239.69.251.71)" -eq 1 ]'
+"$CTL" add receive 239.69.251.72 --interface lo0 --channels 4 --no-restart >/dev/null
+setupRun --receive 239.69.251.72
+check "setup names the channels in use before it advises to remove a stream" '[ $? -eq 1 ] && grep -q "device channels 1-2 are used by" "$DIR/err" && ! grep -q "aes67ctl remove" "$DIR/err"'
 rm -f "$AES67_PTP_CONFIG_PATH"
 
 echo "not json" >"$AES67_CONFIG_PATH"
