@@ -46,7 +46,7 @@ std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac
 std::string onlySender(const SDPSession& sdp);
 
 /// "  from 10.0.0.5" for a receive stream with a source address, to follow the
-/// stream in list and status; "" without one.
+/// stream in list and status; "" without one, or if it is 0.0.0.0.
 std::string fromText(const PersistedStreamConfig& stream);
 
 /// Whether status can count a saved stream's packets: it names an interface

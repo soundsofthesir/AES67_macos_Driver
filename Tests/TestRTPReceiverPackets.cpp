@@ -13,6 +13,7 @@
 #include "RxTestSupport.h"
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -262,6 +263,83 @@ void testConnected() {
     CHECK(bench.receiver.getTimeSinceLastPacket() == 1000, "the time since the packet");
     deliverPacket(bench, 1);
     CHECK(bench.receiver.isConnected(), "connected again by the next packet");
+}
+
+// #554: a sender that keeps moving its timestamps
+void testReanchorsAreLoggedOnceAMinute() {
+    std::cout << "The first re-anchor is logged at once, the next ones at most once a minute" << std::endl;
+    constexpr int64_t kSecondNs = 1000000000;
+    constexpr int kMostPackets = 1000;
+    SDPSession sdp = makeSdp();
+    sdp.sessionName = "Packets\x1b RX";
+    Bench bench(sdp);
+    int n = 0;
+    uint32_t moved = 0;
+    const auto send = [&] {
+        bench.deliver(header(static_cast<uint16_t>(n), timestampOf(n) + moved), audioBytes(kFramesPerPacket * 2 * 3),
+                      positionOf(n) + kFramesPerPacket);
+        ++n;
+    };
+    const auto reanchor = [&] {
+        const uint64_t before = bench.receiver.getPlacementStatistics().reanchors;
+        moved += 48000;
+        for (int i = 0; i < kMostPackets && bench.receiver.getPlacementStatistics().reanchors == before; ++i) send();
+        CHECK(bench.receiver.getPlacementStatistics().reanchors == before + 1, "the stream should be placed again");
+    };
+    const auto waiting = [&] {
+        const auto line = RTPReceiverTestAccess::takeReanchorLine(bench.receiver);
+        CHECK(!line || line->underPtp, "they happened under PTP");
+        return std::string(line ? line->text : "");
+    };
+    const auto endsWith = [](const std::string& text, const std::string& end) {
+        return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+    };
+
+    for (int i = 0; i < 20; ++i) send();
+    reanchor();
+    testNowNs = kStartNs + 61 * kSecondNs;
+    CHECK(waiting().empty(), "the first is logged with its packet, so nothing waits");
+
+    // More than a minute after the first: logged with its packet too
+    reanchor();
+    for (int i = 0; i < 3; ++i) reanchor();
+    testNowNs = kStartNs + 120 * kSecondNs;
+    CHECK(waiting().empty(), "59 s after the last line the others still wait");
+    testNowNs = kStartNs + 121 * kSecondNs;
+    const std::string line = waiting();
+    CHECK(line.rfind("RTPReceiver: re-anchored timeline at ssrc=12345678 ", 0) == 0 &&
+              endsWith(line, "(stream=Packets? RX); 3 since the last such line, this one 60 s ago"),
+          "a minute after it, one line stands for all three (got '" << line << "')");
+    testNowNs = kStartNs + 600 * kSecondNs;
+    CHECK(waiting().empty(), "and they are logged once");
+}
+
+void testReanchorLogText() {
+    std::cout << "A re-anchor that didn't wait has the line as it is, and a long line keeps its count" << std::endl;
+    const auto at = [](int seconds) { return ReanchorLog::Time(std::chrono::seconds(3600 + seconds)); };
+    const auto text = [](const std::optional<ReanchorLog::Line>& line) { return std::string(line ? line->text : ""); };
+    ReanchorLog log;
+    CHECK(!log.take(at(0)), "nothing to log yet");
+    log.add("first", false, at(0));
+    CHECK(text(log.take(at(0))) == "first", "the first line is unchanged");
+    log.add("second", false, at(60));
+    CHECK(text(log.take(at(60))) == "second", "so is one on its own a minute later");
+    const std::string longLine(1000, 'x');
+    log.add("third", false, at(61));
+    log.add(longLine.c_str(), false, at(62));
+    CHECK(!log.take(at(119)), "less than a minute after the last line");
+    CHECK(text(log.take(at(120))) == std::string(ReanchorLog::kMaxLine - 1, 'x') +
+                                         "; 2 since the last such line, this one 58 s ago",
+          "a long line is cut, its count isn't");
+
+    // PTP let go while the first of these two waited
+    log.add("under PTP", true, at(121));
+    log.add("without PTP", false, at(122));
+    const auto both = log.take(at(180));
+    CHECK(both && both->underPtp, "a line that stands for one under PTP says so");
+    log.add("without PTP", false, at(240));
+    const auto alone = log.take(at(240));
+    CHECK(alone && !alone->underPtp, "the next line doesn't");
 }
 
 void testHeaderChecks() {
@@ -543,6 +621,8 @@ void testClockSource() {
 int main() {
     testPayloadSizes();
     testConnected();
+    testReanchorsAreLoggedOnceAMinute();
+    testReanchorLogText();
     testHeaderChecks();
     testRefusedPacketIsNotTheReference();
     testSampleFormats();

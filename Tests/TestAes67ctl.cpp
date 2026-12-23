@@ -598,6 +598,10 @@ void testOtherSender() {
     CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets (", 0) == 0, "nobody sending");
     CHECK(fromText(stream) == "  from 10.0.0.5", "list and status show the source: " << fromText(stream));
 
+    stream.sdp.sourceAddress = "0.0.0.0";
+    CHECK(fromText(stream).empty() && onlySender(stream.sdp).empty(),
+          "0.0.0.0 is any sender, as without a source address (#554): " << fromText(stream));
+
     stream.sdp.sourceAddress = "desk.example";
     CHECK(onlySender(stream.sdp).empty(), "a name can't be compared with packets, so any sender is accepted");
     CHECK(fromText(stream) == "  from any sender (its source address, desk.example, can't be used)",
