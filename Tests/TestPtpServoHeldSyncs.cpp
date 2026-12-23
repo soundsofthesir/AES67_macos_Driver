@@ -96,6 +96,57 @@ void testHeldOneMillisecondIsLeft() {
     }
 }
 
+// #339: 1 Sync in 20 unqueued at 1 Sync/s, the others held up to 0.5 ms. No
+// line is trusted then
+Network fewUnqueued() {
+    Network n;
+    n.syncCleanEvery = 20;
+    return n;
+}
+
+// How long it is Locked over 100 us off in the 4 minutes after a change at 120 s
+template <typename Change>
+double wrongSecondsAfter(uint32_t seed, Change change, const Servo::Config& config = {}) {
+    Simulation sim(Master{}, fewUnqueued(), 1.0, seed, config);
+    sim.runUntil(120.0);
+    change(sim);
+    double wrong = 0.0;
+    for (double t = 120.25; t <= 360.0; t += 0.25) {
+        sim.runUntil(t);
+        const Run r = sim.measure();
+        if (r.state == Servo::State::Locked && std::fabs(r.phaseErrorNs) > 100000) wrong += 0.25;
+    }
+    return wrong;
+}
+
+// The Delay_Reqs show the step. Without them, 44% of 640 measured seeds were
+// wrong for 20 s or more, and 9% with them. So this counts over many seeds:
+// the random numbers differ between C++ libraries
+void testStepUpWithFewUnqueuedSyncsIsFollowed() {
+    std::cout << "A step up of 0.3 ms with 1 Sync in 20 unqueued is mostly followed within 20 s" << std::endl;
+    int late = 0;
+    for (uint32_t seed = 1; seed <= 80; ++seed) {
+        if (wrongSecondsAfter(seed, [](Simulation& s) { s.master().stepNs = 300000; }) >= 20.0) ++late;
+    }
+    std::cout << "  " << late << " of 80 seeds Locked over 100 us off for 20 s or more" << std::endl;
+    CHECK(late <= 20, "at most 20 of 80 seeds are wrong for 20 s or more (" << late << ")");
+}
+
+// Only the path of the Syncs gets 0.3 ms shorter. They come in higher, but the
+// Delay_Reqs stay where they are, so it is no step
+void testSyncsAloneAreNotAStepUp() {
+    std::cout << "Syncs that come 0.3 ms sooner are not taken for a step up while the Delay_Reqs stay" << std::endl;
+    Servo::Config off;
+    off.upDelaysNear = 0;
+    const auto sooner = [](Simulation& s) { s.network().asymmetryNs = -300000; };
+    int differ = 0;
+    for (uint32_t seed = 1; seed <= 80; ++seed) {
+        if (wrongSecondsAfter(seed, sooner) != wrongSecondsAfter(seed, sooner, off)) ++differ;
+    }
+    std::cout << "  " << differ << " of 80 seeds differ from a servo that doesn't use the Delay_Reqs for it" << std::endl;
+    CHECK(differ <= 4, "at most 4 of 80 seeds differ from a servo without this (" << differ << ")");
+}
+
 }  // namespace
 
 int main() {
@@ -105,6 +156,8 @@ int main() {
     testHeldAboutTheSame({8.0, 10, true, 120.0, 0.0});
     testHeldAboutTheSame({8.0, 10, false, 120.0, 60.0});
     testHeldOneMillisecondIsLeft();
+    testStepUpWithFewUnqueuedSyncsIsFollowed();
+    testSyncsAloneAreNotAStepUp();
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }
