@@ -320,20 +320,22 @@ struct ChannelMappingView: View {
     private var advancedGridView: some View {
         HStack(alignment: .top, spacing: 20) {
             // Channel Grid
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("128-Channel Device Layout")
-                            .font(.headline)
-                        Spacer()
-                        DirectionPicker(direction: $gridDirection)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("128-Channel Device Layout")
+                                .font(.headline)
+                            Spacer()
+                            DirectionPicker(direction: $gridDirection)
+                        }
+
+                        channelGridView(proxy)
+
+                        channelInfoBar
                     }
-
-                    channelGridView
-
-                    channelInfoBar
+                    .padding(.horizontal)
                 }
-                .padding(.horizontal)
             }
             .frame(maxWidth: .infinity)
 
@@ -357,7 +359,8 @@ struct ChannelMappingView: View {
 
     // MARK: - Channel Grid View
 
-    private var channelGridView: some View {
+    /// `proxy` scrolls to the channel that the arrow keys choose
+    private func channelGridView(_ proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 2) {
             ForEach(0..<rows, id: \.self) { row in
                 HStack(spacing: 2) {
@@ -386,6 +389,7 @@ struct ChannelMappingView: View {
                         }
                     }
                 }
+                .id(gridRowID(row))
             }
 
             // Column labels
@@ -410,8 +414,12 @@ struct ChannelMappingView: View {
         .arrowKeySelection(selected: selectedChannel, count: deviceChannelLimit, columns: channelsPerRow) {
             hoveredChannel = nil  // the info bar shows the selected channel
             handleChannelTap($0)
+            proxy.scrollTo(gridRowID($0 / channelsPerRow))
         }
     }
+
+    /// Not the number alone: the channel cells have those as their IDs
+    private func gridRowID(_ row: Int) -> String { "row \(row)" }
 
     // MARK: - Channel Info Bar
 

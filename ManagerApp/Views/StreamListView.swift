@@ -14,6 +14,8 @@ struct StreamListView: View {
     // Confirmation dialog for removal
     @State private var streamToRemove: StreamInfo?
     @State private var showingRemoveConfirmation = false
+    /// Whether a sheet covers a window. The question can't show then
+    @State private var hasSheet = false
 
     var body: some View {
         List(selection: $selectedStreamID) {
@@ -60,9 +62,17 @@ struct StreamListView: View {
         .listStyle(.sidebar)
         .focusedSceneValue(\.selectedStreamActions, SelectedStreamActions(
             hasStream: selectedStream != nil,
+            canRemove: selectedStream != nil && !hasSheet,
             exportSDP: { if let stream = selectedStream { driverManager.exportSDP(for: stream) } },
             remove: { if let stream = selectedStream { confirmRemoval(of: stream) } }
         ))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)) { _ in
+            hasSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
+            // Later, once the window has let go of the sheet. There can be another
+            DispatchQueue.main.async { hasSheet = isAnySheetOpen() }
+        }
         .onDrop(of: [.plainText, .fileURL], isTargeted: nil) { providers in
             driverManager.importDroppedSDP(providers)
         }
@@ -97,11 +107,16 @@ struct StreamListView: View {
     }
 }
 
+private func isAnySheetOpen() -> Bool {
+    NSApp.windows.contains { $0.attachedSheet != nil }
+}
+
 // MARK: - Menu
 
 /// What the File menu can do with the stream selected in the sidebar
 struct SelectedStreamActions {
     let hasStream: Bool
+    let canRemove: Bool
     let exportSDP: () -> Void
     let remove: () -> Void
 }
@@ -129,14 +144,14 @@ struct SelectedStreamCommands: Commands {
             .disabled(actions?.hasStream != true)
 
             Button("Remove Stream") {
-                // The question can't show while a sheet covers the window
-                if NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+                // In case the menu item isn't disabled yet
+                if isAnySheetOpen() {
                     NSSound.beep()
                 } else {
                     actions?.remove()
                 }
             }
-            .disabled(actions?.hasStream != true)
+            .disabled(actions?.canRemove != true)
         }
     }
 }
