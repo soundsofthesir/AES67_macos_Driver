@@ -212,7 +212,7 @@ std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRe
         const std::string where = part.group + ":" + std::to_string(part.port);
         if (!entry.config) return where + " has an entry that can't be read";
         const char* kind = directionOf(entry) == Direction::Send ? "send" : "receive";
-        return where + " has the " + kind + " stream " + entry.config->sdp.sessionName +
+        return where + " has the " + kind + " stream " + forLog(entry.config->sdp.sessionName, 128) +
                ". Use another group for the send stream, or remove that one first";
     }
     return {};
@@ -265,7 +265,7 @@ std::optional<std::vector<SavedStreamEntry>> addReplacing(const std::vector<Save
             if (clash) {
                 fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
                                 (entry.config->enabled ? " are used by " : " are held by the disabled stream ") +
-                                entry.config->sdp.sessionName);
+                                forLog(entry.config->sdp.sessionName, 128));
                 return std::nullopt;
             }
         }

@@ -27,6 +27,18 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
     lastSave_.status = SaveResult::Status::Failed;
     lastSave_.problem.clear();
     try {
+        // From before the file is read until it is replaced (#515). The first
+        // save makes the directory; saveConfig() reports it if that fails
+        config_.ensureConfigDirectoryExists();
+        const ConfigLock lock(config_.getConfigPath(), lockWait_);
+        // Save without it too: not saving would lose the change for certain,
+        // and any local user can hold the lock
+        const bool locked = lock.state() == ConfigLock::State::Held;
+        if (!locked && !lockProblemLogged_) {
+            AES67_NOTICEF("WARNING: streams are saved without a lock: %s", lock.problem().c_str());
+        }
+        lockProblemLogged_ = !locked;
+
         if (notLoaded_ && !config_.isFileMissingOrEmpty()) {
             const std::string problem = config_.getConfigPath() + " could not be loaded and may hold others. Fix or "
                                                                   "remove it, then restart Core Audio";

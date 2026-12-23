@@ -130,6 +130,17 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
 
 Restart Core Audio as little as you can. About 20 restarts in one session have left macOS audio services using all of the CPU until logout.
 
+## Sleep and wake
+
+A Mac that sleeps leaves the network and stops its clock. After it wakes, both directions and PTP should come back without a restart of Core Audio.
+
+1. Set up a stream each way, as in the receive and send tests, and play audio on both. Check that you hear both and that `aes67ctl status` shows PTP as locked.
+2. Choose Apple menu > Sleep. Leave the Mac asleep for 5 minutes.
+3. Wake it and note the time. Don't restart anything.
+4. Note when you hear the received stream again, when the device plays the Mac's stream again, and when PTP locks again (the next `PTP: locked to grandmaster` line in `driver.log`). Up to a minute for the lock is normal.
+5. If one of them isn't back after 3 minutes, note which. Stop and start playback in the app, and note whether that helps. Only then run `sudo aes67ctl restart`, and note whether that does.
+6. Listen for 5 more minutes for clicks and gaps, then run the report script.
+
 ## Recording network packets
 
 This helps when a stream doesn't play or PTP doesn't lock.

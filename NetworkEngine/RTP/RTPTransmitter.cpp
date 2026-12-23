@@ -51,7 +51,8 @@ RTPTransmitter::RTPTransmitter(
     , networkInterface_(networkInterface)
     , dscp_(dscp)
     , framesPerPacket_(framesPerPacketFor(sdp))
-    , timeline_(framesPerPacket_, parseMediaClockOffset(sdp.mediaClockType), kMaxLatePackets)
+    , maxLatePackets_(maxLatePackets(framesPerPacket_, sdp.sampleRate))
+    , timeline_(framesPerPacket_, parseMediaClockOffset(sdp.mediaClockType), maxLatePackets_)
 {
     std::random_device rd;
     ssrc_ = rd();
@@ -257,7 +258,7 @@ void RTPTransmitter::transmitLoop() {
         // kept PTP time the packets are off that grid, and a skip must still
         // move the timestamps by whole packets
         const int64_t packetsBehind = TxTimeline::floorDiv(clock.sampleAt(now) - position, frames);
-        if (packetsBehind > kMaxLatePackets) {
+        if (packetsBehind > maxLatePackets_) {
             packetsSkipped_.fetch_add(static_cast<uint64_t>(packetsBehind), std::memory_order_relaxed);
             timeline_.advance(packetsBehind);
             continue;

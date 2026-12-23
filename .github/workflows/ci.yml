@@ -149,12 +149,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
@@ -365,6 +365,10 @@ jobs:
         if: matrix.cxx == 'clang++'
         run: Tests/Fuzz/run-fuzzers.sh 0 build-fuzz
 
+      - name: Test the fuzz script
+        if: matrix.cxx == 'clang++'
+        run: Tests/Fuzz/test-run-fuzzers.sh
+
   coverage:
     # The portable suite again, instrumented: which parser and config code the
     # tests actually reach. The full macOS suite is too expensive to instrument
@@ -459,6 +463,9 @@ jobs:
       - name: actionlint
         run: actionlint
 
+      - name: Release, libASPL and fuzz report scripts
+        run: .github/scripts/test-workflow-scripts.sh
+
       - name: Rules for the jobs to run
         run: .github/scripts/test-ci-jobs.sh
 
@@ -524,12 +531,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"

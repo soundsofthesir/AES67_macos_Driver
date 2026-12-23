@@ -43,6 +43,10 @@ RateWrite changeRate(MediaClock& clock, uint64_t host, double sampleRate, double
 /// takes.
 ///
 /// Thread-safe: called from every stream's receive thread (never the IO thread).
+/// Every packet of every stream comes through observe(), so while the
+/// reference is alive, observe() takes the lock only for the reference's own
+/// (#541). The other calls always take it, for any stream: streamReanchored()
+/// once per re-anchor.
 class RecoveredClockSource {
 public:
     /// Called whenever the servo updates the rate ratio, with the one it had
@@ -50,6 +54,8 @@ public:
     using RateWriter = std::function<RateWrite(uint64_t hostTime, double from, double to)>;
     /// stable() changed (the device tells Core Audio). Called from the
     /// reporting receive thread, outside this object's lock.
+    /// StopIO waits for that thread, and a caller of streamStopped() may hold
+    /// locks, so it must not call Core Audio itself (#529).
     using StabilityListener = std::function<void()>;
 
     /// clockDomain() changed. Called as StabilityListener is.
@@ -110,6 +116,13 @@ public:
 
 private:
     double secondsOf(uint64_t hostTime) const;
+    /// Another stream than `stream` is the reference and isn't silent at
+    /// `arrivalHostTime`. Without mutex_ the answer can be out of date. A wrong
+    /// true skips a report, and the next ones too until this thread sees the
+    /// change. C++ sets no limit on that, but on real hardware it is far
+    /// shorter than the time between packets. A false must be checked again
+    /// with mutex_ held.
+    bool followsAnother(const void* stream, uint64_t arrivalHostTime) const;
     void observeLocked(const void* stream, uint64_t arrivalHostTime, double margin, uint32_t senderDomain);
     struct Changes {
         bool stable{false};
@@ -134,8 +147,11 @@ private:
     // - up for takeover: nothing from reference_ for more than
     //   kTakeoverSilenceSeconds since lastReferenceArrival_; the next other
     //   stream to report takes over at the current rate.
-    const void* reference_{nullptr};
-    uint64_t lastReferenceArrival_{0};
+    // Both are written with mutex_ held and also read without it, in followsAnother().
+    // Relaxed: only compared, never dereferenced, and no other data is read on the strength of it.
+    std::atomic<const void*> reference_{nullptr};
+    // Relaxed: one that doesn't belong to the reference_ just read gives at worst an out-of-date answer.
+    std::atomic<uint64_t> lastReferenceArrival_{0};
     uint32_t senderDomain_{0};  // of the last sender reported with one
     uint32_t domain_{0};        // to publish in clockDomain_
     std::atomic<bool> stable_{true};

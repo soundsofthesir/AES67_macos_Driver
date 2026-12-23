@@ -17,7 +17,7 @@ on:
 
 permissions:
   contents: read
-  issues: write # open one issue when the nightly run finds a crash
+  issues: write # open an issue when the nightly run fails
 
 # No cancel-in-progress: a nightly run is the only record of what it found
 concurrency:
@@ -80,28 +80,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Open an issue on a nightly crash
+      - name: Open an issue on a nightly failure
         if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          title="Nightly fuzzing found a crash"
-          open="$(gh issue list --state open --search "$title in:title" --json number --jq 'length')"
-          if [ "$open" != "0" ]; then
-            echo "Issue already open; adding this run to it is left to the triager."
-            exit 0
-          fi
-          {
-            echo "The nightly fuzzer run on ${GITHUB_SHA} failed."
-            echo
-            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo
-            echo "Crashes (also uploaded as the \`fuzz-crashes\` artifact):"
-            echo '```'
-            ls -1 build-fuzz/crashes/ 2>/dev/null || echo "no artifact: the failure was in the build"
-            echo '```'
-            echo
-            echo "Reproduce with \`build-fuzz/<Target> <file>\`; once fixed, commit the input to \`Tests/Fuzz/corpus/<target>/\`."
-          } > issue.md
-          gh issue create --title "$title" --body-file issue.md
+        run: .github/scripts/report-fuzz-failure.sh build-fuzz/crashes

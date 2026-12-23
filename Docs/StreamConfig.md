@@ -89,15 +89,15 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
-| `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. |
+| `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. A receive stream plays only packets sent to its group. If the sender sends straight to the Mac, put the Mac's own IPv4 address here, and a port that no other receive stream uses. |
 | `sdp.direction` | `recvonly` receives the stream; `sendonly` sends it. |
-| `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
+| `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so with 1 ms packets of L24 it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. Shorter packets carry more: 8 channels fit at up to 192 kHz with a `ptime` of 0.25, and at up to 384 kHz with 0.125. The receiver must take that packet time too. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
 | `sdp.encoding` | `L24` or `L16`. |
 | `sdp.sampleRate` | 44100, 48000, 88200, 96000, 176400, 192000, 352800 or 384000. The device runs at one rate, and only streams at that rate load. It starts at 48 kHz, or, if no stream loads at 48 kHz, at the rate of the first enabled stream at another rate. While streams run, the device offers only their rate. With none running, changing the rate in Audio MIDI Setup loads the streams saved at the new rate. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). At 44.1 kHz, AES67's "1 millisecond" packet also holds 48 samples, so it lasts 1.088 ms and its `ptime` is 1.09. A receive stream at 44.1 kHz with `ptime` 1 takes packets of 44, 45 or 48 samples. The other AES67 packet times also have as many samples as at 48 kHz, so a receive stream takes 6 for `ptime` 0.125, 12 for 0.25, 16 for 0.333 and 192 for 4, besides the calculated number. A send stream with `ptime` 1.09 sends 48. One saved with `ptime` 1 keeps sending 44, and a device that takes only 48 can't play it. Set `ptime` to 1.09 and `framecount` to 48 to change that. |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
 | `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. |
-| `sdp.sourceAddress` | Optional. The IPv4 address a receive stream comes from: the driver ignores packets from any other. `aes67ctl add receive --session` takes it from the announcement's source filter. Change it if the sender's address changes, or leave it empty to accept any sender. A value that isn't an IPv4 address also accepts any sender: the driver logs a warning, and `aes67ctl list` and `status` show it. Older versions ignored this field and could save a wrong address in it; `aes67ctl status` says if another device is sending instead. A send stream announces its interface's current address whatever this says. |
+| `sdp.sourceAddress` | Optional. The IPv4 address a receive stream comes from: the driver ignores packets from any other. `aes67ctl add receive --session` takes it from the announcement's source filter. Change it if the sender's address changes, or leave it empty to accept any sender. `0.0.0.0` also means any sender. A value that isn't an IPv4 address also accepts any sender: the driver logs a warning, and `aes67ctl list` and `status` show it. Older versions ignored this field and could save a wrong address in it; `aes67ctl status` says if another device is sending instead. A send stream announces its interface's current address whatever this says. |
 | `sdp.ptpMasterMAC`, `sdp.ptpDomain` | The PTP grandmaster and domain a receive stream is timed to, from its SDP's first `a=ts-refclk` line. With PTP on, the driver logs a warning if they aren't the ones it follows. |
 | `sdp.ptpVersion`, `sdp.otherRefClocks` | Optional, written only when set. `ptpVersion` is `IEEE1588-2008` or `IEEE1588-2019`. `otherRefClocks` lists the stream's further `a=ts-refclk` values, at most 16, such as a second grandmaster. `aes67ctl add receive --session` writes them from the announcement. |
 | `sdp.customAttributes` | Optional, written only when set. The `a=` lines of the stream's SDP that have no field of their own, by name: `{ "mid": "primary" }`. Of lines with the same name, such as two `a=extmap` lines, only the last is kept. A send stream announces them. The rest of the SDP, such as `transport` or `timeStart`, is also written only when it isn't the usual value. |
@@ -193,6 +193,8 @@ If the file isn't valid JSON, or has no `streams` list, the driver loads no stre
 
 The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
 
+Only one program changes the file at a time. `aes67ctl` and the driver lock its directory (`flock`) from before they read the file until they have replaced it. `aes67ctl` waits up to 10 seconds for the lock, then changes nothing and says so. The driver waits up to 2 seconds. If it can't have the lock, it saves without it and logs `WARNING: streams are saved without a lock` with the reason, once until it gets the lock again. A text editor doesn't take the lock. The driver doesn't read the file again while it runs, so if it saves before Core Audio restarts, it still replaces streams added with `--no-restart` or by hand.
+
 The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
 - `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
@@ -219,6 +221,14 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
 - The driver misses packets that are sent in the second it is out of the group.
 - If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.
+
+### When a stream can't start
+
+A stream can fail to start because its interface isn't up yet, for example, or because another program has its port. The driver tries it again after about 1 second, then after 2, 4, 8 and 16 seconds, and then every 30 seconds. It also tries when the stream's interface changes. You don't need to restart Core Audio.
+
+- It tries a receive stream only while an app uses the device.
+- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why. Correct the entry, then restart Core Audio.
 
 ## ptp.json
 
@@ -249,7 +259,7 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 ```
 
 - It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
-- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req. The Mac's own streams use its time and name it as their grandmaster.
+- It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req: up to 2000 a second, and up to 160 from one address. That is enough for 2000 devices that ask once a second, or 250 that ask 8 times. When it leaves some unanswered, the log says how many and which limit they were over, at most once a minute. The Mac's own streams use its time and name it as their grandmaster.
 - Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
 - Streams get a new time when that happens, and also when the Mac takes over. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
@@ -284,6 +294,7 @@ The driver logs these lines, with or without the list for the first:
 | `PTP: grandmaster changed from A, which is still announced, to B via M` | B took over although A was still there. That is right if B is meant to be the better one, for example a main grandmaster that is back. If you don't know B, find the device. |
 | `PTP: grandmaster changed from A, which is no longer announced, to B via M` | A went away and B took its place, as in a failover. |
 | `PTP: ignoring grandmaster B announced from ADDRESS` | B isn't in the list. Add it if it should be. Otherwise find the device at that address. |
+| `PTP: the list of masters is full` | More than 16 clocks announce themselves on the driver's domain. Few networks have that many, so a device may be sending false Announces. The driver still finds a new master after two Announces, unless all 16 are better. Logged once from each start of PTP. |
 
 M is the clock that sends the Announces: B itself, or a boundary clock. The brackets give B's priority1 and clockClass. Changes are logged at most every 10 seconds, with how many there were. Each grandmaster that is ignored is logged once while it keeps announcing, with at least a minute between two lines. At most 16 are logged at a time. A change to or from this Mac as the grandmaster has [its own lines](#when-there-is-no-grandmaster).
 

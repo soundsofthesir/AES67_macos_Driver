@@ -161,6 +161,26 @@ std::string kilohertz(uint32_t sampleRate) {
     return text + "." + decimals;
 }
 
+// The longest of 1 ms (1.09 at 44.1 kHz), 0.25 and 0.125 that is below the send
+// stream's own packet time and at which its channels fit in one packet. AES67's
+// 0.333 is left out: what fits in it fits in 0.25 too. Empty if there is none,
+// or if the stream has more channels than a send stream may carry at any
+// packet time
+std::string shorterPacketTime(const SDPSession& session) {
+    if (session.numChannels > kMaxSendStreamChannels) return {};
+    SDPSession shorter = session;
+    for (const double ptime : {standardPacketTimeMs(session.sampleRate), 0.25, 0.125}) {
+        shorter.ptime = ptime;
+        if (ptime < session.ptime &&
+            framesPerPacket(shorter) * bytesPerSample(session) * session.numChannels <= kMaxSendPayloadBytes) {
+            std::ostringstream text;
+            text << ptime;
+            return text.str();
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 std::string packetSizeProblem(const SDPSession& session) {
@@ -187,7 +207,11 @@ std::string packetSizeProblem(const SDPSession& session) {
     }
     text += "The most is " + std::to_string(most) + ".";
     if (send) {
-        text += " Use two or more send streams.";
+        text += " Use two or more send streams";
+        if (const std::string ptime = shorterPacketTime(session); !ptime.empty()) {
+            text += ", or packets of " + ptime + " ms (\"ptime\": " + ptime + ")";
+        }
+        text += ".";
         if (most >= 8) {
             text += " Streams of 8 channels work with every AES67 receiver.";
         }

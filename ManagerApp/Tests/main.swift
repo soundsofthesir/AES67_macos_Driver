@@ -25,7 +25,8 @@ func testLocalizedTexts() throws {
     expectEqual(localized("Port"), "Port", "text without a value")
     expectEqual(localized("%lld Streams", 1), "1 Stream", "one stream")
     expectEqual(localized("%lld Streams", 2), "2 Streams", "two streams")
-    expectEqual(localized("%1$lld streams, %2$lld channels", 1, 8), "1 stream, 8 channels", "two plurals")
+    expectEqual(localized("%1$lld streams, %2$lld inputs, %3$lld outputs", 1, 8, 1), "1 stream, 8 inputs, 1 output",
+                "three plurals")
     expectEqual(localized("%lld Hz", 48000), "48,000 Hz", "number as SwiftUI writes it")
     expectEqual(localized("%@ Hz", "48000"), "48000 Hz", "number passed as text")
     expectEqual(localized("not in the file: %@", "x"), "not in the file: x", "text that isn't in the file")
@@ -89,8 +90,12 @@ func testSpokenRows() {
                 "Connected, 8 channels, 44.1 kilohertz, L24, Device channels 8 to 15",
                 "connected, with a mapping")
 
-    expectEqual(spokenMappingRow(channels: 8, mapping: mapping), "8 channels, Device channels 8 to 15", "mapped row")
-    expectEqual(spokenMappingRow(channels: 1, mapping: nil), "1 channel, Not mapped", "row without a mapping")
+    expectEqual(spokenMappingRow(channels: 8, mapping: mapping, direction: nil), "8 channels, Device channels 8 to 15",
+                "mapped row")
+    expectEqual(spokenMappingRow(channels: 8, mapping: mapping, direction: .send), "8 channels, Outputs 8 to 15",
+                "mapped row of a send stream")
+    expectEqual(spokenMappingRow(channels: 1, mapping: nil, direction: .receive), "1 channel, Not mapped",
+                "row without a mapping")
 
     expectEqual(spokenDeviceChannel(streamName: nil, selectedStreamName: nil), "Available", "free channel")
     expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: nil), "Stage", "assigned channel")
@@ -98,6 +103,15 @@ func testSpokenRows() {
                 "channel of the selected stream")
     expectEqual(spokenDeviceChannel(streamName: "Stage", selectedStreamName: "Choir"), "Choir, selected stream",
                 "channel where the selected stream overlaps another")
+
+    // #542: a range says which side of the device it is on, when that is known
+    expectEqual(directedRangeText(mapping, direction: .receive) ?? "nil", "In 8 - 15", "range of a receive stream")
+    expectEqual(directedRangeText(mapping, direction: .send) ?? "nil", "Out 8 - 15", "range of a send stream")
+    expectTrue(directedRangeText(mapping, direction: nil) == nil, "range without a known direction")
+    stream.direction = .receive
+    expectEqual(spokenStreamStatus(stream), "Connected, 8 channels, 44.1 kilohertz, L24, Inputs 8 to 15",
+                "connected receive stream")
+    stream.direction = nil
 
     // #476: the direction is read only when it is known
     expectEqual(spokenDiagnosticChannel(nil), "Unassigned", "channel without a stream")
@@ -237,9 +251,19 @@ do {
     expectTrue(false, "edited channel counts: \(error)")
 }
 
+/// One stream for each mapping, all with the same direction
+func mapped(_ mappings: [ChannelMappingInfo], _ direction: StreamDirection?) -> [StreamInfo] {
+    mappings.map { mapping in
+        StreamInfo(id: mapping.streamID, name: mapping.streamName, multicastIP: "239.0.0.9", port: 5004,
+                   direction: direction, encoding: "L16", sampleRate: 48000, numChannels: mapping.streamChannelCount,
+                   mapping: mapping)
+    }
+}
+func receiving(_ mappings: [ChannelMappingInfo]) -> [StreamInfo] { mapped(mappings, .receive) }
+
 // #165: a new stream takes the first free block, not the sum of all channel counts
 func expectBlock(_ count: UInt16, _ mappings: [ChannelMappingInfo], _ expected: UInt16?, _ name: String) {
-    let block = firstFreeChannelBlock(count: count, mappings: mappings)
+    let block = firstFreeChannelBlock(count: count, direction: .receive, streams: receiving(mappings))
     expectTrue(block == expected, "\(name): got \(String(describing: block))")
 }
 let low = mapping(stream: 8, start: 0, count: 8)
@@ -256,19 +280,71 @@ expectBlock(113, [low, high], nil, "no gap large enough")
 expectBlock(1, [mapping(stream: 128, start: 0, count: 128)], nil, "full device")
 expectBlock(8, [mapping(stream: 0, start: 4, count: 0)], 0, "mapping of 0 channels ignored")
 expectBlock(0, [], nil, "0 channels")
-expectTrue(noFreeBlockProblem(count: 112, mappings: [low, high]) == nil, "no problem when a block is free")
-expectEqual(noFreeBlockProblem(count: 113, mappings: [low, high]) ?? "",
+expectTrue(noFreeBlockProblem(count: 112, direction: .receive, streams: receiving([low, high])) == nil,
+           "no problem when a block is free")
+expectEqual(noFreeBlockProblem(count: 113, direction: .receive, streams: receiving([low, high])) ?? "",
             "No 113 free device channels in a row are left", "no free block text")
-expectEqual(noFreeBlockProblem(count: 1, mappings: [mapping(stream: 128, start: 0, count: 128)]) ?? "",
+expectEqual(noFreeBlockProblem(count: 1, direction: .receive,
+                               streams: receiving([mapping(stream: 128, start: 0, count: 128)])) ?? "",
             "No free device channel is left", "no free channel text")
 
-expectTrue(usedChannelCount([]) == 0, "no channels used")
-expectTrue(usedChannelCount([low, high]) == 16, "used channels of separate mappings")
-expectTrue(usedChannelCount([low, mapping(stream: 8, start: 4, count: 8)]) == 12, "shared channels count once")
+expectTrue(usedChannelCount([], direction: .receive) == 0, "no channels used")
+expectTrue(usedChannelCount(receiving([low, high]), direction: .receive) == 16, "used channels of separate mappings")
+expectTrue(usedChannelCount(receiving([low, mapping(stream: 8, start: 4, count: 8)]), direction: .receive) == 12,
+           "shared channels count once")
 
-expectTrue(mappingOverlaps([low, second, high]).isEmpty, "mappings side by side don't overlap")
-expectTrue(mappingOverlaps([low, mapping(stream: 8, start: 4, count: 8), high]).map(\.text)
+expectTrue(mappingOverlaps(receiving([low, second, high])).isEmpty, "mappings side by side don't overlap")
+expectTrue(mappingOverlaps(receiving([low, mapping(stream: 8, start: 4, count: 8), high])).map(\.text)
     == ["\"m\" and \"m\" both use device channels 4 - 7"], "overlap reported once")
+
+// #542: the device numbers its inputs and outputs apart
+func testChannelsPerDirection() {
+    let all = mapping(stream: 128, start: 0, count: 128)
+    func newStreamProblem(_ direction: StreamDirection, next streams: [StreamInfo]) -> AddStreamProblem? {
+        let stream = StreamInfo(id: UUID(), name: "new", multicastIP: "239.0.0.1", port: 5004,
+                                encoding: "L24", sampleRate: 48000, numChannels: 8)
+        return addStreamProblem(stream, direction: direction, streams: streams, deviceRate: 48000)
+    }
+    func block(_ direction: StreamDirection?, next streams: [StreamInfo]) -> UInt16? {
+        firstFreeChannelBlock(count: 8, direction: direction, streams: streams)
+    }
+    let full = AddStreamProblem.refused("No 8 free device channels in a row are left")
+    let directions: [(StreamDirection, StreamDirection)] = [(.receive, .send), (.send, .receive)]
+    for (used, other) in directions {
+        expectTrue(newStreamProblem(other, next: mapped([all], used)) == nil, "\(other) stream when \(used) is full")
+        expectTrue(newStreamProblem(used, next: mapped([all], used)) == full, "\(used) stream when \(used) is full")
+        expectTrue(newStreamProblem(used, next: mapped([all], nil)) == full, "\(used) stream, unknown one uses all")
+        expectTrue(block(other, next: mapped([low], used)) == 0, "first \(other) stream after a \(used) stream")
+        expectTrue(block(used, next: mapped([low], used)) == 8, "second \(used) stream")
+        expectTrue(block(used, next: mapped([low], nil)) == 8, "\(used) stream after an unknown one")
+    }
+    let both = mapped([low], .receive) + mapped([second], .send)
+    expectTrue(block(nil, next: both) == 16, "unknown direction needs a block free both ways")
+
+    // Channels 4 - 11 out, next to 0 - 7 in
+    let shifted = mapping(stream: 8, start: 4, count: 8)
+    let pair = mapped([low], .receive) + mapped([shifted], .send)
+    expectTrue(mappingOverlaps(pair).isEmpty, "an input and an output don't overlap")
+    expectTrue(mappingOverlaps(mapped([low, shifted], .send)).count == 1, "two send streams overlap")
+    expectTrue(mappingOverlaps(mapped([low, shifted], nil)).count == 1, "two unknown directions overlap")
+    expectTrue(mappingOverlaps(mapped([low], .receive) + mapped([shifted], nil)).count == 1,
+               "an input and an unknown direction overlap")
+
+    let three = pair + mapped([high], .send)
+    expectTrue(usedChannelCount(three, direction: .receive) == 8, "used inputs")
+    expectTrue(usedChannelCount(three, direction: .send) == 16, "used outputs")
+    expectTrue(usedChannelCount(mapped([low], nil), direction: .receive) == 8, "unknown direction counts as input")
+    expectTrue(usedChannelCount(mapped([low], nil), direction: .send) == 8, "unknown direction counts as output")
+
+    func id(_ channel: Int, _ direction: StreamDirection) -> UUID? {
+        streamOnChannel(channel, direction: direction, streams: pair)?.id
+    }
+    expectTrue(id(5, .receive) == low.streamID, "stream on input 5")
+    expectTrue(id(5, .send) == shifted.streamID, "stream on output 5")
+    expectTrue(id(3, .send) == nil && id(12, .send) == nil, "outputs either side are free")
+    expectTrue(id(8, .receive) == nil, "input after the last one is free")
+}
+testChannelsPerDirection()
 
 // #451: the launch alert shows an overlap once, until it changes
 func testOverlapsAtLaunch() {
@@ -279,7 +355,7 @@ func testOverlapsAtLaunch() {
     }
     defer { defaults.removePersistentDomain(forName: suite) }
     func shown(_ mappings: [ChannelMappingInfo]) -> Int {
-        overlapsToShowAtLaunch(mappings, defaults: defaults).count
+        overlapsToShowAtLaunch(receiving(mappings), defaults: defaults).count
     }
 
     var other = mapping(stream: 8, start: 4, count: 8)

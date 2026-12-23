@@ -7,11 +7,14 @@
 // waits or depends on the machine's speed.
 //
 
+#include "../NetworkEngine/Clock/ClockSourceSetting.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
+#include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -86,8 +89,9 @@ class Bench {
 public:
     enum class Mapping { Ptp, ByArrival };
 
-    explicit Bench(const SDPSession& sdp, uint16_t deviceChannel = 0, Mapping mapping = Mapping::Ptp)
-        : receiver(sdp, makeMapping(sdp, deviceChannel), harness.context()) {
+    explicit Bench(const SDPSession& sdp, uint16_t deviceChannel = 0, Mapping mapping = Mapping::Ptp,
+                   RecoveredClockSource* recovery = nullptr, const std::string& clockStream = {})
+        : receiver(sdp, makeMapping(sdp, deviceChannel), contextWith(recovery, clockStream)) {
         testNowNs = kStartNs;
         RTPReceiverTestAccess::setClock(receiver, [] { return testNowNs; });
         harness.clock.reset(kStartHost, 0, 1.0 / static_cast<double>(kTicksPerSample));
@@ -139,6 +143,14 @@ public:
 
     RxHarness harness;
     RTPReceiver receiver;
+
+private:
+    RxContext contextWith(RecoveredClockSource* recovery, const std::string& clockStream) {
+        RxContext context = harness.context();
+        context.clockRecovery = recovery;
+        context.clockStream = clockStream;
+        return context;
+    }
 };
 
 RTP::RTPPacket header(uint16_t sequence, uint32_t timestamp, uint32_t ssrc = kSsrc) {
@@ -252,6 +264,83 @@ void testConnected() {
     CHECK(bench.receiver.getTimeSinceLastPacket() == 1000, "the time since the packet");
     deliverPacket(bench, 1);
     CHECK(bench.receiver.isConnected(), "connected again by the next packet");
+}
+
+// #554: a sender that keeps moving its timestamps
+void testReanchorsAreLoggedOnceAMinute() {
+    std::cout << "The first re-anchor is logged at once, the next ones at most once a minute" << std::endl;
+    constexpr int64_t kSecondNs = 1000000000;
+    constexpr int kMostPackets = 1000;
+    SDPSession sdp = makeSdp();
+    sdp.sessionName = "Packets\x1b RX";
+    Bench bench(sdp);
+    int n = 0;
+    uint32_t moved = 0;
+    const auto send = [&] {
+        bench.deliver(header(static_cast<uint16_t>(n), timestampOf(n) + moved), audioBytes(kFramesPerPacket * 2 * 3),
+                      positionOf(n) + kFramesPerPacket);
+        ++n;
+    };
+    const auto reanchor = [&] {
+        const uint64_t before = bench.receiver.getPlacementStatistics().reanchors;
+        moved += 48000;
+        for (int i = 0; i < kMostPackets && bench.receiver.getPlacementStatistics().reanchors == before; ++i) send();
+        CHECK(bench.receiver.getPlacementStatistics().reanchors == before + 1, "the stream should be placed again");
+    };
+    const auto waiting = [&] {
+        const auto line = RTPReceiverTestAccess::takeReanchorLine(bench.receiver);
+        CHECK(!line || line->underPtp, "they happened under PTP");
+        return std::string(line ? line->text : "");
+    };
+    const auto endsWith = [](const std::string& text, const std::string& end) {
+        return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+    };
+
+    for (int i = 0; i < 20; ++i) send();
+    reanchor();
+    testNowNs = kStartNs + 61 * kSecondNs;
+    CHECK(waiting().empty(), "the first is logged with its packet, so nothing waits");
+
+    // More than a minute after the first: logged with its packet too
+    reanchor();
+    for (int i = 0; i < 3; ++i) reanchor();
+    testNowNs = kStartNs + 120 * kSecondNs;
+    CHECK(waiting().empty(), "59 s after the last line the others still wait");
+    testNowNs = kStartNs + 121 * kSecondNs;
+    const std::string line = waiting();
+    CHECK(line.rfind("RTPReceiver: re-anchored timeline at ssrc=12345678 ", 0) == 0 &&
+              endsWith(line, "(stream=Packets? RX); 3 since the last such line, this one 60 s ago"),
+          "a minute after it, one line stands for all three (got '" << line << "')");
+    testNowNs = kStartNs + 600 * kSecondNs;
+    CHECK(waiting().empty(), "and they are logged once");
+}
+
+void testReanchorLogText() {
+    std::cout << "A re-anchor that didn't wait has the line as it is, and a long line keeps its count" << std::endl;
+    const auto at = [](int seconds) { return ReanchorLog::Time(std::chrono::seconds(3600 + seconds)); };
+    const auto text = [](const std::optional<ReanchorLog::Line>& line) { return std::string(line ? line->text : ""); };
+    ReanchorLog log;
+    CHECK(!log.take(at(0)), "nothing to log yet");
+    log.add("first", false, at(0));
+    CHECK(text(log.take(at(0))) == "first", "the first line is unchanged");
+    log.add("second", false, at(60));
+    CHECK(text(log.take(at(60))) == "second", "so is one on its own a minute later");
+    const std::string longLine(1000, 'x');
+    log.add("third", false, at(61));
+    log.add(longLine.c_str(), false, at(62));
+    CHECK(!log.take(at(119)), "less than a minute after the last line");
+    CHECK(text(log.take(at(120))) == std::string(ReanchorLog::kMaxLine - 1, 'x') +
+                                         "; 2 since the last such line, this one 58 s ago",
+          "a long line is cut, its count isn't");
+
+    // PTP let go while the first of these two waited
+    log.add("under PTP", true, at(121));
+    log.add("without PTP", false, at(122));
+    const auto both = log.take(at(180));
+    CHECK(both && both->underPtp, "a line that stands for one under PTP says so");
+    log.add("without PTP", false, at(240));
+    const auto alone = log.take(at(240));
+    CHECK(alone && !alone->underPtp, "the next line doesn't");
 }
 
 void testHeaderChecks() {
@@ -484,11 +573,132 @@ void testAnotherSender() {
     CHECK(bench.plays(positionOf(7), l24Of(0x10)), "packets play again once the mapping is the clock's");
 }
 
+// #541: which of two streams the clock follows with each "clockSource". The
+// context is set up as AES67Device sets it up
+void testClockSource() {
+    std::cout << "#541: clockSource decides which stream the clock follows" << std::endl;
+    const SDPSession firstSdp = makeSdp();
+    SDPSession secondSdp = makeSdp();
+    secondSdp.connectionAddress = "239.69.96.2";
+    const std::string second = ClockSourceSetting::streamKey(secondSdp.connectionAddress, secondSdp.port);
+    enum Which { None, First, Second };
+    const struct {
+        std::string source;
+        Which afterFirst, afterBoth, afterSilence;
+    } cases[] = {
+        {"auto", First, First, Second},  // the second takes over from the silent first
+        {second, None, Second, Second},
+        {"mac", None, None, None},
+        {"ptp", None, None, None},
+    };
+    for (const auto& c : cases) {
+        const auto setting = ClockSourceSetting::parse(c.source);
+        CHECK(setting.has_value(), c.source << " is a clock source");
+        if (!setting) continue;
+        // 1024 ticks a sample at 48 kHz is 49,152,000 a second
+        RecoveredClockSource recovery(ClockServo::Config{}, [](uint64_t, double, double to) {
+            return RateWrite{true, to};
+        }, HostTimebase{15625, 768});
+        RecoveredClockSource* const used = setting->usesStreams() ? &recovery : nullptr;
+        Bench one(firstSdp, 0, Bench::Mapping::Ptp, used, setting->stream);
+        Bench two(secondSdp, 2, Bench::Mapping::Ptp, used, setting->stream);
+        const auto follows = [&](Which which) {
+            const void* const expected = which == First ? &one.receiver : which == Second ? &two.receiver : nullptr;
+            return recovery.reference() == expected;
+        };
+        deliverPacket(one, 0);
+        CHECK(follows(c.afterFirst), c.source << ": after the first stream's packet");
+        deliverPacket(two, 0);
+        CHECK(follows(c.afterBoth), c.source << ": after the second's");
+        for (int n = 1; n <= 1100; ++n) deliverPacket(two, n);  // 1.1 s without the first
+        CHECK(follows(c.afterSilence), c.source << ": after a silence of the first");
+        for (int n = 1101; n <= 1110; ++n) deliverPacket(one, n);
+        CHECK(follows(c.afterSilence), c.source << ": the first is back");
+    }
+}
+
+// #543: the stream the clock follows shares the mapping with another stream,
+// and that one is placed again
+void testServoWhenAnotherStreamIsPlacedAgain() {
+    std::cout << "The clock's servo learns a new margin only if its stream moves with another one" << std::endl;
+    constexpr int64_t kFrames = kFramesPerPacket;
+    constexpr uint32_t kFirstTimestamp = 4800;
+    constexpr int kSettle = 15000;  // packets of 1 ms: the servo needs a little over 10 s
+    constexpr int kAfter = 400;
+    struct Case {
+        const char* what;
+        uint32_t timestampOffset;  // of the clock's stream from the other one's
+        uint32_t jump;             // of the other stream's timestamps
+        int64_t delay;             // of the other stream's packets
+        int64_t transit;           // how much later the clock's stream arrives than the other one
+        bool goesAlong;            // it moves with the shared mapping
+    };
+    const Case cases[] = {
+        {"own anchor, the other sender restarts", 1500000000u, 3000000000u, 0, 5, false},
+        {"shared mapping, the other sender restarts", 0, 3000000000u, 0, 5, false},
+        {"own anchor, the other stream is later by 1.25 link offsets", 1500000000u, 0, kTestLinkOffset * 5 / 4, 5,
+         false},
+        // Later in transit, so that it still fits its window after the move
+        {"shared mapping, the other stream is later by 1.25 link offsets", 0, 0, kTestLinkOffset * 5 / 4, 150, true},
+    };
+    for (const Case& c : cases) {
+        RxHarness harness;
+        harness.clock.reset(kStartHost, 0, 1.0 / static_cast<double>(kTicksPerSample));
+        // kTicksPerSample ticks in each sample at 48 kHz: 78125 / 3840 ns per tick
+        RecoveredClockSource source(ClockServo::Config{}, {}, HostTimebase{78125, 3840});
+        RxContext clockContext = harness.context();
+        clockContext.clockRecovery = &source;
+        const SDPSession sdp = makeSdp();
+        RTPReceiver other(sdp, makeMapping(sdp, 0), harness.context());
+        RTPReceiver clocked(sdp, makeMapping(sdp, 2), clockContext);
+        CHECK(RTPReceiverTestAccess::prepare(other) && RTPReceiverTestAccess::prepare(clocked), "both should be ready");
+
+        std::vector<uint8_t> payload = audioBytes(kFramesPerPacket * 2 * 3);
+        const auto deliver = [&](RTPReceiver& receiver, RTP::RTPPacket packet, int64_t arrival) {
+            packet.payload = payload.data();
+            packet.payloadSize = payload.size();
+            RTPReceiverTestAccess::deliver(receiver, packet, Bench::hostAt(arrival));
+        };
+        int unsettled = 0;
+        int64_t offsetBefore = 0;
+        for (int n = 0; n < kSettle + kAfter; ++n) {
+            const bool moved = n >= kSettle;
+            const int64_t arrival = 50000 + n * kFrames;
+            const uint32_t timestamp = kFirstTimestamp + static_cast<uint32_t>(n) * kFramesPerPacket;
+            if (n == kSettle) {
+                CHECK(source.stable() && source.reference() == &clocked, c.what << ": the servo should have settled");
+                offsetBefore = harness.networkTime.offset();
+            }
+            deliver(other, header(static_cast<uint16_t>(n), timestamp + (moved ? c.jump : 0)),
+                    arrival + (moved ? c.delay : 0));
+            // Another sender's packet doesn't tell where the clock's stream belongs
+            if (moved) deliver(clocked, header(20000, 77, kOtherSsrc), arrival + c.transit);
+            deliver(clocked, header(static_cast<uint16_t>(n), timestamp + c.timestampOffset),
+                    arrival + c.transit);
+            if (moved && !source.stable()) ++unsettled;
+        }
+        CHECK(harness.networkTime.offset() != offsetBefore && other.getPlacementStatistics().reanchors == 1,
+              c.what << ": the shared mapping should move once");
+        CHECK((unsettled > 0) == c.goesAlong, c.what << ": the servo should " << (c.goesAlong ? "learn a new" : "keep its")
+                                                     << " margin (unsettled for " << unsettled << " packets)");
+        // With the old margin, the move would pull the rate by up to 2000 ppm
+        CHECK(std::fabs(source.ratio() - 1.0) < 1e-6, c.what << ": the rate should stay (" << source.ratio() << ")");
+        const auto placement = clocked.getPlacementStatistics();
+        CHECK(placement.lateDrops == 0 && placement.earlyDrops == 0 && placement.reanchors == 0,
+              c.what << ": the clock's stream should play on (late " << placement.lateDrops << ", early "
+                     << placement.earlyDrops << ", re-anchors " << placement.reanchors << ")");
+        RTPReceiverTestAccess::finish(other);
+        RTPReceiverTestAccess::finish(clocked);
+    }
+}
+
 }  // namespace
 
 int main() {
     testPayloadSizes();
     testConnected();
+    testReanchorsAreLoggedOnceAMinute();
+    testReanchorLogText();
     testHeaderChecks();
     testRefusedPacketIsNotTheReference();
     testSampleFormats();
@@ -498,6 +708,8 @@ int main() {
     testPlacedByTimestampUnderPtp();
     testPlacedByArrivalWithoutPtp();
     testAnotherSender();
+    testClockSource();
+    testServoWhenAnotherStreamIsPlacedAgain();
 
     std::cout << "\nRTPReceiver packets: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

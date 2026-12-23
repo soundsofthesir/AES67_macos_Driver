@@ -58,10 +58,16 @@ fi
 
 [ -d "$DRIVER_BUILD_PATH" ] || fail "driver not found at $DRIVER_BUILD_PATH (run with --build)"
 [ -x "$CTL_BUILD_PATH" ] || fail "aes67ctl not found at $CTL_BUILD_PATH (run with --build)"
-# The package name and Distribution.xml promise both architectures
+# The package name and Distribution.xml promise both architectures and macOS 13
 for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$CTL_BUILD_PATH"; do
     lipo "$binary" -verify_arch arm64 x86_64 ||
         fail "not a universal (arm64 and x86_64) binary: $binary"
+    # Each architecture has its own minimum. A value left in the CMake cache can
+    # make it newer than the macOS 13 that preinstall accepts.
+    minimum="$(xcrun vtool -show-build "$binary" | awk '/minos/ {print $2}' | sort -u | paste -sd ' ' -)" ||
+        fail "cannot read the minimum macOS of $binary"
+    [ "$minimum" = "13.0" ] ||
+        fail "minimum macOS is ${minimum:-unknown}, expected 13.0: $binary (delete CMakeCache.txt in its build directory and rebuild)"
 done
 for s in preinstall postinstall configure-driver; do
     [ -x "$SCRIPTS_DIR/$s" ] || fail "installer script missing or not executable: $SCRIPTS_DIR/$s"

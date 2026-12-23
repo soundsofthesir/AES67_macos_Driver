@@ -98,6 +98,8 @@ run TestStreamConfig    Tests/TestStreamConfig.cpp NetworkEngine/Json.cpp Networ
 run TestStreamsFile     Tests/TestStreamsFile.cpp NetworkEngine/StreamsFile.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
+run TestChannelAllocator Tests/TestChannelAllocator.cpp NetworkEngine/ChannelAllocator.cpp NetworkEngine/Json.cpp \
+                        NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
@@ -119,6 +121,7 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
 run TestToolChecks     Tests/TestToolChecks.cpp
+run TestHalNotifier    Tests/TestHalNotifier.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 EXTRA_DEFS=(-DAES67_NETWORK_TIME_MAPPING_TEST_HOOK)
 run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement.cpp \
                         NetworkEngine/Clock/TimestampedAudioBuffer.cpp
@@ -170,6 +173,11 @@ run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
 run TestRTPTransmitter  Tests/TestRTPTransmitter.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_COMMON[@]}"
 run TestTxMediaClock    Tests/TestTxMediaClock.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_RECEIVE[@]}"
+RTP_DEFS=("${EXTRA_DEFS[@]}")
+EXTRA_DEFS+=(-DAES67_LOAD_TEST_HOOK)
+run TestAudioThreadAllocations Tests/TestAudioThreadAllocations.cpp NetworkEngine/RTP/RTPTransmitter.cpp \
+                        "${RTP_RECEIVE[@]}"
+EXTRA_DEFS=("${RTP_DEFS[@]}")
 
 # These send and receive in real time throughout
 compile TestIntegrationAudioPath Tests/TestIntegrationAudioPath.cpp

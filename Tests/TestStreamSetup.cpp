@@ -157,6 +157,12 @@ void testAddRefusesOverlappingChannels() {
     const auto clash = addStream(*entries, build(sendRequest("239.69.1.3")), &error);
     CHECK(!clash.has_value(), "outputs 1-2 are taken");
     CHECK(error.find("1-2") != std::string::npos, "the error names the channels (got '" << error << "')");
+    StreamRequest escape = sendRequest("239.69.1.2");
+    escape.name = "Evil\x1b[2J";
+    CHECK(!addStream(addStream({}, build(escape), nullptr).value_or(std::vector<SavedStreamEntry>{}),
+                     build(sendRequest("239.69.1.3")), &error) &&
+              error.find("are used by Evil?[2J") != std::string::npos,
+          "a saved name can't put escape codes in the error (#554)");
     StreamRequest next = sendRequest("239.69.1.3");
     next.firstDeviceChannel = 2;
     CHECK(addStream(*entries, build(next), nullptr).has_value(), "outputs 3-4 are free");
@@ -583,6 +589,10 @@ void testSplitNeverTakesAnotherStreamsAddress() {
     sameName.name = "Desk";
     const auto withDesk = addStream({}, build(sameName), nullptr).value_or(std::vector<SavedStreamEntry>{});
     refused(withDesk, "has the send stream Desk");
+    StreamRequest escape = monitor;
+    escape.name = "Evil\x1b[2J";
+    refused(addStream({}, build(escape), nullptr).value_or(std::vector<SavedStreamEntry>{}),
+            "has the send stream Evil?[2J");
     std::string error;
     const auto narrow = sends(addSendStream(withDesk, deskRequest(2), kAddress, &error).value_or(std::vector<SavedStreamEntry>{}));
     CHECK(narrow.size() == 2 && narrow[0].sdp.connectionAddress == "239.69.1.3",

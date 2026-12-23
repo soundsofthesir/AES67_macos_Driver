@@ -107,66 +107,6 @@ std::string latenessText(const TimingRange& sinceLogged, const std::optional<Tim
     return text;
 }
 
-/// A string member of a member of an entry's raw JSON ("" if absent or not a string).
-std::string rawText(const JsonValue& raw, const char* object, const char* key) {
-    const JsonValue* parent = raw.find(object);
-    const JsonValue* value = parent ? parent->find(key) : nullptr;
-    const std::string* text = value ? value->asString() : nullptr;
-    return text ? *text : std::string();
-}
-
-/// A saved entry's ID, read from the raw JSON if the entry couldn't be read
-/// as a whole (null if it has none).
-StreamID savedStreamID(const SavedStreamEntry& entry) {
-    if (entry.config) return entry.config->mapping.streamID;
-    return StreamID(rawText(entry.raw, "mapping", "streamID"));
-}
-
-/// `mapping` for a stream of `numChannels` channels, covering all of them:
-/// its receiver or transmitter routes every channel, whatever count the
-/// caller or the file gives (#69).
-ChannelMapping wholeStreamMapping(ChannelMapping mapping, uint16_t numChannels) {
-    mapping.streamChannelCount = numChannels;
-    mapping.deviceChannelCount = numChannels;
-    return mapping;
-}
-
-/// The channels a saved entry holds while it isn't running: its mapping, or
-/// for an entry that couldn't be read as a whole, the ID and channel range
-/// read from its raw JSON. nullopt if the range can't be read; the mapper
-/// rejects the rest (a null ID, a range past the device).
-std::optional<ChannelMapping> keptMapping(const SavedStreamEntry& entry) {
-    if (entry.config) return wholeStreamMapping(entry.config->mapping, entry.config->sdp.numChannels);
-
-    const JsonValue* mapping = entry.raw.find("mapping");
-    const JsonValue* start = mapping ? mapping->find("deviceChannelStart") : nullptr;
-    const JsonValue* count = mapping ? mapping->find("deviceChannelCount") : nullptr;
-    const std::optional<uint64_t> first = start ? start->asUInt64() : std::nullopt;
-    const std::optional<uint64_t> channels = count ? count->asUInt64() : std::nullopt;
-    if (!first || !channels || *first > StreamChannelMapper::kMaxDeviceChannels ||
-        *channels > StreamChannelMapper::kMaxDeviceChannels) {
-        return std::nullopt;
-    }
-
-    ChannelMapping held;
-    held.streamID = savedStreamID(entry);
-    held.streamName = rawText(entry.raw, "sdp", "sessionName");
-    held.deviceChannelStart = static_cast<uint16_t>(*first);
-    held.deviceChannelCount = static_cast<uint16_t>(*channels);
-    held.streamChannelCount = held.deviceChannelCount;
-    return held;
-}
-
-/// A saved entry's direction (an unreadable entry's as written, recvonly
-/// if it has none, as when it is read whole).
-StreamManager::Direction keptDirection(const SavedStreamEntry& entry) {
-    if (entry.config) return StreamManager::directionOf(entry.config->sdp);
-    SDPSession sdp;
-    const std::string direction = rawText(entry.raw, "sdp", "direction");
-    if (!direction.empty()) sdp.direction = direction;
-    return StreamManager::directionOf(sdp);
-}
-
 /// The same group, port and direction.
 bool isSameStream(const SDPSession& a, const SDPSession& b) {
     return a.connectionAddress == b.connectionAddress && a.port == b.port &&
@@ -177,27 +117,6 @@ bool isSameStream(const SDPSession& a, const SDPSession& b) {
 /// group, port and direction replaces.
 bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
     return entry.config && entry.config->enabled && isSameStream(entry.config->sdp, sdp);
-}
-
-/// Why `mapper` refused `mapping`.
-std::string mappingProblem(const StreamChannelMapper& mapper, const ChannelMapping& mapping, const char* side) {
-    if (const std::string error = mapping.getValidationError(); !error.empty()) return error;
-    const auto channels = [side](size_t first, size_t end) {
-        return std::string(side) + " " + StartFailure::channelText(first, end - first);
-    };
-    const size_t first = mapping.deviceChannelStart;
-    const size_t end = first + mapping.deviceChannelCount;
-    for (const auto& other : mapper.getAllMappings()) {
-        // The channels both want
-        const size_t sharedFirst = std::max<size_t>(first, other.deviceChannelStart);
-        const size_t sharedEnd =
-            std::min<size_t>(end, static_cast<size_t>(other.deviceChannelStart) + other.deviceChannelCount);
-        if (sharedFirst < sharedEnd) {
-            return "'" + other.streamName + "' was using its " + channels(sharedFirst, sharedEnd) +
-                   " when it was loaded";
-        }
-    }
-    return "Its " + channels(first, end) + " could not be reserved";
 }
 
 /// Calls a function on leaving scope, unless dismissed first.
@@ -262,23 +181,20 @@ StreamManager::~StreamManager() {
 //
 
 StreamID StreamManager::addStream(const SDPSession& sdp) {
-    // Auto-create channel mapping
-    auto optMapping = inputMapper_.createDefaultMapping(sdp);
-    if (!optMapping) {
-        AES67_LOGF("StreamManager::addStream: failed to create default mapping for '%s' (%u channels)",
-                   sdp.sessionName.c_str(), sdp.numChannels);
-        return StreamID::null();
-    }
-
-    return addStream(sdp, *optMapping);
+    return addReceiveStream(sdp, std::nullopt, std::string{});
 }
 
-StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapping& mapping) {
-    return addStream(announced, mapping, std::string{});
+StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping) {
+    return addReceiveStream(sdp, mapping, std::string{});
 }
 
-StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapping& mapping,
+StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping,
                                   const std::string& networkInterface) {
+    return addReceiveStream(sdp, mapping, networkInterface);
+}
+
+StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optional<ChannelMapping> mapping,
+                                         const std::string& networkInterface) {
     StreamsEditLock lock(*this);
 
     // A stored stream's direction is our role: the sender's SDP may say
@@ -290,7 +206,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     // A saved copy of this stream that failed to load lends it its channels,
     // and holds them again if this add fails
     releaseKeptCopiesOf(sdp);
-    UndoOnExit reserveAgain([this] { reserveKeptChannels(); });
+    UndoOnExit reserveAgain([this] { channels_.reserveKeptChannels(keptEntries_); });
 
     // Validate stream can be added
     std::string error;
@@ -310,15 +226,26 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
         return StreamID::null();
     }
 
+    // Under the lock, and with the saved copy's channels free: no other add
+    // can pick the same channels, and the stream can have its own back (#551)
+    if (!mapping) {
+        mapping = channels_.createDefaultMapping(Direction::Receive, sdp);
+    }
+    if (!mapping) {
+        AES67_LOGF("StreamManager::addStream: failed to create default mapping for '%s' (%u channels)",
+                   sdp.sessionName.c_str(), sdp.numChannels);
+        return StreamID::null();
+    }
+
     // Create complete mapping with stream ID
-    ChannelMapping completeMapping = wholeStreamMapping(mapping, sdp.numChannels);
+    ChannelMapping completeMapping = wholeStreamMapping(*mapping, sdp.numChannels);
     completeMapping.streamID = id;
     completeMapping.streamName = sdp.sessionName;
 
     // Add mapping to mapper
-    if (!inputMapper_.addMapping(completeMapping)) {
+    if (!channels_.addMapping(Direction::Receive, completeMapping)) {
         AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
-                   sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
+                   sdp.sessionName.c_str(), completeMapping.deviceChannelStart, sdp.numChannels);
         return StreamID::null();
     }
 
@@ -335,7 +262,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
     if (!managed.receiver) {
         AES67_LOGF("StreamManager::addStream: failed to create RTP receiver for '%s'",
                    sdp.sessionName.c_str());
-        inputMapper_.removeMapping(id);
+        channels_.removeMapping(Direction::Receive, id);
         return StreamID::null();
     }
 
@@ -348,7 +275,7 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
         if (!managed.receiver->start()) {
             AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
                        sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
-            inputMapper_.removeMapping(id);
+            channels_.removeMapping(Direction::Receive, id);
             followRtcpBefore(sdp.port);
             return StreamID::null();
         }
@@ -419,9 +346,9 @@ bool StreamManager::removeStream(const StreamID& id) {
         if (id.isNull() || kept == keptEntries_.end()) {
             return false;
         }
-        releaseKeptChannels(*kept);
+        channels_.releaseKeptChannels(*kept);
         keptEntries_.erase(kept);
-        reserveKeptChannels();
+        channels_.reserveKeptChannels(keptEntries_);
         autoSaveIfEnabled();
         return true;
     }
@@ -440,13 +367,13 @@ bool StreamManager::removeStream(const StreamID& id) {
     stopRtcp(id);
 
     // Remove from mapper; a saved stream may now take the freed channels
-    mapperFor(it->second).removeMapping(id);
+    channels_.removeMapping(directionOf(it->second), id);
 
     // Remove from map
     networkMonitor_->unwatch(it->second.networkInterface, it->second.sdp.connectionAddress);
     streams_.erase(it);
     followRtcpBefore(info.multicast.port);
-    reserveKeptChannels();
+    channels_.reserveKeptChannels(keptEntries_);
 
     // Notify callback
     notifyStreamRemoved(info);
@@ -471,7 +398,7 @@ void StreamManager::removeAllStreams() {
             announcer_.withdraw(pair.first);
         }
         stopRtcp(pair.first);
-        mapperFor(pair.second).removeMapping(pair.first);
+        channels_.removeMapping(directionOf(pair.second), pair.first);
         if (networkMonitor_) {  // already gone in the destructor
             networkMonitor_->unwatch(pair.second.networkInterface, pair.second.sdp.connectionAddress);
         }
@@ -481,7 +408,7 @@ void StreamManager::removeAllStreams() {
 
     // Saved streams not running keep their channels
     streams_.clear();
-    reserveKeptChannels();
+    channels_.reserveKeptChannels(keptEntries_);
 
     // Auto-save configuration, but not from the destructor (which has no
     // monitor left): the streams must be in the file at the next start
@@ -537,7 +464,7 @@ StreamID StreamManager::createTxStream(
 
     // As in addStream: a failed saved copy lends its channels until this succeeds
     releaseKeptCopiesOf(sdp);
-    UndoOnExit reserveAgain([this] { reserveKeptChannels(); });
+    UndoOnExit reserveAgain([this] { channels_.reserveKeptChannels(keptEntries_); });
 
     // Validate
     std::string error;
@@ -556,7 +483,7 @@ StreamID StreamManager::createTxStream(
     completeMapping.streamName = name;
 
     // Add mapping
-    if (!outputMapper_.addMapping(completeMapping)) {
+    if (!channels_.addMapping(Direction::Transmit, completeMapping)) {
         AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
                    name.c_str(), mapping.deviceChannelStart, numChannels);
         return StreamID::null();
@@ -576,7 +503,7 @@ StreamID StreamManager::createTxStream(
     if (!managed.transmitter) {
         AES67_LOGF("StreamManager::createTxStream: failed to create RTP transmitter for '%s'",
                    name.c_str());
-        outputMapper_.removeMapping(id);
+        channels_.removeMapping(Direction::Transmit, id);
         return StreamID::null();
     }
 
@@ -584,7 +511,7 @@ StreamID StreamManager::createTxStream(
     if (!managed.transmitter->start()) {
         AES67_LOGF("StreamManager::createTxStream: failed to start RTP transmitter for '%s' (%s:%u)",
                    name.c_str(), multicastIP.c_str(), port);
-        outputMapper_.removeMapping(id);
+        channels_.removeMapping(Direction::Transmit, id);
         return StreamID::null();
     }
 
@@ -645,11 +572,6 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     completeMapping.streamID = id;
     completeMapping.streamName = previous.streamName;
 
-    StreamChannelMapper& mapper = mapperFor(managed);
-    if (!mapper.updateMapping(completeMapping)) {
-        return false;
-    }
-
     // Move the receiver or transmitter, running again afterwards if it ran before
     const bool wasRunning = managed.receiver ? managed.receiver->isRunning() : managed.transmitter->isRunning();
     const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
@@ -659,10 +581,12 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return managed.receiver ? route(*managed.receiver) : route(*managed.transmitter);
     };
 
-    if (!routeTo(completeMapping)) {
-        // Nothing has taken the old channels while we hold the lock: put the stream back on them (#70)
-        mapper.updateMapping(previous);
-        if (!routeTo(previous)) {
+    const auto moved = channels_.moveMapping(directionOf(managed), previous, completeMapping, routeTo);
+    if (moved == ChannelAllocator::MoveResult::Refused) {
+        return false;
+    }
+    if (moved != ChannelAllocator::MoveResult::Moved) {
+        if (moved == ChannelAllocator::MoveResult::NotRestored) {
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
             setStreamRunning(managed, false);
@@ -690,7 +614,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     } else {
         followRtcp(id, managed);
     }
-    reserveKeptChannels();
+    channels_.reserveKeptChannels(keptEntries_);
     notifyStreamStatusChanged(managed.info);
 
     // Auto-save configuration
@@ -732,7 +656,7 @@ std::vector<std::string> StreamManager::channelNames(Direction direction) const 
 std::vector<ChannelMapping> StreamManager::getAllMappings(Direction direction) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     // The mappers also hold saved streams' channels (getStreamsNotLoaded())
-    std::vector<ChannelMapping> mappings = mapperFor(direction).getAllMappings();
+    std::vector<ChannelMapping> mappings = channels_.getAllMappings(direction);
     mappings.erase(std::remove_if(mappings.begin(), mappings.end(),
                                   [&](const ChannelMapping& m) { return streams_.count(m.streamID) == 0; }),
                    mappings.end());
@@ -820,7 +744,7 @@ bool StreamManager::canAddStream(const SDPSession& sdp, std::string* errorOut) c
         return false;
     }
 
-    if (!validateChannelAvailability(sdp.numChannels, directionOf(sdp), errorOut)) {
+    if (!channels_.validateChannelAvailability(sdp.numChannels, directionOf(sdp), errorOut)) {
         return false;
     }
 
@@ -957,7 +881,7 @@ size_t StreamManager::loadSavedStreamsAtDeviceRate() {
     loadingSavedStreams_ = true;
     UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
     for (auto& kept : keptEntries_) {
-        releaseKeptChannels(kept);
+        channels_.releaseKeptChannels(kept);
     }
     size_t loadedCount = 0;
     for (auto kept = keptEntries_.begin(); kept != keptEntries_.end();) {
@@ -976,7 +900,7 @@ size_t StreamManager::loadSavedStreamsAtDeviceRate() {
         kept = keptEntries_.erase(kept);
         ++loadedCount;
     }
-    reserveKeptChannels();
+    channels_.reserveKeptChannels(keptEntries_);
     return loadedCount;
 }
 
@@ -1002,11 +926,7 @@ std::optional<double> StreamManager::otherRateOfSavedStreams() const {
 
 size_t StreamManager::getAvailableChannelCount(Direction direction) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
-    return mapperFor(direction).getAvailableChannelCount();
-}
-
-StreamManager::Direction StreamManager::directionOf(const SDPSession& sdp) {
-    return (sdp.direction == "sendonly" || sdp.direction == "sendrecv") ? Direction::Transmit : Direction::Receive;
+    return channels_.getAvailableChannelCount(direction);
 }
 
 //
@@ -1020,27 +940,6 @@ bool StreamManager::validateSampleRate(const SDPSession& sdp, std::string* error
         if (errorOut) {
             *errorOut = "Sample rate mismatch: stream=" + std::to_string(static_cast<int>(sdp.sampleRate)) +
                        " Hz, device=" + std::to_string(static_cast<int>(deviceRate)) + " Hz";
-        }
-        return false;
-    }
-
-    return true;
-}
-
-bool StreamManager::validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const {
-    if (numChannels == 0 || numChannels > DeviceConfig::kMaxChannels) {
-        if (errorOut) {
-            *errorOut = "Invalid channel count: " + std::to_string(numChannels) + " (must be 1-" +
-                       std::to_string(DeviceConfig::kMaxChannels) + ")";
-        }
-        return false;
-    }
-
-    size_t available = mapperFor(direction).getAvailableChannelCount();
-    if (numChannels > available) {
-        if (errorOut) {
-            *errorOut = "Insufficient channels: need " + std::to_string(numChannels) +
-                       ", have " + std::to_string(available);
         }
         return false;
     }
@@ -1817,7 +1716,7 @@ bool StreamManager::loadSavedStreams() {
     loadingSavedStreams_ = true;
     UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
     for (auto& kept : keptEntries_) {
-        releaseKeptChannels(kept);
+        channels_.releaseKeptChannels(kept);
     }
     keptEntries_.clear();
     if (noFile) {
@@ -1882,7 +1781,7 @@ bool StreamManager::loadSavedStreams() {
 
     // After every enabled stream, so a running stream keeps channels a
     // disabled one also lists (as files written before reservations can)
-    reserveKeptChannels();
+    channels_.reserveKeptChannels(keptEntries_);
     for (const auto& kept : keptEntries_) {
         if (!kept.channelsReserved) {
             AES67_LOGF("StreamManager: Saved stream '%s' holds no channels: they or its ID are in use or unreadable",
@@ -1977,7 +1876,7 @@ void StreamManager::dropKeptCopiesOf(const SDPSession& sdp) {
                                           if (!isFailedCopyOf(kept.entry, sdp)) return false;
                                           AES67_LOGF("StreamManager: '%s' replaces its saved copy that failed to load",
                                                      sdp.sessionName.c_str());
-                                          releaseKeptChannels(kept);
+                                          channels_.releaseKeptChannels(kept);
                                           return true;
                                       }),
                        keptEntries_.end());
@@ -1987,32 +1886,8 @@ void StreamManager::releaseKeptCopiesOf(const SDPSession& sdp) {
     // NOTE: Caller must hold streamsMutex_ lock
     for (auto& kept : keptEntries_) {
         if (isFailedCopyOf(kept.entry, sdp)) {
-            releaseKeptChannels(kept);
+            channels_.releaseKeptChannels(kept);
         }
-    }
-}
-
-void StreamManager::releaseKeptChannels(KeptStream& kept) {
-    // NOTE: Caller must hold streamsMutex_ lock
-    if (!kept.channelsReserved) return;
-    mapperFor(keptDirection(kept.entry)).removeMapping(savedStreamID(kept.entry));
-    kept.channelsReserved = false;
-}
-
-void StreamManager::reserveKeptChannels() {
-    // NOTE: Caller must hold streamsMutex_ lock
-
-    // In file order, so of two saved streams on the same channels the
-    // earlier one holds them
-    for (auto& kept : keptEntries_) {
-        if (kept.channelsReserved) continue;
-        const auto mapping = keptMapping(kept.entry);
-        if (!mapping) continue;
-        // The mapper is keyed by ID: never displace a running stream's (or
-        // another entry's) mapping saved under the same ID
-        StreamChannelMapper& mapper = mapperFor(keptDirection(kept.entry));
-        if (mapping->streamID.isNull() || mapper.getMapping(mapping->streamID)) continue;
-        kept.channelsReserved = mapper.addMapping(*mapping);
     }
 }
 
@@ -2050,9 +1925,9 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     const StreamID id = mapping.streamID;
 
     // Add mapping to mapper
-    StreamChannelMapper& mapper = mapperFor(directionOf(config.sdp));
-    if (!mapper.addMapping(mapping)) {
-        error = mappingProblem(mapper, mapping, directionOf(config.sdp) == Direction::Transmit ? "output" : "input");
+    const Direction direction = directionOf(config.sdp);
+    if (!channels_.addMapping(direction, mapping)) {
+        error = channels_.mappingProblem(direction, mapping);
         AES67_LOGF("StreamManager: Failed to add mapping for stream: %s: %s",
                   config.sdp.sessionName.c_str(), error.c_str());
         if (reasonOut) {
@@ -2077,7 +1952,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     if (managed.isTransmit) {
         managed.transmitter = createTransmitter(config.sdp, mapping, config.networkInterface, config.dscp);
         if (!managed.transmitter) {
-            mapper.removeMapping(id);
+            channels_.removeMapping(direction, id);
             return false;
         }
         started = managed.transmitter->start();
@@ -2091,7 +1966,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
             if (reasonOut) {
                 *reasonOut = startFailureOf(managed);
             }
-            mapper.removeMapping(id);
+            channels_.removeMapping(direction, id);
             followRtcpBefore(config.sdp.port);
             return false;
         }

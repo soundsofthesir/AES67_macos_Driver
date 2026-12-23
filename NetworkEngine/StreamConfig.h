@@ -158,7 +158,9 @@ public:
     /// another user could redirect the write: the file is a symlink, or its
     /// directory belongs to or can be written by others (#160). Each is logged,
     /// and on failure `error` says why, worded to follow "streams are not saved: ".
-    /// On success `written` is the file's new text.
+    /// On success `written` is the file's new text. This takes no lock. The
+    /// caller tries to take a ConfigLock first, as StreamsFile::save() does,
+    /// which also saves when it can't have the lock.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<JsonValue>& kept = {}, std::string* error = nullptr,
                     std::string* written = nullptr);

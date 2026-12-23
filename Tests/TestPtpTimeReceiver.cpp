@@ -2524,6 +2524,43 @@ void testPeerDelayAnswerLimit() {
           "of 2000 others " << others << " are, at most " << most);
 }
 
+void testDelayReqAnswerLimit() {
+    std::cout << "#553: a flood of Delay_Req is answered at a limited rate, and another device still is" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.grandmasterAfterSeconds = 0.0;
+    TimeReceiver receiver(config);
+    CHECK(Access::open(receiver, hostNanos()), "opens its sockets");
+    Access::begin(receiver, receiver.identity(), htonl(0x0A000002));
+    Access::decideGrandmaster(receiver, hostNanos());
+    CHECK(Access::isGrandmaster(receiver), "is the grandmaster");
+    Listener listener;
+
+    using Share = DelayAnswerLimit::Share;
+    const ClockIdentity flooder{{0x00, 0x1B, 0x21, 0xFF, 0xFE, 0x00, 0x00, 0x66}};
+    const PortIdentity other{ClockIdentity{{0x00, 0x1B, 0x21, 0xFF, 0xFE, 0x00, 0x00, 0x67}}, 1};
+    const uint64_t before = hostNanos();
+    for (uint16_t port = 1; port <= 2000; ++port) {
+        Access::receive(receiver, buildDelayReq(PortIdentity{flooder, port}, 0, 1, false), 0, htonl(0x0A000066));
+    }
+    const uint64_t most = Share::kBurst + (hostNanos() - before) / Share::kIntervalNs + 1;
+    Access::receive(receiver, buildDelayReq(other, 0, 1, false), 0, htonl(0x0A000067));
+    uint64_t flooded = 0;
+    bool otherAnswered = false;
+    TestWait::waitUntil(
+        [&] {
+            for (const Message& m : Listener::take(listener.general, receiver.identity().clock)) {
+                if (m.header.type != MessageType::DelayResp) continue;
+                if (m.requestingPort == other) otherAnswered = true;
+                else ++flooded;
+            }
+            return otherAnswered;  // sent last, so the rest are here too
+        },
+        kStateTimeout);
+    CHECK(otherAnswered, "the other device is answered");
+    CHECK(flooded >= Share::kBurst && flooded <= most, "of 2000 others " << flooded << " are, at most " << most);
+}
+
 void testReopenWithPeerDelay() {
     std::cout << "#349: opening the sockets again keeps the link delay and goes on measuring" << std::endl;
     using Access = TimeReceiverTestAccess;
@@ -2654,6 +2691,7 @@ int main(int argc, char** argv) {
         {"grandmasterFollowed", testAnotherReceiverLocksToOurs},
         {"grandmasterAnswers", testAnswersDelayReqWithItsCorrection},
         {"grandmasterWire", testWireFieldsAsGrandmaster},
+        {"grandmasterAnswerLimit", testDelayReqAnswerLimit},
         {"grandmasterReopen", testReopenAsGrandmaster},
         {"grandmasterBound", testGrandmasterSocketsAreBoundToTheInterface},
         {"grandmasterYields", testARealGrandmasterWins},

@@ -350,7 +350,7 @@ struct AddStreamView: View {
     }
 
     private var freeChannelProblem: String? {
-        driverManager.freeChannelProblem(count: UInt16(numChannels))
+        driverManager.freeChannelProblem(count: UInt16(numChannels), direction: .send)
     }
 
     private var packetError: String? {

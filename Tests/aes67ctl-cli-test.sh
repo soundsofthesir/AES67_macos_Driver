@@ -98,6 +98,18 @@ check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3
 "$CTL" remove 239.69.250.3 --no-restart 2>/dev/null >/dev/null
 check "removing an unknown group fails" '[ $? -eq 1 ]'
 
+# Commands that run at the same time keep each other's streams (#515)
+rm -f "$AES67_CONFIG_PATH"
+adds=()
+for i in 1 2 3 4 5 6; do
+    "$CTL" add receive "239.69.249.$i" --interface lo0 --no-restart >/dev/null 2>>"$DIR/adds" &
+    adds+=("$!")
+done
+added=0
+for pid in "${adds[@]}"; do wait "$pid" && added=$((added + 1)); done
+check "six adds at once all succeed (got $added: $(cat "$DIR/adds"))" '[ "$added" -eq 6 ]'
+check "and all six streams are kept" '[ "$("$CTL" list | grep -c "239\.69\.249\.")" -eq 6 ]'
+
 # setup (#316): the receive stream is added before the send parts, and a
 # refused run writes nothing and prints no stream lines
 rm -f "$AES67_CONFIG_PATH"

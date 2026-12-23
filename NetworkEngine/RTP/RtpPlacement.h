@@ -11,6 +11,8 @@
 #pragma once
 
 #include "../Clock/NetworkTimeMapping.h"
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -40,9 +42,10 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// offset of each other. Its timestamps must advance by that much too: with
 /// margins that agree, the packets then also took about that long to arrive,
 /// so a burst sent all at once is no run, however many packets it has (#429).
-/// A packet that arrives again, up to kRunReachPackets later, neither adds to a
-/// run nor breaks it (#507). A sender that jumps back by no more than that looks
-/// the same until it passes where it was, and is followed after that.
+/// A packet that arrives again, up to kRunReachPackets or kCopyReachSeconds
+/// later, whichever is longer, neither adds to a run nor breaks it (#507, #526).
+/// A sender that jumps back by no more than that looks the same until it passes
+/// where it was, and is followed after that.
 /// A timeline change persists while a stall does not:
 /// a stalled sender's late packets can keep pace for a few packets before
 /// its catch-up burst (whose margins then grow by a packet each), so a
@@ -56,18 +59,39 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// stays the stream's sender across reset(): another one takes over then only
 /// if nothing comes from it for Config::sourceSwitchFrames (#107).
 ///
+/// Anyone's packets can come between those of a new sender, so each sender has
+/// a run of its own, up to kSenderRuns of them (#552). When all are taken, see
+/// runFor(). The first sender whose run is long enough is followed, and all
+/// runs end: of senders that send equally often one wins, and its packets then
+/// keep ending the others' runs. The stream's own sender goes first if it is
+/// sending again outside the window, see waitsForSender().
+///
 /// Under PTP's fixed mapping such an anchor is the stream's own. The stream
 /// goes back to PTP's mapping after a run of its packets, as long as any run
 /// must be, all land inside PTP's window with a quarter of a link offset to
 /// spare at both ends, whether or not its own anchor still holds them. The
 /// spare keeps a stream whose packets come near an edge of the window from
 /// going back and forth (#315).
+///
+/// Without PTP, one stream placed again moves the shared mapping under all
+/// others (#543). A stream with its own anchor corrects it by the move and
+/// stays where it is. A stream that follows the mapping goes along with a move
+/// of up to two link offsets, as drift makes. If that puts it outside its window
+/// for as long as any run must last, it goes back to its place with an anchor of
+/// its own: moving the mapping back would push the other stream out in turn,
+/// without end. A larger move is another stream's restart: this one goes along
+/// if its next packet fits there, and else keeps its place with an anchor of its
+/// own at once. See isRestart().
 class RtpPlacement {
 public:
     static constexpr int kSourceSwitchPackets = 4;
     static constexpr double kSourceSwitchSeconds = 0.05;
     // How far a packet's timestamp can be from the last one of a run, in packets
     static constexpr int32_t kRunReachPackets = 16;
+    // How old a copy of a run's packet can be, if that is more than kRunReachPackets
+    static constexpr double kCopyReachSeconds = 0.016;
+    // Senders whose runs are kept side by side
+    static constexpr int kSenderRuns = 4;
 
     struct Config {
         uint32_t mediaClockOffset{0};  // from the SDP a=mediaclk:direct=
@@ -120,6 +144,10 @@ public:
     /// `ssrc` is not the stream's confirmed sender.
     bool isForeign(uint32_t ssrc) const noexcept { return confirmed_ && ssrc != ssrc_; }
 
+    /// The stream has its own anchor: moves of an arrival anchor that streams
+    /// share don't move it, and so leave its margins as they were.
+    bool hasOwnAnchor() const noexcept { return !followsShared_; }
+
     uint64_t lateDrops() const noexcept { return lateDrops_; }
     uint64_t earlyDrops() const noexcept { return earlyDrops_; }
     uint64_t foreignDrops() const noexcept { return foreignDrops_; }
@@ -128,8 +156,9 @@ public:
     const Reanchor& lastReanchor() const noexcept { return lastReanchor_; }
 
 private:
-    // Packets from one sender whose timestamps advance plausibly. Duplicates
-    // and packets a little out of order neither add to it nor break it.
+    // Packets from one sender whose timestamps advance plausibly. Copies and
+    // packets a little out of order (isCopyIn()) are not added: they neither
+    // lengthen the run nor break it.
     struct SenderRun {
         int packets{0};
         uint32_t timestamp{0};
@@ -138,8 +167,49 @@ private:
         bool add(uint32_t networkTimestamp, uint32_t frames) noexcept;
     };
 
+    // The run of a sender that may take over while ssrc_ is unconfirmed or not placed
+    struct RivalRun {
+        uint32_t ssrc{0};
+        SenderRun run;
+        int64_t since{0};    // local position its first packet arrived at
+        int64_t heardAt{0};  // and its last one
+
+        int64_t length() const noexcept { return run.packets; }
+    };
+
+    // The run of a sender whose packets the window can't hold, or that isn't ssrc_
+    struct CandidateRun {
+        uint32_t ssrc{0};
+        int packets{0};
+        uint32_t timestamp{0};
+        uint32_t firstTimestamp{0};
+        int64_t firstMargin{0};
+        int64_t received{0};  // frames in its packets
+        int64_t covered{0};   // frames its timestamps cover
+        int64_t heardAt{0};   // local position its last packet arrived at
+
+        int64_t length() const noexcept { return std::min(received, covered); }
+    };
+
+    // The run of `ssrc` among the first `used` of `runs`, or a new empty one.
+    // If all are taken, it replaces one that is over, or else the shortest. Of
+    // equally short ones it replaces the one heard last: more equal senders
+    // than there are runs would otherwise replace each other's forever
+    template <typename Run>
+    Run& runFor(uint32_t ssrc, std::array<Run, kSenderRuns>& runs, int& used, uint32_t frames,
+                int64_t localArrival) const noexcept;
+    // Nothing came for so long that the next packet can't continue a candidate's
+    // run: its timestamp would be out of reach, or its margin would not agree.
+    // A rival's run has no margins and could go on, but gives up its place too
+    bool isOver(int64_t heardAt, uint32_t frames, int64_t localArrival) const noexcept;
+    // `run`, of another sender, is long enough, but ssrc_ has a run at least
+    // half as long that may still complete. A shorter one doesn't count: a few
+    // late packets must not hold the stream
+    bool waitsForSender(const CandidateRun& run, uint32_t frames, int64_t localArrival) const noexcept;
+
     // The packet is the last one of a run again, or one from a little before it
-    static bool isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) noexcept;
+    bool isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) const noexcept;
+    bool isCopyIn(const SenderRun& run, uint32_t networkTimestamp, uint32_t frames) const noexcept;
 
     // Network time for a 32-bit timestamp: the value nearest `reference`.
     static int64_t unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept;
@@ -148,6 +218,22 @@ private:
     int64_t positionOf(uint32_t networkTimestamp, int64_t localArrival, int64_t shared) const noexcept;
     int64_t marginOf(int64_t position, uint32_t frames, int64_t localArrival) const noexcept;
     bool inWindow(int64_t margin) const noexcept;
+    // A step of the timeline too large to be drift. Drift is noticed as soon as
+    // it takes the packets out of the window, and a re-anchor puts them a link
+    // offset inside. The run that confirms it lets margins differ by a quarter
+    // of a link offset twice (of its first packet from the edge, and of its
+    // last from the first), so drift makes steps of 1 to 1.5 link offsets, at
+    // any rate and latency. The limit is the window's width: beyond it no
+    // packet fits both before and after, so one packet tells which it is on
+    bool isRestart(int64_t step) const noexcept;
+    // A packet of the stream landed inside the window
+    void addMargin(int64_t margin, uint32_t frames) noexcept;
+    // The stream was placed anew: margins from before don't count
+    void restartMargins(int64_t margin) noexcept;
+    // `shared` differs from the offset the stream was placed by: go along, or
+    // keep the stream where it is. `ssrc` and the rest are the packet's
+    void followSharedMove(uint32_t networkTimestamp, uint32_t ssrc, uint32_t frames, int64_t localArrival,
+                          int64_t shared) noexcept;
     // Frames from the start of a run's first packet to the end of this one, by
     // their timestamps. Below zero if this one is from well before the first
     static int64_t coveredFrames(uint32_t firstTimestamp, uint32_t timestamp, uint32_t frames) noexcept;
@@ -159,15 +245,15 @@ private:
     Result rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept;
 
     const Config config_;
+    const int64_t copyReachFrames_;  // kCopyReachSeconds at the stream's rate
     NetworkTimeMapping& mapping_;
 
     bool haveSource_{false};  // the stream is placed, by the packets of ssrc_
     uint32_t ssrc_{0};
     bool confirmed_{false};   // ssrc_ is the stream's sender, not just the first heard
     SenderRun senderRun_;     // of ssrc_, until it is confirmed
-    uint32_t rivalSsrc_{0};
-    SenderRun rivalRun_;      // of another sender, while ssrc_ is unconfirmed or not placed
-    int64_t rivalSince_{0};   // local position the rival run's first packet arrived at
+    std::array<RivalRun, kSenderRuns> rivals_{};
+    int rivalCount_{0};       // rivals_ in use
     bool tookOver_{false};
     // The anchor an unconfirmed stream is placed by while the shared mapping
     // has none. It becomes the shared one once the sender is confirmed.
@@ -179,13 +265,22 @@ private:
     // shared mapping, but a private anchor can also land on zero.
     bool followsShared_{true};
     int64_t privateAdjust_{0};
+    // The shared offset the stream was last placed by. privateAdjust_ is
+    // relative to it.
+    int64_t placedShared_{NetworkTimeMapping::kUnset};
+    // The shared offset the stream was on before another stream's move put it
+    // outside its window. kUnset again once a packet lands inside.
+    int64_t pushedFrom_{NetworkTimeMapping::kUnset};
+    // The largest margin of the last packets of ssrc_ inside the window, in two
+    // halves of 50 ms of audio each. The largest, as a packet can be late but
+    // not early: one that is late is then not taken for a jump. A first packet
+    // anchored to its arrival has a margin of one link offset.
+    int64_t recentMargin_;
+    int64_t olderMargin_;
+    int64_t recentMarginFrames_{0};
 
     int candidateCount_{0};
-    uint32_t candidateSsrc_{0};
-    uint32_t candidateTimestamp_{0};
-    uint32_t candidateFirstTimestamp_{0};
-    int64_t candidateFirstMargin_{0};
-    int64_t candidateFrames_{0};
+    std::array<CandidateRun, kSenderRuns> candidates_{};  // the first candidateCount_ are in use
 
     // While off PTP's fixed mapping: this stream's packets in a row that fit
     // PTP's window with room to spare

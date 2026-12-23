@@ -58,7 +58,9 @@ fuzz() {
         "$OUT/$name" -runs=0 -artifact_prefix="$OUT/crashes/$name-" "$seeds" || status=$?
     else
         mkdir -p "$OUT/corpus/$corpus"
+        # -fork passes over hangs and too much memory unless told not to (#536)
         "$OUT/$name" -fork="$JOBS" -max_total_time="$SECONDS_PER_TARGET" -max_len=4096 -timeout=10 \
+            -ignore_timeouts=0 -ignore_ooms=0 \
             -print_final_stats=1 -artifact_prefix="$OUT/crashes/$name-" \
             "$OUT/corpus/$corpus" "$seeds" || status=$?
     fi

@@ -68,7 +68,7 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 - Stream addresses are IPv4 only: any multicast group (224.0.0.0/4) or a unicast host address. IPv6 isn't supported. A unicast receive stream needs a port no other receive stream uses, and unicast send streams aren't announced over SAP.
 - Dante's default AES67 multicast range is 239.69.x.x. The driver logs a warning for multicast send streams outside it, including ones loaded from `streams.json`.
 - If you set a stream's interface as an IP address, it breaks when the address changes. Use the interface name (e.g. `en0`). A send stream on a named interface announces its current address as the source, so receivers that filter on source keep playing it after the address changes. A send stream with no interface announces no source filter.
-- The driver refuses a send stream over 8 channels, the AES67 limit ([#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171)), and a stream whose packets are too big ([#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100)). A send stream's packets must fit in one network packet, so a send stream (L24, 1 ms packets) carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. For more, use several send streams. The driver receives at most 1500 bytes of audio a packet, and refuses a receive stream whose packets are bigger.
+- The driver refuses a send stream over 8 channels, the AES67 limit ([#171](https://github.com/soundsofthesir/AES67_macos_Driver/issues/171)), and a stream whose packets are too big ([#100](https://github.com/soundsofthesir/AES67_macos_Driver/issues/100)). A send stream's packets must fit in one network packet, so a send stream (L24, 1 ms packets) carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. For more, use several send streams or shorter packets. The driver receives at most 1500 bytes of audio a packet, and refuses a receive stream whose packets are bigger.
 - Some apps can't open a 128-channel device. ffmpeg's AVFoundation input fails on it, because its resampler stops at 64 channels.
 
 ## Installing
@@ -77,19 +77,28 @@ Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES
 
 This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
 
+### Updating
+
+A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, check two things:
+
+- Run `sudo aes67ctl list`. If it shows "Test AES67 Stream" on 239.1.1.1 and you don't use that group, run `sudo aes67ctl remove 239.1.1.1`. Those versions added the stream themselves.
+- If you have edited `streams.json` by hand, run `grep sampleRate "/Library/Application Support/AES67Driver/streams.json"`. Streams at other rates than 48000 didn't run before, and now they can. If no 48 kHz stream loads, the device starts at the other rate and its send streams go on air at once. Set `enabled` to `false` for each stream you don't want to run.
+
 ## Building
 
 ```bash
 brew install cmake
 
-# libASPL isn't in Homebrew: build it universal and install into /usr/local
-git clone --depth 1 --branch v3.1.2 https://github.com/gavv/libASPL.git
-cmake -S libASPL -B libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
-cmake --build libASPL/build -j4
-sudo cmake --install libASPL/build
-
 git clone https://github.com/soundsofthesir/AES67_macos_Driver.git
 cd AES67_macos_Driver
+
+# libASPL is not in Homebrew: build it universal and install into /usr/local.
+# The script checks that the tag is still the commit this driver was tested with.
+.github/scripts/clone-libaspl.sh v3.1.2 ../libASPL
+cmake -S ../libASPL -B ../libASPL/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+cmake --build ../libASPL/build -j4
+sudo cmake --install ../libASPL/build
+
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j4
@@ -245,6 +254,11 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 
 An option or argument that a command doesn't have is an error: `aes67ctl` names it, changes nothing and exits with 2.
+
+For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
+
+- `status`: no packets came from an enabled send stream while it listened, or it can't use `streams.json`. It doesn't check send streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code.
+- `doctor`: a line starts with `FAIL`. A line that starts with `warn` doesn't change the exit code, and neither does a `streams.json` or `ptp.json` that it can't use.
 
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 

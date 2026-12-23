@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -237,6 +238,74 @@ void testReferenceSelection() {
     // A timeline restart returns to nominal rate with no reference
     source.reset(config.sampleRate);
     CHECK(source.reference() == nullptr && source.ratio() == 1.0, "reset should clear the reference and the rate");
+}
+
+// #541: who may take over, and when. One host tick is 1 ns
+void testTakeoverRules() {
+    std::cout << "#541: a stream takes over only from a reference silent for more than 1 s" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
+    int a = 0;
+    int b = 0;
+    constexpr uint64_t kMs = 1000000;
+    constexpr auto kSilence = static_cast<uint64_t>(RecoveredClockSource::kTakeoverSilenceSeconds * 1e9);
+
+    uint64_t last = 0;
+    for (int i = 1; i <= 3000; ++i) {
+        last = static_cast<uint64_t>(i) * kMs;
+        source.observe(&a, last, 384.0 - i * 0.0048);
+    }
+    const double rate = source.ratio();
+    CHECK(rate != 1.0, "A steers the rate");
+    source.observe(&b, last - kMs, 0.0);
+    CHECK(source.reference() == &a, "a packet from before A's last is no sign of silence");
+    for (uint64_t t = kMs; t <= kSilence; t += kMs) source.observe(&b, last + t, 0.0);
+    CHECK(source.reference() == &a, "not at exactly 1 s, and B's own reports don't count for A");
+    source.observe(&b, last + kSilence + 1, 0.0);
+    CHECK(source.reference() == &b && source.ratio() == rate, "just after it B takes over, at the same rate");
+    CHECK(!source.stable(), "and has to settle first");
+
+    source.observe(&a, last + kSilence + 2, 384.0);
+    CHECK(source.reference() == &b, "A is back, but B is the reference now");
+
+    source.streamStopped(&b);
+    CHECK(source.reference() == nullptr, "B stopped: no reference");
+    source.observe(&a, last + kSilence + 3, 384.0);
+    CHECK(source.reference() == &a, "after a stop the next to report follows at once");
+    source.streamSilent(&a);
+    source.observe(&b, last + kSilence + 4, 384.0);
+    CHECK(source.reference() == &b, "so it does after streamSilent()");
+    source.reset(kSampleRate);
+    source.observe(&a, last + kSilence + 5, 384.0);
+    CHECK(source.reference() == &a, "and after a restart of the timeline");
+}
+
+// #541: the writer runs with the lock held, so a report that returns while it
+// runs took no lock
+void testOtherStreamsTakeNoLock() {
+    std::cout << "#541: a stream that isn't the reference doesn't wait for the one that is" << std::endl;
+    std::function<void(uint64_t)> whileLocked;
+    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t host, double from, double ratio) {
+        whileLocked(host);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
+    int a = 0;
+    int b = 0;
+    std::atomic<bool> returned{false};
+    bool returnedInTime = false;
+    std::thread other;
+    whileLocked = [&](uint64_t host) {
+        if (other.joinable()) return;  // once is enough
+        other = std::thread([&, host] {
+            source.observe(&b, host + 1, 100000.0);
+            returned = true;
+        });
+        returnedInTime = TestWait::waitUntil([&] { return returned.load(); });
+    };
+    for (int i = 0; i < 3000; ++i) source.observe(&a, static_cast<uint64_t>(i) * 1000000, 384.0);
+    CHECK(other.joinable(), "the servo should publish a rate");
+    if (other.joinable()) other.join();
+    CHECK(returnedInTime, "the other stream's report should return while the lock is held");
+    CHECK(source.reference() == &a, "and change nothing");
 }
 
 // The rates the servo publishes for one margin history given in seconds, on a
@@ -465,6 +534,31 @@ void testConcurrentObservers() {
     for (auto& th : threads) th.join();
     CHECK(source.reference() != nullptr, "one stream should hold the reference");
     CHECK(writes.load() > 0, "rates should have been published");
+}
+
+// #541: the reference is read without the lock while it is taken over,
+// stopped and reset
+void testConcurrentTakeovers() {
+    std::cout << "#541: concurrent takeovers, stops and restarts (run under ThreadSanitizer)" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
+    std::vector<int> streams(4);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t] {
+            // 0.4 s apart: some reports find the reference silent, others don't
+            for (int i = 0; i < 20000; ++i) source.observe(&streams[t], static_cast<uint64_t>(i) * 400000000, 384.0);
+        });
+    }
+    threads.emplace_back([&] {
+        for (int i = 0; i < 2000; ++i) {
+            source.streamStopped(&streams[i % 4]);
+            source.streamReanchored(&streams[(i + 1) % 4]);
+            if (i % 10 == 0) source.reset(kSampleRate);
+        }
+    });
+    for (auto& th : threads) th.join();
+    source.observe(&streams[2], 20002ULL * 400000000 + 2000000000, 384.0);
+    CHECK(source.reference() == &streams[2], "a stream still takes over afterwards");
 }
 
 // ---------------------------------------------------------------------------
@@ -854,6 +948,8 @@ int main() {
     testEightHoursAtPlusMinus100ppm();
     testTransientsStayInsideTheWindow();
     testReferenceSelection();
+    testTakeoverRules();
+    testOtherStreamsTakeNoLock();
     testGainsFollowTheSampleRate();
     testReanchorReacquires();
     testStableOnlyOnceSettled();
@@ -861,6 +957,7 @@ int main() {
     testReturnAtAnotherMarginKeepsTheRate();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
+    testConcurrentTakeovers();
     testChosenStream();
     testLoopbackChecks();
     testLoopbackDriftingSender();

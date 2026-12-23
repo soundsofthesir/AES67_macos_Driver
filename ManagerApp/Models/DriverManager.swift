@@ -54,7 +54,6 @@ class DriverManager: ObservableObject {
     @Published var isDriverLoaded: Bool = false
     @Published private(set) var isRestartingCoreAudio = false
     @Published var showAddStreamSheet: Bool = false
-    @Published var totalChannelsUsed: Int = 0
 
     // Sample rate management
     @Published var currentDeviceSampleRate: Double = 48000.0
@@ -129,7 +128,8 @@ class DriverManager: ObservableObject {
 
         var newStream = stream
         newStream.direction = direction
-        newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, mappings: mappings).map { start in
+        newStream.mapping = firstFreeChannelBlock(count: stream.numChannels, direction: direction,
+                                                  streams: streams).map { start in
             ChannelMappingInfo(
                 streamID: stream.id,
                 streamName: stream.name,
@@ -145,13 +145,11 @@ class DriverManager: ObservableObject {
             showConfigurationAlert(for: error)
             return .notSaved
         }
-        updateTotalChannels()
         return nil
     }
 
     func removeStream(_ stream: StreamInfo) {
         streams.removeAll { $0.id == stream.id }
-        updateTotalChannels()
         saveConfiguration()
     }
 
@@ -169,11 +167,12 @@ class DriverManager: ObservableObject {
 
     // MARK: - Channel Mapping
 
-    private var mappings: [ChannelMappingInfo] { streams.compactMap(\.mapping) }
+    var usedInputCount: Int { usedChannelCount(streams, direction: .receive) }
+    var usedOutputCount: Int { usedChannelCount(streams, direction: .send) }
 
     /// Why a new stream of `count` channels cannot be mapped, or nil when it can
-    func freeChannelProblem(count: UInt16) -> String? {
-        noFreeBlockProblem(count: count, mappings: mappings)
+    func freeChannelProblem(count: UInt16, direction: StreamDirection) -> String? {
+        noFreeBlockProblem(count: count, direction: direction, streams: streams)
     }
 
     /// Maps each stream to the first block that no other stream uses, and
@@ -181,11 +180,13 @@ class DriverManager: ObservableObject {
     func autoAssignMappings(streamIDs: [UUID]) {
         var problems: [String] = []
         for stream in streams where streamIDs.contains(stream.id) {
-            let others = streams.filter { $0.id != stream.id }.compactMap(\.mapping)
-            if let start = firstFreeChannelBlock(count: stream.numChannels, mappings: others) {
+            let others = streams.filter { $0.id != stream.id }
+            if let start = firstFreeChannelBlock(count: stream.numChannels, direction: stream.direction,
+                                                 streams: others) {
                 assignMapping(streamID: stream.id, deviceChannelStart: start,
                               deviceChannelCount: stream.numChannels)
-            } else if let problem = noFreeBlockProblem(count: stream.numChannels, mappings: others) {
+            } else if let problem = noFreeBlockProblem(count: stream.numChannels, direction: stream.direction,
+                                                        streams: others) {
                 problems.append("\"\(stream.name)\": \(problem)")
             }
         }
@@ -194,12 +195,12 @@ class DriverManager: ObservableObject {
         }
     }
 
-    var overlaps: [MappingOverlap] { mappingOverlaps(mappings) }
+    var overlaps: [MappingOverlap] { mappingOverlaps(streams) }
 
     /// Saved overlaps are left as they are, because moving a mapping would
     /// change which channels an app has to use
     private func warnAboutOverlappingMappings() {
-        let overlaps = overlapsToShowAtLaunch(mappings)
+        let overlaps = overlapsToShowAtLaunch(streams)
         if !overlaps.isEmpty {
             showAlert(title: localized("Overlapping Channel Mappings"),
                       message: overlaps.map(\.text).joined(separator: "\n") + "\n\n" + mappingOverlapFix)
@@ -223,14 +224,12 @@ class DriverManager: ObservableObject {
         }
 
         streams[index].mapping = mapping
-        updateTotalChannels()
         saveConfiguration()
     }
 
     func clearMapping(streamID: UUID) {
         guard let index = streams.firstIndex(where: { $0.id == streamID }) else { return }
         streams[index].mapping = nil
-        updateTotalChannels()
         saveConfiguration()
     }
 
@@ -368,7 +367,6 @@ class DriverManager: ObservableObject {
             }
 
             streams = config.streams.map { StreamInfo($0, mappings: config.mappings) }
-            updateTotalChannels()
 
             // Write the cleaned list back so the skipped-entries warning
             // shows once, not on every launch.
@@ -439,10 +437,6 @@ class DriverManager: ObservableObject {
     }
 
     // MARK: - Helpers
-
-    private func updateTotalChannels() {
-        totalChannelsUsed = usedChannelCount(mappings)
-    }
 
     /// Starts the refresh timer, or stops it when auto-refresh is off in Settings
     func startAutoRefresh() {

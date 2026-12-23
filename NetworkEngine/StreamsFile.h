@@ -7,7 +7,9 @@
 
 #pragma once
 
+#include "ConfigLock.h"
 #include "StreamConfig.h"
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
@@ -15,8 +17,9 @@
 
 namespace AES67 {
 
-/// The streams.json that a StreamManager loads and saves. It doesn't lock:
-/// StreamManager's fileMutex_ guards it.
+/// The streams.json that a StreamManager loads and saves. A save locks the
+/// file against other processes (ConfigLock), not this object against other
+/// threads: StreamManager's fileMutex_ does that.
 class StreamsFile {
 public:
     /// What a save writes: the running streams, then the entries of the file
@@ -32,6 +35,9 @@ public:
         std::string problem;          ///< why it failed, worded to follow "streams are not saved: "
     };
 
+    /// @param lockWait how long a save waits for another process to finish
+    explicit StreamsFile(std::chrono::milliseconds lockWait = ConfigLock::kDriverWait) : lockWait_(lockWait) {}
+
     /// Read the file (StreamConfigManager::loadConfig()).
     LoadedStreamConfig load();
 
@@ -39,6 +45,9 @@ public:
     /// (StreamConfigManager::saveConfig()). Refused, without calling it, while
     /// the file holds streams that the last load couldn't read. An exception
     /// from `copyStreams` goes on to the caller, and counts as a failed save.
+    /// Waits up to `lockWait` for another process that is changing the file,
+    /// then saves without the lock. So don't hold a lock here that an audio
+    /// thread needs. Logged once, until a save gets the lock again.
     bool save(const std::function<Contents()>& copyStreams);
 
     /// Whether we loaded or wrote the file, so that we hold every stream in
@@ -57,6 +66,8 @@ private:
     bool saveFailed(const std::string& problem);
 
     StreamConfigManager config_;
+    const std::chrono::milliseconds lockWait_;
+    bool lockProblemLogged_{false};  // the last save had no lock
     // The last load found a file it couldn't use, so we don't hold what is in
     // it: no save may replace it, even once it is repaired (#157)
     bool notLoaded_{false};
