@@ -64,7 +64,7 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// spare keeps a stream whose packets come near an edge of the window from
 /// going back and forth (#315).
 ///
-/// Without PTP, one stream placed again moves the shared mapping under all
+/// Without PTP, and once PTP has let go of the mapping (#564), one stream placed again moves the shared mapping under all
 /// others (#543). A stream with its own anchor corrects it by the move and
 /// stays where it is. A stream that follows the mapping goes along with a move
 /// of up to two link offsets, as drift makes. If that puts it outside its window

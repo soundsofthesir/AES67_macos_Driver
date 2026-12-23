@@ -9,6 +9,7 @@
 
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RxRouting.h"
+#include "../NetworkEngine/RTP/TxTimeline.h"
 #include "../NetworkEngine/Clock/TimestampedAudioBuffer.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include <algorithm>
@@ -1134,6 +1135,97 @@ void testRestartThatLosesTheRaceLeavesOthersAlone() {
     CHECK(follower.undisturbed() && b.undisturbed(), "the others play on (" << follower << "; " << b << ")");
 }
 
+// PTP lets go of the clock. Nothing moves at that moment. When the sender's
+// timestamps then jump, its streams move the mapping together, as without PTP,
+// and a send stream's timestamps carry on
+void testStreamsStayAlignedAfterPtpLetsGo() {
+    std::cout << "Streams of one sender stay aligned when they jump after PTP let go (#564)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        const auto tenth = static_cast<int32_t>(f.linkOffset / 10);
+        for (const int32_t jump : {2000000000, 15 * tenth, -15 * tenth}) {
+            NetworkTimeMapping mapping;
+            const int64_t k = 3000000;
+            const int64_t apart = f.linkOffset / 8;  // the second stream's packets come later by this
+            mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+            SharedStream a(f, mapping, kSsrcA, 700000);
+            SharedStream a2(f, mapping, kSsrcB, 700000);
+            SharedStream offPtp(f, mapping, 0xCCCC0003, kUnrelated);
+            TxTimeline tx(f.frames, 0, 4);
+            tx.threadStarted();
+            int64_t now = 700000 + f.frames + k + f.linkOffset / 4;
+            uint32_t sent = 0;
+            int txJumps = 0;
+            const auto step = [&] {
+                a.send(now);
+                a2.send(now + apart);
+                offPtp.send(now + 1);
+                const auto ptpOffset = [&](uint32_t generation) { return mapping.fixedOffsetFor(generation); };
+                tx.follow(1, static_cast<uint64_t>(now), now, 1.0, sent, ptpOffset);
+                const uint32_t timestamp = tx.timestampFor(ptpOffset(1));
+                txJumps += sent != 0 && timestamp != sent;
+                sent = timestamp + f.frames;
+                tx.advance(1);
+                now += f.frames;
+            };
+            for (int i = 0; i < 4 * f.runPackets(); ++i) step();
+            for (SharedStream* s : {&a, &a2, &offPtp}) s->startCounting();
+            const uint64_t offPtpBefore = offPtp.placement.reanchors();
+            CHECK(a.last.position == a.timestamp - f.frames + k && a2.last.position == a.last.position &&
+                      offPtp.placement.hasOwnAnchor(),
+                  f.name << ": the setup: two streams on PTP time, one off it");
+
+            mapping.release();
+            CHECK(!mapping.fixed() && mapping.offset() == k, f.name << ": the offset stays, but isn't fixed");
+            for (int i = 0; i < 20; ++i) step();
+            CHECK(a.undisturbed() && a2.undisturbed() && offPtp.refused == 0 && offPtp.jumps == 0 && mapping.offset() == k,
+                  f.name << ": no stream moves when PTP lets go (" << a << "; " << a2 << "; " << offPtp << ")");
+
+            a.timestamp += static_cast<uint32_t>(jump);
+            a2.timestamp = a.timestamp;
+            for (int i = 0; i < 6 * f.runPackets(); ++i) step();
+            CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a2.last.verdict == RtpPlacement::Verdict::Accepted &&
+                      a.last.position == a2.last.position,
+                  f.name << ", jump " << jump << ": aligned again (" << a.last.position - a2.last.position << " off)");
+            CHECK(mapping.offset() != k && !a.placement.hasOwnAnchor() && !a2.placement.hasOwnAnchor(),
+                  f.name << ", jump " << jump << ": both on the shared mapping, which moved");
+            CHECK(offPtp.refused == 0 && offPtp.jumps == 0 && offPtp.placement.reanchors() == offPtpBefore,
+                  f.name << ", jump " << jump << ": the stream with its own anchor plays on (" << offPtp << ")");
+            CHECK(txJumps == 0, f.name << ", jump " << jump << ": the send stream's timestamps carry on");
+
+            const int64_t relocked = k + 12345;
+            mapping.fix(relocked, NetworkTimeMapping::kAnyTimeline);
+            CHECK(mapping.fixed() && mapping.offset() == relocked && mapping.fixedOffsetFor(1) == relocked,
+                  f.name << ": PTP that locks again fixes it at its new offset");
+        }
+    }
+}
+
+// A stream that a spell of late packets took off PTP time still goes back if
+// PTP lets go meanwhile, as long as no other stream has moved the mapping
+void testStreamRejoinsAfterPtpLetsGo() {
+    std::cout << "A stream off PTP time goes back after PTP let go, unless the mapping moved (#564)" << std::endl;
+    const Format& f = kSharedFormats[0];
+    for (const bool moved : {false, true}) {
+        NetworkTimeMapping mapping;
+        const int64_t k = 3000000;
+        const int64_t transit = f.linkOffset / 4;
+        mapping.fix(k, NetworkTimeMapping::kAnyTimeline);
+        SharedStream a(f, mapping, kSsrcA, 700000);
+        int64_t now = 700000 + f.frames + k + transit;
+        const auto play = [&](int64_t late) {
+            for (int i = 0; i < 2 * f.runPackets(); ++i, now += f.frames) a.send(now + late);
+        };
+        play(0);
+        play(5 * f.linkOffset / 4);
+        CHECK(a.placement.hasOwnAnchor(), f.name << ": late packets take it off PTP time");
+        mapping.release();
+        if (moved) CHECK(mapping.reanchorIf(k, k + 700000), "another stream moves the mapping");
+        play(0);
+        CHECK(a.placement.hasOwnAnchor() == moved, f.name << ": back on the mapping only if it is where PTP left it");
+        CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted, f.name << ": and it plays");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Drift (host clock source): re-anchors keep latency bounded
 // ---------------------------------------------------------------------------
@@ -1720,6 +1812,38 @@ void testReanchorLosesToFix() {
     CHECK(mapping.offset() == 5000000 && mapping.fixed(), "PTP's offset stands");
 }
 
+void testReleaseKeepsTheOffset() {
+    std::cout << "PTP lets go of the mapping: the offset stays, and can move again (#564)" << std::endl;
+    NetworkTimeMapping mapping;
+    mapping.release();
+    CHECK(!mapping.anchored() && !mapping.atPtpOffset(), "nothing to let go of");
+    mapping.anchorIfUnset(777);
+    mapping.release();
+    CHECK(mapping.offset() == 777 && !mapping.atPtpOffset(), "an arrival anchor stays one");
+    for (const int64_t k : {int64_t{5000001}, int64_t{-86000000000001}, int64_t{0}, int64_t{-1}}) {
+        mapping.fix(k, 3);
+        CHECK(mapping.fixed() && mapping.offset() == k && !mapping.reanchorIf(k, 1), "PTP's offset can't be moved");
+        mapping.unanchorIf(k);
+        CHECK(mapping.offset() == k, "or taken back");
+        mapping.release();
+        CHECK(!mapping.fixed() && mapping.offset() == k && mapping.atPtpOffset() && mapping.belongsTo(3), "it stays");
+        CHECK(mapping.anchorIfUnset(9) == k, "a first packet doesn't replace it");
+        CHECK(mapping.reanchorIf(k, k + 300) && mapping.offset() == k + 300 && !mapping.atPtpOffset(),
+              "a stream moves it");
+        CHECK(mapping.fixedOffsetFor(3) == k, "send streams go on by PTP's last offset");
+        CHECK(!mapping.fixedOffsetFor(4), "but not on another timeline");
+    }
+    mapping.reset(4);
+    CHECK(!mapping.anchored() && !mapping.fixedOffsetFor(4) && !mapping.fixedOffsetFor(3), "a restart forgets both");
+
+    // PTP locks again at the offset it had, between a stream's read and its re-anchor
+    mapping.fix(1000, 4);
+    mapping.release();
+    mapping.beforeReanchorIf = [](NetworkTimeMapping& m) { m.fix(1000, 4); };
+    CHECK(!mapping.reanchorIf(1000, 1300), "the stale re-anchor fails, though the offset is the one it expects");
+    CHECK(mapping.fixed() && mapping.offset() == 1000, "PTP's offset stands");
+}
+
 void testConcurrentReanchorsDoNotDoubleCorrect() {
     std::cout << "Two streams re-anchoring from the same offset move the mapping once (#112)" << std::endl;
     NetworkTimeMapping mapping;
@@ -1918,6 +2042,7 @@ int main() {
     testPtpMappingIsRejoinedAfterAJumpBack();
     testFixReplacesAnArrivalAnchor();
     testReanchorLosesToFix();
+    testReleaseKeepsTheOffset();
     testConcurrentReanchorsDoNotDoubleCorrect();
     testPlacementReanchorUsesTheOffsetItPlacedBy();
     testPlacementReanchorLosesToAnotherStream();
@@ -1955,6 +2080,8 @@ int main() {
     testLatePacketOfADriftingStreamIsNoJump();
     testStreamsThatRestartTogetherStayAligned();
     testRestartThatLosesTheRaceLeavesOthersAlone();
+    testStreamsStayAlignedAfterPtpLetsGo();
+    testStreamRejoinsAfterPtpLetsGo();
     testDriftIsBounded();
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();

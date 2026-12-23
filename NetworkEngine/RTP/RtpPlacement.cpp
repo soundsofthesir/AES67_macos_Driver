@@ -239,8 +239,9 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // PTP's window with a quarter of a link offset to spare at both ends,
     // whether or not its own anchor still holds them: if it does, they fit
     // both, and nothing else would bring it back. The spare keeps a stream
-    // near an edge of the window from going back and forth (#315)
-    const bool offPtp = !followsShared_ && mapping_.fixed();
+    // near an edge of the window from going back and forth (#315). Also after
+    // PTP let go, until a stream moves the mapping (#564)
+    const bool offPtp = !followsShared_ && mapping_.atPtpOffset();
     const int64_t onPtp = offPtp ? unwrapNear(networkTimestamp, localArrival - shared) + shared : position;
     const int64_t ptpMargin = marginOf(onPtp, frames, localArrival);
     const bool fitsPtp = offPtp && ptpMargin > marginTolerance &&
