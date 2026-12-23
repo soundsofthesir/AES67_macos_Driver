@@ -658,6 +658,10 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
 // the clock runs on at its rate, and it is followed again when it is back
 void testChosenStream() {
     std::cout << "#170: loopback: only the chosen stream steers the clock, also after a silence" << std::endl;
+#ifndef __APPLE__
+    TestSkip::skip("needs macOS's sockets and real-time threads");
+    return;
+#endif
     RxHarness harness;
     ClockServo::Config config;
     // Settle at once, whatever the machine's load does to the margins
