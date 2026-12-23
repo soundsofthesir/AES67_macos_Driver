@@ -47,7 +47,7 @@ The PTP accuracy work (phase 3 of the [roadmap](#roadmap)) has been tested only 
 **Not done yet:**
 
 - Receiving from or sending to Dante or RAVENNA devices.
-- Intel Macs are untested. A nightly CI run executes the tests on the Intel build under Rosetta.
+- Intel Macs, macOS 13 and macOS 14 are untested. The automatic tests run on macOS 15, and every night on macOS 26 and 27 and on an Intel machine with macOS 15. They don't load the driver into Core Audio.
 - On hardware: stereo and 8-channel streams, runs of several hours, a change of grandmaster, and stopping and restarting a send stream while a receiver is playing it.
 
 The clocking design is in the [clocking plan](Docs/Step2-Clocking-Plan.md).
