@@ -3,7 +3,7 @@
 # Tests Installer/scripts/configure-driver without touching the machine.
 # A copy of the script runs with every system path moved into a temp
 # directory, and with stand-ins for the commands that change the system or
-# need root (id, chown, stat, launchctl, killall, pgrep, sleep). chmod and ls
+# need root (id, chown, stat, launchctl, killall, pgrep, sleep). chmod, ls and mv
 # are stand-ins only for the options Linux doesn't have. Before it
 # runs, the copy is checked for any system path left, so a new path in the
 # script fails here instead of being written to as root.
@@ -18,6 +18,8 @@
 #   - the driver's control directory is new after each install, with its own
 #     owner, group and mode and no access control list, also over a link and
 #     over the directory of another build, or the install fails (#27)
+#   - a link put in its place during the install isn't followed, and what a
+#     stopped installer left goes (#27)
 #   - a normal install succeeds and writes the keepalive service
 #   - an update replaces the service file of alpha 5 and starts the new one,
 #     which runs as nobody and needs no output file (#648)
@@ -40,7 +42,8 @@ fail() {
 # Sets up $WORK with stand-ins and a redirected copy of the script.
 # stat reports $STAT_RESULT, the owner and mode after chown and chmod, and
 # $CONTROL_STAT for the control directory. With $ACL_STAYS, chmod can't remove
-# an access control list.
+# an access control list. With $LINK_TO, a link to that directory is at the
+# control directory's place just before the new one is moved there.
 setup() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/bin" "$WORK/driver.driver" "$WORK/LaunchDaemons" "$WORK/log"
@@ -75,6 +78,13 @@ EOF
 shift
 if [ "$(uname)" = Darwin ]; then /bin/ls -lde "$@"; else /bin/ls -ld "$@"; fi
 [ -z "${ACL_STAYS:-}" ] || echo " 0: group:everyone allow list"
+EOF
+    cat > "$WORK/bin/mv" <<'EOF'
+#!/bin/sh
+for path; do :; done
+[ -z "${LINK_TO:-}" ] || ln -s "$LINK_TO" "$path"
+if [ "$1" = -h ] && [ "$(uname)" != Darwin ]; then shift; set -- -T "$@"; fi
+exec /bin/mv "$@"
 EOF
     printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\nexit 0\n' "$WORK" > "$WORK/bin/launchctl"
     printf '#!/bin/sh\necho "$*" >> "%s/killall.log"\nexit 0\n' "$WORK" > "$WORK/bin/killall"
@@ -185,6 +195,13 @@ check_control "a link"
 grep -F -q "$WORK/victim" "$WORK/chown.log" "$WORK/chmod.log" && fail "the link's target was changed" "$OUT"
 rm -rf "$WORK"
 
+setup
+mkdir "$WORK/.aes67-control.a1B2c3"
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+check_control "what a stopped installer left"
+rm -rf "$WORK"
+
 if [ "$(uname)" = Darwin ]; then
     setup
     mkdir -p "$WORK/cfg/control"
@@ -213,6 +230,13 @@ setup
 CHOWN_FAILS="$WORK/.aes67-control.*" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for the control directory" "$OUT"
 check_nothing_left "a failed chown"
+rm -rf "$WORK"
+setup
+mkdir "$WORK/victim"
+LINK_TO="$WORK/victim" run_script
+[ "$STATUS" -ne 0 ] || fail "exited 0 with a link in the control directory's place" "$OUT"
+[ -z "$(/bin/ls -A "$WORK/victim")" ] || fail "the new directory was moved to where the link points" "$OUT"
+check_nothing_left "a link during the install"
 rm -rf "$WORK"
 
 echo "The install fails when an owner can't be set or the keepalive service can't be written"
