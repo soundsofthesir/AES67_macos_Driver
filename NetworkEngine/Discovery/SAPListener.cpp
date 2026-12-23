@@ -119,9 +119,12 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
     if (packet.sessionDescription.empty()) return {};
     // Our own announcer once wrote 0.0.0.0 here (#125); the sender is the
     // better name for the origin then
-    const std::string origin = packet.originatingSource.empty() || packet.originatingSource == "0.0.0.0"
+    const std::string source = packet.originatingSource.empty() || packet.originatingSource == "0.0.0.0"
                                    ? packet.sourceAddress
                                    : packet.originatingSource;
+    // With the address the packet came from, as any host can write another's
+    // originating source and o= line (#580)
+    const std::string origin = packet.sourceAddress + " " + source;
     const std::string identity = sapSessionIdentity(packet.sessionDescription);
     std::string problem;
     const auto sdp = SDPParser::parseString(packet.sessionDescription, &problem);

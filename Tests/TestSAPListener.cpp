@@ -208,6 +208,24 @@ void testStreamsSharingAnOriginLine() {
     CHECK(left.size() == 1 && left[0].sdp.sessionName == "Out 1-8", "removes only the stream it names");
 }
 
+void testAnotherSender() {
+    std::cout << "Table: another host can't change or delete a stream (#580)" << std::endl;
+    SAPSessionTable table;
+    const auto t0 = Clock::now();
+    table.apply(announcement(kSdp, 1), t0);
+    SAPAnnouncement copy = announcement(sdpFor("WING", 2), 1);
+    copy.sourceAddress = "10.46.70.99";  // with the first one's originating source and o= line
+    CHECK(table.apply(copy, t0).change == Change::Added, "a newer version from another host is another stream");
+    CHECK(table.sessions().size() == 2 && table.sessions()[0].sdpText == kSdp, "and the first one stays");
+    table.apply(announcement(sdpFor("WING", 3), 1), t0);
+    CHECK(table.sessions().size() == 2, "the first host's newer version replaces only its own");
+    copy.deletion = true;
+    table.apply(copy, t0);
+    table.apply(copy, t0);
+    CHECK(table.sessions().size() == 1 && table.sessions()[0].sourceAddress == "10.46.70.20",
+          "a deletion removes only the sender's own");
+}
+
 void testSameSdpUnderANewHash() {
     std::cout << "Table: the same SDP under another hash is no change" << std::endl;
     SAPSessionTable table;
@@ -286,6 +304,7 @@ int main() {
     testDeletionRemoves();
     testDeletionWithoutOrigin();
     testStreamsSharingAnOriginLine();
+    testAnotherSender();
     testSameSdpUnderANewHash();
     testExpiry();
     testCapacity();

@@ -43,15 +43,16 @@ struct DiscoveredSession {
 /// The sessions announced so far, without sockets or threads, so tests can
 /// drive it. Not thread-safe: SAPListener holds a lock around it.
 ///
-/// A stream is its originating source, the SDP o= line without its version
-/// (RFC 4566), and its address and port: some devices give every stream the
-/// same o= line. A changed SDP replaces the stored one, and a higher session
+/// A stream is the address its packets come from, its originating source, the
+/// SDP o= line without its version (RFC 4566), and its address and port: some
+/// devices give every stream the same o= line. A changed SDP replaces the stored one, and a higher session
 /// version replaces older ones of the same o= line at any address. A
 /// deletion removes the stream its SDP names, else those with its message
 /// ID hash, else those with its o= line.
 ///
 /// Announcements aren't authenticated (RFC 2974 leaves that optional and no
-/// AES67 device uses it), so any host can add, change or delete entries.
+/// AES67 device uses it), so any host can add entries. It can change or
+/// delete only those that came from its own address.
 class SAPSessionTable {
 public:
     using Clock = std::chrono::steady_clock;
