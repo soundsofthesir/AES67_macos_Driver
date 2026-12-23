@@ -83,7 +83,7 @@ struct QuickStartView: View {
             // Note: .page() tab view style not available on macOS - using default
             .animation(.easeInOut, value: currentStep)
         }
-        .frame(width: 550, height: 740)  // room for the last page with a Launch at Login error
+        .frame(width: 550, height: 700)  // room for the last page with a Launch at Login error
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
@@ -611,7 +611,7 @@ struct FinishStep: View {
     private var hasStreams: Bool { !driverManager.streams.isEmpty }
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 16) {
             Spacer()
 
             // Icon
