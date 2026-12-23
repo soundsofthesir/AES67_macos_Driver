@@ -65,8 +65,8 @@ The real sandbox was less strict on macOS 26.0.1. [Spike S4](Spikes/S4-Config-St
 - The driver gets the client's process ID ([`SetPropertyData`](https://developer.apple.com/documentation/coreaudio/audioserverplugindriverinterface/setpropertydata)), which the header says is often 0. libASPL's setter doesn't pass it on, but the `SetPropertyData` override gets it. In step 0 it was the client's own each time, on macOS 15.8.3. For clients of the device, [`AudioServerPlugInClientInfo`](https://developer.apple.com/documentation/coreaudio/audioserverpluginclientinfo) links the process ID to a bundle ID. Both are weak proof: macOS uses process IDs again, and any program can be built with any bundle ID.
 - The header describes no access control. Any process that can use Core Audio must be assumed able to write.
 - Apple gives no size limit. Step 0 showed on macOS 15.8.3 that 1 MB passes, read and written. With 256 streams, the status is at most about 150 KB. The stream list is about 220 KB with names of 64 characters, and at most about 960 KB with every text at its [limit](#properties). Only a `streams.json` edited by hand, with fields or entries that the driver doesn't use, can make it larger.
-- A slow getter or setter holds up calls to our device. In step 0, on macOS 15.8.3, a getter that took 2 seconds made another process's call to the probe wait almost as long, but calls to other devices didn't wait. Whether it can interrupt sound is **[not confirmed]**. Both must return at once.
-- A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. Step 0 showed on macOS 15.8.3 that they don't leak: the driver host didn't grow in 10,000 reads and 10,000 writes of 4 KB.
+- A slow getter holds up other calls to its device. Step 0 showed this on macOS 15.8.3 with the probe's device: while a getter took 2 seconds, another process's call to the probe waited almost as long, but calls to other devices didn't wait. Whether a slow getter can interrupt sound is **[not confirmed]**. The probe didn't test a slow setter. Both must return at once.
+- A developer [reported a memory leak](https://developer.apple.com/forums/thread/714936) in the driver host when property lists were written on macOS 12.5.1. We found no answer from Apple. Text values avoid the property list parsing named there. Step 0 showed on macOS 15.8.3 that they don't leak in the driver host: it didn't grow in 10,000 reads and 10,000 writes of 4 KB. `coreaudiod` stayed at 6.4 MB over the reads and grew from 6.4 to 6.9 MB over the writes. The probe doesn't judge that, because other apps use `coreaudiod` too.
 - libASPL's tracer writes several lines to the system log for each property call ([`Tracer.hpp`](https://github.com/gavv/libASPL/blob/v3.1.2/include/aspl/Tracer.hpp)). The driver uses the default tracer, so an app that reads status once a second would fill the log. Step 2 gives the driver a tracer that skips our properties.
 
 ### XPC with a Mach service
@@ -211,7 +211,7 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 |---|---|---|---|
 | 0 | [Probe](#step-0-probe) | nothing | It builds |
 | 1 | Messages: `aesi`, `aess` and `aesl` as JSON, as plain functions. In a second PR, a small `StreamManager` change that stores why a start failed | nothing | A stream whose start fails reports the reason, and none once it runs. Linux and macOS: exact text for fixed input, text from the network escaped, the largest list, sample files kept for step 4 |
-| 2 | The driver publishes them, with the control thread. A tracer that skips them | 0 (items 1, 5, 7 and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
+| 2 | The driver publishes them, with the control thread. A tracer that skips them | 0 (items 1 (reading), 5, 7 (calls) and 8), 1 | Read them from a device in the test. A read returns while `streamsMutex_` is held. The thread sleeps without readers. ThreadSanitizer with reads during adds and removes |
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
 | 5 | #141 part 1 (saved file), then #141 part 3 (start, stop, retry): two PRs | [#464](https://github.com/soundsofthesir/AES67_macos_Driver/pull/464) | Existing tests pass unchanged, and each part gets its own |
@@ -228,7 +228,7 @@ Where the steps stand on 23 December 2026:
 - **Can start now:** step 2. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once. Steps 3 and 4 need only step 2.
 - **Wait for the key file (item 6) on a real Mac with SIP on:** step 6 for the key that only root can read, and step 8a for the one that administrators can read. Steps 8b, 9 and 10 come after those. Steps 8a and 9 also need answers from the [owner](#questions-for-the-owner).
 
-macOS 26 can still change step 2, if reads give old values there (item 8).
+macOS 26 can still change step 2, if reads give old values there (item 8). It can change step 6 too, if writes fail there (items 1, 2 and 4) or other clients see them (item 9).
 
 ### What each step needs from the StreamManager split
 
@@ -260,7 +260,7 @@ A small driver and client next to the other spikes in `Tools/`, to run once on a
 9. Whether another client can see a value that a client wrote, by reading the property or through a listener.
 10. Whether the driver host reaches a Mach service of ours, listed in the probe's Info.plist and offered by a small LaunchDaemon that comes with the probe.
 
-If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same. On macOS 15.8.3 neither happened.
+If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same. On macOS 15.8.3 none of this happened.
 
 `.github/workflows/control-probe.yml` runs the probe on a CI runner, and starts only by hand. The run showed that a driver can be installed, loaded and removed on a `macos-15` runner. So the AES67 driver could perhaps be tested there through Core Audio every night. Nobody has tried that yet. [S5](Spikes/S5-Control-Channel.md#on-a-github-runner) says which answers count for a real Mac.
 

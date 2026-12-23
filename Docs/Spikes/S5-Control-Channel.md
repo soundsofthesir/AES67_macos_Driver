@@ -1,6 +1,6 @@
 # Spike S5: what Core Audio carries between an app and the driver (#27)
 
-**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. Items 6, 7 and 10 still need a real Mac. See [Results](#results).
+**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. [Results](#results) says what is still open.
 
 CI builds the probe, and tests its scripts with stand-ins for the commands that change the system.
 
@@ -87,7 +87,7 @@ What is different there, as the [first run](#results) showed. Another image can 
 | 8 | Yes |
 | 5 | Yes for a pass. Run it again after a fail, because the machine is shared. "Not tested" can mean that it was too slow for 10,000 calls in 2 minutes |
 | 6 | Yes if SIP is on. If it is off, a fail counts, and a pass needs a real Mac |
-| 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. The sound part never counts, so item 7 still needs a real Mac |
+| 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. If they didn't wait, that counts too. The sound part never counts, so item 7 still needs a real Mac |
 | 10 | As item 6 |
 
 If the probe doesn't load on a runner, that says nothing about a real Mac.
@@ -141,7 +141,7 @@ The last column follows the table [above](#on-a-github-runner). "Yes" means for 
 | 2 | Pass. The administrator and `nobody` could both read and write | Yes. `nobody` isn't a real standard account |
 | 3 | Pass. The driver saw the client's own process ID on reads and writes, and its error code reached the client | Yes, as item 2 |
 | 4 | Pass. The listener got one notification, then read the new value | Yes, as item 2 |
-| 5 | Pass. The driver host had 4.2 MB before and after 10,000 reads, and again before and after 10,000 writes | Yes |
+| 5 | Pass. The driver host had 4.2 MB before and after 10,000 reads, and again before and after 10,000 writes. `coreaudiod` went from 6.4 to 6.9 MB over the writes, which the probe doesn't judge because other apps use it too | Yes, for the driver host |
 | 6 | Pass. Only root read the key file with mode 0600. Root and the administrator read the one with mode 0640, and `nobody` read neither | **Not yet**, because SIP was off |
 | 7 | Pass. During a read of 2 seconds, no call to another device took longer than 0.8 ms. A call to the probe itself waited almost 2 seconds. The silence played without a gap | **Only in part.** The calls to other devices count. The sound doesn't, because the output was a virtual one |
 | 8 | Pass. 50 reads in 12 seconds gave 13 different values, and none was old | Yes |
