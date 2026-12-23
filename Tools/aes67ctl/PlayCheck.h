@@ -34,6 +34,7 @@ struct ThisMac {
     std::string networkInterface;
     std::optional<PtpHere> ptp;
     std::optional<std::vector<SavedStreamEntry>> streams;  ///< streams.json
+    std::vector<std::string> addresses;                    ///< IPv4, of all interfaces
 };
 
 /// Counts the packets arriving on a stream's group. Tests pass their own.
@@ -47,9 +48,10 @@ PacketCounter countOn(const std::string& interfaceAddress);
 /// driver can take.
 std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac& mac, const PacketCounter& count);
 
-/// Whether `announced` is a send stream of this Mac: the same group, port and
-/// session ID as one in streams.json.
-bool isSentHere(const SDPSession& announced, const ThisMac& mac);
+/// Whether `announced`, which came from the address `sender`, is a send stream
+/// of this Mac: the same group, port and session ID as one in streams.json. The
+/// sender counts because streams.json can be a copy from another Mac.
+bool isSentHere(const SDPSession& announced, const std::string& sender, const ThisMac& mac);
 
 /// The one sender the driver takes a receive stream from, or "" for any: its
 /// source address is empty, 0.0.0.0 or not an IPv4 address (#107).

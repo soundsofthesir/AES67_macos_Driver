@@ -167,8 +167,9 @@ void readLock(const PtpLog& log, PtpHere& ptp) {
     ptp.isLogCutOff = log.isCutOff;
 }
 
-bool isSentHere(const SDPSession& announced, const ThisMac& mac) {
+bool isSentHere(const SDPSession& announced, const std::string& sender, const ThisMac& mac) {
     if (!mac.streams || announced.sessionID == 0) return false;
+    if (std::find(mac.addresses.begin(), mac.addresses.end(), sender) == mac.addresses.end()) return false;
     return std::any_of(mac.streams->begin(), mac.streams->end(), [&announced](const SavedStreamEntry& entry) {
         return entry.config && entry.config->enabled && Setup::directionOf(entry) == Setup::Direction::Send &&
                entry.config->sdp.connectionAddress == announced.connectionAddress &&

@@ -826,6 +826,7 @@ int setup(const Args& args) {
 ThisMac lookAtThisMac(const std::string& interfaceName) {
     ThisMac mac;
     mac.networkInterface = interfaceName;
+    mac.addresses = localIPv4Addresses();
     ClockSourceSetting clockSource;
     mac.streams = loadStreams(std::cerr, &clockSource);
     std::optional<std::string> text;

@@ -176,7 +176,7 @@ void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac
     std::vector<std::vector<std::string>> problems(sessions.size());
     std::vector<std::thread> checks;
     for (size_t i = 0; i < sessions.size(); ++i) {
-        if (isSentHere(sessions[i].sdp, mac)) {
+        if (isSentHere(sessions[i].sdp, sessions[i].sourceAddress, mac)) {
             problems[i] = {"sent by this Mac"};
             continue;
         }

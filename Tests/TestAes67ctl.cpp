@@ -2207,26 +2207,32 @@ void testBrowseOwnStream() {
     std::cout << "#637: browse says that a stream is this Mac's own" << std::endl;
     SDPSession announced = discovered("Stage", "239.69.1.1", 48000, 1).sdp;
     announced.sessionID = 1;  // as in RtspTest::sdpNamed()
+    const std::string own = "10.46.70.21";
     ThisMac mac = lockedMac();
+    mac.addresses = {"127.0.0.1", own, "192.168.1.5"};
     SavedStreamEntry sent = savedReceive("239.69.1.1", 2, 0);
     if (!sent.config) return;
     sent.config->sdp.direction = "sendonly";
     sent.config->sdp.sessionID = 1;
     mac.streams = std::vector<SavedStreamEntry>{sent};
     PersistedStreamConfig& saved = *mac.streams->front().config;
-    CHECK(isSentHere(announced, mac), "the same group, port and session ID");
+    CHECK(isSentHere(announced, own, mac), "the same group, port and session ID");
+    CHECK(isSentHere(announced, "192.168.1.5", mac), "from another interface of this Mac");
+    CHECK(!isSentHere(announced, "10.46.70.20", mac), "another Mac with the same streams.json");
     saved.sdp.sessionID = 2;
-    CHECK(!isSentHere(announced, mac), "another device sends to the same group");
+    CHECK(!isSentHere(announced, own, mac), "another device sends to the same group");
     saved.sdp.sessionID = 1;
     saved.sdp.port = 5006;
-    CHECK(!isSentHere(announced, mac), "another port");
+    CHECK(!isSentHere(announced, own, mac), "another port");
     saved.sdp.port = 5004;
     saved.enabled = false;
-    CHECK(!isSentHere(announced, mac), "the send stream is off");
+    CHECK(!isSentHere(announced, own, mac), "the send stream is off");
     saved.enabled = true;
     saved.sdp.direction = "recvonly";
-    CHECK(!isSentHere(announced, mac), "a receive stream");
-    CHECK(!isSentHere(announced, ThisMac{}), "streams.json can't be read");
+    CHECK(!isSentHere(announced, own, mac), "a receive stream");
+    ThisMac unreadable = mac;
+    unreadable.streams.reset();
+    CHECK(!isSentHere(announced, own, unreadable), "streams.json can't be read");
 
     saved.sdp.direction = "sendonly";
     RtspTest::TestServer server([](int cseq) { return RtspTest::Reply{{}, {RtspTest::describeReply(cseq, "Stage")}}; });
@@ -2237,6 +2243,15 @@ void testBrowseOwnStream() {
     std::cout.rdbuf(stdoutBuffer);
     CHECK(timesIn(out.str(), "  127.0.0.1  Stage\n    sent by this Mac\n") == 1 && timesIn(out.str(), "\n") == 2,
           "and nothing else: " << out.str());
+
+    mac.addresses = {own};
+    std::ostringstream other;
+    std::cout.rdbuf(other.rdbuf());
+    browse("127.0.0.1", std::chrono::seconds(1), [&mac] { return mac; }, [] { return std::vector<MdnsService>{}; },
+           [&server] { return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, server.port()}}; }, nmosFinders({}));
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(timesIn(other.str(), "  127.0.0.1  Stage\n") == 1 && timesIn(other.str(), "sent by this Mac") == 0,
+          "another Mac's stream is checked: " << other.str());
 }
 
 void testBrowseUnreadable() {
