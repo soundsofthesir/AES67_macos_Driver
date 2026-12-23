@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "ChannelAllocator.h"
 #include "SilenceNotices.h"
+#include "StreamAnnouncer.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
 #include "StreamLifecycle.h"
@@ -420,9 +421,7 @@ public:
 
 private:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    std::function<std::string(const std::string&)> announceAddressForTesting_;  // guarded by streamsMutex_
-    std::function<uint64_t()> ntpSecondsForTesting_;                            // guarded by streamsMutex_
-    bool failNewTransmitterStartsForTesting_{false};                            // guarded by streamsMutex_
+    bool failNewTransmitterStartsForTesting_{false};  // guarded by streamsMutex_
 #endif
     using Lifecycle = StreamLifecycle<RTPReceiver, RTPTransmitter>;
 
@@ -438,7 +437,6 @@ private:
         std::string networkInterface;  // as configured (saved with the stream)
         uint8_t dscp{kDscpRtp};        // TX only: DSCP mark (saved with the stream)
         PersistedStreamConfig saved;   // the stream's entry in the file: its description, times and unknown fields
-        std::string announcedSdp;      // the SDP last announced, without its version
         std::optional<PtpGrandmaster> refClockWarnedFor;  // RX: followed grandmaster last warned of
         // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
         // reports of packets that never came.
@@ -521,9 +519,8 @@ private:
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
     void notifyStreamStatusChanged(const StreamInfo& info);
 
-    // Announce a running TX stream over SAP, or withdraw it when it isn't
-    // running or has no address (caller holds streamsMutex_). After a change
-    // of its interface, from a new socket
+    // Have a TX stream announced while it runs, or withdrawn when it doesn't,
+    // and its RTCP reports sent (caller holds streamsMutex_)
     void announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged = false);
 
     // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
@@ -579,7 +576,7 @@ private:
     // Data members
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
     TxContext txContext_;                   // RTP transmitters send from here (Core Audio → Network)
-    SAPAnnouncer announcer_;                // announces TX streams while they run
+    StreamAnnouncer announcer_;             // announces TX streams while they run; guarded by streamsMutex_
     const std::unique_ptr<RtcpReporter> rtcp_;  // reports on streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
     ChannelAllocator channels_;  // guarded by streamsMutex_

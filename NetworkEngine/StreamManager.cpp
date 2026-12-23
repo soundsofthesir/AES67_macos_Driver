@@ -7,7 +7,6 @@
 #include "StreamManager.h"
 #include "Clock/HostTime.h"
 #include "LogText.h"
-#include "NetworkInterfaceDetection.h"
 #include "SendDescription.h"
 #include "StreamAddress.h"
 #include "../Driver/DebugLog.h"
@@ -29,8 +28,7 @@ namespace AES67 {
 namespace {
 
 bool isUnicastStream(const SDPSession& sdp) {
-    const auto address = parseStreamAddress(sdp.connectionAddress);
-    return address && !IN_MULTICAST(*address);
+    return isUnicastAddress(sdp.connectionAddress);
 }
 
 SdpPtpClock clockOf(const StreamManager::PtpGrandmaster& grandmaster) {
@@ -360,7 +358,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     // Stop receiver/transmitter
     it->second.lifecycle.stop();
     if (it->second.transmitter()) {
-        announcer_.withdraw(id);
+        announcer_.remove(id);
     }
     stopRtcp(id);
 
@@ -390,7 +388,7 @@ void StreamManager::removeAllStreams() {
     for (auto& pair : streams_) {
         pair.second.lifecycle.stop();
         if (pair.second.transmitter()) {
-            announcer_.withdraw(pair.first);
+            announcer_.remove(pair.first);
         }
         stopRtcp(pair.first);
         channels_.removeMapping(directionOf(pair.second), pair.first);
@@ -1116,72 +1114,24 @@ std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& 
 
 void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged) {
     followRtcp(id, managed);  // on unicast streams too
-    // SAP announces multicast sessions; a unicast stream goes to one receiver
-    if (isUnicastStream(managed.sdp)) {
-        return;
-    }
     // A transmitter that failed to start sends nothing
     if (!managed.transmitter() || !managed.transmitter()->isRunning()) {
         announcer_.withdraw(id);
         return;
     }
-    std::string address = NetworkInterfaceDetection::resolveIPv4Address(managed.networkInterface,
-                                                                        managed.sdp.connectionAddress);
-#ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    if (announceAddressForTesting_) {
-        address = announceAddressForTesting_(managed.networkInterface);
-    }
-#endif
-    if (address.empty()) {
-        // An earlier announcement names an address the stream no longer has
-        AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is withdrawn",
-                   managed.networkInterface.c_str(), managed.sdp.sessionName.c_str());
-        announcer_.withdraw(id);
-        return;
-    }
-
-    std::optional<SdpPtpClock> grandmaster;
-    std::string localMac;
-    if (ptpGrandmaster_) {
-        grandmaster = clockOf(*ptpGrandmaster_);
-    } else {
-        localMac = NetworkInterfaceDetection::getMACAddressForIPAddress(address);
-    }
-    SDPSession sdp = describeSend(managed.sdp, managed.networkInterface, address, grandmaster, localMac);
-
-    // RFC 8866: a changed description gets a new version
-    sdp.sessionVersion = 0;
-    const std::string unversioned = SDPParser::generate(sdp);
-    if (unversioned != managed.announcedSdp) {
-        uint64_t versionFloor = ntpSeconds();
-#ifdef AES67_STREAM_MANAGER_TEST_HOOK
-        if (ntpSecondsForTesting_) {
-            versionFloor = ntpSecondsForTesting_();
-        }
-#endif
-        managed.sdp.sessionVersion = std::max(managed.sdp.sessionVersion + 1, versionFloor);
-        managed.announcedSdp = unversioned;
-    }
-    sdp.sessionVersion = managed.sdp.sessionVersion;
-
-    const std::string description = SDPParser::generate(sdp);
-    const bool fromAddress = NetworkInterfaceDetection::sendAddress(managed.networkInterface).s_addr != 0;
-    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
-        AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
-                      "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
-                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
-    }
+    const auto grandmaster = ptpGrandmaster_ ? std::make_optional(clockOf(*ptpGrandmaster_)) : std::nullopt;
+    announcer_.announce(id, managed.sdp, managed.networkInterface, grandmaster, interfaceChanged);
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
 void StreamManager::setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
-    announceAddressForTesting_ = std::move(resolve);
+    announcer_.setAddressForTesting(std::move(resolve));
 }
 
 void StreamManager::setNtpSecondsForTesting(std::function<uint64_t()> now) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
-    ntpSecondsForTesting_ = std::move(now);
+    announcer_.setNtpSecondsForTesting(std::move(now));
 }
 
 bool StreamManager::stopTransmitterForTesting(const StreamID& id) {
