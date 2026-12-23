@@ -16,28 +16,18 @@ jobs:
       max-parallel: 10
       matrix:
         run:
-          - 372001 372040 low base fix
-          - 372041 372080 low base fix
-          - 372081 372120 low base fix
-          - 372121 372160 low base fix
-          - 372161 372200 low base fix
-          - 372201 372240 low base fix
-          - 372241 372280 low base fix
-          - 372281 372320 low base fix
-          - 372001 372020 wide base fix
-          - 372021 372040 wide base fix
-          - 372041 372060 wide base fix
-          - 372061 372080 wide base fix
-          - 372081 372100 wide base fix
-          - 372101 372120 wide base fix
-          - 372121 372140 wide base fix
-          - 372141 372160 wide base fix
-          - 372001 372040 busy base fix
-          - 372041 372080 busy base fix
-          - 363001 363320 path base nolast fix
-          - 363001 363080 low fixuq
-          - 363081 363160 low fixuq
-          - 363001 363040 wide fixuq
+          - 372001 372080 low fix
+          - 372081 372160 low fix
+          - 372161 372240 low fix
+          - 372241 372320 low fix
+          - 372001 372040 wide fix
+          - 372041 372080 wide fix
+          - 372081 372120 wide fix
+          - 372121 372160 wide fix
+          - 372001 372080 busy fix
+          - 373001 373040 busy base fix
+          - 373041 373080 busy base fix
+          - 363001 363320 path fix
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
