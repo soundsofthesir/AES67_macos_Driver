@@ -77,6 +77,7 @@ pr "the workflow" "$all" true M .github/workflows/ci.yml
 pr "another workflow" "" false M .github/workflows/fuzz.yml
 pr "clang-tidy's script" "" true M .github/scripts/clang-tidy-changed.py
 pr "the release and fuzz report scripts" "" false M .github/scripts/check-release-tag.sh M .github/scripts/report-fuzz-failure.sh M .github/scripts/test-workflow-scripts.sh
+pr "the check of the test lists" "" false M .github/scripts/check-test-lists.sh
 pr "the libASPL clone" "$all" true M .github/scripts/clone-libaspl.sh
 pr "a script that all three jobs run" "$all" true M .github/scripts/test-summary.py
 
