@@ -68,6 +68,9 @@ enum DriverMessage {
         /// The BSD name of the interface that PTP uses now. Nil while it uses
         /// none, and from a driver before protocol 1.2.
         var networkInterface: String?
+        /// Whether the settings name the interface. If not, PTP can move to
+        /// another one. Nil from a driver before protocol 1.2.
+        var fixedInterface: Bool?
     }
 
     struct StreamStatus: Decodable, Equatable {
@@ -204,6 +207,7 @@ enum DriverMessage {
         var sourceAddress: String?
         /// The sender, as its SDP names it
         var originAddress: String?
+        var payloadType: Int?
         var encoding: String?
         var sampleRate: Double?
         var channels: Int?
@@ -216,10 +220,16 @@ enum DriverMessage {
 }
 
 extension DriverMessage.Entry {
+    var isMulticast: Bool {
+        var parsed = in_addr()
+        guard let address, inet_pton(AF_INET, address, &parsed) == 1 else { return false }
+        return UInt32(bigEndian: parsed.s_addr) >> 28 == 0xE
+    }
+
     private enum CodingKeys: CodingKey { case enabled, networkInterface, sdp, mapping }
     private enum SDPKeys: CodingKey {
-        case sessionName, direction, connectionAddress, port, sourceAddress, originAddress, encoding, sampleRate
-        case numChannels, ptime
+        case sessionName, direction, connectionAddress, port, sourceAddress, originAddress, payloadType, encoding
+        case sampleRate, numChannels, ptime
     }
     private enum MappingKeys: CodingKey { case streamID, streamName, deviceChannelStart, deviceChannelCount }
 
@@ -235,6 +245,7 @@ extension DriverMessage.Entry {
             port = sdp.valid(.port)
             sourceAddress = sdp.text(.sourceAddress)
             originAddress = sdp.text(.originAddress)
+            payloadType = sdp.valid(.payloadType)
             encoding = sdp.text(.encoding)
             sampleRate = sdp.valid(.sampleRate)
             channels = sdp.valid(.numChannels)

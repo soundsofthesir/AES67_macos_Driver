@@ -178,6 +178,7 @@ JsonValue toJSON(const PtpStatus& ptp) {
     }
     addSentence("pathDelayReport", ptp.pathDelayReport);
     if (ptp.networkInterface) json.add("networkInterface", textValue(*ptp.networkInterface));
+    json.add("fixedInterface", JsonValue::boolean(ptp.fixedInterface));
     return json;
 }
 

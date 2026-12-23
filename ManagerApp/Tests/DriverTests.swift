@@ -26,6 +26,8 @@ private final class FakeDriver: DriverSource {
     func listenToStreamList(of device: AudioObjectID) { listDevices.append(device) }
     func findDevice() -> AudioObjectID? { device }
     func isInstalled() -> Bool { installed }
+    var userAnswer: [DeviceUser]? = [reaper]
+    func users(of device: AudioObjectID) -> [DeviceUser]? { userAnswer }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         if Thread.isMainThread { readOnMainThread = true }
@@ -56,7 +58,8 @@ private struct Samples {
 
     func driver() -> FakeDriver {
         let driver = FakeDriver()
-        driver.texts = [.version: "0.1.0 build 24 (abc1234)", .info: info, .status: status, .streams: list]
+        driver.texts = [.version: "0.1.0 build 24 (abc1234)", .info: info, .status: status, .streams: list,
+                        .descriptions: descriptions]
         return driver
     }
 
@@ -84,6 +87,11 @@ func testDriver(messagesFolder: String) {
         testLateProperties(samples)
         testStatusReads(samples)
         testDriverEvents(samples)
+        testDescriptions(samples)
+        testPtpInterface(samples)
+        testUsers(samples)
+        testProcessList()
+        testFailingSends(samples)
         testMonitor(samples)
     } catch {
         expectTrue(false, "driver messages: \(error)")
@@ -104,7 +112,7 @@ private func testSampleMessages(_ samples: Samples) throws {
                                    isGrandmaster: false, offsetSamples: -0.125, pathDelayNs: 1250.5,
                                    ignoredGrandmaster: nil, otherDomain: nil,
                                    pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
-                                   networkInterface: "en0"),
+                                   networkInterface: "en0", fixedInterface: true),
                "PTP")
     expectTrue(status.streams.map(\.networkInterface) == ["en0", nil, nil], "interface of each stream")
     expectTrue(status.streams.map(\.runningForMs) == [360_500, nil, nil], "how long each stream runs")
@@ -124,7 +132,8 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(noMaster.clock.source == .internal && noMaster.ptp?.state == .acquiring, "no master")
     expectTrue(noMaster.ptp?.ignoredGrandmaster?.hasSuffix("not in expectedGrandmasters") == true &&
                    noMaster.ptp?.otherDomain?.hasPrefix("no master on domain 0") == true, "sentences")
-    expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil, "the other domain")
+    expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil
+                   && noMaster.ptp?.fixedInterface == false, "the other domain")
 
     let descriptions = try DriverMessage.decode(DriverMessage.Descriptions.self, from: samples.descriptions)
     expectTrue(descriptions.descriptions.map(\.id) == [status.streams[1].id], "stream with a description")
@@ -135,7 +144,7 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(list.revision == 7 && list.streams.map(\.readable) == [true, true, true, false], "list")
     expectTrue(list.streams[0].entry == .init(
         id: UUID(uuidString: firstID), isEnabled: true, name: "Bühne \"Links\" \\ 1\t\u{7}", direction: .receive,
-        address: "239.69.1.1", port: 5004, sourceAddress: nil, originAddress: "192.168.1.20", encoding: "L24",
+        address: "239.69.1.1", port: 5004, sourceAddress: nil, originAddress: "192.168.1.20", payloadType: 96, encoding: "L24",
         sampleRate: 48000, channels: 2, packetTimeMs: 1, networkInterface: "en0", firstDeviceChannel: 0,
         deviceChannels: 2), "entry")
     expectTrue(list.streams[1].entry.direction == .send && list.streams[1].entry.packetTimeMs == 0.125, "send entry")
@@ -485,6 +494,224 @@ private func testDriverEvents(_ samples: Samples) {
     session.handle(.coreAudioRestarted)
     expectTrue(data(session.connection)?.status?.madeAtMs == now &&
                    data(session.connection)?.streams.first?.change == nil, "no change across two loads")
+}
+
+private func testDescriptions(_ samples: Samples) {
+    let driver = samples.driver()
+    var now = sampleTime
+    let session = DriverSession(source: driver, now: { date(now) })
+    let sendID = UUID(uuidString: "66666666-7777-8888-9999-aaaaaaaaaaaa")!
+    func sdps() -> [UUID: String]? { data(session.connection)?.descriptions }
+    session.start()
+    session.setWatched(true)
+    session.readAgain()
+    expectTrue(sdps() == [:] && driver.reads[.descriptions] == nil, "nobody wants an SDP")
+    session.setWantsDescriptions(true)
+    expectTrue(sdps()?[sendID]?.hasPrefix("v=0\r\n") == true, "read at once")
+    for text in ["{", "{\"descriptions\": []}"] {
+        driver.texts[.descriptions] = text
+        session.readAgain()
+        expectTrue(sdps() == [:], "SDPs are \(text)")
+    }
+    driver.texts[.descriptions] = samples.descriptions
+    session.readAgain()
+    expectTrue(sdps()?.count == 1, "and there again")
+    now += 5000
+    session.readAgain()
+    expectTrue(sdps() == [:], "none with an old status")
+    now = sampleTime
+    session.readAgain()
+    session.setWantsDescriptions(false)
+    let reads = driver.reads[.descriptions]
+    session.readAgain()
+    expectTrue(sdps() == [:] && driver.reads[.descriptions] == reads, "nobody wants one any more")
+
+    // A driver before 1.2 doesn't have them
+    let older = samples.driver()
+    older.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 2", with: "Minor\": 1")
+    let olderSession = DriverSession(source: older, now: { date(sampleTime) })
+    olderSession.start()
+    olderSession.setWatched(true)
+    olderSession.setWantsDescriptions(true)
+    olderSession.readAgain()
+    expectTrue(older.reads[.descriptions] == nil && data(olderSession.connection)?.reportsInterfaces == false,
+               "an older driver isn't asked")
+}
+
+private func testPtpInterface(_ samples: Samples) {
+    let driver = samples.driver()
+    let session = DriverSession(source: driver, now: { date(sampleTime) })
+    session.start()
+    session.setWatched(true)
+    expectTrue(data(session.connection)?.ptpInterface == "en0", "PTP's interface")
+    // The driver names none once PTP can't use it
+    driver.texts[.status] = samples.status
+        .replacingOccurrences(of: "\"networkInterface\": \"en0\",\n\"fixedInterface\"", with: "\"fixedInterface\"")
+    session.readAgain()
+    expectTrue(data(session.connection)?.status?.ptp?.networkInterface == nil
+                   && data(session.connection)?.ptpInterface == "en0", "the last one stays")
+    // Another load can have other settings
+    driver.texts[.info] = samples.info.replacingOccurrences(of: "0f8fad5b", with: "cccccccc")
+    session.readAgain()
+    expectTrue(data(session.connection) != nil && data(session.connection)?.ptpInterface == nil, "not after a restart")
+
+    // It can have moved to another interface before that one failed too
+    driver.texts[.status] = samples.status
+        .replacingOccurrences(of: "\"fixedInterface\": true", with: "\"fixedInterface\": false")
+    session.readAgain()
+    expectTrue(data(session.connection)?.status?.ptp?.networkInterface == "en0"
+                   && data(session.connection)?.ptpInterface == nil, "none for certain if PTP chooses it")
+}
+
+private func testUsers(_ samples: Samples) {
+    let driver = samples.driver()
+    let session = DriverSession(source: driver, now: { date(sampleTime) })
+    func users() -> [DeviceUser]? { data(session.connection)?.users }
+    session.start()
+    session.setWantsUsers(true)
+    expectTrue(users() == nil, "nobody looks at the status")
+    session.setWatched(true)
+    expectTrue(users() == [reaper], "who uses the device")
+    driver.userAnswer = []
+    session.readAgain()
+    expectTrue(users() == [], "nobody any more")
+    driver.userAnswer = nil
+    session.readAgain()
+    expectTrue(users() == nil && data(session.connection)?.status != nil, "a macOS without the list")
+    driver.userAnswer = [browser]
+    driver.device = 8
+    session.handle(.coreAudioRestarted)
+    expectTrue(users() == [browser], "read again after a restart")
+    session.setWantsUsers(false)
+    expectTrue(users() == nil, "not wanted any more")
+    session.setWantsUsers(true)
+    driver.device = nil
+    session.handle(.devicesChanged)
+    expectTrue(data(session.connection) == nil, "no device")
+}
+
+/// Core Audio with processes by their objects
+private struct FakeProcesses: AudioProcessSource {
+    struct Process {
+        var id: Int32?
+        var input: [AudioObjectID] = []
+        var output: [AudioObjectID] = []
+        var isRunningInput = false
+        var isRunningOutput = false
+    }
+    var list: [AudioObjectID]?
+    var known: [AudioObjectID: Process] = [:]
+    static let microphone: AudioObjectID = 3, speakers: AudioObjectID = 4, headset: AudioObjectID = 5
+
+    func canUse(_ device: AudioObjectID, _ direction: StreamDirection) -> Bool {
+        device != (direction == .receive ? Self.speakers : Self.microphone)
+    }
+    func processes() -> [AudioObjectID]? { list }
+    func processID(of process: AudioObjectID) -> Int32? { known[process]?.id }
+    func devices(of process: AudioObjectID, _ direction: StreamDirection) -> [AudioObjectID] {
+        (direction == .receive ? known[process]?.input : known[process]?.output) ?? []
+    }
+    func isRunning(_ process: AudioObjectID, _ direction: StreamDirection) -> Bool {
+        (direction == .receive ? known[process]?.isRunningInput : known[process]?.isRunningOutput) ?? false
+    }
+}
+
+private func testProcessList() {
+    func users(_ list: [AudioObjectID]?, _ known: [AudioObjectID: FakeProcesses.Process] = [:]) -> [DeviceUser]? {
+        deviceUsers(of: 7, from: FakeProcesses(list: list, known: known))
+    }
+    // Core Audio has the device in both lists, also of a process that only plays
+    let both = FakeProcesses.Process(id: 501, input: [7], output: [7], isRunningInput: true, isRunningOutput: true)
+    let player = FakeProcesses.Process(id: 7332, input: [7], output: [7], isRunningOutput: true)
+    expectTrue(users(nil) == nil, "a macOS without the list")
+    expectTrue(users([]) == [], "no process")
+    expectTrue(users([90, 91], [90: both, 91: player]) == [reaper, browser], "two at once, one of both directions")
+    expectTrue(users([90, 91], [91: player]) == [browser], "one that has gone since the list was read")
+    var ended = player
+    ended.id = nil
+    expectTrue(users([91], [91: ended]) == [], "one that goes before its ID is read")
+    var stopped = player
+    stopped.isRunningOutput = false
+    expectTrue(users([91], [91: stopped]) == [], "open, but not running")
+    let elsewhere = FakeProcesses.Process(id: 5, input: [3], output: [], isRunningInput: true)
+    expectTrue(users([90], [90: elsewhere]) == [], "records from another device")
+
+    // With other devices too: what Core Audio says can be about those
+    func directions(_ others: [AudioObjectID], input: Bool = true, output: Bool = true) -> String {
+        let used = [7] + others
+        let user = users([90], [90: .init(id: 5, input: used, output: used, isRunningInput: input, isRunningOutput: output)])
+        return [user?.first?.isRecording == true ? "records" : nil, user?.first?.isPlaying == true ? "plays" : nil]
+            .compactMap { $0 }.joined(separator: " ")
+    }
+    expectEqual(directions([FakeProcesses.microphone]), "plays", "a microphone of another device")
+    expectEqual(directions([FakeProcesses.speakers]), "records", "speakers of another device")
+    expectEqual(directions([FakeProcesses.headset]), "records plays", "another device of both directions")
+    expectEqual(directions([FakeProcesses.microphone, FakeProcesses.speakers]), "records plays", "two other devices")
+    expectEqual(directions([FakeProcesses.headset], input: false), "plays", "only plays")
+    expectEqual(directions([FakeProcesses.headset], output: false), "records", "only records")
+
+    // This Mac's own list, which has no such device
+    if let list = CoreAudioProcesses().processes() {
+        expectTrue(deviceUsers(of: kAudioObjectUnknown, from: CoreAudioProcesses()) == [], "\(list.count) processes")
+    }
+}
+
+/// While a network is off, the driver says that its send streams run. It starts
+/// them again after longer and longer pauses.
+private func testFailingSends(_ samples: Samples) {
+    let driver = samples.driver()
+    let id = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+    func useAddress(_ address: String) {
+        driver.texts[.streams] = """
+            {"revision": 1, "streams": [{"entry": {"sdp": {"direction": "sendonly", "connectionAddress": "\(address)"},
+             "mapping": {"streamID": "\(id)"}}, "readable": true}]}
+            """
+    }
+    useAddress("239.69.1.2")
+    var time = sampleTime
+    let session = DriverSession(source: driver, now: { date(time) })
+    func expectActivity(sent: Int, failed: Int, runningFor running: Int, _ expected: StreamActivity?, _ name: String) {
+        time += 1000
+        driver.texts[.status] = """
+            {"madeAtMs": \(time), "clock": {"source": "internal", "sampleRate": 48000, "stable": false, "domain": 0},
+             "streams": [{"id": "\(id)", "direction": "send", "state": "running", "connected": true,
+             "runningForMs": \(running),
+             "counters": {"packetsSent": \(sent), "sendErrors": \(failed), "bytesSent": 1, "packetsSkipped": 0}}]}
+            """
+        session.readAgain()
+        expectLast(expected, name)
+    }
+    var history = FaultHistory()
+    func expectLast(_ expected: StreamActivity?, _ name: String) {
+        guard let reading = data(session.connection) else { return expectTrue(false, "\(name): connected") }
+        history.add(reading, at: date(time))
+        let stream = reading.streams.first
+        expectTrue(stream?.activity == expected, "\(name): \(String(describing: stream?.activity))")
+        expectTrue((stream?.runningSince == nil) == (expected == .noNetwork), "\(name): since")
+    }
+    session.start()
+    session.setWatched(true)
+    expectActivity(sent: 9000, failed: 500, runningFor: 3_600_000, .playing, "old failures")
+    expectActivity(sent: 10_000, failed: 500, runningFor: 3_601_000, .playing, "runs")
+    expectActivity(sent: 10_300, failed: 1200, runningFor: 3_602_000, .playing, "some still went out")
+    expectActivity(sent: 10_300, failed: 2200, runningFor: 200, .noNetwork, "the driver started it again")
+    expectActivity(sent: 10_300, failed: 3200, runningFor: 1200, .noNetwork, "every packet fails")
+    expectActivity(sent: 10_300, failed: 9200, runningFor: 7200, .noNetwork, "long after the driver's last try")
+    expectActivity(sent: 10_900, failed: 9600, runningFor: 600, .playing, "the network is back")
+    expectActivity(sent: 10_900, failed: 9605, runningFor: 1600, .playing, "a few failures")
+    expectActivity(sent: 0, failed: 1000, runningFor: 1000, .noNetwork, "counts from 0 again")
+
+    // The window closes and opens
+    session.setWatched(false)
+    session.setWatched(true)
+    expectLast(nil, "one reading alone")
+    expectTrue(history.records.first?.isOver == false, "the fault isn't over")
+    expectActivity(sent: 0, failed: 2000, runningFor: 2000, .noNetwork, "it goes on")
+    expectTrue(history.records.count == 2, "still the same fault: \(history.records.map(\.text))")
+
+    useAddress("10.46.70.20")
+    session.handle(.streamListChanged)
+    expectActivity(sent: 0, failed: 3000, runningFor: 3000, .playing, "to one receiver, which can be off")
 }
 
 // MARK: - Monitor

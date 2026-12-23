@@ -26,3 +26,5 @@ done
 swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$BUILD/modules" -o "$BUILD/Pictures" \
     Models/*.swift "${VIEWS[@]}" Tests/Situations.swift Tests/Pictures/main.swift
 "$BUILD/Pictures" Resources "$PICTURES"
+# With scroll bars that always show, as with a mouse
+"$BUILD/Pictures" Resources "$PICTURES" -AppleShowScrollBars Always
