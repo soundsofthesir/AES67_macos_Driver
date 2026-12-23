@@ -10,6 +10,7 @@
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -457,8 +458,8 @@ void testAnotherSender() {
 
 // #543: the stream the clock follows shares the mapping with another stream,
 // and that one is placed again
-void testServoKeepsItsMarginWhenAnotherStreamMoves() {
-    std::cout << "The clock's stream stays in place, and its servo settled, when another stream is placed again" << std::endl;
+void testServoWhenAnotherStreamIsPlacedAgain() {
+    std::cout << "The clock's servo learns a new margin only if its stream moves with another one" << std::endl;
     constexpr int64_t kFrames = kFramesPerPacket;
     constexpr uint32_t kFirstTimestamp = 4800;
     constexpr int kSettle = 15000;  // packets of 1 ms: the servo needs a little over 10 s
@@ -468,11 +469,16 @@ void testServoKeepsItsMarginWhenAnotherStreamMoves() {
         uint32_t timestampOffset;  // of the clock's stream from the other one's
         uint32_t jump;             // of the other stream's timestamps
         int64_t delay;             // of the other stream's packets
+        int64_t transit;           // how much later the clock's stream arrives than the other one
+        bool goesAlong;            // it moves with the shared mapping
     };
     const Case cases[] = {
-        {"own anchor, the other sender restarts", 1500000000u, 3000000000u, 0},
-        {"shared mapping, the other sender restarts", 0, 3000000000u, 0},
-        {"own anchor, the other stream is later by 1.25 link offsets", 1500000000u, 0, kTestLinkOffset * 5 / 4},
+        {"own anchor, the other sender restarts", 1500000000u, 3000000000u, 0, 5, false},
+        {"shared mapping, the other sender restarts", 0, 3000000000u, 0, 5, false},
+        {"own anchor, the other stream is later by 1.25 link offsets", 1500000000u, 0, kTestLinkOffset * 5 / 4, 5,
+         false},
+        // Later in transit, so that it still fits its window after the move
+        {"shared mapping, the other stream is later by 1.25 link offsets", 0, 0, kTestLinkOffset * 5 / 4, 150, true},
     };
     for (const Case& c : cases) {
         RxHarness harness;
@@ -505,13 +511,17 @@ void testServoKeepsItsMarginWhenAnotherStreamMoves() {
             deliver(other, header(static_cast<uint16_t>(n), timestamp + (moved ? c.jump : 0)),
                     arrival + (moved ? c.delay : 0));
             // Another sender's packet doesn't tell where the clock's stream belongs
-            if (moved) deliver(clocked, header(20000, 77, kOtherSsrc), arrival + 5);
-            deliver(clocked, header(static_cast<uint16_t>(n), timestamp + c.timestampOffset), arrival + 5);
+            if (moved) deliver(clocked, header(20000, 77, kOtherSsrc), arrival + c.transit);
+            deliver(clocked, header(static_cast<uint16_t>(n), timestamp + c.timestampOffset),
+                    arrival + c.transit);
             if (moved && !source.stable()) ++unsettled;
         }
         CHECK(harness.networkTime.offset() != offsetBefore && other.getPlacementStatistics().reanchors == 1,
               c.what << ": the shared mapping should move once");
-        CHECK(unsettled == 0, c.what << ": the servo should keep its margin (unsettled for " << unsettled << " packets)");
+        CHECK((unsettled > 0) == c.goesAlong, c.what << ": the servo should " << (c.goesAlong ? "learn a new" : "keep its")
+                                                     << " margin (unsettled for " << unsettled << " packets)");
+        // With the old margin, the move would pull the rate by up to 2000 ppm
+        CHECK(std::fabs(source.ratio() - 1.0) < 1e-6, c.what << ": the rate should stay (" << source.ratio() << ")");
         const auto placement = clocked.getPlacementStatistics();
         CHECK(placement.lateDrops == 0 && placement.earlyDrops == 0 && placement.reanchors == 0,
               c.what << ": the clock's stream should play on (late " << placement.lateDrops << ", early "
@@ -535,7 +545,7 @@ int main() {
     testPlacedByTimestampUnderPtp();
     testPlacedByArrivalWithoutPtp();
     testAnotherSender();
-    testServoKeepsItsMarginWhenAnotherStreamMoves();
+    testServoWhenAnotherStreamIsPlacedAgain();
 
     std::cout << "\nRTPReceiver packets: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

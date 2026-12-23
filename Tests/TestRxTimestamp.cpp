@@ -964,28 +964,72 @@ void testRestartLeavesOtherStreamsAlone() {
     }
 }
 
+// A jump of up to two link offsets looks like drift, so the streams on the
+// shared mapping go along, and out of their windows. They must not move the
+// mapping back: each side would push the other out in turn
+void testJumpThatLooksLikeDriftSettles() {
+    std::cout << "After a jump of 1.1 to 1.9 link offsets every stream plays on (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int tenths : {11, 15, 19, -11, -15, -19}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream follower(f, mapping, 0xCCCC0003, 1000000);
+            SharedStream follower2(f, mapping, 0xDDDD0004, 1000000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            int64_t now = 1000000;
+            const auto step = [&] {
+                a.send(now);
+                follower.send(now + 1);
+                follower2.send(now + 2);
+                b.send(now + 3);
+                now += f.frames;
+            };
+            for (int i = 0; i < 20; ++i) step();
+            for (SharedStream* s : {&a, &follower, &follower2, &b}) s->startCounting();
+            a.timestamp += static_cast<uint32_t>(f.linkOffset * tenths / 10);
+            for (int i = 0; i < 20 * f.runPackets(); ++i) step();
+            CHECK(a.refused == f.runPackets() - 1 && a.placement.reanchors() == 1,
+                  f.name << ", " << tenths << ": A is silent for 50 ms once (" << a << ")");
+            for (const SharedStream* s : {&follower, &follower2}) {
+                CHECK(s->refused < f.runPackets() && s->placement.reanchors() == 1 && s->jumps == 0,
+                      f.name << ", " << tenths << ": so is a stream on the shared mapping, and then plays where it did ("
+                             << *s << ")");
+            }
+            CHECK(follower.last.position == follower2.last.position,
+                  f.name << ", " << tenths << ": two of them stay aligned");
+            CHECK(b.undisturbed(), f.name << ", " << tenths << ": one with its own anchor plays on (" << b << ")");
+        }
+    }
+}
+
 // The streams of one sender restart with it. They were aligned and must be
 // again, also if one of them restarts after the first has moved the mapping
 void testStreamsThatRestartTogetherStayAligned() {
     std::cout << "Streams of one sender are aligned again after it restarts (#543)" << std::endl;
     for (const Format& f : kSharedFormats) {
-        for (const int later : {0, 3, 2 * f.runPackets()}) {
-            NetworkTimeMapping mapping;
-            SharedStream a(f, mapping, kSsrcA, 1000);
-            SharedStream a2(f, mapping, kSsrcB, 1000);
-            int64_t now = 1000000;
-            const int packets = 6 * f.runPackets();
-            for (int i = 0; i < 20 + packets; ++i, now += f.frames) {
-                if (i == 20) a.timestamp = 3000000000u;
-                if (i == 20 + later) a2.timestamp = a.timestamp;
-                a.send(now);
-                a2.send(now + 7);
+        const auto tenth = static_cast<int32_t>(f.linkOffset / 10);
+        for (const int32_t jump : {2000000000, 19 * tenth, 15 * tenth, 11 * tenth, -11 * tenth, -15 * tenth, -19 * tenth}) {
+            for (const int later : {0, 3, 2 * f.runPackets()}) {
+                NetworkTimeMapping mapping;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                SharedStream a2(f, mapping, kSsrcB, 1000000);
+                int64_t now = 1000000;
+                const int packets = 6 * f.runPackets();
+                for (int i = 0; i < 20 + packets; ++i, now += f.frames) {
+                    if (i == 20) a.timestamp += static_cast<uint32_t>(jump);
+                    if (i == 20 + later) a2.timestamp = a.timestamp;
+                    a.send(now);
+                    a2.send(now + 1);
+                }
+                CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a2.last.verdict == RtpPlacement::Verdict::Accepted &&
+                          a.last.position == a2.last.position,
+                      f.name << ", jump " << jump << ", " << later << " packets later: aligned ("
+                             << a.last.position - a2.last.position << " off)");
+                CHECK(!a.placement.hasOwnAnchor() && !a2.placement.hasOwnAnchor(),
+                      f.name << ", jump " << jump << ", " << later << " packets later: both on the shared mapping");
+                // The first one's jump can silence it once, and its own once more
+                CHECK(a2.refused < 2 * f.runPackets(), f.name << ": the second is silent for 100 ms at most (" << a2 << ")");
             }
-            CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a2.last.verdict == RtpPlacement::Verdict::Accepted &&
-                      a.last.position == a2.last.position,
-                  f.name << ", " << later << " packets later: aligned (" << a.last.position - a2.last.position << " off)");
-            CHECK(!a.placement.hasOwnAnchor() && !a2.placement.hasOwnAnchor(), f.name << ": both on the shared mapping");
-            CHECK(a2.refused < f.runPackets(), f.name << ": the second is silent for 50 ms at most (" << a2 << ")");
         }
     }
 }
@@ -1839,6 +1883,7 @@ int main() {
     testUnconfirmedStreamIsPlacedAgain();
     testOwnAnchorStaysWhenAnotherStreamDrifts();
     testRestartLeavesOtherStreamsAlone();
+    testJumpThatLooksLikeDriftSettles();
     testStreamsThatRestartTogetherStayAligned();
     testRestartThatLosesTheRaceLeavesOthersAlone();
     testDriftIsBounded();
