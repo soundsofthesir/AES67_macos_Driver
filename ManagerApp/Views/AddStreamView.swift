@@ -179,7 +179,7 @@ struct AddStreamView: View {
                                 ForEach(sampleRates, id: \.self) { rate in
                                     HStack {
                                         Text(localized("%lld Hz", rate))
-                                        if rate != Int(driverManager.currentDeviceSampleRate) {
+                                        if let deviceRate, rate != Int(deviceRate) {
                                             Image(systemName: "exclamationmark.circle")
                                                 .foregroundColor(.orange)
                                                 .accessibilityLabel("Differs from device")
@@ -194,7 +194,7 @@ struct AddStreamView: View {
                         }
 
                         // Sample rate warning indicator
-                        if sampleRate != Int(driverManager.currentDeviceSampleRate) {
+                        if let deviceRate, sampleRate != Int(deviceRate) {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(.orange)
@@ -204,7 +204,7 @@ struct AddStreamView: View {
                                         .font(.caption)
                                         .foregroundColor(.orange)
                                     Text(localized("Device is set to %@",
-                                                   DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate)))
+                                                   DriverManager.formatSampleRate(deviceRate)))
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
@@ -238,14 +238,16 @@ struct AddStreamView: View {
                     }
 
                     Section("Channel Mapping") {
-                        HStack {
-                            Text("Current device sample rate:")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))
-                                .font(.caption)
-                                .fontWeight(.medium)
+                        if let deviceRate {
+                            HStack {
+                                Text("Current device sample rate:")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text(DriverManager.formatSampleRate(deviceRate))
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                            }
                         }
 
                         Text("Stream will be mapped to first available device channels")
@@ -288,19 +290,19 @@ struct AddStreamView: View {
                 .padding()
             }
             .frame(width: 500, height: 650)
-            .blur(radius: showMismatchAlert ? 2 : 0)
-            .disabled(showMismatchAlert)
+            .blur(radius: mismatchedDeviceRate != nil ? 2 : 0)
+            .disabled(mismatchedDeviceRate != nil)
 
             // Sample rate mismatch overlay
-            if showMismatchAlert {
+            if let mismatchedDeviceRate {
                 Color.black.opacity(0.3)
                     .ignoresSafeArea()
 
                 SampleRateMismatchAlert(
                     streamRate: UInt32(sampleRate),
-                    deviceRate: driverManager.currentDeviceSampleRate,
+                    deviceRate: mismatchedDeviceRate,
                     onChangeDevice: {
-                        handleChangeDeviceSampleRate()
+                        addStream(changesDeviceRate: true)
                     },
                     onCancel: {
                         showMismatchAlert = false
@@ -310,7 +312,17 @@ struct AddStreamView: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: showMismatchAlert)
+        .animation(.easeInOut(duration: 0.2), value: mismatchedDeviceRate != nil)
+    }
+
+    /// Nil when no driver is loaded
+    private var deviceRate: Double? { driverManager.currentDeviceSampleRate }
+
+    /// The device's rate while the mismatch overlay shows. The overlay goes
+    /// away when the driver does, or when the device gets the stream's rate.
+    private var mismatchedDeviceRate: Double? {
+        guard showMismatchAlert, let deviceRate, sampleRate != Int(deviceRate) else { return nil }
+        return deviceRate
     }
 
     // MARK: - Validation
@@ -356,6 +368,7 @@ struct AddStreamView: View {
     private var packetError: String? {
         packetSizeProblem(channels: UInt16(numChannels), sampleRate: UInt32(sampleRate), encoding: encoding,
                           packetTimeMs: standardPacketTimeMs(sampleRate: UInt32(sampleRate)), direction: .send)
+            ?? sendChannelProblem(channels: UInt16(numChannels), direction: .send)
     }
 
     private var validationFailureReason: String? {
@@ -369,31 +382,9 @@ struct AddStreamView: View {
         return freeChannelProblem
     }
 
-    private func addStream() {
+    private func addStream(changesDeviceRate: Bool = false) {
         guard let portNum = portNumber(port) else { return }
 
-        // Check for sample rate mismatch before adding
-        if sampleRate != Int(driverManager.currentDeviceSampleRate) {
-            showMismatchAlert = true
-            return
-        }
-
-        // No mismatch, add directly
-        performAddStream(portNum: portNum)
-    }
-
-    private func handleChangeDeviceSampleRate() {
-        guard let portNum = portNumber(port) else { return }
-
-        // Change device sample rate
-        if driverManager.changeDeviceSampleRate(to: Double(sampleRate)) {
-            showMismatchAlert = false
-            // Now add the stream
-            performAddStream(portNum: portNum)
-        }
-    }
-
-    private func performAddStream(portNum: UInt16) {
         let stream = StreamInfo(
             id: UUID(),
             name: streamName,
@@ -408,13 +399,15 @@ struct AddStreamView: View {
             ptpDomain: ptpDomain
         )
 
-        switch driverManager.addStream(stream, direction: .send) {
+        switch driverManager.addStream(stream, direction: .send, changesDeviceRate: changesDeviceRate) {
         case nil:
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
+        case .refused(let problem) where changesDeviceRate:
+            driverManager.showAlert(title: problem, message: "")
         case .refused, .notSaved:
-            break
+            showMismatchAlert = false
         }
     }
 }

@@ -121,6 +121,7 @@
 "Quick Actions" = "Quick Actions";
 "Auto-Map All Streams" = "Auto-Map All Streams";
 "Clear All Mappings" = "Clear All Mappings";
+"All mappings will be removed from the app." = "All mappings will be removed from the app.";
 "Advanced View" = "Advanced View";
 "128-Channel Device Layout" = "128-Channel Device Layout";
 "Streams" = "Streams";
@@ -442,6 +443,7 @@
 "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@." = "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.";
 "Not even 1 channel fits at this packet time." = "Not even 1 channel fits at this packet time.";
 "The most is %lld." = "The most is %lld.";
+"A send stream carries at most %lld channels." = "A send stream carries at most %lld channels.";
 "Use two or more send streams." = "Use two or more send streams.";
 "Streams of 8 channels work with every AES67 receiver." = "Streams of 8 channels work with every AES67 receiver.";
 "Mapping for \"%@\" has 0 channels" = "Mapping for \"%@\" has 0 channels";

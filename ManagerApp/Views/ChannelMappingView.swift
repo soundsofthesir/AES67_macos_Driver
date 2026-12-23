@@ -27,6 +27,7 @@ struct ChannelMappingView: View {
     @State private var hoveredChannel: Int? = nil
     @State private var viewMode: ChannelViewMode = .simple
     @State private var gridDirection: StreamDirection = .receive
+    @State private var showingClearConfirmation = false
 
     private let channelsPerRow = 16
     private let rows = 8
@@ -55,6 +56,14 @@ struct ChannelMappingView: View {
             .frame(maxHeight: .infinity)
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .confirmationDialog("Clear All Mappings", isPresented: $showingClearConfirmation) {
+            Button("Clear All Mappings", role: .destructive) {
+                driverManager.clearMappings(streamIDs: driverManager.streams.map(\.id))
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("All mappings will be removed from the app.")
+        }
     }
 
     // MARK: - Header View
@@ -267,7 +276,7 @@ struct ChannelMappingView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(unmappedStreamCount == 0)
 
-                Button(action: clearAllMappings) {
+                Button(action: { showingClearConfirmation = true }) {
                     HStack {
                         Image(systemName: "trash")
                             .accessibilityHidden(true)
@@ -559,21 +568,13 @@ struct ChannelMappingView: View {
     }
 
     private func clearMapping(for stream: StreamInfo) {
-        driverManager.clearMapping(streamID: stream.id)
+        driverManager.clearMappings(streamIDs: [stream.id])
     }
 
     private func autoMapAllStreams() {
         // Auto-map all unmapped streams in order
         let unmapped = driverManager.streams.filter { $0.mapping == nil }
         driverManager.autoAssignMappings(streamIDs: unmapped.map(\.id))
-    }
-
-    private func clearAllMappings() {
-        for stream in driverManager.streams {
-            if stream.mapping != nil {
-                driverManager.clearMapping(streamID: stream.id)
-            }
-        }
     }
 }
 

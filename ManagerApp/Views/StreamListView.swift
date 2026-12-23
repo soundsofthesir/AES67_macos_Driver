@@ -73,8 +73,7 @@ struct StreamListView: View {
             presenting: streamToRemove
         ) { stream in
             Button(localized("Remove \"%@\"", stream.name), role: .destructive) {
-                driverManager.removeStream(stream)
-                if selectedStreamID == stream.id {
+                if driverManager.removeStream(stream), selectedStreamID == stream.id {
                     selectedStreamID = nil
                 }
             }

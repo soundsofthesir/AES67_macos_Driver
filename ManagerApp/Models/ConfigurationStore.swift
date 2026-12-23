@@ -49,12 +49,26 @@ struct ConfigurationStore {
         loadProblem = nil
     }
 
-    /// Adds `stream` to `streams` once the longer list is saved. When the save
-    /// is refused or fails it throws, and `streams` stays as it was.
-    mutating func add(_ stream: StreamInfo, to streams: inout [StreamInfo]) throws {
-        let longer = streams + [stream]
-        try save(DriverConfiguration(longer))
-        streams = longer
+    /// Changes `streams` to `changed` once that is saved. When the save is
+    /// refused or fails it throws, and `streams` stays as it was, so a later
+    /// save can't write the change after all (#615).
+    mutating func replace(_ streams: inout [StreamInfo], with changed: [StreamInfo]) throws {
+        try save(DriverConfiguration(changed))
+        streams = changed
+    }
+
+    /// Adds `stream` to `streams`, as replace() does. `changeRate` runs only
+    /// once the stream is saved, so a failed save leaves the device's rate
+    /// alone (#615). When it returns false the stream is taken out again, and
+    /// so does this.
+    @discardableResult
+    mutating func add(_ stream: StreamInfo, to streams: inout [StreamInfo],
+                      changeRate: () -> Bool = { true }) throws -> Bool {
+        let shorter = streams
+        try replace(&streams, with: shorter + [stream])
+        if changeRate() { return true }
+        try replace(&streams, with: shorter)
+        return false
     }
 
     /// Renames the file to a free config.json.unreadable-N, so that save() can
