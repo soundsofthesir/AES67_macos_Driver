@@ -58,6 +58,7 @@ struct FakeDriver {
     std::string list = sample("aesl");
     uint64_t nowMs = kMadeAt + 500;
     int renewedAfter = -1;  ///< sleeps until `status` gets a new time. -1: never
+    std::string renewedAs;  ///< what it is then, if not the same
     int sleeps = 0;
     std::map<uint32_t, PropertyText::State> states;  ///< for one that isn't Read
 
@@ -71,7 +72,9 @@ struct FakeDriver {
         sources.nowMs = [this] { return nowMs; };
         sources.sleep = [this](std::chrono::milliseconds time) {
             nowMs += static_cast<uint64_t>(time.count());
-            if (++sleeps == renewedAfter) status = with(status, std::to_string(kMadeAt), std::to_string(nowMs));
+            if (++sleeps != renewedAfter) return;
+            if (!renewedAs.empty()) status = renewedAs;
+            status = with(status, std::to_string(kMadeAt), std::to_string(nowMs));
         };
         return readLiveStatus(sources);
     }
@@ -151,6 +154,7 @@ void testPtpStates() {
     const auto rows = [](const std::string& status, const PtpLog& log = {}, const std::string& fileProblem = "") {
         FakeDriver driver;
         driver.status = status;
+        driver.renewedAfter = 5;  // PTP that doesn't receive is read twice
         return driverRows(driver.read(), log, fileProblem);
     };
     const std::string locked = sample("aess");
@@ -250,8 +254,69 @@ void testStreamStates() {
     streams[0].result.joined = true;
     driver.list = with(driver.list, "\"networkInterface\": \"\"", "\"networkInterface\": \"en7\"");
     const std::string unheard = streamRows(streams, driver.read().live);
-    CHECK(has(unheard, "en7  no packets\n") && has(unheard, "9 skipped, but none is heard here. Does this terminal"),
-          "the driver is known to be loaded: " << unheard);
+    CHECK(has(unheard, "en7  no packets\n") && has(unheard, "2 failed to send, 9 skipped\n"),
+          "sends that fail are the reason, not a permission: " << unheard);
+    const std::string failing = driver.status;
+    driver.status = with(failing, "\"sendErrors\": 2", "\"sendErrors\": 0");
+    const std::string sending = streamRows(streams, driver.read().live);
+    CHECK(has(sending, "9 skipped, but none is heard here. Does this terminal"), "sends that work: " << sending);
+    driver.status = with(driver.status, "\"packetsSent\": 48000", "\"packetsSent\": 0");
+    const std::string unsent = streamRows(streams, driver.read().live);
+    CHECK(has(unsent, " 0 packets sent, 9 skipped\n"), "nothing sent yet, so nothing to hear: " << unsent);
+}
+
+void testChangedOnDisk() {
+    std::cout << "Entries that changed since the driver loaded them" << std::endl;
+    constexpr const char* kNotice = ". This is with its settings from before streams.json changed\n";
+    FakeDriver driver;
+    const ProbedStream loaded = savedStreams()[0];
+    CHECK(!has(streamRows({loaded}, driver.read().live), kNotice), "no notice for the same settings");
+    const std::vector<std::pair<const char*, void (*)(PersistedStreamConfig&)>> changes{
+        {"source address", [](PersistedStreamConfig& s) { s.sdp.sourceAddress = "10.0.0.5"; }},
+        {"group", [](PersistedStreamConfig& s) { s.sdp.connectionAddress = "239.69.1.9"; }},
+        {"packet time", [](PersistedStreamConfig& s) { s.sdp.ptime = 0.125; }},
+        {"TTL", [](PersistedStreamConfig& s) { s.sdp.ttl = 3; }},
+        {"DSCP", [](PersistedStreamConfig& s) { s.dscp = 10; }},
+        {"trim", [](PersistedStreamConfig& s) { s.trimDb = -6.5; }},
+        {"interface", [](PersistedStreamConfig& s) { s.networkInterface = "en9"; }},
+        {"first channel", [](PersistedStreamConfig& s) { s.mapping.deviceChannelStart = 4; }},
+        {"off", [](PersistedStreamConfig& s) { s.enabled = false; }}};
+    for (const auto& [name, change] : changes) {
+        ProbedStream changed = loaded;
+        change(changed.config);
+        const std::string rows = streamRows({changed}, driver.read().live);
+        CHECK(has(rows, "         running, 360000 packets received") && has(rows, kNotice), name << ", got: " << rows);
+    }
+
+    // The driver has the third as turned off
+    ProbedStream turnedOn = savedStreams()[2];
+    turnedOn.config.enabled = true;
+    driver.status = with(driver.status, "bbbbbbbb-cccc", "cccccccc-cccc");  // so it isn't loaded
+    const std::string rows = streamRows({turnedOn}, driver.read().live);
+    CHECK(has(rows, std::string("         not running: Turned off in streams.json") + kNotice), "turned on, got: " << rows);
+}
+
+void testStreamsAlike() {
+    std::cout << "Two streams on one address, and two with one ID" << std::endl;
+    FakeDriver driver;
+    // The third as a second stream on the address of the first, waiting for an app
+    driver.list = with(with(driver.list, "239.69.1.3", "239.69.1.1"), "\"enabled\": false", "\"enabled\": true");
+    driver.list = with(driver.list, ",\n\"notRunningReason\": \"Turned off in streams.json\"", "");
+    std::vector<ProbedStream> streams = savedStreams();
+    streams.erase(streams.begin() + 1);
+    streams[1].config.sdp.connectionAddress = "239.69.1.1";
+    streams[1].config.enabled = true;
+    std::string rows = streamRows(streams, driver.read().live);
+    CHECK(has(rows, "inputs 1-2  en0  1000 packets/s, peak -20.0 dBFS\n         running, 360000") &&
+              has(rows, "inputs 3  default interface, not probed\n         waiting for an app to use the device\n"),
+          "each has its own state, got: " << rows);
+
+    driver = {};
+    streams = {savedStreams()[0], savedStreams()[0]};
+    rows = streamRows(streams, driver.read().live);
+    const size_t copy = rows.find("         not loaded: a stream above has the same streamID");
+    CHECK(copy != std::string::npos && rows.find("         running, 360000") < copy && !has(rows, "restart (it"),
+          "a restart wouldn't load the second, got: " << rows);
 }
 
 void testNoOrOtherVersion() {
@@ -276,7 +341,7 @@ void testNoOrOtherVersion() {
     }
 
     driver = {};
-    driver.info = with(driver.info, "\"protocolMinor\": 0", "\"protocolMinor\": 7, \"new\": [1]");
+    driver.info = with(driver.info, "\"protocolMinor\": ", "\"new\": [1], \"protocolMinor\": 7");
     driver.status = with(driver.status, "\"packetsLost\"", "\"new\": {\"a\": null}, \"packetsLost\"");
     driver.status = with(driver.status, "\"clock\"", "\"new\": 1, \"clock\"");
     driver.list = with(driver.list, "\"readable\"", "\"new\": \"x\", \"readable\"");
@@ -304,6 +369,31 @@ void testOldStatus() {
     driver = {};
     driver.nowMs = kMadeAt - 3600 * 1000;
     CHECK(!driver.read().live, "one from the future isn't new: the clock was set back");
+}
+
+void testPtpStarting() {
+    std::cout << "The first status after a restart, from before PTP had started" << std::endl;
+    const std::string receives = sample("aess-no-master");
+    const std::string starting = with(receives, "\"receiving\": true", "\"receiving\": false");
+    FakeDriver driver;
+    driver.status = starting;
+    driver.renewedAfter = 5;
+    driver.renewedAs = receives;
+    LiveAnswer answer = driver.read();
+    CHECK(answer.live && driver.sleeps == 5, "it waits for the next one, slept " << driver.sleeps);
+    CHECK(has(driverRows(answer), "ptp      not locked (no master)\n"), "got: " << driverRows(answer));
+
+    driver = {};
+    driver.status = starting;
+    driver.renewedAfter = 5;
+    answer = driver.read();
+    CHECK(driver.sleeps == 5 && has(driverRows(answer), "ptp      not locked (interface not usable)"),
+          "a second one that says the same is believed, got: " << driverRows(answer));
+
+    driver = {};
+    driver.nowMs = kMadeAt;
+    driver.status = starting;
+    CHECK(!driver.read().live, "a driver that makes no other has stopped, so the log is used");
 }
 
 void testDamaged() {
@@ -386,8 +476,11 @@ int main() {
     testPtpStates();
     testSampleStreams();
     testStreamStates();
+    testChangedOnDisk();
+    testStreamsAlike();
     testNoOrOtherVersion();
     testOldStatus();
+    testPtpStarting();
     testDamaged();
     testAdviceAfterSetup();
     std::cout << "aes67ctl status: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

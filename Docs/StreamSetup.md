@@ -226,7 +226,7 @@ receive  239.69.1.1  2 ch  inputs 1-2  en0  1000 packets/s, peak -20.0 dBFS
          running, 360000 packets received, 3 lost, 4 late
 ```
 
-The numbers count from when the stream last started, and those that are 0 are left out. [HardwareTesting.md](HardwareTesting.md#receive-test-device-to-mac) says what each means. `timing restarts` counts how often the driver lined the stream up with the clock again, for example after the sender restarted. `not running:` is followed by the reason. `waiting for an app to use the device` is no fault: a receive stream runs only while an app uses the device. The row also says if the driver hasn't read the last change to `streams.json` yet.
+The numbers count from when the stream last started, and those that are 0 are left out. [HardwareTesting.md](HardwareTesting.md#receive-test-device-to-mac) says what each means. `timing restarts` counts how often the driver lined the stream up with the clock again, for example after the sender restarted. `not running:` is followed by the reason. `waiting for an app to use the device` is no fault: a receive stream runs only while an app uses the device. The row also says if the stream's addresses, interface, format, channels, trim, TTL or DSCP in `streams.json`, or whether it is enabled, have changed since the driver loaded it.
 
 The `ptp` and `clock` rows then show the state now, with the offset from PTP, instead of the last line in the log. That needs no administrator account. If `status` can't use what the driver reports, a `driver` row says why, and the `ptp` row comes from the log. This also happens if `aes67ctl` and the driver are too far apart in version.
 

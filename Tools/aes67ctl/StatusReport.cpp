@@ -139,12 +139,14 @@ bool isSend(const PersistedStreamConfig& stream) {
     return Setup::directionOf({stream, {}}) == Setup::Direction::Send;
 }
 
-/// Whether what status shows and checks of the two is the same.
+/// Whether the two are the same in all that decides what is sent or played.
 bool hasSameSettings(const PersistedStreamConfig& a, const PersistedStreamConfig& b) {
     return isSend(a) == isSend(b) && a.enabled == b.enabled && a.networkInterface == b.networkInterface &&
            a.sdp.connectionAddress == b.sdp.connectionAddress && a.sdp.port == b.sdp.port &&
            a.sdp.numChannels == b.sdp.numChannels && a.sdp.encoding == b.sdp.encoding &&
            a.sdp.sampleRate == b.sdp.sampleRate && a.sdp.payloadType == b.sdp.payloadType &&
+           a.sdp.ptime == b.sdp.ptime && a.sdp.sourceAddress == b.sdp.sourceAddress && a.sdp.ttl == b.sdp.ttl &&
+           a.dscp == b.dscp && a.trimDb == b.trimDb &&
            a.mapping.deviceChannelStart == b.mapping.deviceChannelStart;
 }
 
@@ -159,17 +161,28 @@ DriverStream* findStream(std::vector<DriverStream>& streams, const PersistedStre
     return found;
 }
 
+/// Whether the driver sends the stream without an error so far.
+bool isSending(const DriverStream& stream) {
+    const auto* sent = stream.status ? std::get_if<Control::SendCounters>(&stream.status->counters) : nullptr;
+    return sent && isRunning(stream) && sent->packetsSent > 0 && sent->sendErrors == 0;
+}
+
 /// What the driver says of a saved stream, or "" if the row above has it all.
-std::string rowFor(const ProbedStream& saved, const DriverStream* stream) {
+/// @param isCopy a row above has the driver's stream with the same ID
+std::string rowFor(const ProbedStream& saved, const DriverStream* stream, bool isCopy) {
     const bool mayRun = stream && stream->status && stream->config->enabled;
     if (!saved.config.enabled && !mayRun) return "";
+    if (!stream && isCopy) {
+        return "not loaded: a stream above has the same streamID in streams.json. Remove one of the two entries, or give "
+               "one another streamID";
+    }
     if (!stream) return "not loaded: run sudo aes67ctl restart (it interrupts all sound)";
     std::string text = driverText(*stream);
     if (!hasSameSettings(*stream->config, saved.config)) {
         return text + ". This is with its settings from before streams.json changed";
     }
     const bool isHeard = saved.result.packets > 0 || !saved.result.otherSender.empty();
-    if (isSend(saved.config) && isRunning(*stream) && saved.result.joined && !isHeard) {
+    if (isSending(*stream) && saved.result.joined && !isHeard) {
         text += ", but none is heard here. Does this terminal have Local Network permission?";
     }
     return text;
@@ -244,7 +257,10 @@ void printStreamRows(std::ostream& out, const std::vector<ProbedStream>& streams
         if (live) {
             DriverStream* const stream = findStream(loaded, saved.config);
             if (stream) stream->isShown = true;
-            row = rowFor(saved, stream);
+            const bool isCopy = std::any_of(loaded.begin(), loaded.end(), [&saved](const DriverStream& other) {
+                return other.isShown && other.config && other.config->mapping.streamID == saved.config.mapping.streamID;
+            });
+            row = rowFor(saved, stream, isCopy);
         }
         // With a row of its own below, "driver not loaded, or ..." would be a guess against what is known
         out << startOfRow(saved.config)
