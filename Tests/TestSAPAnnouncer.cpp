@@ -305,6 +305,10 @@ void testListenerHearsTheAnnouncer() {
         (void)listener.discoveredSessions();
         heard.fetch_add(1);
     });
+    std::atomic<int> unreadable{0};
+    listener.registerUnreadableCallback([&](const SAPAnnouncement& packet, const std::string& problem) {
+        if (packet.sourceAddress == address && !problem.empty()) unreadable.fetch_add(1);
+    });
     std::string error;
     CHECK(listener.start(&error), "the listener starts: " << error);
 
@@ -327,6 +331,13 @@ void testListenerHearsTheAnnouncer() {
 
     announcer.withdraw(id);
     CHECK(TestWait::waitUntil([&] { return listener.discoveredSessions().empty(); }), "a withdrawal removes it");
+
+    CHECK(unreadable.load() == 0, "all of those could be read");
+    std::string refused = kSdp;
+    refused.replace(refused.find("t=0 0"), 5, "t=now");
+    announcer.announce(StreamID::generate(), refused, address, 0);
+    CHECK(TestWait::waitUntil([&] { return unreadable.load() >= 1; }), "an SDP that can't be read is reported (#579)");
+    CHECK(listener.discoveredSessions().empty(), "and not listed");
 
     const auto stopping = std::chrono::steady_clock::now();
     listener.stop();

@@ -123,7 +123,8 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
                                    ? packet.sourceAddress
                                    : packet.originatingSource;
     const std::string identity = sapSessionIdentity(packet.sessionDescription);
-    const auto sdp = SDPParser::parseString(packet.sessionDescription);
+    std::string problem;
+    const auto sdp = SDPParser::parseString(packet.sessionDescription, &problem);
     // Keyed on the stream's address as well: some devices give every stream
     // they announce the same o= line
     const auto keyFor = [&](const SDPSession& session) {
@@ -155,7 +156,11 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
         return erased == 0 ? Result{} : Result{Change::Removed, std::nullopt};
     }
 
-    if (!sdp) return {};
+    if (!sdp) {
+        // A session with only video is no stream that can't be read
+        const bool audio = packet.sessionDescription.find("\nm=audio") != std::string::npos;
+        return {Change::None, std::nullopt, audio ? problem : std::string{}};
+    }
     const std::string key = keyFor(*sdp);
     const auto existing = entries_.find(key);
     if (existing != entries_.end() && existing->second.session.sdpText == packet.sessionDescription) {
@@ -246,6 +251,11 @@ public:
         callbacks_.push_back(callback);
     }
 
+    void registerUnreadableCallback(const SAPUnreadableCallback& callback) {
+        std::lock_guard<std::mutex> lock(callbacksMutex_);
+        unreadableCallbacks_.push_back(callback);
+    }
+
     std::vector<DiscoveredSession> discoveredSessions() {
         std::lock_guard<std::mutex> lock(tableMutex_);
         table_.expire(SAPSessionTable::Clock::now());
@@ -308,18 +318,20 @@ private:
                 table_.expire(now);
                 result = table_.apply(packet, now);
             }
-            if (result.session) notify(*result.session);
+            if (result.session) notify(callbacks_, *result.session);
+            if (!result.problem.empty()) notify(unreadableCallbacks_, packet, result.problem);
         }
     }
 
     // Callbacks are copied out, so one may call back into the listener
-    void notify(const DiscoveredSession& session) {
-        std::vector<SAPSessionCallback> callbacks;
+    template <typename Callback, typename... Args>
+    void notify(const std::vector<Callback>& registered, const Args&... args) {
+        std::vector<Callback> callbacks;
         {
             std::lock_guard<std::mutex> lock(callbacksMutex_);
-            callbacks = callbacks_;
+            callbacks = registered;
         }
-        for (const auto& callback : callbacks) callback(session);
+        for (const auto& callback : callbacks) callback(args...);
     }
 
     const Config config_;
@@ -329,6 +341,7 @@ private:
 
     std::mutex callbacksMutex_;
     std::vector<SAPSessionCallback> callbacks_;
+    std::vector<SAPUnreadableCallback> unreadableCallbacks_;
 
     std::mutex tableMutex_;
     SAPSessionTable table_;
@@ -344,6 +357,10 @@ void SAPListener::stop() { pimpl_->stop(); }
 
 void SAPListener::registerSessionCallback(const SAPSessionCallback& callback) {
     pimpl_->registerSessionCallback(callback);
+}
+
+void SAPListener::registerUnreadableCallback(const SAPUnreadableCallback& callback) {
+    pimpl_->registerUnreadableCallback(callback);
 }
 
 std::vector<DiscoveredSession> SAPListener::discoveredSessions() const { return pimpl_->discoveredSessions(); }

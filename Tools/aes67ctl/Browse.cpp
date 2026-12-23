@@ -8,7 +8,9 @@
 #include <future>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <thread>
+#include <utility>
 
 namespace AES67 {
 namespace Ctl {
@@ -50,6 +52,31 @@ public:
         }
     }
 
+    /// A stream announced with a description that can't be read. It is
+    /// announced again and again, and printed once.
+    void addUnreadable(const SAPAnnouncement& packet, const std::string& problem) {
+        const std::string text = unreadableStream(packet, problem);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (unreadable_.size() >= kMaxListed || !unreadable_.insert(text).second) return;
+        unreadableText_ += text;
+        DiscoveredSession session;
+        session.sourceAddress = packet.sourceAddress;
+        unreadableSessions_.push_back(session);
+    }
+
+    std::string takeUnreadable() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::exchange(unreadableText_, {});
+    }
+
+    /// `sessions` and those that can't be read, of which only the sender is
+    /// set: a device that sent one does announce streams
+    std::vector<DiscoveredSession> withUnreadable(std::vector<DiscoveredSession> sessions) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sessions.insert(sessions.end(), unreadableSessions_.begin(), unreadableSessions_.end());
+        return sessions;
+    }
+
     std::vector<DiscoveredSession> take(size_t most) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto end = sessions_.begin() + static_cast<std::ptrdiff_t>(std::min(most, sessions_.size()));
@@ -62,6 +89,9 @@ private:
     std::mutex mutex_;
     ListedStreams listed_;
     std::vector<DiscoveredSession> sessions_;
+    std::set<std::string> unreadable_;  ///< all printed so far, or about to be
+    std::string unreadableText_;        ///< not printed yet
+    std::vector<DiscoveredSession> unreadableSessions_;
 };
 
 /// Check `sessions` side by side and print them in order.
@@ -112,6 +142,15 @@ std::string playText(const std::vector<std::string>& problems) {
     return text;
 }
 
+std::string unreadableStream(const SAPAnnouncement& packet, const std::string& problem) {
+    const std::string& sdp = packet.sessionDescription;
+    const size_t at = sdp.find("\ns=");
+    const std::string name =
+        at == std::string::npos ? "" : sdp.substr(at + 3, sdp.find_first_of("\r\n", at + 3) - at - 3);
+    return "SAP stream  " + packet.sourceAddress + "  " + forLog(name, kMaxNameLength) + "\n    " +
+           unreadableText(problem) + "\n";
+}
+
 std::string sessionLine(const DiscoveredSession& session) {
     const SDPSession& sdp = session.sdp;
     return forLog(sdp.connectionAddress, kMaxNameLength) + ":" + std::to_string(sdp.port) + "  " +
@@ -141,6 +180,9 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     listener.registerSessionCallback([&waiting](const DiscoveredSession& session) {
         waiting.add(session, ListedStreams::Over::Sap);
     });
+    listener.registerUnreadableCallback([&waiting](const SAPAnnouncement& packet, const std::string& problem) {
+        waiting.addUnreadable(packet, problem);
+    });
     std::string error;
     if (!startListening(listener, &error)) {
         std::cerr << error << std::endl;
@@ -151,6 +193,7 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     std::optional<ThisMac> mac;
     Clock::time_point looked;
     size_t printed = 0;
+    bool anyUnreadable = false;
     RavennaStreams ravennaStreams(ravenna);
     NmosStreams nmosStreams(nmos, interfaceAddress);
     SilentDante silentDante;
@@ -163,17 +206,22 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
         if (listening && duration.count() > 0 && Clock::now() >= deadline) {
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
-            lastDante = silentDante.report(dante(), listener.discoveredSessions(), Clock::now(), true);
+            lastDante =
+                silentDante.report(dante(), waiting.withUnreadable(listener.discoveredSessions()), Clock::now(), true);
             // Side by side, so the two together take no longer than one
             auto nmosRest = std::async(std::launch::async, [&nmosStreams] { return nmosStreams.finish(); });
             addRead(ravennaStreams.finish(), ListedStreams::Over::Rtsp);
             addRead(nmosRest.get(), ListedStreams::Over::Nmos);
         }
         if (listening) {
-            std::cout << silentDante.report(dante(), listener.discoveredSessions(), Clock::now()) << std::flush;
+            std::cout << silentDante.report(dante(), waiting.withUnreadable(listener.discoveredSessions()), Clock::now())
+                      << std::flush;
             addRead(ravennaStreams.take(Clock::now()), ListedStreams::Over::Rtsp);
             addRead(nmosStreams.take(Clock::now()), ListedStreams::Over::Nmos);
         }
+        const std::string unreadable = waiting.takeUnreadable();
+        anyUnreadable = anyUnreadable || !unreadable.empty();
+        std::cout << unreadable << std::flush;
         const auto sessions = waiting.take(kCheckedAtOnce);
         if (sessions.empty()) {
             if (!listening) break;
@@ -187,7 +235,9 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
         checkAndPrint(sessions, *mac, count);
         printed += sessions.size();
     }
-    if (printed == 0) std::cout << "no streams announced in " << duration.count() << " s" << std::endl;
+    if (printed == 0 && !anyUnreadable) {
+        std::cout << "no streams announced in " << duration.count() << " s" << std::endl;
+    }
     std::cout << lastDante << std::flush;
     return 0;
 }
