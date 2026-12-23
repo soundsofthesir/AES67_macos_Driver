@@ -24,8 +24,11 @@ mkdir -p "$WORK/bin" "$WORK/src" "$WORK/elsewhere/AES67Driver.driver/Contents/Ma
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/security"
 chmod +x "$WORK/bin/security"
 echo 'int main(void) { return 0; }' > "$WORK/main.c"
-clang -arch arm64 -arch x86_64 -o "$WORK/elsewhere/aes67ctl" "$WORK/main.c" &&
-    clang -arch arm64 -o "$WORK/arm64-only" "$WORK/main.c" &&
+clang -mmacosx-version-min=13.0 -arch arm64 -arch x86_64 -o "$WORK/elsewhere/aes67ctl" "$WORK/main.c" &&
+    clang -mmacosx-version-min=13.0 -arch arm64 -o "$WORK/arm64-only" "$WORK/main.c" &&
+    clang -mmacosx-version-min=14.0 -arch arm64 -arch x86_64 -o "$WORK/needs-14" "$WORK/main.c" &&
+    clang -mmacosx-version-min=14.0 -arch x86_64 -o "$WORK/intel-14" "$WORK/main.c" &&
+    lipo -create "$WORK/arm64-only" "$WORK/intel-14" -output "$WORK/intel-needs-14" &&
     cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver" ||
     { echo "could not build the made-up binaries"; exit 1; }
 cat > "$WORK/elsewhere/AES67Driver.driver/Contents/Info.plist" <<'PLIST'
@@ -67,6 +70,18 @@ cp "$WORK/arm64-only" "$WORK/Thin.driver/Contents/MacOS/AES67Driver"
 build DRIVER_BUILD_PATH="$WORK/Thin.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
 [ "$STATUS" -ne 0 ] || fail "packaged an arm64-only driver" "$OUT"
 grep -q "not a universal .*Thin.driver" <<<"$OUT" || fail "did not name the arm64-only driver" "$OUT"
+
+echo "It refuses a driver or an aes67ctl that needs a newer macOS than 13.0 (#533)"
+for ctl in needs-14 intel-needs-14; do
+    build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/$ctl"
+    [ "$STATUS" -ne 0 ] || fail "packaged $ctl as aes67ctl" "$OUT"
+    grep -q "minimum macOS is .*14.0, expected 13.0: .*/$ctl" <<<"$OUT" || fail "did not name $ctl" "$OUT"
+done
+cp -R "$WORK/elsewhere/AES67Driver.driver" "$WORK/Newer.driver"
+cp "$WORK/needs-14" "$WORK/Newer.driver/Contents/MacOS/AES67Driver"
+build DRIVER_BUILD_PATH="$WORK/Newer.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+[ "$STATUS" -ne 0 ] || fail "packaged a driver that needs macOS 14" "$OUT"
+grep -q "minimum macOS is 14.0, expected 13.0: .*Newer.driver" <<<"$OUT" || fail "did not name the newer driver" "$OUT"
 
 echo "It packages build/ when it is given nothing, and fails when that is missing"
 build
