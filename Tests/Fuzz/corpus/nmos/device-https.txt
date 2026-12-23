@@ -1,0 +1,2 @@
+device
+api_proto=https

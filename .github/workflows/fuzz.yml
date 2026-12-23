@@ -1,10 +1,10 @@
 name: Fuzz
 
 # Open-ended fuzzing of the parsers that read untrusted input: RTP, RTCP, PTP, SAP,
-# SDP, RTSP, streams.json, ptp.json and the JSON parser under them, and of what a
-# receive stream does with its packets. PRs only replay the committed corpus
-# (ci.yml); this explores new inputs, so a failure here is a newly found bug
-# rather than something the triggering commit did.
+# SDP, RTSP, NMOS, streams.json, ptp.json and the JSON parser under them, and of
+# what a receive stream and the PTP receiver do with their packets. PRs only
+# replay the committed corpus (ci.yml); this explores new inputs, so a failure
+# here is a newly found bug rather than something the triggering commit did.
 
 on:
   schedule:
@@ -33,8 +33,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install libuuid headers
-        run: sudo apt-get update && sudo apt-get install -y uuid-dev
+      - name: Install libuuid and libcurl headers
+        run: sudo apt-get update && sudo apt-get install -y uuid-dev libcurl4-openssl-dev
 
       # libFuzzer writes every input that reaches new coverage to
       # build-fuzz/corpus/<target>. Restoring yesterday's corpus means each
