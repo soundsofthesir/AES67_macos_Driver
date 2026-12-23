@@ -305,8 +305,9 @@ void testEnd() {
     Run ours;
     ours.master(1, 7, 100);
     ours.quiet(1, true);
+    CHECK(ours.lines == 1, "not while our domain has a master (" << ours.lines << " lines)");
     ours.quiet(100);
-    CHECK(ours.lines == 1, "not after a master on our domain (" << ours.lines << " lines)");
+    CHECK(!ours.others.hint() && ours.lines == 2, "but after it has gone (" << ours.lines << " lines)");
 }
 
 void testText() {

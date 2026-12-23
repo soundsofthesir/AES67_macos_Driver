@@ -51,7 +51,8 @@ struct OtherDomain {
 /// could otherwise flood the log. A change within that time is logged after
 /// it, if it still holds. When no other domain counts any more, that is logged
 /// too, with the same limit, so that aes67ctl status can drop the hint (#602).
-/// It isn't while our domain has a master: the lines about that end the hint.
+/// While our domain has a master nothing is logged, so an end that comes then
+/// is logged after that master has gone.
 ///
 /// One entry for each domain number, and nothing is allocated for a packet.
 /// Not thread-safe: the TimeReceiver's thread owns it.
@@ -110,7 +111,6 @@ public:
         if (hasMaster) {
             lastMasterNs_ = nowNs;
             logged_.reset();
-            endToLog_ = false;
             return false;
         }
         if (nowNs < lastMasterNs_ + afterNs_) return false;
@@ -167,7 +167,7 @@ private:
     uint64_t lastMasterNs_{0};          // when our domain last had a master, or begin()
     std::optional<OtherDomain> hint_;
     std::optional<OtherDomain> logged_;  // the last one logged since our domain last had a master
-    bool endToLog_{false};  // the last line named a domain, also if that was before begin()
+    bool endToLog_{false};               // the last line named a domain, however long ago
     std::optional<uint64_t> lastLogNs_;
 };
 

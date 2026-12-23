@@ -47,9 +47,10 @@ private:
 /// again. A failure counts once it has lasted for kLastsNs, so a single lost
 /// packet gives no line. It is over when a send works and none has failed for
 /// kQuietNs. The Announces are counted apart: they are few, and the Syncs
-/// between them say nothing about them. Failures are logged at least kLogEveryNs apart: one that starts
-/// sooner is logged when that time is over, if it still goes on. The end is
-/// logged at once, but only for a failure that was.
+/// between them say nothing about them. Failures are logged at least
+/// kLogEveryNs apart: one that starts sooner is logged when that time is over,
+/// if it still goes on. The end is logged at once, but only for a failure that
+/// was.
 ///
 /// Not thread-safe: the TimeReceiver's thread owns it.
 class SendFailures {
