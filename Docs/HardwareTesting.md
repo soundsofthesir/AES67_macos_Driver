@@ -140,6 +140,17 @@ If there is no such line, check the app's Microphone permission and its input. S
 5. If another device on the same grandmaster can send too, play the same click through both and record both on the receiver. Measure the gap between the two clicks at the start and again after 10 minutes. The gap should not change. Report both numbers in samples.
 6. Run the report script. **Newer version:** for a stream you send, a `Stream counters:` line shows packets that the Mac `failed to send` or `skipped`.
 
+## RTCP reports
+
+**Newer version:** this test is for the newer version only. RTCP is off by default and hasn't been tried with another device. Set up a receive stream and a send stream as above.
+
+1. Add `"rtcp": true` to `streams.json`, as [RTCP reports](StreamConfig.md#rtcp-reports) shows, then run `sudo aes67ctl restart`.
+2. Play and record for at least 5 minutes, and run the report script.
+3. In `driver.log`, look for lines with `RTCP:`. For a multicast stream you send, one says how many receivers report back. Others say why the Mac sends no reports. For a stream you receive, a `Stream counters:` line can say how many packets its sender has counted.
+4. Report which lines you see, or that there are none, and whether the device shows anything about RTCP. Also report whether either stream plays differently from before.
+
+Set `rtcp` to `false` and restart again when you are done.
+
 ## Volume and mute
 
 **Newer version:** this test is for the newer version only. Set up a send stream as above, choose "AES67 Device" as the output, and listen on the device.
