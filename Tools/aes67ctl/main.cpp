@@ -992,7 +992,7 @@ int remove(const Args& args) {
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
     const bool restarts = !args.has("--no-restart");
     if (restarts && !restartAndWait()) return kFailed;
-    const std::string silent = silentOutputText(left, isDefaultOutput(), restarts);
+    const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), restarts);
     if (!silent.empty()) std::cout << "output   " << silent << std::endl;
     return kOk;
 }
@@ -1050,7 +1050,7 @@ int main(int argc, char** argv) {
     if (command == "doctor") return leave(doctor(*args));
     if (command == "setup") return leave(setup(*args));
     if (command == "add") return add(*args);
-    if (command == "remove") return remove(*args);
+    if (command == "remove") return leave(remove(*args));
     if (command == "list") return list();
     if (command == "sdp") {
         const auto entries = loadStreams();
