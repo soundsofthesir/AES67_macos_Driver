@@ -23,6 +23,12 @@ static inline uint64_t mach_absolute_time(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+static inline uint64_t mach_continuous_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static inline int mach_wait_until(uint64_t deadline) {
     struct timespec ts;
     ts.tv_sec = (time_t)(deadline / 1000000000ull);

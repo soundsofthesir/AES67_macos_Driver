@@ -187,7 +187,8 @@ private:
 /// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
 /// looks like a delay on the way. It does not start while any grandmaster
 /// announces on our domain, also one that Config::bestMaster does not expect,
-/// but once it has started only an expected one makes it stop (#150).
+/// but once it has started only an expected one makes it stop (#150). After the
+/// Mac has slept it goes on at once, with its time moved on by the sleep (#563).
 ///
 /// With Config::peerDelay on, the delay is measured peer to peer instead
 /// (PeerDelay, #349): to the neighbouring port and not to the master. No
@@ -363,6 +364,7 @@ private:
     void decidePath(std::optional<double> carriedPathDelay);
     void sendDelayRequestIfDue(uint64_t nowNs);
     void decideGrandmaster(uint64_t nowNs);
+    void followSleep(uint64_t asleepNs);
     void sendAsGrandmaster(uint64_t nowNs);
     bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);

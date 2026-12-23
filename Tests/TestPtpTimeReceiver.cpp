@@ -86,6 +86,8 @@ struct TimeReceiverTestAccess {
     static void drainEvent(TimeReceiver& r) { r.drain(r.event_); }
     /// What one pass of the thread does about being the grandmaster (#380)
     static void decideGrandmaster(TimeReceiver& r, uint64_t nowNs) { r.decideGrandmaster(nowNs); }
+    /// And about the Mac's sleep, with the time asleep so far (#563)
+    static void followSleep(TimeReceiver& r, uint64_t asleepNs) { r.followSleep(asleepNs); }
     static bool isGrandmaster(const TimeReceiver& r) { return r.ownMaster_.active(); }
     static unsigned groupInterface(const TimeReceiver& r) { return r.groupInterface_; }
     static const Servo& servo(const TimeReceiver& r) { return *r.servo_; }
@@ -2113,6 +2115,30 @@ void testTheLowerIdentityStaysGrandmaster() {
     CHECK(!staysAgainst(0x10), "and stops for a lower one");
 }
 
+// #563: host time stands still in sleep, and our time with it
+void testSleepAsGrandmaster() {
+    std::cout << "#563: the Mac slept while the grandmaster: its time moves on, on one new timeline" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    constexpr uint64_t kSleepNs = 30000000000ULL;
+    TimeReceiver ours(grandmasterConfig(0x20));
+    Access::begin(ours, PortIdentity{*grandmasterConfig(0x20).identity, 1}, htonl(0x0A000002));
+    const uint64_t asleepNs = hostTimeAsleepNanos();
+    Access::decideGrandmaster(ours, hostNanos());
+    const auto before = Access::published(ours);
+    CHECK(before.isGrandmaster && before.estimate, "the grandmaster at first");
+    Access::followSleep(ours, asleepNs);
+    CHECK(Access::published(ours).generation == before.generation, "awake: the same timeline");
+    Access::followSleep(ours, asleepNs + kSleepNs);
+    Access::followSleep(ours, asleepNs + kSleepNs);
+    const auto after = Access::published(ours);
+    CHECK(after.isGrandmaster && after.state == Servo::State::Locked && after.grandmaster == before.grandmaster,
+          "still the grandmaster, and locked");
+    CHECK(after.generation == before.generation + 1, "one new timeline for one sleep");
+    const uint64_t moved = after.estimate && before.estimate
+        ? after.estimate->masterAnchorNs - before.estimate->masterAnchorNs : 0;
+    CHECK(moved > kSleepNs - 1000000 && moved <= kSleepNs + 1000000, "moved on by the sleep (" << moved << " ns)");
+}
+
 void testOnlyOneOfTwoStaysGrandmaster() {
     std::cout << "#380: two Macs start together: one is the grandmaster and the other follows it" << std::endl;
     TimeReceiver a(grandmasterConfig(0x10));
@@ -2696,6 +2722,7 @@ int main(int argc, char** argv) {
         {"grandmasterBound", testGrandmasterSocketsAreBoundToTheInterface},
         {"grandmasterYields", testARealGrandmasterWins},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
+        {"grandmasterSleep", testSleepAsGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
         {"expectedGrandmasters", testExpectedGrandmasters},

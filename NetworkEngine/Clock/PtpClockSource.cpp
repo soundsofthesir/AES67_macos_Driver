@@ -198,6 +198,11 @@ void PtpClockSource::restartReceiver() {
         status_.offset.reset();
         status_.receiver.otherDomain.reset();  // nothing is heard on any domain now
     }
+    // No step() sees this loss of lock. aes67ctl status shows the last of these
+    // lines (#563). Not on a retry: the receiver isn't running then
+    if (locked_.load(std::memory_order_acquire)) {
+        AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", "interface not usable");
+    }
     publishLock(false, 0, std::nullopt);
 }
 

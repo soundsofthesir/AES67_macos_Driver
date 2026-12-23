@@ -304,6 +304,8 @@ void TimeReceiver::run() {
             pollfd fds[4] = {{event_.fd(), POLLIN, 0}, {general_.fd(), POLLIN, 0},
                              {peerEvent_.fd(), POLLIN, 0}, {peerGeneral_.fd(), POLLIN, 0}};
             ::poll(fds, config_.peerDelay ? 4 : 2, kPollMilliseconds);
+            // Before a Delay_Req is answered with our time
+            if (ownMaster_.active()) followSleep(hostTimeAsleepNanos());
             // Event first: a Sync is handled before its Follow_Up where both wait
             drain(event_);
             drain(general_);
@@ -1004,7 +1006,18 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
     newTimeline();
     grandmasterWatch_.forget();
     groupSendFailureLogged_ = false;
-    ownMaster_.begin(nowNs, systemClockNanos());
+    ownMaster_.begin(nowNs, systemClockNanos(), hostTimeAsleepNanos());
+}
+
+void TimeReceiver::followSleep(uint64_t asleepNs) {
+    const uint64_t sleptNs = ownMaster_.addSleep(asleepNs);
+    if (sleptNs == 0) return;
+    // For this Mac's streams it is a new timeline: published with the new time,
+    // so the offset is picked again once. On the network nothing starts again.
+    // We don't listen for another master first: any real grandmaster wins after
+    // two Announces, and followers that hold over are waiting for our Syncs
+    ++generationBase_;
+    AES67_NOTICEF("PTP: this Mac slept for %.1f s: its time as the grandmaster moves on by that", seconds(sleptNs));
 }
 
 void TimeReceiver::sendAsGrandmaster(uint64_t nowNs) {

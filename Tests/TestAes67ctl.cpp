@@ -317,6 +317,12 @@ void testPtpLog() {
     CHECK(parsePtpLog(stopped + acquiring).pathDelay.rfind("not measured", 0) == 0, "kept while acquiring");
     log = parsePtpLog(waiting + locked + lost);
     CHECK(log.lock.rfind("not locked (no master)", 0) == 0 && log.pathDelay.empty(), "gone with the master");
+    // #563: the interface went, with the lock and the master on it
+    const std::string gone = "2026-12-15 12:00:00.123" + prefix + "not locked (interface not usable); PTP lets go of the clock\n";
+    log = parsePtpLog(waiting + locked + gone);
+    CHECK(log.lock == "not locked (interface not usable); PTP lets go of the clock" && log.pathDelay.empty(),
+          "gone with the interface (" << log.lock << ", " << log.pathDelay << ")");
+    CHECK(parsePtpLog(gone + locked).lock.rfind("locked", 0) == 0, "until it locks again");
     const std::string lockedToOther = "2026-12-15 13:00:00.123" + prefix + "locked to grandmaster G via N, path delay 9.0 us\n";
     CHECK(parsePtpLog(waiting + lockedToOther).pathDelay.empty(), "gone once locked to another master");
     // #380: the Mac became the grandmaster
@@ -337,6 +343,7 @@ void testPtpLog() {
     CHECK(log.lock.rfind("locked", 0) == 0 && log.pathDelay.empty(), "the lock line stays, the path delay goes");
     CHECK(!parsePtpLog(hint + lost).otherDomain.empty(), "kept when the lock is lost for want of a master");
     CHECK(parsePtpLog(hint + locked).otherDomain.empty(), "gone once locked");
+    CHECK(parsePtpLog(hint + gone).otherDomain.empty(), "gone with the interface");
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
