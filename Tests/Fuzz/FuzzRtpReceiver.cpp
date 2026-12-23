@@ -497,19 +497,25 @@ private:
         slot_ = std::max(slot_ + 1, (lastArrival_ + frames_ - 1) / frames_);
 
         // A sender takes over, or moves its timeline, after a run of 50 ms and
-        // at least 4 packets. It may need both, one after the other, and up to
-        // 16 packets to pass a timestamp it sent before. A sequence number up
-        // to 100 ahead of the others makes the packets after it out of order
-        // until they pass it; from further ahead, counting starts over.
+        // at least 4 packets. It may need both, one after the other, and as
+        // many packets as a copy can be old to pass a timestamp it sent before.
+        // A sequence number up to 100 ahead of the others makes the packets
+        // after it out of order until they pass it; from further ahead,
+        // counting starts over.
+        const auto copyReachPackets =
+            std::max(int{RtpPlacement::kRunReachPackets},
+                     static_cast<int>(std::ceil(RtpPlacement::kCopyReachSeconds * format_.time.sampleRate /
+                                                static_cast<double>(frames_))));
         // Enough in a row for the sender to be confirmed as the stream's:
-        // those 16, and a run of 4
-        constexpr int kInARow = 24;
+        // those, a run, and a few to spare. Its packets play before that, but
+        // until then another sender may take its place (#645)
+        const int enoughInARow = copyReachPackets + RtpPlacement::kSourceSwitchPackets + 4;
         constexpr int kMostBehind = 100;
         const auto runPackets =
             static_cast<int>(std::max<int64_t>(4, format_.time.sampleRate / 20 / format_.time.fewestFrames + 1));
-        const int most = 3 * runPackets + kMostBehind + 64;
+        const int most = 3 * runPackets + kMostBehind + copyReachPackets + enoughInARow + 24;
         int inARow = 0;
-        for (int sent = 0; inARow < kInARow; ++sent) {
+        for (int sent = 0; inARow < enoughInARow; ++sent) {
             FUZZ_CHECK(sent < most, "a steady sender is not heard, or not in order");
             // The same packet each time, so it never makes a run of its own
             if (kStraysBeforeFollowed && sent % kStrayEvery == 0) deliver(stray_, 0, {});
@@ -545,7 +551,7 @@ private:
         // One other sender, by turns, goes on for longer than it takes to
         // replace a sender that is silent
         const Sender& other = senders_[slot_ % 2 == 0 ? 1 : 2];
-        for (int sent = 0; sent < runPackets + kInARow; ++sent) {
+        for (int sent = 0; sent < runPackets + enoughInARow; ++sent) {
             ++slot_;
             const Outcome outcome = deliver(other, slot_, {}).outcome;
             FUZZ_CHECK(outcome == Outcome::Foreign || outcome == Outcome::StepDropped,
