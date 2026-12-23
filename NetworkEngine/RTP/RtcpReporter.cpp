@@ -125,6 +125,18 @@ bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, in
                         sizeof(request)) == 0;
 }
 
+/// Join or leave as RTPSocket does: the socket can already be out of the group,
+/// or still in it.
+bool changeMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, in_addr source, bool isJoining) {
+    if (setMembership(fd, group, interfaceIndex, source, isJoining)) return true;
+    if (!isJoining) return errno == EADDRNOTAVAIL;
+    if (source.s_addr != 0 && errno == EADDRNOTAVAIL && setMembership(fd, group, interfaceIndex, source, false) &&
+        setMembership(fd, group, interfaceIndex, source, true)) {
+        return true;
+    }
+    return errno == EADDRINUSE;
+}
+
 /// A socket that hears `group`, or -1 with the reason in errno. Bound to the
 /// group's address, so it takes no unicast packet from a receive stream that
 /// uses the same port.
@@ -283,9 +295,7 @@ bool RtcpReporter::setInGroup(unsigned interfaceIndex, in_addr group, bool isInG
         if (entry->interfaceIndex != interfaceIndex && entry->interfaceIndex != 0) continue;
         const sockaddr_in address = rtcpAddress(entry->stream);
         if (address.sin_addr.s_addr != group.s_addr) continue;
-        // As in RTPSocket: the socket can already be out of the group, or in it
-        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup) ||
-            errno == (isInGroup ? EADDRINUSE : EADDRNOTAVAIL)) {
+        if (changeMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup)) {
             entry->isInGroup = isInGroup;
         } else {
             error = errno;
