@@ -419,53 +419,66 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
 } // namespace
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
-                                     const std::vector<JsonValue>& kept) {
+                                     const std::vector<JsonValue>& kept, std::string* error,
+                                     std::string* written) {
+    const auto failed = [error](std::string why) {
+        if (error) *error = std::move(why);
+        return false;
+    };
     if (!ensureConfigDirectoryExists()) {
         AES67_LOG("StreamConfigManager: Failed to create config directory");
-        return false;
+        return failed("can't create the directory of " + configPath_);
     }
 
     // Without reading the old file there is no telling what a save would lose
     std::string existing;
-    if (!readWholeFile(configPath_, existing) && errno != ENOENT) {
-        AES67_NOTICEF("WARNING: can't read %s (%s): streams are not saved", configPath_.c_str(),
-                      whyNotRead(errno).c_str());
-        return false;
+    const int readError = readWholeFile(configPath_, existing) ? 0 : errno;
+    if (readError != 0 && readError != ENOENT) {
+        const std::string why = "can't read " + configPath_ + " (" + whyNotRead(readError) + ")";
+        AES67_NOTICEF("WARNING: %s: streams are not saved", why.c_str());
+        return failed(why);
     }
     if (const auto reason = whyNotReplace(existing)) {
         AES67_NOTICEF("WARNING: %s %s: streams are not saved", configPath_.c_str(), reason->c_str());
-        return false;
+        return failed(configPath_ + " " + *reason);
     }
-    const std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
+    std::string text = toJSON(configs, kept, fileSettings(existing)) + "\n";
     // The next start would refuse to read it, and load no streams at all
     if (text.size() > kMaxFileBytes) {
-        AES67_NOTICEF("WARNING: streams are not saved: %s would be %zu bytes, and the limit is %zu",
-                      configPath_.c_str(), text.size(), kMaxFileBytes);
-        return false;
+        const std::string why = configPath_ + " would be " + std::to_string(text.size()) +
+                                " bytes, and the limit is " + std::to_string(kMaxFileBytes);
+        AES67_NOTICEF("WARNING: streams are not saved: %s", why.c_str());
+        return failed(why);
     }
     ReplaceOptions options;
     options.checkDirectory = true;
     const std::string problem = replaceFileAtomically(configPath_, text, options);
     if (!problem.empty()) {
         AES67_NOTICEF("WARNING: streams are not saved: %s", problem.c_str());
-        return false;
+        return failed(problem);
     }
 
     AES67_LOGF("StreamConfigManager: Saved %zu stream configurations (+%zu not loaded) to %s",
                configs.size(), kept.size(), configPath_.c_str());
+    if (written) *written = std::move(text);
     return true;
 }
 
-bool StreamConfigManager::isFileMissingOrEmpty() const {
+std::optional<std::string> StreamConfigManager::readText() const {
     std::string contents;
-    if (!readWholeFile(configPath_, contents)) return errno == ENOENT || errno == ENOTDIR;
-    return contents.empty();
+    if (!readWholeFile(configPath_, contents) && errno != ENOENT && errno != ENOTDIR) return std::nullopt;
+    return contents;
+}
+
+bool StreamConfigManager::isFileMissingOrEmpty() const {
+    const auto text = readText();
+    return text && text->empty();
 }
 
 LoadedStreamConfig StreamConfigManager::loadConfig() {
     LoadedStreamConfig result;
 
-    std::string json;
+    std::string& json = result.text.emplace();
     if (!readWholeFile(configPath_, json)) {
         if (errno == ENOENT || errno == ENOTDIR) {
             AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
@@ -475,6 +488,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
         // config, which must not be saved over
         AES67_NOTICEF("WARNING: can't read %s (%s): no streams are loaded. Restart Core Audio after fixing it",
                       configPath_.c_str(), whyNotRead(errno).c_str());
+        result.text.reset();
         result.status = LoadedStreamConfig::Status::Corrupt;
         return result;
     }
