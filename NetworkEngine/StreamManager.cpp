@@ -1181,8 +1181,8 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
             sdp.mediaClockType = "direct=0";
         }
     } else {
-        // No PTP: the media clock is this Mac's own. Say so (RFC 7273
-        // localmac) rather than claim a PTP reference
+        // No PTP: the media clock is this Mac's own. Say so (localmac, which
+        // is from ST 2110 and not in RFC 7273) rather than claim a PTP reference
         sdp.ptpDomain = -1;
         sdp.ptpMasterMAC.clear();
         const std::string mac = NetworkInterfaceDetection::getInterfaceMACAddress(
