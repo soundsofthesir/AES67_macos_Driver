@@ -143,9 +143,10 @@ void testKeepsTryingWithoutItsInterface() {
     CHECK(logged == 1, "one notice says so, not one for each try (" << logged << ")");
 }
 
-// #577: only an interface missing from the start is logged as one PTP can't start on
-void testInterfaceLossIsNoStartFailure() {
-    std::cout << "#577: an interface that goes later isn't logged as a failed start" << std::endl;
+// #577: also when it goes later. While PTP is locked the loss of lock is
+// logged instead (testRejoinsWhenItsInterfaceChanges)
+void testInterfaceLossWithoutLockIsLoggedOnce() {
+    std::cout << "#577: an interface that goes while PTP isn't locked is logged once" << std::endl;
     Device device;
     std::atomic<bool> isGone{false};
     PtpClockSource::Config config;
@@ -163,7 +164,8 @@ void testInterfaceLossIsNoStartFailure() {
     CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     source.stop();
-    CHECK(TestSupport::noticesLogged == before, "no notice of a failed start");
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice, not one for each try (" << logged << ")");
 }
 
 void testFollowsAMaster() {
@@ -310,6 +312,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(source.active(), "PTP keeps the clock");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
+    const int noticesBefore = TestSupport::noticesLogged;
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         saved = state;
@@ -326,6 +329,9 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(last && std::fabs(correction) < 0.001,
           "at PTP's last rate, with no phase correction left in it (" << correction << " ppm, #508)");
     CHECK(waitFor([&] { return !source.status().announcedGrandmaster; }, 1), "and its grandmaster is not announced");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // a few tries
+    const int notices = TestSupport::noticesLogged - noticesBefore;
+    CHECK(notices <= 1, "a loss while locked isn't logged twice (" << notices << ", #577)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
@@ -517,7 +523,7 @@ void testTheMacAsGrandmaster() {
 int main() {
     testLeavesTheClockAloneWithoutAMaster();
     testKeepsTryingWithoutItsInterface();
-    testInterfaceLossIsNoStartFailure();
+    testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();

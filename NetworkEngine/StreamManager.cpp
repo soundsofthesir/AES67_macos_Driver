@@ -1656,23 +1656,21 @@ void StreamManager::logTroubledStreams() {
     const auto count = [](uint64_t value) { return static_cast<unsigned long long>(value); };
     std::lock_guard<std::mutex> lock(streamsMutex_);
     const auto now = std::chrono::steady_clock::now();
-    const uint64_t nowNs = HostTimebase::current().ticksToNanos(hostTimeNow());
     for (auto& [id, managed] : streams_) {
         // Notices: kept on disk, so a dropout can be explained afterwards
         if (managed.receiver()) {
             const StatisticsSnapshot stats = managed.receiver()->getStatistics();
             const auto placed = managed.receiver()->getPlacementStatistics();
             const auto rtcp = getRtcpStatus(id);
-            if (managed.firstPacketWatch.isDue(managed.receiver()->isRunning(),
-                                               stats.packetsReceived + stats.malformedPackets + placed.foreignDrops,
-                                               nowNs)) {
+            if (managed.firstPacketWatch.isDue(managed.receiver()->isRunning(), managed.receiver()->hadPackets(), now)) {
                 const std::string& sender = managed.sdp.sourceAddress;
                 AES67_NOTICEF("RTP: no packet yet for %s%s on '%s' after %llu s. Check that the sender is on and "
                               "sends to this address, then the switch's IGMP querier and the firewall",
                               streamText(managed.sdp).c_str(),
                               sender.empty() ? "" : (" from " + forLog(sender, kMaxLoggedName)).c_str(),
-                              managed.networkInterface.empty() ? "auto" : managed.networkInterface.c_str(),
-                              count(FirstPacketWatch::kWaitNs / 1'000'000'000));
+                              managed.networkInterface.empty() ? "auto"
+                                                               : forLog(managed.networkInterface, kMaxLoggedName).c_str(),
+                              count(FirstPacketWatch::kWait.count()));
             }
             if (managed.troubleLog.isDue({stats.packetsLost, stats.malformedPackets, placed.lateDrops,
                                           placed.earlyDrops, placed.foreignDrops, placed.missedPlayout,

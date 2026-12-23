@@ -20,8 +20,7 @@ inline std::atomic<int> noticesLogged{0};
 
 // The log macros ask this first, then format the text
 extern "C" bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
-    constexpr os_log_type_t kNotice = 0;  // OS_LOG_TYPE_DEFAULT
-    if (type == kNotice && log == AES67::Debug::Logger()) ++AES67::TestSupport::noticesLogged;
+    if (type == OS_LOG_TYPE_DEFAULT && log == AES67::Debug::Logger()) ++AES67::TestSupport::noticesLogged;
     static const auto real =
         reinterpret_cast<bool (*)(os_log_t, os_log_type_t)>(dlsym(RTLD_NEXT, "os_log_type_enabled"));
     return real(log, type);

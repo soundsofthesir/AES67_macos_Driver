@@ -281,25 +281,34 @@ void testReasonIsLoggedOnce() {
 }
 
 void testNoPacketIsNoticedOnce() {
-    constexpr uint64_t kSecond = 1'000'000'000;
-    constexpr uint64_t kStart = 1000 * kSecond;
+    const FirstPacketWatch::Time start{1000s};
     FirstPacketWatch silent;
-    bool isEarly = false;
-    for (uint64_t s = 0; s < 60; ++s) isEarly = isEarly || silent.isDue(false, 0, kStart + s * kSecond);
-    for (uint64_t s = 60; s < 65; ++s) isEarly = isEarly || silent.isDue(true, 0, kStart + s * kSecond);
-    isEarly = isEarly || silent.isDue(false, 0, kStart + 65 * kSecond);
-    for (uint64_t s = 70; s < 80; ++s) isEarly = isEarly || silent.isDue(true, 0, kStart + s * kSecond);
-    check(!isEarly, "nothing without IO, or before 10 s of it in a row");
-    check(silent.isDue(true, 0, kStart + 80 * kSecond), "then the notice");
-    int more = 0;
-    for (uint64_t s = 81; s < 600; ++s) more += silent.isDue(s % 100 < 50, 0, kStart + s * kSecond) ? 1 : 0;
-    check(more == 0, "once, also when IO starts again");
+    const auto lines = [&](int from, int to, bool isRunning) {
+        int count = 0;
+        for (int s = from; s < to; ++s) count += silent.isDue(isRunning, false, start + std::chrono::seconds(s)) ? 1 : 0;
+        return count;
+    };
+    check(lines(0, 60, false) == 0, "nothing without IO");
+    check(lines(60, 65, true) == 0 && lines(65, 70, false) == 0 && lines(70, 80, true) == 0,
+          "or before 10 s of it in a row");
+    check(lines(80, 81, true) == 1, "then the notice");
+    check(lines(81, 200, true) == 0 && lines(200, 210, false) == 0 && lines(210, 300, true) == 0,
+          "once, also when IO starts again");
 
     FirstPacketWatch heard;
-    check(!heard.isDue(true, 0, kStart) && !heard.isDue(true, 1, kStart + 5 * kSecond), "a packet came");
-    // The counters start over with the next IO
-    check(!heard.isDue(true, 0, kStart + 6 * kSecond) && !heard.isDue(true, 0, kStart + 100 * kSecond),
-          "so there is never a notice");
+    check(!heard.isDue(true, false, start) && !heard.isDue(true, true, start + 5s), "a packet came");
+    check(!heard.isDue(true, true, start + 6s) && !heard.isDue(true, true, start + 100s), "so there is never a notice");
+}
+
+void testWaitForPacketsStartsAgainAfterSleep() {
+    const FirstPacketWatch::Time start{1000s};
+    const FirstPacketWatch::Time wake = start + 1h;
+    FirstPacketWatch watch;
+    bool isEarly = false;
+    for (int s = 0; s < 10; ++s) isEarly = isEarly || watch.isDue(true, false, start + std::chrono::seconds(s));
+    for (int s = 0; s < 10; ++s) isEarly = isEarly || watch.isDue(true, false, wake + std::chrono::seconds(s));
+    check(!isEarly, "9 s before sleep don't count after it");
+    check(watch.isDue(true, false, wake + 10s), "10 s after wake do");
 }
 
 } // namespace
@@ -315,5 +324,6 @@ int main() {
     testFailingSends();
     testReasonIsLoggedOnce();
     testNoPacketIsNoticedOnce();
+    testWaitForPacketsStartsAgainAfterSleep();
     return TestReport::finish();
 }

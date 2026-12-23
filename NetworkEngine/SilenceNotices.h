@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <cstdint>
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -34,29 +34,32 @@ private:
 /// GroupRejoin logs a silence. Not thread-safe, and not for the receive thread.
 class FirstPacketWatch {
 public:
-    static constexpr uint64_t kWaitNs = 10'000'000'000;  // as long as GroupRejoin waits
+    using Time = std::chrono::steady_clock::time_point;  // goes on while the Mac sleeps
+    static constexpr std::chrono::seconds kWait{10};     // as long as GroupRejoin waits
+    static constexpr std::chrono::seconds kLongestGap{5};
 
-    /// Call about once a second. `packets` is every packet that came, also
-    /// those the stream couldn't use. True when the notice is due: the stream
-    /// has run for kWaitNs without one. It runs only while an app uses the
-    /// device, and time while it doesn't run isn't counted.
-    bool isDue(bool isRunning, uint64_t packets, uint64_t nowNs) {
+    /// Call about once a second. `hadPackets` is whether any packet ever came,
+    /// also one the stream couldn't use. True when the notice is due: the
+    /// stream has run for kWait without one. It runs only while an app uses
+    /// the device. The wait starts again after a time in which it didn't run,
+    /// and after a gap between two calls, as when the Mac slept: the network
+    /// needs a moment to come back.
+    bool isDue(bool isRunning, bool hadPackets, Time now) {
+        isDone_ = isDone_ || hadPackets;
         if (isDone_) return false;
-        if (packets > 0) {
-            isDone_ = true;
-            return false;
-        }
         if (!isRunning) {
-            sinceNs_.reset();
+            since_.reset();
             return false;
         }
-        if (!sinceNs_) sinceNs_ = nowNs;
-        isDone_ = nowNs - *sinceNs_ >= kWaitNs;
+        if (!since_ || now - lookedAt_ > kLongestGap) since_ = now;
+        lookedAt_ = now;
+        isDone_ = now - *since_ >= kWait;
         return isDone_;
     }
 
 private:
-    std::optional<uint64_t> sinceNs_;  // running and without a packet
+    std::optional<Time> since_;  // running and without a packet
+    Time lookedAt_{};            // the last call while it ran
     bool isDone_{false};
 };
 

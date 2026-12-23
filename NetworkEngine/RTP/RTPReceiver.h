@@ -118,6 +118,9 @@ public:
     /// What was wrong with the last packet counted as malformed, for the log.
     /// Empty if there was none.
     std::string lastMalformedText() const;
+    /// Whether a packet ever came, in this run or an earlier one, also one the
+    /// stream couldn't use.
+    bool hadPackets() const;
     /// Zero every counter. start() does this too, so they all cover one run.
     void resetStatistics();
 
@@ -244,6 +247,7 @@ private:
 
     // Statistics
     Statistics stats_;
+    std::atomic<bool> hadPacketsBefore_{false};  // before the counters were last zeroed
     RtpSequenceTracker sequence_;  // receive thread only
     uint64_t arrivalHostTime_{0};  // of the packet in processPacket(); receive thread only
     RtpReceptionStats reception_;

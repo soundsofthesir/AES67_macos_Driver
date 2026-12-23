@@ -126,7 +126,9 @@ PtpClockSource::Status PtpClockSource::status() const {
 }
 
 void PtpClockSource::run() {
-    bool hasReceived = false;
+    // When the interface last changed under the receiver. The loss of a lock
+    // has a line of its own, so a missing interface isn't logged after one
+    bool wasLocked = false;
     // Logged on the first failure and whenever the reason changes, not on every retry
     const auto logStartFailure = [this](const std::string& reason) {
         if (reason == loggedStartFailure_) return;
@@ -139,18 +141,17 @@ void PtpClockSource::run() {
         // A pass that throws waits the retry period and tries again (#113)
         const bool passed = runGuarded("PtpClockSource", [&] {
             if (interfaceChanged_.exchange(false)) {
+                if (receiving_.load(std::memory_order_relaxed)) wasLocked = locked_.load(std::memory_order_relaxed);
                 restartReceiver();
             }
             if (!receiving_.load(std::memory_order_relaxed)) {
                 if (!interfaceExists()) {
-                    // One that goes later is restartReceiver()'s to log
-                    if (!hasReceived) {
+                    if (!wasLocked) {
                         logStartFailure(config_.receiver.networkInterface.empty()
                                             ? "no network interface has a route to the PTP group"
                                             : "there is no such network interface now");
                     }
                 } else if (receiver_.start()) {
-                    hasReceived = true;
                     loggedStartFailure_.clear();
                     receiving_.store(true, std::memory_order_release);
                     AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
