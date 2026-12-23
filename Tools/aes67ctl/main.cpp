@@ -35,6 +35,7 @@
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -153,12 +154,12 @@ bool checkGroups(const std::vector<std::string>& groups) {
 }
 
 /// Reads a config file into `text`, which has no value if there is no file.
-/// Symlinks and files over `maxBytes` are refused.
+/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is 0.
 /// @return false, with the reason written to `out`, if the file can't be read.
 bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text,
-                    std::ostream& out = std::cerr) {
+                    std::ostream& out = std::cerr, int openFlags = O_NOFOLLOW) {
     std::string contents;
-    const int error = readFileUpTo(path, maxBytes, contents, O_NOFOLLOW);
+    const int error = readFileUpTo(path, maxBytes, contents, openFlags);
     if (error == ENOENT) return true;
     if (error == ELOOP) {
         out << path << " is a symlink; replace it with a regular file or remove it" << std::endl;
@@ -184,14 +185,15 @@ bool canReplace(const std::string& path, const std::string& contents, std::ostre
 /// The streams file's entries ({} if there is none, or it is empty). Read here rather than
 /// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
 /// and as root in a directory _coreaudiod can write, a planted .bak symlink
-/// would aim that copy anywhere. Symlinks are refused.
+/// would aim that copy anywhere. `openFlags` is as for readConfigFile.
 /// nullopt, with the reason written to `out`, if the file can't be used.
 /// `clockSource` is set to the file's.
 std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr,
-                                                         ClockSourceSetting* clockSource = nullptr) {
+                                                         ClockSourceSetting* clockSource = nullptr,
+                                                         int openFlags = O_NOFOLLOW) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
-    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out)) return std::nullopt;
+    if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out, openFlags)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
     if (!canReplace(path, *text, out)) return std::nullopt;
     if (clockSource) *clockSource = Setup::clockSourceOf(*text);
@@ -332,10 +334,10 @@ int version() {
 }
 
 /// ptp.json's settings. nullopt if there is no file, or, with the reason
-/// written to `out`, if it can't be used.
+/// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
 std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, 0) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
@@ -350,14 +352,20 @@ std::string interfaceFor(const std::string& setting, const std::string& destinat
     return state ? state->name : "";
 }
 
-/// Adds a finding for a config file that couldn't be used. `reason` is what its
-/// loader wrote, or "" if nothing was wrong. A file this account may not read
-/// is only a warning: it can be a good file (#567).
-void addFileFinding(std::vector<Finding>& findings, const std::string& path, size_t maxBytes, std::string reason) {
+/// Adds the findings for a config file. `reason` is what its loader wrote, or ""
+/// if nothing was wrong. A symlink is only a warning, because the driver reads
+/// through it. So is a file this account may not read: it can be a good file (#567).
+void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes, std::string reason) {
+    std::error_code ignored;
+    if (std::filesystem::is_symlink(path, ignored)) {
+        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver reads the file it points to, but "
+                                                      "aes67ctl's other commands refuse it"});
+    }
     if (reason.empty()) return;
     std::string contents;
-    if (geteuid() != 0 && readFileUpTo(path, maxBytes, contents, O_NOFOLLOW) == EACCES) {
-        findings.push_back({Finding::Level::Warn, "can't read " + path + " without sudo, so it wasn't checked; run doctor with sudo"});
+    if (geteuid() != 0 && readFileUpTo(path, maxBytes, contents) == EACCES) {
+        findings.push_back({Finding::Level::Warn, "can't read " + path + " without sudo; run doctor with sudo to check "
+                                                      "what is in it"});
         return;
     }
     if (reason.back() == '\n') reason.pop_back();
@@ -372,7 +380,7 @@ int doctor(const Args& args) {
     // A file that can't be used is a finding, and the rest is still checked
     std::ostringstream streamsProblem;
     std::ostringstream ptpProblem;
-    const auto entries = loadStreams(streamsProblem).value_or(std::vector<SavedStreamEntry>{});
+    const auto entries = loadStreams(streamsProblem, nullptr, 0).value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) {
         for (const auto& entry : entries) {
             if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
@@ -382,8 +390,8 @@ int doctor(const Args& args) {
     }
     const auto configured = configuredInterfaces(loadPtpSettings(ptpProblem), entries, interfaceFor);
     auto findings = diagnose(gatherFacts(name, groups, configured));
-    addFileFinding(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
-    addFileFinding(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
+    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
+    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }

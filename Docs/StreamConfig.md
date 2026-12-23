@@ -195,7 +195,7 @@ The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The 
 
 The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
-- `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
+- `streams.json` is a symlink. The driver still loads streams through it, and `aes67ctl doctor` checks the file it points to, but the other `aes67ctl` commands refuse it.
 - the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
 - the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
 

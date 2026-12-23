@@ -95,14 +95,37 @@ rm "$AES67_PTP_CONFIG_PATH"
 doctorRun
 check "doctor fails for a broken streams.json alone" '[ $? -eq 1 ] && grep -q "^FAIL  .*streams.json " "$DIR/out"'
 mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
-# A file that only root can read may be a good one. Root can read any file
-if [ "$(id -u)" -ne 0 ]; then
-    echo '{"enabled": false}' >"$AES67_PTP_CONFIG_PATH"
-    chmod 000 "$AES67_PTP_CONFIG_PATH" "$AES67_CONFIG_PATH"
-    doctorRun
-    check "doctor only warns for files it can't read without sudo" '[ $? -eq 0 ] && grep -q "^warn  can.t read .*ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*streams.json without sudo" "$DIR/out"'
-    chmod 644 "$AES67_PTP_CONFIG_PATH" "$AES67_CONFIG_PATH"
-fi
+
+# The driver reads through a symlink, so doctor judges the file it points to.
+# The other commands refuse a symlink
+ln -s "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
+ln -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-link.json"
+linkRun() { AES67_CONFIG_PATH="$DIR/streams-link.json" AES67_PTP_CONFIG_PATH="$DIR/ptp-link.json" "$CTL" "$@" >"$DIR/out" 2>"$DIR/err"; }
+echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink" "$DIR/out"'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
+linkRun list
+check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
+
+# A file that can't be read without sudo may be a good one. Root can read any
+# file, and CI runs this as root, so doctor then runs as nobody. That user
+# can't get into $DIR or a home directory: everything it needs goes in /tmp
+SHARED="$(mktemp -d /tmp/aes67ctl-test.XXXXXX)"
+trap 'rm -rf "$DIR" "$SHARED"' EXIT
+mkdir "$SHARED/AES67Driver.driver"
+cp "$CTL" "$SHARED/aes67ctl"
+cp "$AES67_CONFIG_PATH" "$SHARED/streams.json"
+echo '{"enabled": false}' >"$SHARED/ptp.json"
+chmod 755 "$SHARED" "$SHARED/AES67Driver.driver" "$SHARED/aes67ctl"
+chmod 000 "$SHARED/streams.json" "$SHARED/ptp.json"
+withoutRoot() { if [ "$(id -u)" -eq 0 ]; then sudo -n -u nobody "$@"; else "$@"; fi; }
+(cd "$SHARED" && withoutRoot env AES67_CONFIG_PATH="$SHARED/streams.json" AES67_PTP_CONFIG_PATH="$SHARED/ptp.json" \
+    AES67_DRIVER_PATH="$SHARED/AES67Driver.driver" "$SHARED/aes67ctl" doctor) >"$DIR/out" 2>"$DIR/err"
+code=$?
+check "doctor only warns for files it can't read without sudo (got $code: $(cat "$DIR/out" "$DIR/err"))" '[ "$code" -eq 0 ] && grep -q "^warn  can.t read .*ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*streams.json without sudo" "$DIR/out"'
 rm -f "$AES67_PTP_CONFIG_PATH"
 
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
