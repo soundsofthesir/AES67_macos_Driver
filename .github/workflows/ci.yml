@@ -47,8 +47,9 @@ jobs:
           fetch-depth: 2
 
       # The PR merge commit's first parent is the base branch tip. A push to
-      # main is compared with the last commit whose run finished: it may have
-      # replaced the waiting run of a code change, and then it is not text only.
+      # main is compared with the last commit that passed the tests: code before
+      # it may have failed, or this run replaced its waiting run, and then the
+      # push is not text only.
       # Renames are listed as a delete and an add. -z: git quotes names with
       # non-ASCII characters otherwise.
       # A draft gets no result for a check that did not run, and neither does
@@ -63,8 +64,7 @@ jobs:
         run: |
           base=HEAD^1
           if [ "$EVENT" = push ]; then
-            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')" || exit 0
+            base="$(.github/scripts/last-tested-commit.sh)" || exit 0
             [ -n "$base" ] || exit 0
             git fetch --no-tags --depth 1 origin "$base" || exit 0
           fi
