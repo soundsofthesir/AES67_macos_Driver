@@ -317,6 +317,8 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 's':  // Session name
                 session.sessionName = trim(value);
+                // RFC 4566 5.3: a session without a name has "s= "
+                if (session.sessionName.empty()) session.sessionName = "-";
                 break;
 
             case 'i':  // Session information

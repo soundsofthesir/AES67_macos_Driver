@@ -796,6 +796,28 @@ void testOriginRequired() {
     std::cout << "PASSED\n";
 }
 
+// #517: RFC 4566 5.3 has a sender write "s= " when the session has no name
+void testBlankSessionName() {
+    std::cout << "Test: a blank session name is read as -, a missing s= line is refused... ";
+
+    const std::string head = "v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\n";
+    const std::string tail = "c=IN IP4 239.69.1.1/32\r\n"
+                             "t=0 0\r\n"
+                             "m=audio 5004 RTP/AVP 96\r\n"
+                             "a=rtpmap:96 L24/48000/2\r\n";
+
+    for (const char* line : {"s= \r\n", "s=\r\n", "s= \t \n"}) {
+        const auto session = SDPParser::parseString(head + line + tail);
+        assert(session.has_value());
+        assert(session->sessionName == "-");
+        const auto again = SDPParser::parseString(SDPParser::generate(*session));
+        assert(again.has_value() && again->sessionName == "-");
+    }
+    assert(!SDPParser::parseString(head + tail).has_value());
+
+    std::cout << "PASSED\n";
+}
+
 void testControlCharactersRejected() {
     std::cout << "Test: NUL and bare CR inside a line are rejected... ";
 
@@ -1078,6 +1100,7 @@ void runAllTests() {
     testEncodingAndPayloadTypeValidation();
     testMediaAndRtpmapRequired();
     testOriginRequired();
+    testBlankSessionName();
     testControlCharactersRejected();
     testOnlyFirstAudioSection();
     testRepeatedSpaces();

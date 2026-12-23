@@ -217,6 +217,63 @@ std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRe
     return {};
 }
 
+/// One flag for each device channel of a direction
+using DeviceChannels = std::vector<bool>;
+
+void markChannels(DeviceChannels& channels, const PersistedStreamConfig& config) {
+    const size_t first = config.mapping.deviceChannelStart;
+    const size_t end = std::min(channels.size(), first + config.sdp.numChannels);
+    for (size_t channel = first; channel < end; ++channel) channels[channel] = true;
+}
+
+bool isReplacedBy(const SavedStreamEntry& entry, const PersistedStreamConfig& stream, Direction direction) {
+    return entry.config && directionOf(entry) == direction &&
+           entry.config->sdp.connectionAddress == stream.sdp.connectionAddress &&
+           entry.config->sdp.port == stream.sdp.port;
+}
+
+/// addStream(), for a stream that also replaces enabled entries already taken
+/// out of `existing`, which had the channels `had`
+std::optional<std::vector<SavedStreamEntry>> addReplacing(const std::vector<SavedStreamEntry>& existing,
+                                                          const PersistedStreamConfig& stream,
+                                                          DeviceChannels had,
+                                                          std::string* error) {
+    const SavedStreamEntry added{stream, StreamConfigManager::configToJSON(stream)};
+    const Direction direction = directionOf(added);
+    const uint16_t first = stream.mapping.deviceChannelStart;
+    const uint16_t end = first + stream.sdp.numChannels;
+    for (const auto& entry : existing) {
+        if (isReplacedBy(entry, stream, direction) && entry.config->enabled) markChannels(had, *entry.config);
+    }
+
+    std::vector<SavedStreamEntry> result;
+    result.reserve(existing.size() + 1);
+    for (const auto& entry : existing) {
+        if (isReplacedBy(entry, stream, direction)) continue;
+        if (entry.config && directionOf(entry) == direction) {
+            const uint16_t otherFirst = entry.config->mapping.deviceChannelStart;
+            const uint16_t otherEnd = otherFirst + entry.config->sdp.numChannels;
+            // A disabled stream holds its channels too: the driver reserves
+            // them. Older versions didn't check that, so a stream that is
+            // already on them can stay there
+            bool clash = false;
+            for (size_t channel = std::max(first, otherFirst); channel < std::min(end, otherEnd); ++channel) {
+                const bool stays = !entry.config->enabled && channel < had.size() && had[channel];
+                clash = clash || !stays;
+            }
+            if (clash) {
+                fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
+                                (entry.config->enabled ? " are used by " : " are held by the disabled stream ") +
+                                entry.config->sdp.sessionName);
+                return std::nullopt;
+            }
+        }
+        result.push_back(entry);
+    }
+    result.push_back(added);
+    return result;
+}
+
 }  // namespace
 
 bool isMulticastIPv4(const std::string& text) {
@@ -334,32 +391,7 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error) {
-    const SavedStreamEntry added{stream, StreamConfigManager::configToJSON(stream)};
-    const Direction direction = directionOf(added);
-    const uint16_t first = stream.mapping.deviceChannelStart;
-    const uint16_t end = first + stream.sdp.numChannels;
-
-    std::vector<SavedStreamEntry> result;
-    result.reserve(existing.size() + 1);
-    for (const auto& entry : existing) {
-        if (entry.config && directionOf(entry) == direction &&
-            entry.config->sdp.connectionAddress == stream.sdp.connectionAddress &&
-            entry.config->sdp.port == stream.sdp.port) {
-            continue;  // replaced
-        }
-        if (entry.config && entry.config->enabled && directionOf(entry) == direction) {
-            const uint16_t otherFirst = entry.config->mapping.deviceChannelStart;
-            const uint16_t otherEnd = otherFirst + entry.config->sdp.numChannels;
-            if (first < otherEnd && otherFirst < end) {
-                fail(error, "device channels " + std::to_string(first + 1) + "-" + std::to_string(end) +
-                                " are used by " + entry.config->sdp.sessionName);
-                return std::nullopt;
-            }
-        }
-        result.push_back(entry);
-    }
-    result.push_back(added);
-    return result;
+    return addReplacing(existing, stream, DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
 }
 
 std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request, std::string* error) {
@@ -402,10 +434,15 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     const auto base = hostAddress(request.group);
     const auto splits = splitsOf(existing);
     std::optional<std::vector<SavedStreamEntry>> result{std::vector<SavedStreamEntry>{}};
+    DeviceChannels had(StreamChannelMapper::kMaxDeviceChannels, false);
     for (size_t i = 0; i < existing.size(); ++i) {
         const auto key = splits[i] ? splitKeyOf(existing[i]) : std::optional<SplitKey>{};
         const bool earlierPart = key && key->name == name && base && key->base == *base && key->port == request.port;
-        if (!earlierPart) result->push_back(existing[i]);
+        if (!earlierPart) {
+            result->push_back(existing[i]);
+        } else if (existing[i].config && existing[i].config->enabled) {
+            markChannels(had, *existing[i].config);
+        }
     }
     // Parts after the first go on addresses nobody typed: they never replace
     // another stream there, or send onto a group this Mac receives
@@ -424,7 +461,7 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
         } else {
             stream->sdp.sessionID = partSessionID(firstSessionID, static_cast<uint32_t>(i));
         }
-        result = addStream(*result, *stream, error);
+        result = addReplacing(*result, *stream, had, error);
         if (!result) return std::nullopt;
     }
     return result;
@@ -433,16 +470,14 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
 std::optional<uint16_t> firstFreeChannel(const std::vector<SavedStreamEntry>& existing,
                                          const StreamRequest& request) {
     const bool send = request.direction == Direction::Send;
-    std::vector<bool> used(StreamChannelMapper::kMaxDeviceChannels, false);
+    DeviceChannels used(StreamChannelMapper::kMaxDeviceChannels, false);
     for (const auto& entry : existing) {
-        if (!entry.config || !entry.config->enabled) continue;
+        if (!entry.config) continue;
         if ((directionOf(entry) == Direction::Send) != send) continue;
         if (entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
             continue;  // the entry this request replaces
         }
-        const size_t first = entry.config->mapping.deviceChannelStart;
-        const size_t end = std::min(used.size(), first + entry.config->sdp.numChannels);
-        for (size_t channel = first; channel < end; ++channel) used[channel] = true;
+        markChannels(used, *entry.config);
     }
     size_t run = 0;
     for (size_t channel = 0; channel < used.size(); ++channel) {
