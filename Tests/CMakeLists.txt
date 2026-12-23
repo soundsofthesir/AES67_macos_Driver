@@ -170,6 +170,22 @@ target_include_directories(TestStreamsFile PRIVATE
 
 target_compile_features(TestStreamsFile PRIVATE cxx_std_17)
 
+# Test: which channels running and saved streams hold (#141)
+add_executable(TestChannelAllocator
+    TestChannelAllocator.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestChannelAllocator PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestChannelAllocator PRIVATE cxx_std_17)
+
 # Test: the driver's messages to the apps as JSON (#27)
 add_executable(TestControlMessages
     TestControlMessages.cpp
@@ -805,6 +821,7 @@ add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamsFile COMMAND TestStreamsFile)
+add_test(NAME ChannelAllocator COMMAND TestChannelAllocator)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
