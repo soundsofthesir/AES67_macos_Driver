@@ -12,7 +12,7 @@ This is step 0 of [the control channel plan](../ControlChannel-Plan.md#step-0-pr
 
 ## How to run it
 
-You need an administrator account, Xcode's command line tools, CMake and libASPL, as for [building the driver](../../README.md). Allow about 15 minutes, of which the test takes one to ten.
+You need an administrator account, Xcode's command line tools, CMake and libASPL, as for [building the driver](../../CONTRIBUTING.md#build). Allow about 15 minutes, of which the test takes one to ten.
 
 **The sound stops twice**, for a few seconds each time: at the end of step 2 and in step 4. Item 7 can hold it up once more. Choose a time without a recording, a call or a show, and close audio apps first.
 

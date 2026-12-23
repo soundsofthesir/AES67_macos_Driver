@@ -1,6 +1,6 @@
 # streams.json and ptp.json
 
-`aes67ctl` writes both files (see the README). This page is for reading them, or for editing them by hand.
+`aes67ctl` writes both files (see [Setting up streams](StreamSetup.md)). This page is for reading them, or for editing them by hand.
 
 The driver reads both files only when Core Audio loads it. After editing either one, restart coreaudiod with `sudo killall coreaudiod` or `sudo aes67ctl restart`.
 
