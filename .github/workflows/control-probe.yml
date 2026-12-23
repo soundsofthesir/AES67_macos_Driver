@@ -5,8 +5,8 @@ name: Control channel probe
 # this, and which of the answers count for a real Mac.
 #
 # Only by hand: it answers a question once, and is not a test of a change. The
-# run fails if there is no result or the probe can't be removed. An item that
-# fails is a result, so it doesn't fail the run.
+# run fails if no item passed or failed, or if the probe can't be removed. An
+# item that fails is a result, so it doesn't fail the run.
 
 on:
   workflow_dispatch:
@@ -85,6 +85,10 @@ jobs:
           sudo build-probe/Tools/AES67ControlProbeClient --yes 2> results/messages.txt \
             | tee results/control-probe-result.txt || status=$?
           cat results/messages.txt
+          if ! grep -qE '^[0-9]+\. (PASS|FAIL): ' results/control-probe-result.txt; then
+            echo "::error::No item passed or failed, so this run has no answer"
+            status=1
+          fi
           exit "$status"
 
       # Also after a failed or cancelled step. It does nothing if the probe was
@@ -118,6 +122,8 @@ jobs:
             echo '```'
             if [ -s results/control-probe-result.txt ]; then
               cat results/control-probe-result.txt
+              echo
+              echo "Item 7: a PASS here doesn't count for real sound. A runner has no real sound device."
             else
               echo 'No result.'
               cat results/messages.txt 2>/dev/null || true

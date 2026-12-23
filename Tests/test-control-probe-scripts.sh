@@ -9,7 +9,9 @@
 #   - the names in the scripts, the driver and Info.plist agree, and none is
 #     the real driver's
 #   - "no" changes nothing, for both scripts, and neither does no answer
-#   - with --yes both scripts run without an answer
+#   - with --yes, before or after the build directory, both scripts run
+#     without an answer
+#   - an unknown option changes nothing, also next to --yes
 #   - install, then remove: one Core Audio restart each, nothing left behind,
 #     and files that aren't the probe's stay
 #   - install stopped at each command that can fail: remove cleans up, and
@@ -72,9 +74,11 @@ esac'
     done
 }
 
-# run <script> <answer> <expected exit status> [option]
+# run <script> <answer> <expected exit status> [arguments, else the build directory]
 run() {
-    printf '%s' "$2" | PATH="$WORK/bin:$PATH" bash "$WORK/$1.sh" ${4:+"$4"} "$WORK/build" > "$WORK/output.txt" 2>&1
+    local args=("${@:4}")
+    [ "${#args[@]}" -gt 0 ] || args=("$WORK/build")
+    printf '%s' "$2" | PATH="$WORK/bin:$PATH" bash "$WORK/$1.sh" "${args[@]}" > "$WORK/output.txt" 2>&1
     local status=$?
     if [ "$status" -ne "$3" ]; then
         fail "$1.sh exited with $status, not $3"
@@ -132,15 +136,32 @@ find "$WORK/HAL" "$WORK/Support" "$WORK/Daemons" | sort | diff "$WORK/installed"
 expect_restarts 1
 teardown
 
-echo "Case: --yes, without an answer"
+for order in "--yes build-dir" "build-dir --yes"; do
+    echo "Case: $order, without an answer"
+    setup
+    if [ "$order" = "--yes build-dir" ]; then args=(--yes "$WORK/build"); else args=("$WORK/build" --yes); fi
+    run install "" 0 "${args[@]}"
+    expect_restarts 1
+    [ -f "$WORK/HAL/AES67ControlProbe.driver/Contents/Info.plist" ] || fail "driver not installed"
+    [ -f "$WORK/service" ] || fail "service not started"
+    run remove "" 0 "${args[@]}"
+    expect_restarts 2
+    expect_clean
+    teardown
+done
+
+echo "Case: unknown option"
 setup
-run install "" 0 --yes
-expect_restarts 1
-[ -f "$WORK/HAL/AES67ControlProbe.driver/Contents/Info.plist" ] || fail "driver not installed"
-[ -f "$WORK/service" ] || fail "service not started"
-run remove "" 0 --yes
-expect_restarts 2
+run install y 1 --yes "$WORK/build" --force
+grep -q "Unknown option: --force" "$WORK/output.txt" || fail "install.sh doesn't name the unknown option"
+expect_restarts 0
 expect_clean
+run install y 0
+find "$WORK/HAL" "$WORK/Support" "$WORK/Daemons" | sort > "$WORK/installed"
+run remove y 1 --yes --force
+grep -q "Unknown option: --force" "$WORK/output.txt" || fail "remove.sh doesn't name the unknown option"
+find "$WORK/HAL" "$WORK/Support" "$WORK/Daemons" | sort | diff "$WORK/installed" - || fail "remove.sh changed files after an unknown option"
+expect_restarts 1
 teardown
 
 echo "Case: install, then remove"

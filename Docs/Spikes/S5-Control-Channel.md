@@ -66,7 +66,7 @@ The run's summary shows the result. The artifact `control-probe` has these files
 | `runner.txt` | The macOS version, whether System Integrity Protection (SIP) is on, the groups of the account, the sound devices, and the process ID of `coreaudiod` before the install, after it and after the removal |
 | `driver-host.log` | The log lines of the driver host and about the probe, and the errors of `coreaudiod` |
 
-The run is green when there is a result and the probe is gone again, also if items failed. Read the items.
+The run is green when at least one item passed or failed and the probe is gone again. So a green run can have failed items and items that were not tested. Read the items.
 
 What is different there, as far as we know before the first run:
 
@@ -79,8 +79,10 @@ What is different there, as far as we know before the first run:
 
 | Item | Does a runner's answer count for a real Mac with the same macOS? |
 |---|---|
-| 1, 3, 4, 8, 9 | Yes. They need no sound device. The times in milliseconds don't count |
-| 2 | Yes, with the limit below for `nobody` |
+| 1 | Yes, but the times in milliseconds don't count. Run it again after a fail: a written text has 5 seconds to come back, and the machine is shared |
+| 2, 3, 9 | Yes, with the limit [below](#how-each-item-is-judged) for `nobody` |
+| 4 | As items 2, 3 and 9, but run it again after a fail: the listener waits only 5 seconds |
+| 8 | Yes |
 | 5 | Yes for a pass. Run it again after a fail, because the machine is shared. "Not tested" can mean that it was too slow for 10,000 calls in 2 minutes |
 | 6 | Yes if SIP is on. If it is off, a fail counts, and a pass needs a real Mac |
 | 7 | Only in part. If calls to other devices waited about 2 seconds, the slow read held them up, and that counts. The sound part never counts, so item 7 still needs a real Mac |

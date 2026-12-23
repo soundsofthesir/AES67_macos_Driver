@@ -13,9 +13,16 @@
 set -u
 
 YES=false
-if [ "${1:-}" = "--yes" ]; then
-    YES=true
-fi
+for arg in "$@"; do
+    case "$arg" in
+        --yes) YES=true ;;
+        -*)
+            echo "Unknown option: $arg"
+            echo "Usage: sudo $0 [--yes]"
+            exit 1
+            ;;
+    esac
+done
 
 # install.sh has the same four lines
 DRIVER="/Library/Audio/Plug-Ins/HAL/AES67ControlProbe.driver"

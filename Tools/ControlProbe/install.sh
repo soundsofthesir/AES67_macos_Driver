@@ -12,13 +12,21 @@
 set -u
 
 YES=false
-if [ "${1:-}" = "--yes" ]; then
-    YES=true
-    shift
-fi
+BUILD=""
+for arg in "$@"; do
+    case "$arg" in
+        --yes) YES=true ;;
+        -*)
+            echo "Unknown option: $arg"
+            echo "Usage: sudo $0 [--yes] [build-dir]"
+            exit 1
+            ;;
+        *) BUILD="$arg" ;;
+    esac
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BUILD="${1:-$HERE/../../build-probe}"
+BUILD="${BUILD:-$HERE/../../build-probe}"
 BUILT_DRIVER="$BUILD/Tools/AES67ControlProbe.driver"
 BUILT_CLIENT="$BUILD/Tools/AES67ControlProbeClient"
 
