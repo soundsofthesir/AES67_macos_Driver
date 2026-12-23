@@ -590,7 +590,7 @@ bool addTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamRequest& r
            std::vector<Setup::StreamRequest>& added) {
     std::string error;
     const auto stream = Setup::buildStream(request, interfaceInfo(request.networkInterface).ipv4, &error);
-    const auto result = stream ? Setup::addStream(entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << request.group << ": " << error << std::endl;
         return false;
@@ -901,7 +901,7 @@ int addAnnounced(const Args& args) {
         request.firstDeviceChannel = *free;
     }
     const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
-    const auto result = stream ? Setup::addStream(*entries, *stream, &error) : std::nullopt;
+    const auto result = stream ? Setup::addStream(*entries, *stream, &error, interfaceFor) : std::nullopt;
     if (!result) {
         std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;

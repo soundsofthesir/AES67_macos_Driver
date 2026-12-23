@@ -239,22 +239,27 @@ bool isReplacedBy(const SavedStreamEntry& entry, const PersistedStreamConfig& st
 
 /// Whether the receive stream `stream` can keep the source address of the entry
 /// `saved` that it replaces: it names no sender of its own, and is on the same
-/// network as far as the settings tell. Another network has other addresses,
-/// and with the old one the stream would stay silent
-bool canKeepSource(const PersistedStreamConfig& saved, const PersistedStreamConfig& stream) {
+/// network as far as the settings and `interfaceOf` tell. Another network has
+/// other addresses, and with the old one the stream would stay silent
+bool canKeepSource(const PersistedStreamConfig& saved, const PersistedStreamConfig& stream,
+                   const InterfaceOf& interfaceOf) {
     const std::string& source = saved.sdp.sourceAddress;
     if (!stream.sdp.sourceAddress.empty() || !isIPv4(source) || source == "0.0.0.0") return false;
     // A sender's own description that names no source address, from another sender
     if (!stream.sdp.originAddress.empty() && stream.sdp.originAddress != source) return false;
     const std::string& setting = saved.networkInterface;
-    return setting == stream.networkInterface || setting.empty() || setting == "auto" || isIPv4(setting);
+    if (setting == stream.networkInterface) return true;
+    if (!setting.empty() && setting != "auto" && !isIPv4(setting)) return false;
+    const std::string now = interfaceOf ? interfaceOf(setting, saved.sdp.connectionAddress) : "";
+    return now.empty() || now == stream.networkInterface;
 }
 
 /// `stream` with what it keeps of the entry it replaces, if there is one. The
 /// trim belongs to the device at the other end, which stays the same (#172).
 /// Receivers know a send stream by its session ID, and with a new one could
 /// list it twice; its version goes up, as the description can differ (#629)
-PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing) {
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
+                                      const InterfaceOf& interfaceOf = {}) {
     const Direction direction = directionOf({stream, {}});
     std::string source = stream.sdp.sourceAddress;
     for (const auto& entry : existing) {
@@ -262,7 +267,7 @@ PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::v
         const SDPSession& saved = entry.config->sdp;
         stream.trimDb = entry.config->trimDb;
         if (direction == Direction::Receive) {
-            if (canKeepSource(*entry.config, stream)) source = saved.sourceAddress;
+            if (canKeepSource(*entry.config, stream, interfaceOf)) source = saved.sourceAddress;
         } else if (saved.sessionID != 0) {
             stream.sdp.sessionID = saved.sessionID;
             stream.sdp.sessionVersion = saved.sessionVersion + 1;
@@ -483,8 +488,9 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
-                                                       std::string* error) {
-    return addReplacing(existing, withSavedFields(stream, existing),
+                                                       std::string* error,
+                                                       const InterfaceOf& interfaceOf) {
+    return addReplacing(existing, withSavedFields(stream, existing, interfaceOf),
                         DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
 }
 

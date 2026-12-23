@@ -296,12 +296,13 @@ void testReplacingKeepsTheSessionID() {
 
 void testReplacingKeepsTheSourceAddress() {
     std::cout << "#629: a receive stream that is added again keeps its source address" << std::endl;
-    const auto sourceAfter = [](const std::string& savedInterface, const std::string& savedSource,
-                                const PersistedStreamConfig& added) {
+    InterfaceOf interfaceOf;
+    const auto sourceAfter = [&interfaceOf](const std::string& savedInterface, const std::string& savedSource,
+                                            const PersistedStreamConfig& added) {
         PersistedStreamConfig saved = build(receiveRequest());
         saved.networkInterface = savedInterface;
         saved.sdp.sourceAddress = savedSource;
-        const auto entries = addStream({{saved, StreamConfigManager::configToJSON(saved)}}, added, nullptr);
+        const auto entries = addStream({{saved, StreamConfigManager::configToJSON(saved)}}, added, nullptr, interfaceOf);
         const auto read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
         return read.size() == 1 && read[0].config ? read[0].config->sdp.sourceAddress : std::string("not added");
     };
@@ -309,6 +310,16 @@ void testReplacingKeepsTheSourceAddress() {
     CHECK(sourceAfter("en9", "192.0.2.5", plain) == "192.0.2.5", "on the same interface");
     for (const std::string setting : {"", "auto", "192.0.2.7"}) {
         CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "and if the old one was set to <" << setting << ">");
+        std::string now = "en9";
+        interfaceOf = [&](const std::string& asked, const std::string& group) {
+            return asked == setting && group == "239.69.1.1" ? now : std::string("wrong question");
+        };
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "<" << setting << "> is en9 now");
+        now = "";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain) == "192.0.2.5", "where <" << setting << "> is can't be told");
+        now = "en8";
+        CHECK(sourceAfter(setting, "192.0.2.5", plain).empty(), "not if <" << setting << "> is another interface now");
+        interfaceOf = nullptr;
     }
     CHECK(sourceAfter("en8", "192.0.2.5", plain).empty(), "not from another interface, where the sender has another");
     CHECK(sourceAfter("en9", "0.0.0.0", plain).empty() && sourceAfter("en9", "odd", plain).empty(),

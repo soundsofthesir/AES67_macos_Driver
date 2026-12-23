@@ -10,6 +10,7 @@
 
 #include "StreamConfig.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,6 +61,10 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
                                                            uint16_t firstDeviceChannel,
                                                            std::string* error);
 
+/// The interface that the driver uses now for a stream's setting and address,
+/// or "" if that isn't known.
+using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
@@ -69,10 +74,13 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 /// "trimDb" of the one it replaces. A send stream also keeps its session ID,
 /// with a higher version. A receive stream keeps its source address, unless
 /// `stream` has one, comes from another sender's description, or is on
-/// another interface (#629).
+/// another interface (#629). `interfaceOf` tells that for an old entry without
+/// an interface or with an address as its setting; if it can't, the source
+/// address stays.
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
-                                                       std::string* error);
+                                                       std::string* error,
+                                                       const InterfaceOf& interfaceOf = {});
 
 /// The receive stream in `existing` that addStream() would replace with
 /// `stream` although its format or channel count differs, with both formats
