@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -54,10 +55,14 @@ ReloadAnswer reloadStreams(const ReloadSources& sources);
 /// What an applied reload did, a line each.
 std::vector<std::string> reloadLines(const Control::CommandResult& result);
 
-/// Whether what a command set up needs a restart after this reload too. Other
+/// Prints what `aes67ctl reload` got: what the driver did to `out`, a problem to `err`.
+/// @return whether everything in the file is loaded, for the exit code
+bool printReload(const ReloadAnswer& answer, std::ostream& out, std::ostream& err);
+
+/// Why what a command set up needs a restart after this reload too, or "". Other
 /// settings that wait for one don't: reloadLines() names them.
 /// @param setsUpPtp the command wants the driver to use ptp.json as it is now
-bool stillNeedsRestart(const Control::CommandResult& result, bool setsUpPtp);
+std::string whyRestartToo(const Control::CommandResult& result, bool setsUpPtp);
 
 /// What the device tells apps about its output now
 struct OutputLatency {

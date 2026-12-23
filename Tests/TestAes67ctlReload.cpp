@@ -6,6 +6,7 @@
 #include "../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -79,10 +80,11 @@ struct FakeDriver {
     }
 };
 
-Control::CommandResult applied(size_t kept, size_t stopped, size_t started, size_t notLoaded = 0) {
+Control::CommandResult applied(size_t kept, size_t stopped, size_t started, size_t notLoaded = 0,
+                               size_t unreadable = 0) {
     Control::CommandResult result;
     result.applied = true;
-    result.streams = Control::CommandResult::Streams{kept, stopped, started, notLoaded};
+    result.streams = Control::CommandResult::Streams{kept, stopped, started, notLoaded, unreadable};
     return result;
 }
 
@@ -162,7 +164,8 @@ void testNoResult() {
     driver = {};
     driver.answersAfter = -1;
     answer = driver.reload();
-    CHECK(answer.state == State::NoAnswer && has(answer.problem, "within 10 s"), "got: " << answer.problem);
+    CHECK(answer.state == State::NoAnswer && has(answer.problem, "within 10 s, so it isn't known whether it read the file"),
+          "got: " << answer.problem);
     CHECK(driver.written.size() == 1, "it isn't asked again");
     CHECK(driver.sleeps == 99, "it waits 10 s, got " << driver.sleeps << " looks");
 
@@ -180,16 +183,56 @@ void testNoResult() {
     }
 }
 
+// What `aes67ctl reload` prints. It exits with 0 if printReload() is true, else with 1
+void testTextAndExitCode() {
+    std::cout << "What the command prints and how it ends" << std::endl;
+    const auto check = [](FakeDriver driver, bool succeeds, const std::string& out, const std::string& err) {
+        std::ostringstream printed;
+        std::ostringstream problems;
+        CHECK(printReload(driver.reload(), printed, problems) == succeeds, "the wrong exit code for: " << out << err);
+        CHECK(printed.str() == out, "got: " << printed.str());
+        CHECK(problems.str() == err, "got: " << problems.str());
+    };
+    const std::string restart =
+        ". To load the file with a restart, which interrupts all sound: sudo aes67ctl restart\n";
+    FakeDriver driver;
+    driver.result = applied(3, 1, 2);
+    check(driver, true, "reload   2 streams started, 1 stopped, 3 unchanged\n", "");
+    driver.result = applied(3, 1, 0, 1);
+    check(driver, false,
+          "reload   0 streams started, 1 stopped, 3 unchanged\n"
+          "reload   1 stream not loaded. aes67ctl status shows which\n", "");
+    driver.result = applied(3, 1, 0, 1, 1);
+    check(driver, false,
+          "reload   0 streams started, 1 stopped, 3 unchanged\n"
+          "reload   1 entry in streams.json can't be read, so its stream doesn't run. A field is missing, has the "
+          "wrong type or doesn't fit. The driver's log names the stream\n", "");
+    driver.result = applied(0, 0, 0, 5, 2);
+    check(driver, false,
+          "reload   0 streams started, 0 stopped, 0 unchanged\n"
+          "reload   2 entries in streams.json can't be read, so their streams don't run. A field is missing, has the "
+          "wrong type or doesn't fit. The driver's log names the streams\n"
+          "reload   3 streams not loaded. aes67ctl status shows which\n", "");
+    driver.result = Control::CommandResult::refused("streams.json isn't valid JSON");
+    check(driver, false, "", "not reloaded: streams.json isn't valid JSON\n");
+    driver.answersAfter = -1;
+    check(driver, false, "",
+          "the driver gave no result within 10 s, so it isn't known whether it read the file" + restart);
+    driver.info = {PropertyText::State::Missing, ""};
+    check(driver, false, "", "not reloaded: the driver isn't loaded, or is too old to reload" + restart);
+}
+
 void testRestartToo() {
     std::cout << "What a reload isn't enough for" << std::endl;
     Control::CommandResult result = applied(0, 0, 0);
-    CHECK(!stillNeedsRestart(result, true), "nothing waits for a restart");
+    CHECK(whyRestartToo(result, true).empty(), "nothing waits for a restart");
     result.needsRestart = {"latencyMs"};
-    CHECK(!stillNeedsRestart(result, true), "a setting the command didn't touch");
+    CHECK(whyRestartToo(result, true).empty(), "a setting the command didn't touch");
     result.needsRestart = {"latencyMs", "ptp.json"};
-    CHECK(stillNeedsRestart(result, true) && !stillNeedsRestart(result, false), "ptp.json, only if it sets up PTP");
+    CHECK(has(whyRestartToo(result, true), "ptp.json") && whyRestartToo(result, false).empty(),
+          "ptp.json, only if it sets up PTP, got: " << whyRestartToo(result, true));
     result.needsRestart = {"sampleRate"};
-    CHECK(stillNeedsRestart(result, false), "the new stream can't play at the device's rate");
+    CHECK(has(whyRestartToo(result, false), "sample rate"), "the new stream can't play at the device's rate");
 }
 
 SavedStreamEntry stream(Setup::Direction direction, const std::string& group, double packetMs, double rate = 48000) {
@@ -239,6 +282,7 @@ int main() {
     testNotAvailable();
     testKeyOfAnEarlierLoad();
     testNoResult();
+    testTextAndExitCode();
     testRestartToo();
     testLongerPackets();
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;

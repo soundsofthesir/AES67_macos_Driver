@@ -246,7 +246,7 @@ check "and says nothing of the default output" '! grep -q "^output" "$DIR/out"'
 cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"
 setupRun --send 239.69.251.70
 check "--no-ptp with a stream leaves ptp.json alone, and names the command that turns PTP off" '[ $? -eq 0 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json" && grep -q "^ptp      still on .*sudo aes67ctl setup --interface lo0 --no-ptp$" "$DIR/out"'
-check "with --no-restart, setup says that the output has to be chosen" 'grep -q "^output   not changed. After the restart, choose AES67 Device" "$DIR/out"'
+check "with --no-restart, setup says that the output has to be chosen" 'grep -q "^output   not changed. Once the driver has loaded the stream, choose AES67 Device" "$DIR/out"'
 setupRun --send 239.69.251.70 --ptp-domain 7
 check "setup says that --no-ptp makes --ptp-domain useless" '[ $? -eq 0 ] && grep -q "^ptp      --ptp-domain is ignored with --no-ptp$" "$DIR/out" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
 ptpOnlyRun --no-ptp --ptp-domain 7

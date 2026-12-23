@@ -162,14 +162,14 @@ inline std::string savedFieldText(const std::vector<SavedStreamEntry>& before,
 enum class OutputStep {
     Leave,
     Set,
-    ChooseAfterRestart,  ///< --no-restart: the user has to choose it later
+    ChooseLater,  ///< --no-restart: the user has to choose it later
 };
 
 /// Only a send stream carries the Mac's sound. Without one, the default
 /// output stays as it is, or the Mac would go silent.
 inline OutputStep outputStep(const Args& args) {
     if (args.value("--send").empty() || args.has("--no-default-output")) return OutputStep::Leave;
-    return args.has("--no-restart") ? OutputStep::ChooseAfterRestart : OutputStep::Set;
+    return args.has("--no-restart") ? OutputStep::ChooseLater : OutputStep::Set;
 }
 
 /// What this Mac as the grandmaster means for the network (#602).

@@ -45,7 +45,7 @@ bool readStreams(const JsonValue* json, Control::CommandResult::Streams& streams
         return number.has_value();
     };
     return read("kept", streams.kept) && read("stopped", streams.stopped) && read("started", streams.started) &&
-           read("notLoaded", streams.notLoaded);
+           read("notLoaded", streams.notLoaded) && read("unreadable", streams.unreadable);
 }
 
 ReloadAnswer readResult(const JsonValue& json) {
@@ -115,7 +115,7 @@ ReloadAnswer reloadStreams(const ReloadSources& sources) {
         if (i > 0) sources.sleep(kLookAgainAfter);
         if (const auto answer = findResult(sources.read(Control::kRequestsPropertySelector), id)) return *answer;
     }
-    return failed(State::NoAnswer, "the driver gave no result within 10 s");
+    return failed(State::NoAnswer, "the driver gave no result within 10 s, so it isn't known whether it read the file");
 }
 
 std::vector<std::string> reloadLines(const Control::CommandResult& result) {
@@ -124,8 +124,15 @@ std::vector<std::string> reloadLines(const Control::CommandResult& result) {
         const auto& streams = *result.streams;
         lines.push_back(countText(streams.started, "stream", "streams") + " started, " +
                         std::to_string(streams.stopped) + " stopped, " + std::to_string(streams.kept) + " unchanged");
-        if (streams.notLoaded > 0) {
-            lines.push_back(countText(streams.notLoaded, "stream", "streams") +
+        if (streams.unreadable > 0) {
+            const bool one = streams.unreadable == 1;
+            lines.push_back(countText(streams.unreadable, "entry", "entries") + " in streams.json can't be read, so " +
+                            (one ? "its stream doesn't" : "their streams don't") +
+                            " run. A field is missing, has the wrong type or doesn't fit. The driver's log names " +
+                            (one ? "the stream" : "the streams"));
+        }
+        if (streams.notLoaded > streams.unreadable) {
+            lines.push_back(countText(streams.notLoaded - streams.unreadable, "stream", "streams") +
                             " not loaded. aes67ctl status shows which");
         }
     }
@@ -137,10 +144,27 @@ std::vector<std::string> reloadLines(const Control::CommandResult& result) {
     return lines;
 }
 
-bool stillNeedsRestart(const Control::CommandResult& result, bool setsUpPtp) {
-    return std::any_of(result.needsRestart.begin(), result.needsRestart.end(), [setsUpPtp](const auto& setting) {
-        return setting == "sampleRate" || (setsUpPtp && setting == "ptp.json");
-    });
+bool printReload(const ReloadAnswer& answer, std::ostream& out, std::ostream& err) {
+    if (answer.state == State::Applied) {
+        for (const auto& line : reloadLines(answer.result)) out << "reload   " << line << std::endl;
+        return !answer.result.streams || answer.result.streams->notLoaded == 0;
+    }
+    err << (answer.state == State::NoAnswer ? "" : "not reloaded: ") << answer.problem;
+    // A restart with a file that the driver refuses would stop its streams
+    if (answer.state != State::Refused) {
+        err << ". To load the file with a restart, which interrupts all sound: sudo aes67ctl restart";
+    }
+    err << std::endl;
+    return false;
+}
+
+std::string whyRestartToo(const Control::CommandResult& result, bool setsUpPtp) {
+    std::string why;
+    for (const auto& setting : result.needsRestart) {
+        if (setting == "sampleRate") return "the device has to take the sample rate of the streams";
+        if (setsUpPtp && setting == "ptp.json") why = "ptp.json changed since the driver read it";
+    }
+    return why;
 }
 
 std::string longerPacketsText(const std::vector<SavedStreamEntry>& entries, const std::optional<OutputLatency>& now) {

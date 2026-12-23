@@ -524,7 +524,7 @@ LoadedStreamConfig StreamConfigManager::loadConfig() {
 
     if (const auto version = unknownVersion(json)) {
         AES67_NOTICEF("WARNING: %s has version \"%s\", which this driver doesn't know: no streams are loaded, and "
-                      "the file is left as it is. Restart Core Audio after replacing it",
+                      "the file is left as it is. Replace it, then run \"sudo aes67ctl reload\"",
                       configPath_.c_str(), version->c_str());
         result.status = LoadedStreamConfig::Status::UnknownVersion;
         return result;

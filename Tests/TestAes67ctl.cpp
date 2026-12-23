@@ -160,7 +160,7 @@ void testSetupPlan() {
     CHECK(outputStep(setup({"--receive", receive})) == OutputStep::Leave, "a receive stream doesn't");
     CHECK(outputStep(setup({})) == OutputStep::Leave, "PTP alone doesn't");
     CHECK(outputStep(setup({"--send", send, "--no-default-output"})) == OutputStep::Leave, "--no-default-output");
-    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseAfterRestart,
+    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseLater,
           "with --no-restart the user has to choose it");
     CHECK(outputStep(setup({"--receive", receive, "--no-restart"})) == OutputStep::Leave, "but not for a receive stream");
     CHECK(outputStep(setup({"--send", send, "--no-restart", "--no-default-output"})) == OutputStep::Leave,

@@ -333,10 +333,6 @@ void warnOfLongerPackets(const std::vector<SavedStreamEntry>& entries) {
     if (!longer.empty()) std::cout << "warning  " << longer << std::endl;
 }
 
-void printReload(const Control::CommandResult& result) {
-    for (const auto& line : reloadLines(result)) std::cout << "reload   " << line << std::endl;
-}
-
 enum class PtpStep {
     None,
     Kept,     ///< the command sets up PTP, and ptp.json had it like that already
@@ -350,11 +346,15 @@ bool applyChange(const std::vector<SavedStreamEntry>& entries, PtpStep ptp = Ptp
     warnOfLongerPackets(entries);
     const ReloadAnswer answer = reloadDriver();
     if (answer.state != ReloadAnswer::State::Applied) {
-        std::cout << "reload   not possible: " << answer.problem << std::endl;
+        const bool isKnown = answer.state != ReloadAnswer::State::NoAnswer;
+        std::cout << "reload   " << (isKnown ? "not possible: " : "") << answer.problem << std::endl;
         return restartAndWait();
     }
-    if (stillNeedsRestart(answer.result, ptp == PtpStep::Kept)) return restartAndWait();
-    printReload(answer.result);
+    if (const std::string why = whyRestartToo(answer.result, ptp == PtpStep::Kept); !why.empty()) {
+        std::cout << "reload   not enough: " << why << std::endl;
+        return restartAndWait();
+    }
+    printReload(answer, std::cout, std::cerr);
     return true;
 }
 
@@ -851,8 +851,9 @@ int setup(const Args& args) {
     }
 
     const OutputStep output = outputStep(args);
-    if (output == OutputStep::ChooseAfterRestart) {
-        std::cout << "output   not changed. After the restart, choose AES67 Device in System Settings > Sound"
+    if (output == OutputStep::ChooseLater) {
+        std::cout << "output   not changed. Once the driver has loaded the stream, choose AES67 Device in System "
+                     "Settings > Sound"
                   << std::endl;
     }
     if (args.has("--no-restart")) return kOk;
@@ -1078,18 +1079,7 @@ int reload() {
     if (needsRoot()) return kFailed;
     std::ostringstream ignored;  // the driver says what is wrong with the file
     if (const auto entries = loadStreams(ignored, nullptr, kAsDriver)) warnOfLongerPackets(*entries);
-    const ReloadAnswer answer = reloadDriver();
-    if (answer.state == ReloadAnswer::State::Applied) {
-        printReload(answer.result);
-        return kOk;
-    }
-    std::cerr << "not reloaded: " << answer.problem;
-    // A restart with a file that the driver refuses would stop its streams
-    if (answer.state != ReloadAnswer::State::Refused) {
-        std::cerr << ". To load the file with a restart, which interrupts all sound: sudo aes67ctl restart";
-    }
-    std::cerr << std::endl;
-    return kFailed;
+    return printReload(reloadDriver(), std::cout, std::cerr) ? kOk : kFailed;
 }
 
 int list() {
