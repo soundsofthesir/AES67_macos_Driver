@@ -170,7 +170,8 @@ func kilohertzText(_ sampleRate: UInt32) -> String {
 }
 
 /// Why packets of a stream don't fit in one network packet, or nil when they
-/// do. The same rule and message as the driver's packetSizeProblem().
+/// do. The same rule and message as the driver's packetSizeProblem(), which
+/// also names a shorter packet time: the Manager can't set one.
 func packetSizeProblem(channels: UInt16, sampleRate: UInt32, encoding: String,
                        packetTimeMs: Double = 1.0, direction: StreamDirection) -> String? {
     let limit = direction == .send ? maxSendPayloadBytes : maxReceivePayloadBytes

@@ -1226,6 +1226,71 @@ void testTimelineCountsNoSkipsBeforeTheFirstPacket(bool threadRestarted) {
           "the first packet is on the PTP line");
 }
 
+// How late a packet may go out (#540). Packets of 1 ms or longer keep the
+// limit of 4; shorter ones get the same 4 ms, up to 16 packets
+void testLateLimitFollowsThePacketTime() {
+    std::cout << "#540: the limit for late packets follows the packet time" << std::endl;
+    struct Case { uint32_t frames; uint32_t rate; int64_t most; };
+    const Case cases[] = {{48, 48000, 4},  {44, 44100, 4},   {45, 44100, 4},   {48, 44100, 4},   {96, 96000, 4},
+                          {192, 48000, 4}, {16, 48000, 12},  {12, 48000, 16},  {48, 192000, 16}, {6, 48000, 16},
+                          {24, 192000, 16}, {12, 44100, 14}, {6, 44100, 16},   {1, 48000, 16}};
+    for (const auto& c : cases) {
+        const int64_t most = RTPTransmitter::maxLatePackets(c.frames, c.rate);
+        CHECK(most == c.most, c.frames << " frames at " << c.rate << " Hz: " << c.most << " packets (got " << most << ")");
+    }
+
+    // The clock restarts on PTP time while the thread is 10 packets of 125 us
+    // late: within the limit, so the packet that was next still goes out
+    constexpr int64_t kShort = 6;
+    const auto ptp = [](uint32_t generation) { return std::optional<int64_t>{generation == 1 ? 1000 : 7777}; };
+    TxTimeline timeline(kShort, 0, RTPTransmitter::maxLatePackets(kShort, 48000));
+    timeline.threadStarted();
+    timeline.follow(1, 6000, 6000, 1.0, 0, ptp);
+    const uint32_t next = timeline.timestampFor(ptp(1)) + kShort;
+    timeline.advance(1);
+    const int64_t now = timeline.position() + 10 * kShort;
+    const auto followed = timeline.follow(2, static_cast<uint64_t>(now), now - 1000 + 7777, 1.0, next, ptp);
+    CHECK(followed.timelineRestart && followed.packetsPassedOver == 0,
+          "a clock restart passes over none of them (" << followed.packetsPassedOver << " were)");
+    CHECK(timeline.timestampFor(ptp(2)) == next, "and the timestamps carry on");
+}
+
+// The same in the send loop: the clock moves on under a stream of 125 us
+// packets, as if its thread had been held up for that long
+void testShortPacketsAreSentAfterAShortStall() {
+    std::cout << "#540: 125 us packets that are 1.25 ms late are sent, not skipped" << std::endl;
+    TxHarness h;
+    SDPSession sdp = txSdp("239.69.98.154", testPort(24198));
+    sdp.ptime = 0.125;
+    sdp.framecount = 6;
+    RTPTransmitter tx(sdp, txMapping(0), h.context());
+    CHECK(tx.start(), "transmitter should start");
+    // The packets skipped once the clock has moved on by `packets`
+    const auto skippedAfterMoving = [&](int64_t packets) {
+        const auto before = tx.getTransmitStatistics();
+        const auto s = h.clock.snapshot();
+        const uint64_t at = hostTimeNow();
+        const auto p = s.positionAt(at);
+        h.clock.reset(at, p.sample + packets * sdp.framecount, s.samplesPerTick, p.fraction, s.generation);
+        CHECK(TestWait::waitUntil([&] { return tx.getTransmitStatistics().packetsSent >= before.packetsSent + 40; }),
+              "packets keep going out");
+        return tx.getTransmitStatistics().packetsSkipped - before.packetsSkipped;
+    };
+    CHECK(TestWait::waitUntil([&] { return tx.getTransmitStatistics().packetsSent > 0; }), "a packet should go out");
+    // A busy machine can hold the thread up as well, past the limit, so one
+    // try without a skip is enough. With a limit of 4 every try skips
+    uint64_t skipped = 0;
+    int tries = 0;
+    do {
+        skipped = skippedAfterMoving(10);
+    } while (skipped > 0 && ++tries < 50);
+    CHECK(skipped == 0, "10 packets behind, none is skipped (" << skipped << " were, in each of " << tries << " tries)");
+    const uint64_t farBehind = skippedAfterMoving(20);
+    // Or 19, if one ended just as the clock moved
+    CHECK(farBehind >= 19, "20 packets behind, the thread still skips them (" << farBehind << " skipped)");
+    tx.stop();
+}
+
 // The transmitter end to end: stopped and started again (as an interface
 // change or a new channel mapping does), its sequence numbers carry on and
 // its timestamps keep the same offset from the media positions they carry,
@@ -1496,6 +1561,7 @@ void testReportsSendLateness() {
 // Everything that sends or receives, in real time
 static void testOnSockets() {
     testReportsSendLateness();
+    testShortPacketsAreSentAfterAShortStall();
     testNaNSamplesGoOutAsSilence();
     testPtpTimestamps();
     testPtpTimestamps(true);
@@ -1535,6 +1601,7 @@ int main() {
     testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
     testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testFramesPerPacketFollowsPtime();
+    testLateLimitFollowsThePacketTime();
 
     std::cout << "\nTX media clock: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return TestSkip::exitCode(checksFailed);

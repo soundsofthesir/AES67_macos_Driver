@@ -14,6 +14,7 @@ from datetime import datetime
 COLUMNS = [
     ("Streams each way", lambda r: r["streams"]),
     ("Stream threads", lambda r: threads(r)),
+    ("Packet time (us)", lambda r: packet_us(r)),
     ("Seconds", lambda r: round(r["seconds"])),
     ("CPU % of one core", lambda r: f'{r["cpuPercent"]:.1f}'),
     ("Sent", lambda r: r["txSent"]),
@@ -101,10 +102,15 @@ def threads(run):
     return f"{policy}, {computation} us" if computation else policy
 
 
-def label(run):
-    """How a run is named outside the table: its streams and their threads' policy."""
-    return f'{run["streams"]} streams, {threads(run)}'
+def packet_us(run):
+    """The packet time of every stream, 1 ms in results from before it could be set (#540)."""
+    return run.get("packetUs", 1000)
 
+
+def label(run):
+    """How a run is named outside the table: its streams, their threads' policy and a short packet time."""
+    packets = "" if packet_us(run) == 1000 else f", {packet_us(run)} us packets"
+    return f'{run["streams"]} streams, {threads(run)}{packets}'
 
 
 def main():
