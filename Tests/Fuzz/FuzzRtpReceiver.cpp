@@ -622,7 +622,8 @@ ssize_t RTPSocket::receive(RTPPacket&, uint8_t*, size_t, uint64_t*) { return -1;
 void RTPSocket::close() {}
 } // namespace RTP
 
-bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string&, const std::string&, unsigned&, std::string&) {
+bool NetworkInterfaceDetection::socketInterfaceIndex(const std::string&, const std::string&, unsigned&, std::string&,
+                                                     std::string*) {
     return false;
 }
 std::optional<bool> NetworkInterfaceDetection::hasAddress(const std::string&) { return std::nullopt; }

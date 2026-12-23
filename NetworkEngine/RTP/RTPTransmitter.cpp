@@ -109,11 +109,16 @@ bool RTPTransmitter::start(bool isReopening) {
     unsigned interfaceIndex = 0;
     std::string interfaceDescription;
     if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
-                                                         interfaceDescription)) {
+                                                         interfaceDescription, &sendInterface_)) {
         startFailure_ = StartFailure::noInterface(networkInterface_);
         AES67_LOGF("RTPTransmitter::start: interface %s: %s (stream=%s)", interfaceDescription.c_str(),
                    startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
+    }
+    if (sendInterface_.empty()) {
+        // Left to the routing table. StreamManager starts the stream again if the route changes
+        const auto routed = NetworkInterfaceDetection::routedInterface(sdp_.connectionAddress);
+        if (routed) sendInterface_ = routed->name;
     }
     if (!rtpSocket_.openTransmitter(sdp_.connectionAddress.c_str(), sdp_.port, interfaceIndex, sdp_.ttl,
                                     NetworkInterfaceDetection::sendAddress(networkInterface_))) {

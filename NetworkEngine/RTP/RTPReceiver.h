@@ -121,6 +121,12 @@ public:
     /// What was wrong with the last packet counted as malformed, for the log.
     /// Empty if there was none.
     std::string lastMalformedText() const;
+    /// The same, for "aess".
+    LastMalformed lastMalformed() const { return lastMalformed_.load(std::memory_order_relaxed); }
+    /// The name of the interface the last start() joined the group on. Empty if
+    /// the kernel chose it, and for a unicast stream, whose packets can come in
+    /// on any. The caller keeps start() from running meanwhile.
+    const std::string& joinedInterface() const { return joinedInterface_; }
     /// Whether a packet ever came, in this run or an earlier one, also one the
     /// stream couldn't use.
     bool hadPackets() const;
@@ -286,6 +292,7 @@ private:
     // Network interface binding
     std::string networkInterface_;      // as configured: name, IPv4 address, or "" (auto)
     std::string interfaceDescription_;  // what the last start() resolved it to (logs)
+    std::string joinedInterface_;
 
     bool addressMissing_{false};  // as checkAddress() last found and logged
 
