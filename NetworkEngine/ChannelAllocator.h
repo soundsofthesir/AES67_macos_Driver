@@ -11,6 +11,7 @@
 #include "StreamConfig.h"
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,10 +46,22 @@ public:
     /// The same as in StreamChannelMapper, for the channels of `direction`.
     bool addMapping(Direction direction, const ChannelMapping& mapping);
     bool removeMapping(Direction direction, const StreamID& id);
-    bool updateMapping(Direction direction, const ChannelMapping& mapping);
     std::optional<ChannelMapping> createDefaultMapping(Direction direction, const SDPSession& sdp);
     std::vector<ChannelMapping> getAllMappings(Direction direction) const;  ///< also those of kept entries
     size_t getAvailableChannelCount(Direction direction) const;
+
+    enum class MoveResult {
+        Moved,
+        Refused,      ///< the new channels are taken or out of range; `routeTo` wasn't called
+        Restored,     ///< `routeTo` failed, and the stream is back on its old channels
+        NotRestored,  ///< it failed for the old channels too, which the stream still holds
+    };
+
+    /// Moves a stream from the channels of `previous` to those of `next`, which
+    /// has the same ID. `routeTo` puts its receiver or transmitter on the
+    /// channels it is given, and returns whether that worked.
+    MoveResult moveMapping(Direction direction, const ChannelMapping& previous, const ChannelMapping& next,
+                           const std::function<bool(const ChannelMapping&)>& routeTo);
 
     /// Whether `numChannels` are free, in one block or not. If not, `errorOut` says why.
     bool validateChannelAvailability(uint16_t numChannels, Direction direction, std::string* errorOut) const;

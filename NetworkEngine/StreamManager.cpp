@@ -556,10 +556,6 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     completeMapping.streamID = id;
     completeMapping.streamName = previous.streamName;
 
-    if (!channels_.updateMapping(directionOf(managed), completeMapping)) {
-        return false;
-    }
-
     // Move the receiver or transmitter, running again afterwards if it ran before
     const bool wasRunning = managed.receiver ? managed.receiver->isRunning() : managed.transmitter->isRunning();
     const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
@@ -569,10 +565,12 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return managed.receiver ? route(*managed.receiver) : route(*managed.transmitter);
     };
 
-    if (!routeTo(completeMapping)) {
-        // Nothing has taken the old channels while we hold the lock: put the stream back on them (#70)
-        channels_.updateMapping(directionOf(managed), previous);
-        if (!routeTo(previous)) {
+    const auto moved = channels_.moveMapping(directionOf(managed), previous, completeMapping, routeTo);
+    if (moved == ChannelAllocator::MoveResult::Refused) {
+        return false;
+    }
+    if (moved != ChannelAllocator::MoveResult::Moved) {
+        if (moved == ChannelAllocator::MoveResult::NotRestored) {
             AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
                        previous.streamName.c_str());
             setStreamRunning(managed, false);

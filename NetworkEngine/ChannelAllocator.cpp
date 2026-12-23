@@ -71,8 +71,16 @@ bool ChannelAllocator::removeMapping(Direction direction, const StreamID& id) {
     return mapperFor(direction).removeMapping(id);
 }
 
-bool ChannelAllocator::updateMapping(Direction direction, const ChannelMapping& mapping) {
-    return mapperFor(direction).updateMapping(mapping);
+ChannelAllocator::MoveResult ChannelAllocator::moveMapping(Direction direction, const ChannelMapping& previous,
+                                                           const ChannelMapping& next,
+                                                           const std::function<bool(const ChannelMapping&)>& routeTo) {
+    StreamChannelMapper& mapper = mapperFor(direction);
+    if (!mapper.updateMapping(next)) return MoveResult::Refused;
+    if (routeTo(next)) return MoveResult::Moved;
+
+    // Nothing has taken the old channels while the caller holds the lock: put the stream back on them (#70)
+    mapper.updateMapping(previous);
+    return routeTo(previous) ? MoveResult::Restored : MoveResult::NotRestored;
 }
 
 std::optional<ChannelMapping> ChannelAllocator::createDefaultMapping(Direction direction, const SDPSession& sdp) {
