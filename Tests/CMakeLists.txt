@@ -378,6 +378,18 @@ target_link_libraries(TestClientRoutes PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: Core Audio is told of changes from a thread of its own (#529)
+add_executable(TestHalNotifier
+    TestHalNotifier.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestHalNotifier PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestHalNotifier PRIVATE cxx_std_17)
+
 # Test: Step 2 clock foundations (HostTime, MediaClock, TimestampedAudioBuffer)
 add_executable(TestClockFoundations
     TestClockFoundations.cpp
@@ -760,6 +772,7 @@ add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
+add_test(NAME HalNotifier COMMAND TestHalNotifier)
 add_test(NAME ClientRoutes COMMAND TestClientRoutes)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
