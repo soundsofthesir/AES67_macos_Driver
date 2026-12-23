@@ -365,6 +365,10 @@ jobs:
         if: matrix.cxx == 'clang++'
         run: Tests/Fuzz/run-fuzzers.sh 0 build-fuzz
 
+      - name: Test the fuzz script
+        if: matrix.cxx == 'clang++'
+        run: Tests/Fuzz/test-run-fuzzers.sh
+
   coverage:
     # The portable suite again, instrumented: which parser and config code the
     # tests actually reach. The full macOS suite is too expensive to instrument

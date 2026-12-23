@@ -538,6 +538,31 @@ target_include_directories(TestTxMediaClock PRIVATE
 
 target_compile_features(TestTxMediaClock PRIVATE cxx_std_17)
 
+# Test: the send and receive threads allocate nothing per packet (#536). Its own
+# binary: it replaces the global operator new
+add_executable(TestAudioThreadAllocations
+    TestAudioThreadAllocations.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAudioThreadAllocations PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAudioThreadAllocations PRIVATE cxx_std_17)
+target_compile_definitions(TestAudioThreadAllocations PRIVATE AES67_LOAD_TEST_HOOK)
+
 # Test: RTCP packets, timing and sessions, without sockets
 add_executable(TestRtcp
     TestRtcp.cpp
@@ -883,6 +908,7 @@ add_test(NAME PtpClockControl COMMAND TestPtpClockControl)
 add_test(NAME PtpSettings COMMAND TestPtpSettings)
 add_test(NAME PtpClockSource COMMAND TestPtpClockSource)
 add_test(NAME TxMediaClock COMMAND TestTxMediaClock)
+add_test(NAME AudioThreadAllocations COMMAND TestAudioThreadAllocations)
 add_test(NAME Rtcp COMMAND TestRtcp)
 
 # The driver bundle must carry a valid signature over its resources: Core
@@ -906,19 +932,22 @@ endif()
 # would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
-# TestRtspClient and TestRTPTransmitter are not in the table: they talk TCP
-# and UDP on 127.0.0.1 to a port the system picks.
+# TestRtspClient, TestRTPTransmitter and TestAudioThreadAllocations are not in
+# the table: they talk TCP and UDP on 127.0.0.1 to a port the system picks.
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
 #   TestTxMediaClock             239.69.98.x                 24000-24299
-#   TestHalExceptions            239.69.97.x                 23000-23299
+#   TestHalExceptions            239.69.97.x                 23000-23299           9875 (lo0)
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
+#
+# TestHalExceptions runs the whole device, which announces its send stream over
+# SAP on the real port, 9875. It does so on lo0 only, so no other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
@@ -949,6 +978,7 @@ set(AES67_NETWORK_TESTS
     RTPReceiver
     RTPTransmitter
     TxMediaClock
+    AudioThreadAllocations
     IntegrationAudioPath
     HalExceptions
     SAPAnnouncer
