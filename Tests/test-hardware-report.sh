@@ -25,14 +25,40 @@ sed -e 's#/usr/sbin/tcpdump#tcpdump#' -e 's#/usr/bin/log#log#' \
 if grep -Eq '/(usr/)?s?bin/(tcpdump|log)' "$SCRIPT"; then echo "  FAIL: a real tcpdump or log is left in the copy"; exit 1; fi
 fake() { printf '#!/bin/bash\n%s\n' "$2" >"$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
 export CALLS="$WORK/calls"
-mkdir "$WORK/driver" "$WORK/crashes"
-echo '{"payloadType": 98}' >"$WORK/driver/streams.json"
+mkdir -p "$WORK/driver" "$WORK/crashes/Retired"
+cat >"$WORK/driver/streams.json" <<'JSON'
+{
+  "version": "1.0",
+  "streams": [
+    {
+      "description": "Private \"note\", with } and ] in it",
+      "networkInterface": "en7",
+      "sdp": {
+        "sessionName": "Stage Box 1-8",
+        "sessionInfo": "Private info",
+        "sessionID": 18446744073709551615,
+        "origin\u0055sername" : "Private Person",
+        "originAddress": "10.0.0.5",
+        "connectionAddress": "239.69.1.1",
+        "payloadType": 98,
+        "customAttributes": {"tool": "Private {tool}", "keywds": ["Private", {"a": 1}]},
+        "direction": "recvonly"
+      }
+    },
+    {"description": "", "sdp": {"originUsername": "-", "customAttributes": {}, "sessionName": "Private is fine as a name"}}
+  ]
+}
+JSON
 echo '{"domain": 0}' >"$WORK/driver/ptp.json"
 seq -f "keepalive line %g." 1 60 >"$WORK/keepalive.log"
 echo "private contents" | tee "$WORK/crashes/coreaudiod-2026-12-20-101112.ips" \
     "$WORK/crashes/com.apple.audio.Core-Audio-Driver-Service_2026-12-21-101112_Toms-Mac.home.example.cpu_resource.diag" \
     "$WORK/crashes/coreaudiod_2026-12-19-101112_Toms-Mac.home.diag" \
+    "$WORK/crashes/com.apple.audio.DriverHelper-2026-12-18-101112.ips" \
     "$WORK/crashes/Safari-2026-12-22-101112.ips" >/dev/null
+echo "private contents /Library/Audio/Plug-Ins/HAL/AES67Driver.driver" |
+    tee "$WORK/crashes/Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips" \
+        "$WORK/crashes/Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112_Toms-Mac.home.ips" >/dev/null
 hour=3600
 STARTED=$(($(date +%s) - 3 * hour))
 export STARTED
@@ -45,12 +71,14 @@ case "$1" in
     list) echo "send     239.69.1.2:5004  2 ch  outputs 1-2  en7  Mac out"
         echo "receive  239.69.1.1:5004  2 ch  inputs 1-2  en7  send me"
         echo "send     239.69.1.3:5004  2 ch  outputs 3-4  en7  Mac out 2" ;;
-    sdp) printf "a=ts-refclk:localmac=02-00-00-00-00-01\\r\\na=recvonly\\r\\n"
+    sdp) printf "o=Private Person 7 1 IN IP4 10.0.0.9\\r\\ns=Mac out\\r\\ni=Private info\\r\\n"
+        printf "a=ts-refclk:localmac=02-00-00-00-00-01\\r\\na=recvonly\\r\\na=tool:Private tool\\r\\na=private\\r\\n"
         [ -z "${SLOW:-}" ] || sleep 60
         exit 3 ;;
     status) [ -z "${STUBBORN:-}" ] || { trap "" TERM; sleep 60; }
         [ -z "${SLOW:-}" ] || sleep 60 ;;
-    browse) exit "${BROWSE_FAILS:-0}" ;;
+    browse) echo "    its description can'"'"'t be read: its line o=Private Person 1"; echo "    its description can'"'"'t be read: its line c=IN IP4"
+        exit "${BROWSE_FAILS:-0}" ;;
 esac'
     fake sudo 'echo "sudo $1" >>"$CALLS"; [ "$1" = -v ] && exit "${SUDO_FAILS:-0}"; exec "$@"'
     fake tcpdump 'echo "tcpdump $*" >>"$CALLS"; [ -z "${TCPDUMP_FAILS:-}" ] || exit 1
@@ -110,13 +138,23 @@ check "with the driver's notices since Core Audio started" 'about "$(ago --end)"
 check "the report says when Core Audio started" 'grep -q "^Core Audio started $(date -r "$STARTED" "+%Y-%m-%d %H:%M:%S")$" "$first/report.txt"'
 check "the report says what the log covers" 'grep -Eq "^driver.log has only the driver.s notices from [-0-9]+ [:0-9]+ to [-0-9]+ [:0-9]+$" "$first/report.txt" && grep -Eq "^driver.log has all lines that macOS kept from [-0-9]+ [:0-9]+ to [-0-9]+ [:0-9]+$" "$first/report.txt"'
 check "both settings files are in the report" 'grep -q "payloadType.*98" "$first/report.txt" && grep -q "domain" "$first/report.txt"'
+left_out() { grep -Eq "^ *\"$1\" ?: \"\(left out\)\",?$" "$first/report.txt"; }
+check "the user name, descriptions and attributes in streams.json are left out" 'left_out description && left_out sessionInfo && left_out customAttributes && left_out "origin.u0055sername"'
+check "they are nowhere in the report" '! grep -i private "$first/report.txt" | grep -qv "Private is fine as a name"'
+check "the names, addresses and numbers stay as they are" 'grep -q "\"sessionName\": \"Stage Box 1-8\"" "$first/report.txt" && grep -q "\"connectionAddress\": \"239.69.1.1\"" "$first/report.txt" && grep -q "\"originAddress\": \"10.0.0.5\"" "$first/report.txt" && grep -q "\"sessionID\": 18446744073709551615," "$first/report.txt" && grep -q "\"originUsername\": \"-\"" "$first/report.txt"'
+check "the file itself is not changed" 'grep -q "Private Person" "$WORK/driver/streams.json"'
+check "a description (SDP) leaves out the same, and keeps the name and address" 'grep -q "^o=(left out) 7 1 IN IP4 10.0.0.9$" "$first/report.txt" && grep -q "^i=(left out)$" "$first/report.txt" && [ "$(grep -c "^a=(left out)$" "$first/report.txt")" = 4 ] && grep -q "^s=Mac out$" "$first/report.txt"'
 check "each send stream is described, and no receive stream" '[ "$(grep -c "^aes67ctl sdp" "$CALLS")" = 2 ] && grep -q "^aes67ctl sdp 239.69.1.2:5004$" "$CALLS" && grep -q "^aes67ctl sdp 239.69.1.3:5004$" "$CALLS"'
 check "with the reason if there is no description" 'grep -q "^a=recvonly$" "$first/report.txt" && grep -q "(exit code 3)" "$first/report.txt"'
 check "a description leaves out the hardware address" 'grep -q "localmac=(left out)" "$first/report.txt" && ! grep -q 02-00-00 "$first/report.txt"'
 check "the last 50 lines of the keepalive log are in the report" 'grep -q "keepalive line 11\." "$first/report.txt" && grep -q "keepalive line 60\." "$first/report.txt" && ! grep -q "keepalive line 10\." "$first/report.txt"'
-check "crash reports of Core Audio are named" 'grep -q "^coreaudiod-2026-12-20-101112.ips$" "$first/report.txt" && grep -q "Core-Audio-Driver-Service_2026-12-21-101112.cpu_resource.diag$" "$first/report.txt" && grep -q "^coreaudiod_2026-12-19-101112.diag$" "$first/report.txt"'
+check "crash reports of Core Audio are named" 'grep -q "^coreaudiod-2026-12-20-101112.ips  " "$first/report.txt" && grep -q "Core-Audio-Driver-Service_2026-12-21-101112.cpu_resource.diag  " "$first/report.txt" && grep -q "^coreaudiod_2026-12-19-101112.diag  " "$first/report.txt"'
+check "also those of the other helper, and in Retired" 'grep -q "^com.apple.audio.DriverHelper-2026-12-18-101112.ips  " "$first/report.txt" && grep -q "^Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112.ips  " "$first/report.txt"'
+check "each says whether it mentions the driver" '[ "$(grep -c "  mentions AES67Driver: yes$" "$first/report.txt")" = 2 ] && [ "$(grep -c "  mentions AES67Driver: no$" "$first/report.txt")" = 4 ] && grep -q "^Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips  mentions AES67Driver: yes$" "$first/report.txt" && grep -q "^Retired/.*: yes$" "$first/report.txt"'
 check "without their contents, the Mac's name or other apps" '! grep -Eq "private contents|Toms-Mac|home|Safari" "$first/report.txt"'
 check "the last lines name the hardware addresses" 'grep -q "hardware addresses" "$WORK/out"'
+check "they say which files leave out the private parts" 'grep -q "report.txt and browse.txt leave out the user names" "$WORK/out"'
+check "without a capture they don't mention one" '! grep -q pcap "$WORK/out"'
 check "a short report can be pasted" '! grep -q "too long" "$WORK/out"'
 check "without --capture there is no sudo, tcpdump or browse" '! grep -Eq "sudo|tcpdump|browse" "$CALLS"'
 check "only the user can read the folder" '[ "$(ls -ld "$first" | cut -c1-10)" = drwx------ ]'
@@ -125,11 +163,24 @@ before=$(cat "$first/"*)
 run --interface en7 --minutes 5 --capture 1 --group 239.69.1.2 --port 5006
 check "a second run makes its own folder" '[ $status -eq 0 ] && [ "$folder" != "$first" ] && [ "$(folders)" = 2 ]'
 check "and leaves the first as it was" '[ "$(cat "$first/"*)" = "$before" ]'
+check "the last lines say not to post ptp-sap.pcap, and why" 'grep -q "^Don.t post ptp-sap.pcap. It holds the full description" "$WORK/out"'
 check "both captures are kept" 'grep -q packets "$folder/ptp-sap.pcap" && grep -q packets "$folder/rtp-headers.pcap"'
 check "PTP and SAP are captured whole" 'grep -q "tcpdump -i en7 -n -s 0 -w - udp port 319 or udp port 320 or udp port 9875" "$CALLS"'
 check "a stream is captured without its audio" 'grep -q "tcpdump -i en7 -n -s 54 -w - udp and dst host 239.69.1.2 and dst port 5006" "$CALLS"'
 check "browse listens during the capture" 'grep -q "browse --interface en7 --seconds 1" "$CALLS" && [ -s "$folder/browse.txt" ]'
+check "browse.txt has no user name from a line that can't be read" 'grep -q "its line o=(left out)$" "$folder/browse.txt" && grep -q "its line c=IN IP4$" "$folder/browse.txt" && ! grep -q Private "$folder/browse.txt"'
 check "--minutes sets how much log is read" 'about "$(ago --info)" 300'
+
+mv "$WORK/crashes" "$WORK/crashes.kept"
+mkdir "$WORK/crashes"
+run --interface en7
+check "no crash reports and no Retired folder is \"none\"" 'grep -A1 "^== Crash reports" "$folder/report.txt" | grep -q "^none$"'
+echo "AES67Driver" >"$WORK/crashes/coreaudiod-2026-12-20-101112.ips"
+chmod 000 "$WORK/crashes/coreaudiod-2026-12-20-101112.ips"
+run --interface en7
+check "a crash report that can't be read is not a no" 'grep -q "^coreaudiod-.*  mentions AES67Driver: can.t be read$" "$folder/report.txt"'
+rm -rf "$WORK/crashes"
+mv "$WORK/crashes.kept" "$WORK/crashes"
 
 STARTED=$(($(date +%s) - 72 * hour)) run --interface en7
 check "the log is searched for at most 24 hours" 'about "$(ago --end)" $((24 * hour))'
@@ -153,10 +204,22 @@ check "a command that ignores the first signal is killed" '[ $status -eq 0 ] && 
 check "bash doesn't report the killed command either" no_job_line
 check "without a stopped search no smaller --minutes is suggested" '! grep -q "smaller --minutes" "$WORK/err"'
 cp "$WORK/driver/streams.json" "$WORK/short.json"
-seq 1 12000 >>"$WORK/driver/streams.json"
+{ echo '{"long": ['; seq -f "%g," 1 12000; echo '0]}'; } >"$WORK/driver/streams.json"
 run --interface en7
 check "a report too long to paste is to be attached" 'grep -q "^report.txt is too long" "$WORK/out"'
+for damaged in '{"description": "Private", }' '{"description": "Private"' '"Private" {}' "$(printf '{"description": "Private \377"}')"; do
+    printf '%s\n' "$damaged" >"$WORK/driver/streams.json"
+    run --interface en7
+    check "a damaged file is left out, and the report says why: $damaged" '[ $status -eq 0 ] && ! grep -q Private "$folder/report.txt" && grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^Left out, because it can.t be read as JSON" && grep -q "domain" "$folder/report.txt"'
+done
+: >"$WORK/driver/streams.json"
+run --interface en7
+check "an empty file is called empty" 'grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^The file is empty"'
 mv "$WORK/short.json" "$WORK/driver/streams.json"
+chmod 000 "$WORK/driver/streams.json"
+run --interface en7
+check "a file this account can't read is said to be left out" 'grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^Left out, because this account"'
+chmod 644 "$WORK/driver/streams.json"
 mv "$WORK/driver" "$WORK/crashes" "$WORK/keepalive.log" "$WORK/home"
 run --interface en7
 check "missing files don't stop the rest" '[ $status -eq 0 ] && grep -q "crashes can.t be read" "$folder/report.txt" && ! grep -qi keepalive "$folder/report.txt" && [ -s "$folder/driver.log" ]'
@@ -172,7 +235,7 @@ OLD_VERSION=1 run --interface en7 --capture 1
 check "a version without browse still makes a capture" '[ $status -eq 0 ] && grep -q packets "$folder/ptp-sap.pcap" && ! grep -Eq "aes67ctl (browse|sdp)" "$CALLS"'
 check "and the report says what it lacks" 'grep -q "no aes67ctl browse" "$folder/report.txt"'
 CTRL_C=1 run --interface en7 --capture 30 --group 239.69.1.2
-check "Ctrl-C in the first capture stops the run" '[ $status -eq 130 ] && grep -q "^Stopped" "$WORK/out" && ! grep -Eq "tcpdump.*-s 54|^log" "$CALLS"'
+check "Ctrl-C in the first capture stops the run" '[ $status -eq 130 ] && grep -q "^Stopped" "$WORK/out" && grep -q "^Don.t post ptp-sap.pcap" "$WORK/out" && ! grep -Eq "tcpdump.*-s 54|^log" "$CALLS"'
 
 [ "$failures" -eq 0 ] && echo "hardware-report.sh tests passed"
 exit "$((failures > 0))"

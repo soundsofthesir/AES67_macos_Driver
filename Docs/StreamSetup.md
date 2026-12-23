@@ -235,7 +235,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream with that name, as its sender describes it over SAP, RTSP or NMOS. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
-| `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
+| `aes67ctl version` | Versions of `aes67ctl`, the installed driver, the driver Core Audio is running and the package installed last. For `aes67ctl` and the running driver it also names the git commit and, in a release after 0.1.0-alpha.6, the release: `0.1.0 build 25 (abc1234, v0.1.0-alpha.7)`. The package has the build number at the end, as in `0.1.0.25`. It says so if `aes67ctl` and the installed driver have different builds, and so does `doctor`. Include it in bug reports. |
 
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate, and `add receive --rate`. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 
@@ -264,6 +264,20 @@ The driver reads `streams.json` and `ptp.json` from `/Library/Application Suppor
 With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If it logs `PTP: no PTP multicast from the network`, nothing has come for 10 seconds or more and the driver is joining the PTP group again. If that line comes back every few minutes, something keeps stopping PTP on its way to the Mac, most likely the switch (see [Known limitations](TestStatus.md#known-limitations)); [StreamConfig.md](StreamConfig.md#when-ptp-goes-quiet) says what to check. `PTP: no master on domain 0; Announces on domain 1` means that the master uses another domain than `ptp.json`; [StreamConfig.md](StreamConfig.md#when-the-master-is-on-another-domain) says more. Lines that start `PTP: path delay:` say whether the master answers the driver's Delay_Req; [StreamConfig.md](StreamConfig.md#path-delay-messages) says what to check for each.
 
 Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `/usr/bin/log stream --info` with the same predicate to watch live. If a stream is silent, look for a line with its name and `isn't running:` or `RTP: no packet yet for`. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
+
+## If Core Audio crashes
+
+If the sound stops and "AES67 Device" goes away for a moment, a part of Core Audio may have crashed. macOS then stores a crash report in `/Library/Logs/DiagnosticReports`, and moves older ones to `Retired` in that folder. Use an administrator account to read them.
+
+Drivers from other makers run in processes with the same name, so look for the files that mention this one:
+
+```bash
+grep -rl AES67Driver /Library/Logs/DiagnosticReports
+```
+
+A file it lists is probably about this driver. Nobody has reported a crash of the driver yet, so this is not certain. The [report script](HardwareTesting.md#the-report-script), `aes67driver-report --interface en0`, lists the crash reports of Core Audio too and says for each whether it mentions the driver. It leaves out what is in them.
+
+To report the crash, open the file in a text editor and read it first. It can have the Mac's name, identifiers of the Mac and the paths of other software. Then compress it in Finder and add the `.zip` to a [bug report](https://github.com/soundsofthesir/AES67_macos_Driver/issues/new?template=bug-report.yml).
 
 ## Choosing the device by its UID
 

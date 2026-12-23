@@ -24,6 +24,7 @@ expected=(
     "Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Info.plist"
     "usr/local/bin/aes67ctl"
     "usr/local/bin/aes67driver-uninstall"
+    "usr/local/bin/aes67driver-report"
     "Applications/AES67Manager.app/Contents/MacOS/AES67Manager"
     "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings"
     "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.stringsdict"
@@ -36,6 +37,7 @@ done
 
 [ -x "$stage/usr/local/bin/aes67ctl" ] || fail "aes67ctl did not install executable"
 [ -x "$stage/usr/local/bin/aes67driver-uninstall" ] || fail "the uninstaller did not install executable"
+[ -x "$stage/usr/local/bin/aes67driver-report" ] || fail "the report command did not install executable"
 
 # CI builds the spikes in Tools/ too, and they must never be installed
 probes="$(find "$stage" -name '*Probe*')"

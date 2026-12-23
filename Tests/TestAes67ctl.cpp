@@ -327,6 +327,13 @@ void testProblems() {
     old.driver = {true, true, "0.1.0 build 20", "0.1.0 build 19 (abc1234)", std::nullopt, {}, {}};
     CHECK(!hasFailure(diagnose(old)) && mentions(diagnose(old), Finding::Level::Warn, "build 19 (abc1234) is running"),
           "an older version that still runs warns (#576)");
+    Facts mixed = healthy();
+    mixed.driver.installedVersion = "0.1.0 build 24";
+    mixed.toolVersion = "0.1.0 build 24 (abc1234)";
+    CHECK(!mentions(diagnose(mixed), Finding::Level::Warn, "aes67ctl is"), "an aes67ctl of the driver's build is fine");
+    mixed.toolVersion = "0.1.0 build 25 (abc1234)";
+    CHECK(!hasFailure(diagnose(mixed)) && mentions(diagnose(mixed), Finding::Level::Warn, "aes67ctl is 0.1.0 build 25"),
+          "an aes67ctl of another build warns (#175)");
 
     Facts rootOwned = healthy();
     rootOwned.configDirOwnedByDriver = false;
@@ -586,11 +593,25 @@ void testDriverState() {
     CHECK(driverProblem(state).empty(), "nothing if the running version isn't known");
     state.runningVersion = "0.1.0 build 2 (abc1234)";
     CHECK(driverProblem(state).empty(), "nothing if the installed version runs");
+    state.runningVersion = "0.1.0 build 2 (abc1234, v0.1.0-alpha.7)";
+    CHECK(driverProblem(state).empty(), "nor if it is a release and names its tag (#175)");
     state.runningVersion = "0.1.0 build 20 (abc1234)";
     CHECK(driverProblem(state).rfind("0.1.0 build 20 (abc1234) is running, but 0.1.0 build 2 is installed: ", 0) == 0,
           "got: " << driverProblem(state));
     state.installedVersion.clear();
     CHECK(driverProblem(state).empty(), "nothing if the installed version isn't known");
+
+    const std::string tagged = "0.1.0 build 25 (abc1234, v0.1.0-alpha.7)";
+    CHECK(toolProblem("0.1.0 build 25", tagged).empty(), "nothing if aes67ctl has the driver's build");
+    CHECK(toolProblem("0.1.0 build 2", tagged).rfind(
+              "aes67ctl is " + tagged + ", but the installed driver is 0.1.0 build 2. ", 0) == 0,
+          "got: " << toolProblem("0.1.0 build 2", tagged));
+    CHECK(toolProblem("", tagged).empty() && toolProblem("0.1.0 build 25", "").empty(),
+          "nothing if one of the two isn't known");
+
+    CHECK(receiptVersion("package-id: com.aes67.driver\nversion: 0.1.0.25\nvolume: /\nlocation: \n") == "0.1.0.25",
+          "the version is read from the package receipt");
+    CHECK(receiptVersion("").empty() && receiptVersion("package-id: version: 1\n").empty(), "and is empty without one");
 
     CHECK(levelText({}).empty(), "nothing for a direction that isn't silenced");
     CHECK(levelText({true, false}) == "muted" && levelText({false, true}) == "volume 0" &&
