@@ -278,6 +278,7 @@ public:
         // Another domain with Announces, while ours has had no master but this Mac for otherDomainAfterSeconds
         std::optional<OtherDomain> otherDomain;
         std::optional<std::string> ignoredGrandmaster;  // GrandmasterWatch::ignoredNow()
+        std::string networkInterface;  // the name of the one the sockets are on; empty if the kernel chose it
     };
 
     explicit TimeReceiver(Config config);

@@ -12,7 +12,8 @@
 "receiving": true,
 "isGrandmaster": false,
 "ignoredGrandmaster": "grandmaster 00-1D-C1-FF-FE-D1-7B-F3 announced from 192.168.1.66 (priority1 128, clockClass 6): not in expectedGrandmasters",
-"otherDomain": "no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3"
+"otherDomain": "no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3",
+"domainWithClock": 1
 },
 "streams": []
 }

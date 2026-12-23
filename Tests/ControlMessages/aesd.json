@@ -1,0 +1,8 @@
+{
+"descriptions": [
+{
+"id": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+"sdp": "v=0\r\no=- 1 3975552000 IN IP4 192.168.1.20\r\ns=Mac to \"desk\"\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/8\r\na=ptime:0.125\r\na=recvonly\r\n"
+}
+]
+}

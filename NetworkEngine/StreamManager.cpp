@@ -157,6 +157,7 @@ StreamManager::~StreamManager() {
         setStreamRemovedCallback(nullptr);
         setStreamStatusCallback(nullptr);
         setStreamReasonCallback(nullptr);
+        setStreamDescriptionCallback(nullptr);
     };
     clearStreamCallbacks();
     networkMonitor_->stop();
@@ -1123,7 +1124,11 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
         return;
     }
     const auto grandmaster = ptpGrandmaster_ ? std::make_optional(clockOf(*ptpGrandmaster_)) : std::nullopt;
+    const auto before = announcer_.description(id);
     announcer_.announce(id, managed.sdp, managed.networkInterface, grandmaster, interfaceChanged);
+    if (announcer_.description(id) != before) {
+        queueStreamEvent(&StreamManager::streamDescriptionCallback_, liveInfo(managed));
+    }
 }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -1164,6 +1169,7 @@ void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
 #endif
 
 void StreamManager::setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster) {
+    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
     std::lock_guard<std::mutex> lock(streamsMutex_);
     if (ptpGrandmaster_ == grandmaster) {
         return;
@@ -1813,9 +1819,33 @@ std::vector<Control::ListedStream> StreamManager::listStreams() const {
     return result;
 }
 
+// The format of a packet that was refused for it, or nullopt if something else
+// was wrong. One of another RTP version may not be RTP at all, so what is at the
+// place of its payload type means nothing.
+static std::optional<Control::WrongFormat> wrongFormatOf(const LastMalformed& packet) {
+    if (packet.version != 2 ||
+        (packet.reason != MalformedReason::Header && packet.reason != MalformedReason::Size)) {
+        return std::nullopt;
+    }
+    return Control::WrongFormat{packet.payloadType, packet.payloadSize};
+}
+
+Control::StreamDescriptions StreamManager::streamDescriptions() const {
+    Control::StreamDescriptions result;
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    for (const auto& [id, managed] : streams_) {
+        if (auto sdp = announcer_.description(id)) result.descriptions.push_back({id, std::move(*sdp)});
+    }
+    return result;
+}
+
 std::vector<Control::StreamStatus> StreamManager::streamStatuses() const {
     std::vector<Control::StreamStatus> result;
     std::lock_guard<std::mutex> lock(streamsMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    const auto inMs = [](std::optional<std::chrono::milliseconds> time) {
+        return time ? std::make_optional(static_cast<uint64_t>(time->count())) : std::nullopt;
+    };
     result.reserve(streams_.size());
     for (const auto& [id, managed] : streams_) {
         if (!managed.receiver() && !managed.transmitter()) continue;
@@ -1826,8 +1856,13 @@ std::vector<Control::StreamStatus> StreamManager::streamStatuses() const {
         status.connected = info.isConnected;
         if (managed.lifecycle.isRunning()) {
             status.state = Control::StreamState::Running;
+            status.runningForMs = inMs(managed.lifecycle.runningFor(now));
+            const std::string& used =
+                managed.receiver() ? managed.receiver()->joinedInterface() : managed.transmitter()->sendInterface();
+            if (!used.empty()) status.networkInterface = used;
         } else if (managed.lifecycle.notRunningReason(ioActive_.load())) {
             status.state = Control::StreamState::StartFailed;
+            status.nextTryInMs = inMs(managed.lifecycle.nextTryIn(now, ioActive_.load()));
         }
         if (const RTPReceiver* receiver = managed.receiver()) {
             const RTPReceiver::PlacementStatistics placed = receiver->getPlacementStatistics();
@@ -1851,6 +1886,7 @@ std::vector<Control::StreamStatus> StreamManager::streamStatuses() const {
                 // In whole µs: a float has no more, and would be written with 17 digits
                 counters.smallestMarginMs = std::round(static_cast<double>(margins->range.smallest) * 1000.0) / 1000.0;
             }
+            if (receiver->isRunning()) counters.wrongFormat = wrongFormatOf(receiver->lastMalformed());
             status.counters = counters;
         } else {
             Control::SendCounters counters;

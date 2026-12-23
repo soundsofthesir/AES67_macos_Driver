@@ -114,6 +114,8 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
                            [this] { return CopyMessage([this] { return controlChannel_.statusText(); }); });
     RegisterCustomProperty(Control::kStreamsPropertySelector,
                            [this] { return CopyMessage([this] { return controlChannel_.streamsText(); }); });
+    RegisterCustomProperty(Control::kDescriptionsPropertySelector,
+                           [this] { return CopyMessage([this] { return controlChannel_.descriptionsText(); }); });
 
     AES67_LOG("AES67Device constructor: Basic initialization complete");
 }
@@ -179,6 +181,7 @@ void AES67Device::Initialize() {
         controlChannel_.listMayHaveChanged();
     });
     streamManager_->setStreamReasonCallback([this](const StreamInfo&) { controlChannel_.listMayHaveChanged(); });
+    streamManager_->setStreamDescriptionCallback([this](const StreamInfo&) { controlChannel_.listMayHaveChanged(); });
 
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
     // After the rest, so its thread finds the stream manager in place.

@@ -1,7 +1,7 @@
 //
 // TestControlChannel.cpp
 // AES67 macOS Driver
-// What apps read from the driver (#27): "aesi", "aess" and "aesl", and the
+// What apps read from the driver (#27): "aesi", "aess", "aesl" and "aesd", and the
 // thread that makes them. The device tests make the calls the HAL makes.
 //
 // Packets stay on this host: TTL 0, on the loopback interface.
@@ -88,6 +88,7 @@ struct FakeDriver {
     std::atomic<int> made{0};
     std::atomic<int> notices{0};
     std::atomic<int> streams{0};
+    std::atomic<int> descriptions{0};
     std::atomic<bool> fails{false};
     std::atomic<qos_class_t> qos{QOS_CLASS_UNSPECIFIED};
 
@@ -100,7 +101,11 @@ struct FakeDriver {
                     return status;
                 },
                 [this] { return std::vector<Control::ListedStream>(static_cast<size_t>(streams.load())); },
-                [this] { ++notices; }};
+                [this] { ++notices; },
+                [this] {
+                    return Control::StreamDescriptions{
+                        std::vector<Control::StreamDescription>(static_cast<size_t>(descriptions.load()))};
+                }};
     }
 };
 
@@ -114,17 +119,24 @@ std::string listWith(uint64_t revision, size_t streams) {
     return Control::toText(Control::StreamList{revision, std::vector<Control::ListedStream>(streams)});
 }
 
+std::string descriptionsOf(size_t streams) {
+    return Control::toText(Control::StreamDescriptions{std::vector<Control::StreamDescription>(streams)});
+}
+
 void testFirstReads() {
     std::cout << "The first read has a whole message, also before the thread has made one" << std::endl;
     FakeDriver driver;
     driver.streams = 2;
+    driver.descriptions = 1;
     Control::ControlChannel channel("load-1", driver.sources());
     CHECK(channel.statusText() == Control::toText(Control::DriverStatus{}), "before the start: a status without streams");
     CHECK(channel.streamsText() == Control::toText(Control::StreamList{}), "and an empty list");
+    CHECK(channel.descriptionsText() == descriptionsOf(0), "and no descriptions");
 
     channel.start();
     CHECK(driver.made >= 1, "start() makes the first texts before it returns");
     CHECK(channel.streamsText() == listWith(1, 2), "so the first read after it has the streams");
+    CHECK(channel.descriptionsText() == descriptionsOf(1), "and the descriptions");
     CHECK(driver.notices == 0, "and nobody is told of a list that nobody can have read");
 
     Control::DriverInfo info;
@@ -140,14 +152,16 @@ void testThreadSleepsWithoutReaders() {
     // On a busy Mac the thread can wait long for its turn. So either one read
     // counts for the whole test, or the test reads until the thread has run
     const milliseconds wholeTest = std::chrono::hours(1);
-    for (const bool list : {false, true}) {
+    for (const int text : {0, 1, 2}) {
         FakeDriver driver;
         Control::ControlChannel channel("load", driver.sources(), {milliseconds(5), wholeTest});
         channel.start();
         CHECK(waitUntil([&] { return channel.sleeping(); }), "it sleeps after the start");
         CHECK(driver.made == 1, "and has made nothing but the first texts (" << driver.made << ")");
-        if (list) {
+        if (text == 1) {
             channel.streamsText();
+        } else if (text == 2) {
+            channel.descriptionsText();
         } else {
             CHECK(channel.statusText() == statusMade(1), "the read that wakes it gets the old text");
         }
@@ -195,6 +209,10 @@ void testListIsReportedOnlyIfItChanged() {
     driver.streams = 0;
     pass();
     CHECK(driver.notices == 2 && channel.streamsText() == listWith(2, 0), "the first list again has a new revision");
+    driver.descriptions = 1;
+    pass();
+    CHECK(channel.descriptionsText() == descriptionsOf(1), "a pass makes the descriptions too");
+    CHECK(driver.notices == 2 && channel.streamsText() == listWith(2, 0), "which are no part of the list");
 }
 
 void testFailedPassKeepsTheLastTexts() {
@@ -378,6 +396,7 @@ struct Rig {
     StreamManager& manager() { return *device->GetStreamManager(); }
     std::string info() const { return readMessage(*device, Control::kInfoPropertySelector); }
     std::string status() const { return readMessage(*device, Control::kStatusPropertySelector); }
+    std::string descriptions() const { return readMessage(*device, Control::kDescriptionsPropertySelector); }
     std::string list() const { return readMessage(*device, Control::kStreamsPropertySelector); }
     bool asleep() const {
         return waitUntil([this] { return Access::sleeping(*device); });
@@ -413,6 +432,9 @@ std::string expectedStatus(Rig& rig, const std::string& text, Control::ClockSour
     const JsonValue* streams = json.find("streams");
     if (!streams || !streams->asArray() || streams->asArray()->size() != status.streams.size()) return "";
     for (size_t i = 0; i < status.streams.size(); ++i) {
+        if (status.streams[i].runningForMs) {
+            status.streams[i].runningForMs = numberIn((*streams->asArray())[i], "runningForMs");
+        }
         const JsonValue* counters = (*streams->asArray())[i].find("counters");
         auto* received = std::get_if<Control::ReceiveCounters>(&status.streams[i].counters);
         if (counters && received && received->lastPacketAgeMs) {
@@ -423,14 +445,14 @@ std::string expectedStatus(Rig& rig, const std::string& text, Control::ClockSour
 }
 
 void testMessagesOfADevice() {
-    std::cout << "A device gives the three messages, read only" << std::endl;
+    std::cout << "A device gives the four messages, read only" << std::endl;
     useStreams("messages", someEntries());
     Rig rig;
     const AES67Device& device = *rig.device;
 
     const auto properties = device.GetCustomProperties();
     for (const auto selector : {Control::kInfoPropertySelector, Control::kStatusPropertySelector,
-                                Control::kStreamsPropertySelector}) {
+                                Control::kStreamsPropertySelector, Control::kDescriptionsPropertySelector}) {
         const AudioObjectPropertyAddress address = addressOf(selector);
         CHECK(device.HasProperty(device.GetID(), 0, &address), "the device should have the property");
         Boolean settable = true;
@@ -536,6 +558,139 @@ void testArrivalMargin() {
     }
 }
 
+// A stream's status by its place in "aess", as an app reads it
+JsonValue streamIn(const std::string& status, size_t index) {
+    const JsonValue json = parsed(status);
+    const JsonValue* streams = json.find("streams");
+    const bool found = streams && streams->asArray() && streams->asArray()->size() > index;
+    CHECK(found, "stream " << index << " should be in " << status);
+    return found ? (*streams->asArray())[index] : JsonValue::object();
+}
+
+std::string textIn(const JsonValue& json, const char* key) {
+    const JsonValue* value = json.find(key);
+    return value && value->asString() ? *value->asString() : "";
+}
+
+void testWhatARunningStreamUses() {
+    std::cout << "The status has a running stream's interface, for how long it runs, and a wrong format" << std::endl;
+    useStreams("uses", someEntries());
+    Rig rig;
+    const auto stream = [&] { return streamIn(rig.status(), 0); };
+    CHECK(!stream().find("networkInterface") && !stream().find("runningForMs"), "a waiting stream has neither");
+
+    CHECK(rig.device->StartIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+    CHECK(waitUntil([&] { return textIn(stream(), "networkInterface") == "lo0"; }), "it runs on lo0: " << rig.status());
+    CHECK(waitUntil([&] { return numberIn(stream(), "runningForMs") >= 1000; }), "for longer and longer");
+
+    LoopbackSender sender(kRxGroup, testPort(18000), "lo0");
+    const auto wrongFormat = [&]() -> std::optional<std::pair<uint64_t, uint64_t>> {
+        const JsonValue json = stream();
+        const JsonValue* wrong = json.find("counters")->find("wrongFormat");
+        if (!wrong) return std::nullopt;
+        return std::pair(numberIn(*wrong, "payloadType"), numberIn(*wrong, "payloadBytes"));
+    };
+    const auto malformed = [&] {
+        const JsonValue json = stream();
+        return numberIn(*json.find("counters"), "malformedPackets");
+    };
+    const auto sendRtp = [&](uint8_t version, uint8_t payloadType, size_t bytes) {
+        std::vector<uint8_t> packet(12 + bytes);
+        packet[0] = static_cast<uint8_t>(version << 6);
+        packet[1] = payloadType;
+        sender.sendRaw(packet.data(), packet.size());
+    };
+    using Format = std::pair<uint64_t, uint64_t>;
+    CHECK(!wrongFormat(), "no wrong format before a packet");
+    sendRtp(2, kPayloadTypeL24, kFramesPerPacket * 4 * 3);
+    CHECK(waitUntil([&] { return wrongFormat() == Format(kPayloadTypeL24, kFramesPerPacket * 4 * 3); }),
+          "4 channels in place of 2: the size: " << rig.status());
+    sendRtp(2, 11, 100);
+    CHECK(waitUntil([&] { return wrongFormat() == Format(11, 100); }), "another payload type: " << rig.status());
+    sendRtp(1, 12, 100);
+    CHECK(waitUntil([&] { return malformed() == 3; }) && !wrongFormat(), "what may not be RTP has no format");
+    sendRtp(2, 11, 100);
+    CHECK(waitUntil([&] { return wrongFormat().has_value(); }), "a wrong format again");
+
+    CHECK(rig.device->StopIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+    CHECK(waitUntil([&] { return textIn(stream(), "state") == "waitingForIO"; }), "it waits again");
+    CHECK(!stream().find("networkInterface") && !stream().find("runningForMs") && !wrongFormat(),
+          "a stopped stream has none of them: " << rig.status());
+}
+
+void testInterfaceLeftToTheDriver() {
+    std::cout << "The status names the interface also where the entry names none" << std::endl;
+    SDPSession toThisMac = makeSDP("Unicast", "127.0.0.1", 18002);
+    SDPSession fromAnywhere = makeSDP("From anywhere", "127.0.0.1", 18008);
+    useStreams("default", {savedEntry(toThisMac, 0, "sendonly", ""), savedEntry(fromAnywhere, 0, "recvonly", "lo0")});
+    Rig rig;
+    CHECK(rig.device->StartIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+    int sending = 0;
+    int receiving = 0;
+    for (const auto& stream : rig.manager().streamStatuses()) {
+        CHECK(stream.state == Control::StreamState::Running, "both run");
+        if (std::holds_alternative<Control::SendCounters>(stream.counters)) {
+            ++sending;
+            CHECK(stream.networkInterface == "lo0", "the route's: " << stream.networkInterface.value_or("none"));
+        } else {
+            ++receiving;
+            CHECK(!stream.networkInterface, "a unicast receiver takes packets from every interface");
+        }
+    }
+    CHECK(sending == 1 && receiving == 1, sending << " sending, " << receiving << " receiving");
+    CHECK(rig.descriptions() == descriptionsOf(0), "a unicast stream isn't announced: " << rig.descriptions());
+    CHECK(rig.device->StopIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+}
+
+// Each device here gets a single read, after the change, so only the driver's
+// own notice of the change can have made the text that it returns
+void testDescriptionsFollowTheStreams() {
+    std::cout << "The descriptions are those announced now, also if nobody has read for long" << std::endl;
+    const auto afterChange = [](const char* what, const std::function<void(StreamManager&, const StreamID&)>& change) {
+        useStreams("descriptions", {savedEntry(makeSDP("To desk", kTxGroup, 18002), 0, "sendonly", "lo0"),
+                                    savedEntry(makeSDP("Stage box", kRxGroup, 18000), 0, "recvonly", "lo0"),
+                                    savedEntry(makeSDP("Stuck", kStuckGroup, 18004), 2, "sendonly", kNoInterface)});
+        Rig rig;
+        Hal::readsLists = false;
+        CHECK(rig.asleep(), "the thread should sleep before " << what);
+        StreamID sending = StreamID::null();
+        for (const auto& stream : rig.manager().streamStatuses()) {
+            if (stream.state == Control::StreamState::Running) sending = stream.id;
+        }
+        CHECK(!sending.isNull(), "one stream should send");
+        change(rig.manager(), sending);
+        CHECK(rig.asleep(), "the thread should sleep after " << what);
+        const std::string text = rig.descriptions();
+        const JsonValue json = parsed(text);
+        const JsonValue* all = json.find("descriptions");
+        std::vector<std::string> found;
+        for (const auto& each : all && all->asArray() ? *all->asArray() : JsonValue::Array{}) {
+            CHECK(textIn(each, "id") == sending.toString(), what << ": under its ID: " << text);
+            found.push_back(textIn(each, "sdp"));
+        }
+        return found;
+    };
+
+    const auto loaded = afterChange("no change", [](StreamManager&, const StreamID&) {});
+    CHECK(loaded.size() == 1, "only the stream that sends has one (" << loaded.size() << ")");
+    if (loaded.size() == 1) {
+        const auto sdp = SDPParser::parseString(loaded[0]);
+        CHECK(sdp && sdp->sessionName == "To desk" && sdp->connectionAddress == kTxGroup && sdp->numChannels == 2 &&
+                  sdp->originAddress == "127.0.0.1",
+              "the driver's own parser reads it, with the address now: " << loaded[0]);
+    }
+
+    const auto clocked = afterChange("a new grandmaster", [](StreamManager& manager, const StreamID&) {
+        manager.setPtpGrandmaster(StreamManager::PtpGrandmaster{"00-1D-C1-FF-FE-12-34-56", 3});
+    });
+    CHECK(clocked.size() == 1 && clocked[0].find("00-1D-C1-FF-FE-12-34-56:3\r\n") != std::string::npos,
+          "it names the new grandmaster: " << (clocked.empty() ? "none" : clocked[0]));
+
+    const auto removed =
+        afterChange("a removal", [](StreamManager& manager, const StreamID& id) { manager.removeStream(id); });
+    CHECK(removed.empty(), "a stream that has gone has none");
+}
+
 void testSendStreams() {
     std::cout << "A send stream has its own counters, and a failed start its reason" << std::endl;
     // The running one is announced on the real SAP port, on lo0 only, as in TestHalExceptions
@@ -556,12 +711,15 @@ void testSendStreams() {
         const Counters counters = std::get<Counters>(stream.counters);
         if (stream.state == Control::StreamState::Running) {
             ++sending;
+            CHECK(!stream.nextTryInMs && stream.runningForMs && stream.networkInterface == "lo0", "it runs on lo0");
             CHECK(stream.connected && counters.packetsSent > 0 && counters.bytesSent >= kFramesPerPacket * 2 * 3,
                   "sent: " << counters.packetsSent << " packets, " << counters.bytesSent << " bytes");
         } else {
             ++stuck;
             CHECK(stream.state == Control::StreamState::StartFailed && !stream.connected && counters.packetsSent == 0,
                   "a stream without its interface hasn't started");
+            CHECK(stream.nextTryInMs && *stream.nextTryInMs <= 30000 && !stream.runningForMs && !stream.networkInterface,
+                  "and is tried again");
         }
     }
     CHECK(sending == 1 && stuck == 1, sending << " sending, " << stuck << " stuck");
@@ -668,7 +826,7 @@ void testReadsDuringEdits() {
     for (int i = 0; i < 2; ++i) {
         readers.emplace_back([&] {
             while (!done) {
-                for (const std::string& text : {rig.info(), rig.status(), rig.list()}) {
+                for (const std::string& text : {rig.info(), rig.status(), rig.list(), rig.descriptions()}) {
                     if (!JsonValue::parse(text)) ++broken;
                 }
             }
@@ -679,6 +837,13 @@ void testReadsDuringEdits() {
         CHECK(!id.isNull(), "the stream should be added");
         rig.manager().updateMapping(id, makeMapping(i % 2 ? 10 : 12));
         CHECK(rig.manager().removeStream(id), "the stream should go");
+        // What a send stream and IO that comes and goes change in the messages
+        const StreamID sent = rig.manager().createTxStream("Sent", kExtraGroup, testPort(18006), 2, makeMapping(8),
+                                                           {"lo0", 0});
+        CHECK(!sent.isNull() && rig.manager().removeStream(sent), "a send stream should come and go");
+        CHECK(rig.device->StartIO(rig.device->GetID(), 9) == kAudioHardwareNoError &&
+                  rig.device->StopIO(rig.device->GetID(), 9) == kAudioHardwareNoError,
+              "IO should start and stop");
     }
     done = true;
     for (auto& reader : readers) reader.join();
@@ -743,11 +908,15 @@ void testPtp() {
     CHECK(ptp.offsetSamples == -0.25 && ptp.pathDelayNs == 1500.0, "with the offset and the path delay");
     CHECK(ptp.pathDelayReport == "waiting for " + identity(1).toString() + " to answer Delay_Req",
           "and how measuring it goes: " << ptp.pathDelayReport.value_or("nothing"));
-    CHECK(!ptp.ignoredGrandmaster && !ptp.otherDomain, "an ignored grandmaster doesn't matter while locked");
+    CHECK(!ptp.networkInterface, "no interface if the kernel chose it");
+    status.receiver.networkInterface = "en7";
+    CHECK(Control::ptpStatusFrom(status, 3, true, false, 0).networkInterface == "en7", "or the one it uses");
+    CHECK(!ptp.ignoredGrandmaster && !ptp.otherDomain && !ptp.domainWithClock, "an ignored grandmaster doesn't matter while locked");
     CHECK(!Control::ptpStatusFrom(status, 3, true, true, 0).pathDelayReport, "nothing measures it to the master with peerDelay");
 
     ptp = Control::ptpStatusFrom(status, 3, false, false, 0);
-    CHECK(ptp.state == Control::PtpState::Acquiring && !ptp.receiving && !ptp.grandmaster && !ptp.offsetSamples,
+    CHECK(ptp.state == Control::PtpState::Acquiring && !ptp.receiving && !ptp.grandmaster && !ptp.offsetSamples &&
+              !ptp.networkInterface,
           "without the interface, what was true before it went is left out");
 
     status.receiver.state = Ptp::Servo::State::Acquiring;
@@ -760,6 +929,7 @@ void testPtp() {
           "without a master: the ignored one, and no path delay");
     CHECK(ptp.otherDomain == "no master on domain 3; Announces on domain 1 from grandmaster " + identity(4).toString(),
           "and the domain that has one: " << ptp.otherDomain.value_or("nothing"));
+    CHECK(ptp.domainWithClock && *ptp.domainWithClock == 1, "as a number too");
 
     // A device with PTP on, on an interface that isn't there: opens no socket
     const std::string path = laneTempPath("aes67_controlchannel_", "ptp_settings.json");
@@ -793,7 +963,10 @@ int main() {
     testMessagesOfADevice();
     testStatusOfARunningStream();
     testArrivalMargin();
+    testWhatARunningStreamUses();
+    testInterfaceLeftToTheDriver();
     testSendStreams();
+    testDescriptionsFollowTheStreams();
     testReadsWhileTheStreamsAreLocked();
     testCoreAudioIsToldOfAnotherList();
     testCoreAudioIsToldWithNobodyReading();
