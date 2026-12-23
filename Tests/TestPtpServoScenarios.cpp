@@ -757,10 +757,12 @@ std::vector<Scenario> scenarios() {
         all.push_back(s);
     }
     {
-        // Known gap: one low reply before the first lock. Until then the
-        // path delay is the plain minimum, and by the time the history is long
-        // enough to call the reply alone, it agrees with the path delay it
-        // set. It is used until it leaves the history, at 66 s. One that
+        // Known gap: one low reply before the first lock. The path delay is
+        // the plain minimum until the history holds 32 exchanges, enough to
+        // call the reply alone. That is at 32 s. From then on the reply moves
+        // the path delay by delayLonePullNs at most. Before #362 it was used
+        // until it left the history, at 66 s: it was near the path delay it
+        // had set, and that counted for it. One that
         // comes just after the first lock, while the history is still short,
         // also counts: at 8.5 s it put the servo over 100 us off for 3 to 7 s
         // at most seeds
@@ -770,9 +772,7 @@ std::vector<Scenario> scenarios() {
         s.noisyDelayResps.everySeconds = 1e9;
         s.limits.maxWrongInWarmupSeconds = 0.0;
         const Limits target = s.limits;
-        s.limits.maxWorstWhileLockedUs = 205.0;
-        s.limits.maxWrongWhileLockedSeconds = 6.5;
-        s.limits.maxWrongInWarmupSeconds = 55.0;
+        s.limits.maxWrongInWarmupSeconds = 25.0;
         s.oneSeed = true;
         s.gap = KnownGap{"#312", target};
         all.push_back(s);

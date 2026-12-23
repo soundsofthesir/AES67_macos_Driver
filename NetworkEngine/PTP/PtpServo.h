@@ -29,9 +29,8 @@ namespace Ptp {
 /// too sparse), and the line at that slope rests on the hull. The path delay
 /// comes from the least-queued Delay_Req over a long history (it is stable),
 /// as long as that exchange is believable: a delay above zero, and not alone
-/// far below every other exchange and the current path delay. One that is
-/// alone lowers the path delay by at most delayLonePullNs below the
-/// least-queued of the rest, so one forged reply moves it by at most that or
+/// far below every other exchange. One that is alone lowers the path delay by
+/// at most delayLonePullNs below the least-queued of the rest, so one forged reply moves it by at most that or
 /// half the isolation margin, whichever is more. Around a small step up it
 /// can be more: see delayLonePullNs. An exchange once used with another near
 /// it stays used after that one leaves the history, until it leaves too
@@ -114,13 +113,12 @@ public:
         double maxChordSagNs{25000};
         size_t delaySamples{64};         // Delay_Req exchanges kept for the path delay: it is
                                          // stable, and a long history all but ensures an unqueued one
-        // An exchange that would lower the path delay by more than this (a
-        // fraction of the delay, plus timestamp noise) is used only with
-        // another within this of it. Queueing spreads exchanges upward, so
-        // unqueued ones come in company; one alone far below the rest is a
-        // forged or broken Delay_Resp (#149). Judged only on this many
-        // exchanges: a short history, on a jittery path, can hold just one
-        // unqueued exchange
+        // An exchange that is lower than every other by more than this (a
+        // fraction of the delay, plus timestamp noise) is not used outright.
+        // Queueing spreads exchanges upward, so unqueued ones come in company; one
+        // alone far below the rest is a forged or broken Delay_Resp (#149).
+        // Judged only on this many exchanges: a short history, on a jittery
+        // path, can hold just one unqueued exchange
         double delayIsolationFraction{0.1};
         double delayIsolationNs{10000};
         size_t delayIsolationHistory{32};
@@ -920,7 +918,6 @@ private:
     uint64_t holdoverSinceNs_{0};
     bool lockedOnce_{false};  // on this timeline: from then on, path delays are fixed
     std::optional<double> pathDelayFloorNs_;  // kept from the timeline before, until this one has its own
-    double lonePullNs_{0.0};  // how far a lone exchange lowered the last path delay measured
     std::vector<TwiceDelay> twiceDelays_;  // updatePathDelay's working list, reserved for delaySamples
     // fitLine's working list: the hull of its last fit. After refit, the
     // line's hull; judgeOutliers' trial fits without one Sync overwrite it.

@@ -76,7 +76,6 @@ void Servo::startTimeline() {
     intercept_ = 0.0;
     pathDelayNs_ = 0.0;
     pathDelayFloorNs_.reset();
-    lonePullNs_ = 0.0;
     unqueued_.reset();
     searchedNs_.reset();
     transitionTo(State::Acquiring);
@@ -108,7 +107,6 @@ std::optional<double> Servo::lockedLineDelayResidual(uint64_t hostSendNs, uint64
 
 void Servo::changePath(double pathDelayNs) {
     delays_.clear();
-    lonePullNs_ = 0.0;
     pathDelayNs_ = pathDelayNs;
     pathDelayFloorNs_ = pathDelayNs;
     // The line and its Syncs are kept, so which of them are left out of the
@@ -876,11 +874,7 @@ void Servo::dropBrokenConfirmations() {
                                         [&d](const DelayPair& o) { return o.hostSend == d.confirmedByHostSend; });
         if (other == delays_.end() || !other->twiceDelay) continue;
         const auto [low, high] = std::minmax(*d.twiceDelay, *other->twiceDelay);
-        if (!delayFarBelow(low, high)) continue;
-        d.confirmedTwiceDelay.reset();
-        // The path delay may have come down toward the lower one while that
-        // counted as confirmed. Judge it as if the path delay had not
-        lonePullNs_ = std::max(lonePullNs_, high / 2.0 - pathDelayNs_);
+        if (delayFarBelow(low, high)) d.confirmedTwiceDelay.reset();
     }
 }
 
@@ -1553,11 +1547,11 @@ bool Servo::updatePathDelay(bool newExchange) {
     const auto far = [this](double below, double above) {
         return delayFarBelow(below, above);
     };
-    // Skip each lowest exchange that is alone: far below the next and below
-    // the current path delay, and not confirmed. The path delay is taken as
-    // it would be without a lone exchange's pull: against the lowered one, a
-    // forged reply that was skipped could pass and be used outright, moving
-    // it further
+    // Skip each lowest exchange that is alone: far below the next, and not
+    // confirmed. That it is near the current path delay says nothing for it:
+    // the path delay may have come down on exchanges measured against a line
+    // that was too high, or to this very one while the history was short. A
+    // forged reply was then used outright until it left the history (#362)
     // A mark holds only near the reading it was given for: measured again
     // against a raised line, a forged reply can read far lower
     const auto confirmed = [this, &far](const TwiceDelay& t) {
@@ -1566,9 +1560,7 @@ bool Servo::updatePathDelay(bool newExchange) {
     };
     size_t used = 0;
     if (twice.size() >= config_.delayIsolationHistory) {
-        const double unpulled = 2.0 * (pathDelayNs_ + lonePullNs_);
-        while (used + 1 < twice.size() && !confirmed(twice[used]) &&
-               far(twice[used].value, twice[used + 1].value) && far(twice[used].value, unpulled)) {
+        while (used + 1 < twice.size() && !confirmed(twice[used]) && far(twice[used].value, twice[used + 1].value)) {
             ++used;
         }
         // The one used is confirmed with each exchange within the margin
@@ -1594,7 +1586,6 @@ bool Servo::updatePathDelay(bool newExchange) {
     // Q / 2 - delayLonePullNs high, not Q / 2, until a second one comes. A
     // forged one far below moves it by delayLonePullNs and no more
     const double measured = std::max(twice.front().value, twice[used].value - 2.0 * config_.delayLonePullNs) / 2.0;
-    lonePullNs_ = twice[used].value / 2.0 - measured;
 
     if (pathDelayFloorNs_) {
         // A new timeline of the same master: no lower than the last one's
