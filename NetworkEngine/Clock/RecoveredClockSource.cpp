@@ -179,7 +179,6 @@ void RecoveredClockSource::reset(double sampleRate) {
 }
 
 const void* RecoveredClockSource::reference() const {
-    std::lock_guard<std::mutex> lock(mutex_);
     return reference_.load(std::memory_order_relaxed);
 }
 

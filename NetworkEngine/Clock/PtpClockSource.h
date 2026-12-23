@@ -94,6 +94,8 @@ public:
     uint32_t clockDomain() const { return clockDomain_.load(std::memory_order_acquire); }
     /// The PTP domain it runs on.
     uint8_t domain() const { return config_.receiver.domain; }
+    /// The path delay is measured to the neighbour, not to the master.
+    bool usesPeerDelay() const { return config_.receiver.peerDelay; }
 
     /// As of the last update; all defaults once stopped.
     Status status() const;
