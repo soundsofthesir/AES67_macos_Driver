@@ -138,7 +138,7 @@ The thread also wakes for one pass when the list may have changed: a stream was 
 
 Status holds what any user can read in `streams.json` today, counters, clock state and the names of the network interfaces in use, which any user can list too. It never holds the key described below.
 
-Status doesn't say which apps use the device, because the driver can't know. On macOS 27.3.1, Core Audio calls the driver's `StartIO` once, for the first app that starts, and `StopIO` once, after the last one has stopped. It adds a client for each program that only reads the device's properties too. The Manager app can ask Core Audio itself, from macOS 14.2 on and also as a standard user: `kAudioHardwarePropertyProcessObjectList`, and for each process `kAudioProcessPropertyDevices`, `kAudioProcessPropertyIsRunningInput` and `kAudioProcessPropertyIsRunningOutput`.
+Status doesn't say which apps use the device, because the driver can't know. On macOS 27.3.1, Core Audio calls the driver's `StartIO` once, for the first app that starts, and `StopIO` once, after the last one has stopped. It adds a client for each program that only reads the device's properties too. The Manager app can ask Core Audio itself, also as a standard user. This was right in each case tried on 27.3.1. Which macOS had it first is **[not confirmed]**: `kAudioHardwarePropertyProcessObjectList`, and for each process `kAudioProcessPropertyDevices`, `kAudioProcessPropertyIsRunningInput` and `kAudioProcessPropertyIsRunningOutput`.
 
 ### Changing streams
 
