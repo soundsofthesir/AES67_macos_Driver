@@ -127,6 +127,13 @@ class DriverManager: ObservableObject {
     /// has another one.
     func addStream(_ stream: StreamInfo, direction: StreamDirection,
                    changesDeviceRate: Bool = false) -> AddStreamProblem? {
+        addWithAlert(stream, direction: direction, changesDeviceRate: changesDeviceRate).problem
+    }
+
+    /// addStream(), which also returns whether an alert already says that the
+    /// stream was added
+    private func addWithAlert(_ stream: StreamInfo, direction: StreamDirection,
+                              changesDeviceRate: Bool = false) -> (problem: AddStreamProblem?, saysAdded: Bool) {
         // The driver may have loaded since the last refresh, or refresh is off
         if currentDeviceSampleRate == nil { refreshStatus() }
 
@@ -138,7 +145,7 @@ class DriverManager: ObservableObject {
         case .sampleRateMismatch where changesDeviceRate:
             needsNewRate = true
         case let problem:
-            return problem
+            return (problem, false)
         }
 
         var newStream = stream
@@ -154,16 +161,16 @@ class DriverManager: ObservableObject {
             })
             switch result {
             case .added:
-                return nil
+                return (nil, false)
             case .rateRefused:
-                return .refused(rateChangeProblem(stream.sampleRate))
+                return (.refused(rateChangeProblem(stream.sampleRate)), false)
             case .addedWithoutRate:
                 showAlert(title: rateChangeProblem(stream.sampleRate), message: localized("The stream was added."))
-                return nil
+                return (nil, true)
             }
         } catch {
             showConfigurationAlert(for: error)
-            return .notSaved
+            return (.notSaved, false)
         }
     }
 
@@ -287,16 +294,16 @@ class DriverManager: ObservableObject {
     }
 
     private func addImportedStream(_ stream: StreamInfo) {
-        var problem = addStream(stream, direction: .receive)
+        var (problem, saysAdded) = addWithAlert(stream, direction: .receive)
         if case .sampleRateMismatch(let streamRate, let deviceRate) = problem,
            Self.supportedSampleRates.contains(Double(streamRate)) {
             guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
-            problem = addStream(stream, direction: .receive, changesDeviceRate: true)
+            (problem, saysAdded) = addWithAlert(stream, direction: .receive, changesDeviceRate: true)
         }
 
         switch problem {
         case nil:
-            showAlert(title: localized("Stream Imported"), message: stream.name)
+            if !saysAdded { showAlert(title: localized("Stream Imported"), message: stream.name) }
         case .refused(let text):
             showSDPProblem(text)
         case .sampleRateMismatch(let streamRate, let deviceRate):
