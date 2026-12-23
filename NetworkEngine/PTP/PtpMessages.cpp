@@ -116,6 +116,19 @@ std::string ClockIdentity::toString() const {
     return text;
 }
 
+bool isPeerDelay(MessageType type) {
+    return type == MessageType::PdelayReq || type == MessageType::PdelayResp ||
+           type == MessageType::PdelayRespFollowUp;
+}
+
+bool isStray(MessageType type, uint32_t destination, uint32_t group, uint32_t peerGroup) {
+    if (destination == 0) return false;
+    if (isPeerDelay(type)) return peerGroup != 0 && destination != peerGroup;
+    const bool fromAMaster =
+        type == MessageType::Announce || type == MessageType::Sync || type == MessageType::FollowUp;
+    return fromAMaster && destination != group;
+}
+
 std::optional<Message> parse(const uint8_t* data, size_t length) {
     if (data == nullptr || length < kHeaderLength) {
         return std::nullopt;

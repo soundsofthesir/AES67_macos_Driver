@@ -43,11 +43,6 @@ Timestamp timestampOf(uint64_t nanos) {
     return Timestamp{nanos / kPerSecond, static_cast<uint32_t>(nanos % kPerSecond)};
 }
 
-bool isPeerDelay(MessageType type) {
-    return type == MessageType::PdelayReq || type == MessageType::PdelayResp ||
-           type == MessageType::PdelayRespFollowUp;
-}
-
 double seconds(uint64_t nanos) { return static_cast<double>(nanos) / 1e9; }
 
 } // namespace
@@ -95,7 +90,7 @@ bool TimeReceiver::openSockets() {
     Socket::Options event{config_.eventPort, "", config_.group, index, config_.ttl, config_.dscp};
     event.boundToInterface = config_.unicastDelayRequests || config_.grandmaster;
     event.groupInterfaceIndex = groupInterface_;
-    event.receiveDestination = config_.peerDelay;
+    event.receiveDestination = true;  // for isStray()
     Socket::Options general = event;
     general.port = config_.generalPort;
     std::string failure;
@@ -357,21 +352,16 @@ void TimeReceiver::drain(Socket& socket) {
     uint8_t buffer[1500];  // an Ethernet frame: Announces may carry TLVs
     uint64_t ticks = 0;
     uint32_t source = 0;
+    const uint32_t group = ::inet_addr(config_.group.c_str());
+    const uint32_t peerGroup = config_.peerDelay ? ::inet_addr(config_.peerGroup.c_str()) : 0;
     for (size_t handled = 0; handled < kMaxPacketsPerDrain; ++handled) {
         const long received = socket.receive(buffer, sizeof(buffer), ticks, source);
         if (received <= 0) return;
-        if (isStrayPeerDelay(socket, buffer[0])) continue;
+        // Any of our sockets may get a packet sent to this Mac's own address.
+        // openSockets() has logged it if the kernel can't tell where they went
+        if (isStray(static_cast<MessageType>(buffer[0] & 0x0F), socket.destination(), group, peerGroup)) continue;
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
-}
-
-bool TimeReceiver::isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const {
-    // Peer delay messages belong to the link, and no router forwards their
-    // group. One sent to our own address could come from any network, and any
-    // of our sockets may get it. Unknown if the kernel doesn't tell us, which
-    // openSockets() has logged: taken then, or there would be no peer delay
-    return config_.peerDelay && isPeerDelay(static_cast<MessageType>(firstByte & 0x0F)) && socket.destination() != 0 &&
-           socket.destination() != ::inet_addr(config_.peerGroup.c_str());
 }
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {

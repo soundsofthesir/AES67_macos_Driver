@@ -396,7 +396,6 @@ private:
     void scheduleDelayRequest(uint64_t fromNs);
     void sendPeerDelayRequestIfDue(uint64_t nowNs);
     void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
-    bool isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const;
     void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
