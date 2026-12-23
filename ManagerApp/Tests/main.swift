@@ -171,6 +171,20 @@ func testCommandIgnoringSIGTERM() {
 }
 testCommandIgnoringSIGTERM()
 
+// The copyright line of the Settings window
+func testCopyrightLine() throws {
+    func line(_ text: String) -> String { copyrightLine(["NSHumanReadableCopyright": text]) ?? "nil" }
+    expectEqual(line("Copyright \u{a9} 2025 Someone"), "\u{a9} 2025 Someone", "copyright line")
+    expectEqual(line("\u{a9} 2025 Someone"), "\u{a9} 2025 Someone", "copyright line without the word")
+    expectTrue(copyrightLine([:]) == nil && copyrightLine(nil) == nil, "no copyright line")
+    expectEqual(line(""), "nil", "empty copyright line")
+
+    let plist = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1] + "/Info.plist"))
+    let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
+    expectTrue(copyrightLine(info)?.hasPrefix("\u{a9} ") == true, "copyright line of the app's Info.plist")
+}
+do { try testCopyrightLine() } catch { expectTrue(false, "copyright line: \(error)") }
+
 // #27: the driver's live data
 testDriver(messagesFolder: CommandLine.arguments[2])
 testWindow(messagesFolder: CommandLine.arguments[2])
