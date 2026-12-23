@@ -98,7 +98,7 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.sampleRate` | 44100, 48000, 88200, 96000, 176400, 192000, 352800 or 384000. The device runs at one rate, and only streams at that rate load. It starts at 48 kHz, or, if no stream loads at 48 kHz, at the rate of the first enabled stream at another rate. While streams run, the device offers only their rate. With none running, changing the rate in Audio MIDI Setup loads the streams saved at the new rate. |
 | `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). At 44.1 kHz, AES67's "1 millisecond" packet also holds 48 samples, so it lasts 1.088 ms and its `ptime` is 1.09. A receive stream at 44.1 kHz with `ptime` 1 takes packets of 44, 45 or 48 samples. The other AES67 packet times also have as many samples as at 48 kHz, so a receive stream takes 6 for `ptime` 0.125, 12 for 0.25, 16 for 0.333 and 192 for 4, besides the calculated number. A send stream with `ptime` 1.09 sends 48. One saved with `ptime` 1 keeps sending 44, and a device that takes only 48 can't play it. Set `ptime` to 1.09 and `framecount` to 48 to change that. |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
-| `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. |
+| `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. `aes67ctl setup` and `add` [keep it](#adding-a-stream-again) too. |
 | `sdp.sourceAddress` | Optional. The IPv4 address a receive stream comes from: the driver ignores packets from any other. `aes67ctl add receive --session` takes it from the announcement's source filter. Change it if the sender's address changes, or leave it empty to accept any sender. `0.0.0.0` also means any sender. A value that isn't an IPv4 address also accepts any sender: the driver logs a warning, and `aes67ctl list` and `status` show it. Older versions ignored this field and could save a wrong address in it; `aes67ctl status` says if another device is sending instead. A send stream announces its interface's current address whatever this says. |
 | `sdp.ptpMasterMAC`, `sdp.ptpDomain` | The PTP grandmaster and domain a receive stream is timed to, from its SDP's first `a=ts-refclk` line. With PTP on, the driver logs a warning if they aren't the ones it follows. |
 | `sdp.ptpVersion`, `sdp.otherRefClocks` | Optional, written only when set. `ptpVersion` is `IEEE1588-2008` or `IEEE1588-2019`. `otherRefClocks` lists the stream's further `a=ts-refclk` values, at most 16, such as a second grandmaster. `aes67ctl add receive --session` writes them from the announcement. |
@@ -138,7 +138,7 @@ It works for receive and send streams, and on all channels of the stream. Other 
 - Level meters in the app that records or plays are outside the driver: a recording app shows the received level with the trim, and a playing app shows its own level without it.
 - The peak level in `aes67ctl status` is measured in the packets on the network. It includes the trim of a send stream, but not that of a receive stream.
 - The driver's saves keep the setting, and `aes67ctl list` shows it. The Manager doesn't write this file.
-- When `aes67ctl setup` or `add` replaces the stream on the same address, port and direction, the new one keeps the trim but not the `dscp`. The command prints the trim it kept. If the new stream comes from another sender, check that the trim still fits.
+- When `aes67ctl setup` or `add` [replaces a stream](#adding-a-stream-again), the new one keeps the trim. The command prints the trim it kept. If the new stream comes from another sender, check that the trim still fits.
 - Each part of a [split send stream](#wide-send-streams) has its own `trimDb`. If you add an 8-channel stream again with 16 channels, only the first 8 keep the trim. Set it on the second part too.
 
 ### Clock source
@@ -203,6 +203,16 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 - A send stream's reports carry the same DSCP mark as its audio. A receive stream's are marked AF41 (34).
 - A report from the network never starts, stops or changes a stream.
 
+### Adding a stream again
+
+`aes67ctl setup` and `add` replace the stream on the same address, port and direction. The new one keeps these, and the command prints them:
+
+- `trimDb`.
+- A send stream's `sdp.sessionID`. Its `sdp.sessionVersion` goes up, so receivers notice a changed format. The parts of a [split stream](#wide-send-streams) count on from the ID of the stream on the first address. If another send stream already has one of those IDs, all parts get new ones.
+- A receive stream's `sdp.sourceAddress`, unless the sender's announcement gives another, comes from another sender, or the stream was set to an interface with another name. If the address isn't kept, the stream plays any sender, and the command says so. To clear it yourself, `aes67ctl remove` the stream before you add it.
+
+Everything else is new. A `dscp`, a `description` and fields you added by hand are gone.
+
 ### Wide send streams
 
 To send more than 8 channels, use one send stream per 8 channels, each on its own multicast address and device channels. `aes67ctl setup --send-channels N` writes them: for 12 channels from 239.69.1.2 it writes "HOST out 1-8" on 239.69.1.2 with outputs 1-8, and "HOST out 9-12" on 239.69.1.3 with outputs 9-12, both on the same port. SAP announces each by its name. Running setup again with the same address replaces all of them, and so does `aes67ctl add send` with the same address and name. `add` with a different `--name`, or aimed at a later part's address rather than the first, changes only the entry on that address. Setup refuses, and writes nothing, if the addresses would go past .255, or if an address after the first already has another entry on the same port: a send stream, a receive stream, or an entry it can't read.
@@ -211,7 +221,9 @@ To send more than 8 channels, use one send stream per 8 channels, each on its ow
 
 When the driver saves the file, it keeps disabled streams, entries it can't read, and fields it doesn't know. It drops three fields that older versions wrote and nothing uses: `jitterBufferDepth`, `mapping.streamChannelOffset` and `mapping.channelMap`.
 
-If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and copies the file to `streams.json.bak`, unless it can't save there either (see below). It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+If the file isn't valid JSON, or has no `streams` list, the driver loads no streams and leaves the file as it is. It makes no copy, and never writes a `streams.json.bak`, so you can keep a backup of your own under that name. It doesn't save over the file, or over one it can't read, so streams added while it runs are lost at the next restart. The log says why. Fix the file, then restart Core Audio with `sudo aes67ctl restart`: until then the driver doesn't save over the fixed file either, because it hasn't loaded the streams in it. If you remove or empty the file instead, saving works again at once. An empty file counts as no file. `aes67ctl` refuses to change these files too.
+
+If a setting next to `streams`, such as `clockSource`, is there twice, the last one counts, for the driver and for `aes67ctl`. The same goes for `streams` itself: with two lists, only the streams in the last one load. Neither program changes such a file, because the first list would be lost. Put all streams in one list.
 
 The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
 
@@ -219,7 +231,7 @@ Only one program changes the file at a time. `aes67ctl` and the driver lock its 
 
 The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
-- `streams.json` is a symlink. The driver still loads streams through it, and `aes67ctl doctor` checks the file it points to, but the other `aes67ctl` commands refuse it.
+- `streams.json` is a symlink. The driver still loads streams through it, the keepalive service reads it too, and `aes67ctl doctor` checks the file it points to, but the other `aes67ctl` commands refuse it.
 - the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
 - the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
 
@@ -275,7 +287,7 @@ PTP is off unless `ptp.json` turns it on:
 - `expectedGrandmasters` is optional: a list of the only grandmasters the driver follows, by clock identity. Without it the driver follows any. See [below](#limiting-who-can-be-the-grandmaster).
 - `servo` is optional: tuning for the clock that follows the master. See below.
 
-A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network, or one Pdelay_Req with `peerDelay`.
+A UTF-8 byte order mark at the start of the file is ignored, as in `streams.json`. A file that can't be read, or that has a value the driver doesn't accept, leaves PTP off, and the driver's log says why. A setting the driver doesn't know, for example a misspelled one, is ignored, and the log names it on a line that starts `PTP: unknown settings`. If its value is a list, an object, `null` or a number with a fraction, PTP stays off instead, unless the setting is inside `servo`. With PTP on, the driver sends about one Delay_Req packet a second onto the network, or one Pdelay_Req with `peerDelay`.
 
 ### When there is no grandmaster
 
