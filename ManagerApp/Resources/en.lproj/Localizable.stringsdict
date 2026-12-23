@@ -98,22 +98,6 @@
 			<string>%lld decibels</string>
 		</dict>
 	</dict>
-	<key>%g seconds</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%#@seconds@</string>
-		<key>seconds</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>g</string>
-			<key>one</key>
-			<string>%g second</string>
-			<key>other</key>
-			<string>%g seconds</string>
-		</dict>
-	</dict>
 	<key>%lld Streams</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

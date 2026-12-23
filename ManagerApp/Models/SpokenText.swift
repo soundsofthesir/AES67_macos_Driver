@@ -105,5 +105,5 @@ func spokenCheck(_ check: CheckResult) -> String {
 
 /// "1.5 seconds", which the Settings window shows as "1.5s".
 func spokenSeconds(_ seconds: Double) -> String {
-    localized("%g seconds", seconds)
+    seconds == 1 ? localized("1 second") : localized("%@ seconds", String(format: "%g", seconds))
 }

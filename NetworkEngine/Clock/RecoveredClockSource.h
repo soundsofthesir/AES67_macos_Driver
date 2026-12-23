@@ -5,6 +5,7 @@
 
 #include "ClockServo.h"
 #include "HostTime.h"
+#include "MediaClock.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -13,6 +14,18 @@
 
 namespace AES67 {
 
+/// What became of a rate that a RateWriter was given.
+struct RateWrite {
+    bool applied{false};
+    double inForce{1.0};  // the rate ratio the clock has now
+};
+
+/// Sets `clock` to the rate ratio `to`, if this source may steer it and it
+/// still runs at `from`, the rate this source knows. Otherwise another source
+/// has the clock, or has set it since (#514): the clock is left as it is.
+/// Call as a writer of the clock (MediaClock.h).
+RateWrite changeRate(MediaClock& clock, uint64_t host, double sampleRate, double from, double to, bool maySteer);
+
 /// Chooses a reference stream and steers the device's media clock to it.
 ///
 /// Receive threads report every accepted packet's margin; only the reference
@@ -20,7 +33,9 @@ namespace AES67 {
 /// reference. If it falls silent for kTakeoverSilenceSeconds, the next stream
 /// to report takes over at the current rate (holdover, no step). Rate changes
 /// are published through the writer, which the device implements as
-/// MediaClock::setRate under its clock write lock.
+/// changeRate() under its clock write lock. When the writer refuses a rate,
+/// the servo starts again from the rate in force, so it adds up no error
+/// while PTP has the clock and carries on without a step after it (#514).
 ///
 /// The writer runs under this object's lock, so once reset() returns no rate
 /// computed before it can still be written. The writer must not call back
@@ -32,8 +47,9 @@ namespace AES67 {
 /// packet of every stream comes through observe() (#541).
 class RecoveredClockSource {
 public:
-    /// Called with (host time, rate ratio) whenever the servo updates the rate.
-    using RateWriter = std::function<void(uint64_t hostTime, double ratio)>;
+    /// Called whenever the servo updates the rate ratio, with the one it had
+    /// before. Says whether the clock took it, and the rate in force.
+    using RateWriter = std::function<RateWrite(uint64_t hostTime, double from, double to)>;
     /// stable() changed (the device tells Core Audio). Called from the
     /// reporting receive thread, outside this object's lock.
     using StabilityListener = std::function<void()>;

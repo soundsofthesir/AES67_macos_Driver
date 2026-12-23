@@ -517,7 +517,9 @@ void testClockSource() {
         CHECK(setting.has_value(), c.source << " is a clock source");
         if (!setting) continue;
         // 1024 ticks a sample at 48 kHz is 49,152,000 a second
-        RecoveredClockSource recovery(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{15625, 768});
+        RecoveredClockSource recovery(ClockServo::Config{}, [](uint64_t, double, double to) {
+            return RateWrite{true, to};
+        }, HostTimebase{15625, 768});
         RecoveredClockSource* const used = setting->usesStreams() ? &recovery : nullptr;
         Bench one(firstSdp, 0, Bench::Mapping::Ptp, used, setting->stream);
         Bench two(secondSdp, 2, Bench::Mapping::Ptp, used, setting->stream);
