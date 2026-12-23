@@ -54,16 +54,17 @@ check "list takes no arguments" '[ $? -eq 2 ]'
 "$CTL" lsit >/dev/null 2>"$DIR/err"
 check "an unknown command is a usage error" '[ $? -eq 2 ] && grep -q "unknown command: lsit" "$DIR/err"'
 
-# doctor reads both files, and one it can't use doesn't stop the rest (#354)
+# doctor reads both files, and one it can't use doesn't stop the rest (#354),
+# but makes it exit with 1 (#567)
 doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
 doctorRun
-check "doctor without a ptp.json says nothing about it" 'grep -q "driver installed" "$DIR/out" && [ ! -s "$DIR/err" ]'
+check "doctor without a ptp.json says nothing about it" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "ptp.json" "$DIR/out" && [ ! -s "$DIR/err" ]'
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 doctorRun
-check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+check "doctor fails for a broken ptp.json and goes on" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp.json: .*leaves PTP off" "$DIR/out" && grep -q "driver installed" "$DIR/out"'
 printf '{"x\033[2J": [1]}' >"$AES67_PTP_CONFIG_PATH"
 doctorRun
-check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
 # setup checks the file as it would rewrite it: without unknown keys, and with an
 # escape code written as \u001b. DEL stays as it is, so its error can quote one.
 # On the group that has output 1, or setup stops at the channels first
@@ -89,9 +90,43 @@ cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 echo "not json" >"$AES67_CONFIG_PATH"
 doctorRun
-check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
-mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+check "doctor fails for both files when both are broken" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp.json: " "$DIR/out" && grep -q "^FAIL  .*streams.json " "$DIR/out" && grep -q "driver installed" "$DIR/out"'
 rm "$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor fails for a broken streams.json alone" '[ $? -eq 1 ] && grep -q "^FAIL  .*streams.json " "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+
+# The driver reads through a symlink, so doctor judges the file it points to.
+# The other commands refuse a symlink
+ln -s "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
+ln -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-link.json"
+linkRun() { AES67_CONFIG_PATH="$DIR/streams-link.json" AES67_PTP_CONFIG_PATH="$DIR/ptp-link.json" "$CTL" "$@" >"$DIR/out" 2>"$DIR/err"; }
+echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink" "$DIR/out"'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
+linkRun list
+check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
+
+# A file that can't be read without sudo may be a good one. Root can read any
+# file, and CI runs this as root, so doctor then runs as nobody. That user
+# can't get into $DIR or a home directory: everything it needs goes in /tmp
+SHARED="$(mktemp -d /tmp/aes67ctl-test.XXXXXX)"
+trap 'rm -rf "$DIR" "$SHARED"' EXIT
+mkdir "$SHARED/AES67Driver.driver"
+cp "$CTL" "$SHARED/aes67ctl"
+cp "$AES67_CONFIG_PATH" "$SHARED/streams.json"
+echo '{"enabled": false}' >"$SHARED/ptp.json"
+chmod 755 "$SHARED" "$SHARED/AES67Driver.driver" "$SHARED/aes67ctl"
+chmod 000 "$SHARED/streams.json" "$SHARED/ptp.json"
+withoutRoot() { if [ "$(id -u)" -eq 0 ]; then sudo -n -u nobody "$@"; else "$@"; fi; }
+(cd "$SHARED" && withoutRoot env AES67_CONFIG_PATH="$SHARED/streams.json" AES67_PTP_CONFIG_PATH="$SHARED/ptp.json" \
+    AES67_DRIVER_PATH="$SHARED/AES67Driver.driver" "$SHARED/aes67ctl" doctor) >"$DIR/out" 2>"$DIR/err"
+code=$?
+check "doctor only warns for files it can't read without sudo (got $code: $(cat "$DIR/out" "$DIR/err"))" '[ "$code" -eq 0 ] && grep -q "^warn  can.t read .*ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*streams.json without sudo" "$DIR/out"'
+rm -f "$AES67_PTP_CONFIG_PATH"
 
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
