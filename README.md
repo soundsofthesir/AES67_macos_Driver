@@ -21,7 +21,9 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the `aes67ctl` command, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
+The package installs the driver, the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
+
+To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which release you have, in versions after 0.1.0-alpha.6. That one is build 24.
 
 ### Updating
 
@@ -79,6 +81,7 @@ If the PTP master isn't on domain 0, add `--ptp-domain` to `setup`. Some masters
 | Give the device another name | [Device and channel names](Docs/StreamConfig.md#device-and-channel-names) |
 | Find out why a stream is silent | [What `list` and `status` show](Docs/StreamSetup.md#seeing-which-channels-and-addresses-are-in-use), then [Files and log messages](Docs/StreamSetup.md#files-and-log-messages) |
 | Look up a command | [Commands](Docs/StreamSetup.md#commands) |
+| Install the driver on many Macs | [Setting up many Macs](Docs/ManagedMacs.md) |
 | Edit the settings files by hand | [streams.json and ptp.json](Docs/StreamConfig.md) |
 
 ### Seeing which channels and addresses are in use

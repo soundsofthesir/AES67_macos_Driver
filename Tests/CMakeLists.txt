@@ -306,6 +306,36 @@ target_compile_features(TestAes67ctl PRIVATE cxx_std_17)
 
 target_link_libraries(TestAes67ctl PRIVATE curl)
 
+# Test: aes67ctl status with the driver's own messages (#27)
+add_executable(TestAes67ctlStatus
+    TestAes67ctlStatus.cpp
+    ../Tools/aes67ctl/Args.cpp
+    ../Tools/aes67ctl/Checks.cpp
+    ../Tools/aes67ctl/LiveStatus.cpp
+    ../Tools/aes67ctl/PacketProbe.cpp
+    ../Tools/aes67ctl/PlayCheck.cpp
+    ../Tools/aes67ctl/StatusReport.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/StreamSetup.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpSettings.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAes67ctlStatus PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAes67ctlStatus PRIVATE cxx_std_17)
+
+target_compile_definitions(TestAes67ctlStatus PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
+
 # Test: the test tools' option checks, packet sizing and pacing (#134, #168)
 add_executable(TestToolChecks
     TestToolChecks.cpp
@@ -1008,10 +1038,12 @@ add_test(NAME StreamAnnouncer COMMAND TestStreamAnnouncer)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
+add_test(NAME Aes67ctlStatus COMMAND TestAes67ctlStatus)
 add_test(NAME ToolChecks COMMAND TestToolChecks)
 if(TARGET aes67ctl)
     add_test(NAME Aes67ctlCli COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/aes67ctl-cli-test.sh $<TARGET_FILE:aes67ctl>)
 endif()
+add_test(NAME VersionText COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test-version-text.sh ${CMAKE_COMMAND})
 add_test(NAME InstallerConfigureDriver COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-configure-driver.sh)
 add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Installer/test-preinstall.sh)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)

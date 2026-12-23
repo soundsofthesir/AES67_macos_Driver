@@ -26,16 +26,19 @@
 #include "PlayCheck.h"
 #include "SendSdp.h"
 #include "SetupPlan.h"
+#include "StatusReport.h"
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/ConfigLock.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/ReadFile.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <fcntl.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
@@ -296,10 +299,6 @@ bool keepsStreamsPlaying(const std::vector<SavedStreamEntry>& before, const std:
     return false;
 }
 
-std::string channelRange(uint16_t first, uint16_t count) {
-    return count == 1 ? std::to_string(first + 1) : std::to_string(first + 1) + "-" + std::to_string(first + count);
-}
-
 /// Restart coreaudiod and wait for the device. False with a message on failure.
 bool restartAndWait() {
     std::string error;
@@ -360,55 +359,51 @@ void printOwnSound(const std::vector<SavedStreamEntry>& entries, const std::vect
     if (!own.empty()) std::cout << "own      " << own << std::endl;
 }
 
-int status() {
-    ClockSourceSetting clockSource;
-    const auto entries = loadStreams(std::cerr, &clockSource);
-    const PtpLog ptp = lastPtpLog(coreAudioStartTime());
-    const DriverState driver = driverState();
-    const std::string problem = driverProblem(driver);
-    if (!problem.empty()) std::cout << "driver   " << problem << std::endl;
-    std::cout << "ptp      " << lockText(ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor)) << std::endl;
-    if (!ptp.cannotStart.empty()) std::cout << "start    " << ptp.cannotStart << std::endl;
-    if (!ptp.sendFailure.empty()) std::cout << "sending  " << ptp.sendFailure << std::endl;
-    if (!ptp.ignored.empty()) std::cout << "ignored  " << ptp.ignored << std::endl;
-    if (!ptp.otherDomain.empty()) std::cout << "domain   " << ptp.otherDomain << std::endl;
-    if (!ptp.pathDelay.empty()) std::cout << "delay    " << ptp.pathDelay << std::endl;
+/// PTP from the driver's own status, or from its log if there is none.
+PtpLog ptpNow(const std::optional<LiveStatus>& live) {
+    if (!live) return lastPtpLog(coreAudioStartTime());
+    return ptpFromDriver(live->status, needsLog(live->status) ? lastPtpLog(coreAudioStartTime()) : PtpLog{});
+}
 
-    if (!entries) return kFailed;
-    std::vector<const PersistedStreamConfig*> streams;
-    for (const auto& entry : *entries) {
-        if (entry.config) streams.push_back(&*entry.config);
+/// Listens to every stream that can be probed, all at the same time.
+std::vector<ProbedStream> probeStreams(const std::vector<SavedStreamEntry>& entries) {
+    std::vector<ProbedStream> streams;
+    for (const auto& entry : entries) {
+        if (entry.config) streams.push_back({*entry.config, {}});
     }
-    const size_t unreadable = entries->size() - streams.size();
     const std::vector<std::string> macAddresses = localIPv4Addresses();
-    std::vector<ProbeResult> results(streams.size());
     std::vector<std::thread> probes;
-    for (size_t i = 0; i < streams.size(); ++i) {
-        probes.emplace_back([&, i] {
-            const PersistedStreamConfig& s = *streams[i];
+    for (auto& stream : streams) {
+        probes.emplace_back([&stream, &macAddresses] {
+            const PersistedStreamConfig& s = stream.config;
             if (!canProbe(s)) return;
             // A name, an address or "auto", as the driver resolves it
             const std::string address =
                 NetworkInterfaceDetection::resolveIPv4Address(s.networkInterface, s.sdp.connectionAddress);
             if (!address.empty()) {
-                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime, filterFor(s, macAddresses));
+                stream.result = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime, filterFor(s, macAddresses));
             }
         });
     }
     for (auto& t : probes) t.join();
+    return streams;
+}
 
-    bool failing = false;
-    for (size_t i = 0; i < streams.size(); ++i) {
-        const PersistedStreamConfig& s = *streams[i];
-        const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-        failing = failing || isFailing(s, results[i]);
-        std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
-                  << " ch  " << (send ? "outputs " : "inputs ")
-                  << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
-                  << statusText(s, results[i], kProbeTime, driver.loaded.value_or(true)) << std::endl;
-    }
+int status() {
+    ClockSourceSetting clockSource;
+    const auto entries = loadStreams(std::cerr, &clockSource);
+    const DriverState driver = driverState();
+    const LiveAnswer answer = liveStatus();
+    printDriverRows(std::cout, driver, answer, ptpNow(answer.live), clockSource,
+                    ptpFileProblem(readPtpFile(), interfaceFor));
+    if (!entries) return kFailed;
+
+    const std::vector<ProbedStream> streams = probeStreams(*entries);
+    const bool failing =
+        std::any_of(streams.begin(), streams.end(), [](const auto& s) { return isFailing(s.config, s.result); });
+    printStreamRows(std::cout, streams, answer.live, kProbeTime, driver.loaded.value_or(true));
     printOwnSound(*entries);
-    if (unreadable > 0) {
+    if (const size_t unreadable = entries->size() - streams.size(); unreadable > 0) {
         std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
                   << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
     }
@@ -428,19 +423,17 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
     if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
-        const std::string started = coreAudioStartTime();
         while (std::chrono::steady_clock::now() < deadline) {
-            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
+            if (Ptp::LogLines::startsWith(ptpNow(liveStatus().live).lock, Ptp::LogLines::kLocked)) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
     const int code = status();
     if (ptp) {
-        // Without coreaudiod there is no log to judge by
-        const std::string started = coreAudioStartTime();
-        if (started.empty()) return code;
+        // Without coreaudiod there is nothing to judge by
+        if (coreAudioStartTime().empty()) return code;
         const std::string fileProblem = ptpFileProblem(readPtpFile(), interfaceFor);
-        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath(), fileProblem)) {
+        for (const auto& line : noLockAdvice(ptpNow(liveStatus().live), *ptp, ptpPath(), fileProblem)) {
             std::cout << "next     " << line << std::endl;
         }
     }
@@ -451,8 +444,8 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
 // commands
 // ---------------------------------------------------------------------------
 
-/// Prints this tool's version, the installed driver's, and the one coreaudiod
-/// is running. Installed and running differ until coreaudiod restarts.
+/// Prints this tool's version, the installed driver's, the one coreaudiod is
+/// running, and the package's. Installed and running differ until coreaudiod restarts.
 int version() {
     const std::string installed = installedDriverVersion();
     const auto running = runningDriverVersion();
@@ -462,6 +455,11 @@ int version() {
         std::cout << "running    not loaded" << std::endl;
     } else {
         std::cout << "running    " << (running->empty() ? "not reported (before 0.1.0)" : *running) << std::endl;
+    }
+    const std::string package = installedPackageVersion();
+    std::cout << "package    " << (package.empty() ? "none" : package) << std::endl;
+    if (const std::string problem = toolProblem(installed, kVersionString); !problem.empty()) {
+        std::cout << problem << std::endl;
     }
     if (running && runsOtherVersion(installed, *running)) {
         std::cout << "the installed driver loads at the next restart: sudo aes67ctl restart" << std::endl;
@@ -507,6 +505,7 @@ int doctor(const Args& args) {
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
     Facts facts = gatherFacts(name, groups, configured);
     facts.driver = driverState();
+    facts.toolVersion = kVersionString;
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
     facts.hasEnabledSend = Setup::hasEnabledSend(entries);
     if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();

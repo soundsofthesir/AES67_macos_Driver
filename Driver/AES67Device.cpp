@@ -14,6 +14,7 @@
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/Control/PtpStatusFrom.h"
 #include "../NetworkEngine/LogText.h"
+#include "../NetworkEngine/PTP/PtpLogLines.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "../Shared/DeviceIdentity.h"
 #include "Version.h"
@@ -475,7 +476,7 @@ void AES67Device::StartPtp() {
     }
     if (!error.empty()) {
         // At notice level, as the settings below, so the log still has them later
-        AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
+        AES67_NOTICEF("%s: %s is not valid (%s)", Ptp::LogLines::kOff, path.c_str(), error.c_str());
         return;
     }
     if (!settings.unknownKeys.empty()) {
@@ -486,11 +487,11 @@ void AES67Device::StartPtp() {
     }
     if (!settings.enabled) {
         // A notice, so that it stays in the log: aes67ctl sdp reads it
-        AES67_NOTICEF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
+        AES67_NOTICEF("%s (%s)", Ptp::LogLines::kOff, path.empty() ? "no ptp.json" : path.c_str());
         return;
     }
     if (!clockSource_.usesPtp()) {
-        AES67_NOTICEF("PTP: off: \"clockSource\" in streams.json is \"%s\"",
+        AES67_NOTICEF("%s: \"clockSource\" in streams.json is \"%s\"", Ptp::LogLines::kOff,
                       clockSource_.stream.empty() ? "mac" : clockSource_.stream.c_str());
         return;
     }
@@ -526,6 +527,7 @@ void AES67Device::StartPtp() {
         std::lock_guard<std::mutex> lock(clockWriteMutex_);
         ptpClock_ = std::move(clock);
     }
+    clockIsStableTold_ = false;  // Core Audio gets the device before PTP can lock
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
     AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s, DSCP %u, t3 from %s%s", path.c_str(),
@@ -536,9 +538,9 @@ void AES67Device::StartPtp() {
                                                : "multicast Delay_Req",
                static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space",
                settings.grandmaster ? ", the grandmaster if there is none" : "");
-    AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
-                  settings.servo.windowSeconds, settings.servo.lockThresholdNs, settings.servo.holdoverLimitSeconds,
-                  settings.servo.maxRateErrorPpm);
+    AES67_NOTICEF("%s %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
+                  Ptp::LogLines::kServoWindow, settings.servo.windowSeconds, settings.servo.lockThresholdNs,
+                  settings.servo.holdoverLimitSeconds, settings.servo.maxRateErrorPpm);
     if (!settings.expectedGrandmasters.empty()) {
         std::string expected;
         for (const auto& grandmaster : settings.expectedGrandmasters) expected += " " + grandmaster.toString();
@@ -595,10 +597,25 @@ void AES67Device::SendNotice(size_t notice) {
         NotifyPropertyChanged(Control::kStreamsPropertySelector);
     } else if (notice == kNoticeAvailableRates) {
         NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+    } else if (notice == kNoticeClockIsStable) {
+        SendClockIsStable();
     } else {
-        NotifyPropertyChanged(notice == kNoticeClockIsStable ? kAudioDevicePropertyClockIsStable
-                                                             : kAudioDevicePropertyClockDomain);
+        NotifyPropertyChanged(kAudioDevicePropertyClockDomain);
     }
+}
+
+void AES67Device::SendClockIsStable() {
+    // Core Audio (macOS 27.3.1) stops and starts IO at each of these notices.
+    // Both change the answer when a stream steers the clock, so a notice while
+    // IO runs led to the next one, many times a second. EndIO() posts it again.
+    // If IO starts between this check and the call, it restarts once for a real
+    // change; the next check finds nothing new to tell.
+    if (ioInUse_) return;
+    // Not a virtual call: a subclass may be on its way out
+    const bool stable = AES67Device::GetClockIsStable();
+    if (stable == clockIsStableTold_) return;
+    NotifyPropertyChanged(kAudioDevicePropertyClockIsStable);
+    clockIsStableTold_ = stable;  // after the call: one that throws is made again
 }
 
 // HAL threads: ptpClock_ under clockWriteMutex_, as the destructor frees it
@@ -867,6 +884,7 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
             RestartTimeline(currentSampleRate_.load(), false);
 
             // Start RTP network threads now that a client needs audio
+            ioInUse_ = true;
             if (streamManager_) {
                 streamManager_->setIOActive(true);
             }
@@ -877,14 +895,22 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
     if (status != kAudioHardwareNoError && startCount == 0) {
         // The HAL does not call StopIO after a failed StartIO: stop the network
         // side here, or the next StartIO finds it active and starts nothing
-        RunHalCallback("StartIO rollback", [this]() -> OSStatus {
-            if (streamManager_) {
-                streamManager_->setIOActive(false);
-            }
-            return kAudioHardwareNoError;
-        });
+        EndIO("StartIO rollback");
     }
     return status;
+}
+
+void AES67Device::EndIO(const char* what) {
+    RunHalCallback(what, [this]() -> OSStatus {
+        if (streamManager_) {
+            streamManager_->setIOActive(false);
+        }
+        return kAudioHardwareNoError;
+    });
+    // Only now, also after an exception: the receivers stop one by one, and
+    // while one still runs it can take over the clock from one that stopped
+    ioInUse_ = false;
+    halNotifier_.post(kNoticeClockIsStable);  // what changed meanwhile, if it still holds
 }
 
 OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
@@ -901,12 +927,7 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
     // Stop RTP network threads, no client needs audio anymore. An error here
     // is only logged: returned, it would keep the device counted as running
     // with its receivers stopped.
-    RunHalCallback("StopIO network stop", [this]() -> OSStatus {
-        if (streamManager_) {
-            streamManager_->setIOActive(false);
-        }
-        return kAudioHardwareNoError;
-    });
+    EndIO("StopIO network stop");
     return kAudioHardwareNoError;
 }
 

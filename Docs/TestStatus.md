@@ -23,6 +23,8 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Rides out short network stalls without losing sync.
 - Sends AES67 streams continuously, on the device clock or PTP time, and announces them over SAP.
 
+In macOS 27.3.1 virtual machines, 0.1.0-alpha.5 and 0.1.0-alpha.6 fail with an enabled receive stream whose packets arrive: Core Audio restarts the device many times a second, and apps can't record or play through it. It happens with the default `clockSource` and with a stream as `clockSource`. Later builds have the fix, which has been tested only in virtual machines. For those two versions, set `"clockSource": "ptp"` in `streams.json` if you use PTP, otherwise `"mac"`, then run `sudo aes67ctl restart`. With `"mac"`, the clocks of sender and receiver drift apart, which can cause a dropout now and then.
+
 ## Built and tested, not yet tried in Core Audio
 
 The one Mac with 0.1.0-alpha.6 has loaded this code, but nobody has checked these points there.

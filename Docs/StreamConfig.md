@@ -158,6 +158,8 @@ It works for receive and send streams, and on all channels of the stream. Other 
 
 Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
 
+Two Macs that send to each other without PTP each follow the other's stream. They stay together, but no clock decides the rate they share. The driver pulls that rate back when it is more than 100 ppm from nominal. In simulation it then stayed within about 330 ppm on a cable and 500 ppm with delays as on Wi-Fi. That hasn't been measured on two Macs yet. For a rate that one clock decides, make one Mac the [PTP grandmaster](#when-there-is-no-grandmaster), or set `"clockSource": "mac"` on one of them.
+
 When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
 
 - A chosen stream counts as gone after 5 seconds without a packet the clock can follow. The log says `Clock source: nothing to follow from stream ...` once, and `Clock source: following stream ... again` when it is back.

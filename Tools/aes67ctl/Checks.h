@@ -54,6 +54,13 @@ struct DriverState {
 /// Whether the running driver isn't the installed one. False if either version is empty.
 bool runsOtherVersion(const std::string& installed, const std::string& running);
 
+/// That aes67ctl and the installed driver have different builds, and what to do,
+/// or "". `tool` is as DriverState::runningVersion. "" if either is empty.
+std::string toolProblem(const std::string& installed, const std::string& tool);
+
+/// The version in the output of `pkgutil --pkg-info`, or "" if it has none.
+std::string receiptVersion(const std::string& pkgInfo);
+
 /// What is wrong with the driver and what to do, to follow "driver ", or "".
 std::string driverProblem(const DriverState& state);
 
@@ -93,6 +100,7 @@ struct Facts {
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
     DriverState driver;  ///< left empty by gatherFacts(): setup restarts Core Audio anyway
+    std::string toolVersion;  ///< aes67ctl's own, for toolProblem(); left empty by gatherFacts()
     bool hasEnabledSend{false};  ///< as Setup::hasEnabledSend(); left empty by gatherFacts(), as keepAlive
     KeepAliveState keepAlive;
 };
@@ -125,8 +133,12 @@ std::vector<std::string> groupsOn(const std::string& interfaceName, const std::v
 std::vector<std::pair<std::string, std::string>> autoRoutes(const std::vector<SavedStreamEntry>& streams,
                                                             const ResolveInterface& resolve);
 
-/// The driver's last PTP messages, without the "PTP: " prefix, or "".
+/// The driver's last PTP messages, without the "PTP: " prefix, or "". With
+/// `isLive` they are its own status of now in the same words, without a time
+/// (ptpFromDriver()).
 struct PtpLog {
+    bool isLive{false};
+    bool isOff{false};      ///< only if isLive: the driver runs without PTP
     bool readable{true};    ///< false: `log show` failed, so nothing below is known
     bool hasStart{false};   ///< the log has a line the driver writes once, when it starts
     bool isCutOff{false};   ///< from ptpLogFrom(): the log has no word of the lock, and has lost the driver's start
@@ -179,7 +191,8 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 
 /// What status says of the PTP lock. A lock in the log counts more than
 /// `clockSource`: the driver hasn't read a file changed since it started.
-/// `fileProblem` (from ptpFileProblem()) follows what the log says.
+/// `fileProblem` (from ptpFileProblem()) follows what the log says of no lock,
+/// and the driver's own word that it isn't locked.
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
 
 /// Whether PtpLog::lock says that this Mac is the grandmaster.

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "LiveStatus.h"
 #include "RunCommand.h"
 #include "SendSdp.h"
 #include <CoreAudio/CoreAudio.h>
@@ -56,16 +57,24 @@ std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
 /// empty at once.
 DriverState driverState();
 
+/// The running driver's own status (see LiveStatus.h). With redirected files
+/// or while coreAudioHangs() there is none, as with an older driver.
+LiveAnswer liveStatus();
+
 /// The installed keepalive service, for `doctor`. Works without root.
 KeepAliveState keepAliveState();
 
-/// Whether driverState() left a thread waiting for Core Audio. The process
+/// Whether driverState() or liveStatus() left a thread waiting for Core Audio. The process
 /// must then end with _exit(), as exit() would run beside that thread.
 bool coreAudioHangs();
 
 /// The installed driver bundle's version, "0.1.0 build 19", or "" if the
 /// driver isn't installed.
 std::string installedDriverVersion();
+
+/// The version of the package that was installed last, "0.1.0.25" ("0.1.0" up
+/// to 0.1.0-alpha.6), or "" if macOS has no receipt for one.
+std::string installedPackageVersion();
 
 /// The version the driver running in coreaudiod reports, "0.1.0 build 19
 /// (abc1234)"; "" if it reports none (drivers before 0.1.0), nullopt if

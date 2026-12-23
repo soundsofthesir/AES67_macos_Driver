@@ -30,6 +30,12 @@ void RtpPlacement::reset() noexcept {
     restartMargins(config_.linkOffsetFrames);
     candidateCount_ = 0;
     ptpRunPackets_ = 0;
+    runsFrom_ = INT64_MIN;
+}
+
+void RtpPlacement::resetOntoPtp(int64_t now) noexcept {
+    reset();
+    runsFrom_ = now;
 }
 
 bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) noexcept {
@@ -317,6 +323,23 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
         return {Verdict::Accepted, position, false};
     }
 
+    // Drops the packet, and leaves the timeline as it is
+    const auto drop = [&]() -> Result {
+        if (ssrc != ssrc_) {
+            ++foreignDrops_;
+            return {Verdict::Foreign, position, false};
+        }
+        if (margin <= 0) {
+            ++lateDrops_;
+            return {Verdict::Late, position, false};
+        }
+        ++earlyDrops_;
+        return {Verdict::Early, position, false};
+    };
+    if (localArrival < runsFrom_) {
+        return drop();
+    }
+
     // Another source, or a packet the window cannot hold. Count consecutive
     // packets from the same candidate whose timestamps advance plausibly and
     // whose margins agree (a catch-up burst's margins grow by a packet each).
@@ -349,16 +372,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
 
     if (copy || !lastsLongEnough(run.packets, run.received, run.covered) ||
         waitsForSender(run, frames, localArrival)) {
-        if (ssrc != ssrc_) {
-            ++foreignDrops_;
-            return {Verdict::Foreign, position, false};
-        }
-        if (margin <= 0) {
-            ++lateDrops_;
-            return {Verdict::Late, position, false};
-        }
-        ++earlyDrops_;
-        return {Verdict::Early, position, false};
+        return drop();
     }
 
     // Confirmed: follow this source from now on

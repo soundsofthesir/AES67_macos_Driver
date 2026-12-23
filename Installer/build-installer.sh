@@ -1,8 +1,9 @@
 #!/bin/bash
 #
 # build-installer.sh
-# Builds the .pkg that installs the driver, aes67ctl, the uninstaller and the
-# keepalive LaunchDaemon (the daemon is written by scripts/configure-driver).
+# Builds the .pkg that installs the driver, aes67ctl, aes67driver-report, the
+# uninstaller and the keepalive LaunchDaemon (the daemon is written by
+# scripts/configure-driver).
 #
 #   ./build-installer.sh            package what is already built
 #   ./build-installer.sh --build    rebuild first (incrementally)
@@ -34,9 +35,12 @@ DRIVER_BUILD_PATH="${DRIVER_BUILD_PATH:-$BUILD_DIR/$DRIVER_NAME}"
 CTL_BUILD_PATH="${CTL_BUILD_PATH:-$BUILD_DIR/aes67ctl}"
 
 PACKAGE_ID="com.aes67.driver"
-# 0.1.0 from VERSION.txt's "0.1.0-build.19"
-PACKAGE_VERSION="$(sed -E 's/-build\.[0-9]+//' "$PROJECT_ROOT/VERSION.txt" | tr -d '[:space:]')"
-FINAL_PKG="$OUTPUT_DIR/AES67Driver-${PACKAGE_VERSION}-universal.pkg"
+VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION.txt")"
+# 0.1.0.25 from "0.1.0-build.25", so that macOS and an MDM can tell two releases
+# of 0.1.0 apart. It counts as newer than 0.1.0, which all packages had up to
+# 0.1.0-alpha.6.
+PACKAGE_VERSION="${VERSION/-build./.}"
+FINAL_PKG="$OUTPUT_DIR/AES67Driver-${VERSION}-universal.pkg"
 COMPONENT_PKG="$OUTPUT_DIR/AES67Driver.pkg"
 RESOURCES_DIR="$OUTPUT_DIR/resources"
 
@@ -93,6 +97,7 @@ mkdir -p "$OUTPUT_DIR" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL" "$PAYLOAD_DIR/u
 cp -R "$DRIVER_BUILD_PATH" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"
 cp "$CTL_BUILD_PATH" "$PAYLOAD_DIR/usr/local/bin/aes67ctl"
 cp "$SCRIPT_DIR/uninstall.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-uninstall"
+install -m 755 "$PROJECT_ROOT/Tools/hardware-report.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-report"
 # Drop quarantine and other extended attributes. com.apple.provenance is
 # protected and stays; pkgutil lists it as ._ entries, which install as
 # attributes, not files.

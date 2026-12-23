@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -73,6 +74,7 @@ struct SimResult {
     double maxLatencyErrorAfterSettle{0.0};  // |true latency - initial latency|, samples
     double peakLatencyError{0.0};
     double finalRatio{1.0};
+    bool settled{false};
     double maxRatioStepAfterSettle{0.0};
 };
 
@@ -143,6 +145,7 @@ SimResult simulate(double senderPpm, double hours, bool servoEnabled, double max
         if (arrival > settleSeconds) r.maxLatencyErrorAfterSettle = std::max(r.maxLatencyErrorAfterSettle, error);
     }
     r.finalRatio = ratio;
+    r.settled = servo.settled();
     return r;
 }
 
@@ -187,6 +190,132 @@ void testTransientsStayInsideTheWindow() {
           "3 ms jitter: still locked (re-anchors " << jittery.reanchors << ", error " << jittery.maxLatencyErrorAfterSettle << ")");
     CHECK(jittery.maxRatioStepAfterSettle < 5e-6,
           "3 ms jitter: starved windows must not kick the rate (largest step " << jittery.maxRatioStepAfterSettle * 1e6 << " ppm)");
+}
+
+// ---------------------------------------------------------------------------
+// #636: two devices that send to each other. Each paces and stamps its packets
+// with its media clock and steers that clock by the packets it receives.
+// ---------------------------------------------------------------------------
+class TwoWayDevice {
+public:
+    TwoWayDevice(double crystalPpm, double startPosition, uint32_t seed)
+        : hostRate_(1.0 + crystalPpm * 1e-6)
+        , position_(startPosition)
+        , nextTimestamp_(static_cast<int64_t>(startPosition))
+        , rng_(seed)
+    {
+    }
+
+    /// Clock rate against true time, in ppm from nominal
+    double ppm() const { return (hostRate_ * ratio_ - 1.0) * 1e6; }
+    bool settled() const { return servo_.settled(); }
+    uint64_t dropped() const { return dropped_; }
+
+    double nextSend() const {
+        return time_ + (static_cast<double>(nextTimestamp_ + kFrames) - position_) / rate();
+    }
+    double nextArrival() const { return arriving_.empty() ? 1e300 : arriving_.front().time; }
+
+    /// Sends the packet that is due at `now`, unless `peer` is null
+    void send(double now, TwoWayDevice* peer) {
+        advance(now);
+        if (peer) peer->expect(now, nextTimestamp_);
+        nextTimestamp_ += kFrames;
+    }
+
+    void receive(double now) {
+        advance(now);
+        const auto timestamp = static_cast<uint32_t>(arriving_.front().timestamp);
+        arriving_.pop_front();
+        const auto result = placement_.place(timestamp, 0x5EED, kFrames, static_cast<int64_t>(std::floor(position_)));
+        if (result.verdict != RtpPlacement::Verdict::Accepted || result.reanchored) ++dropped_;
+        const double margin = static_cast<double>(result.position + kFrames) - (position_ - kLinkOffset);
+        if (const auto next = servo_.observe(now * hostRate_, margin)) ratio_ = *next;
+    }
+
+private:
+    struct Packet {
+        double time;
+        int64_t timestamp;
+    };
+
+    static RtpPlacement::Config placementConfig() {
+        RtpPlacement::Config config;
+        config.linkOffsetFrames = kLinkOffset;
+        return config;
+    }
+
+    double rate() const { return kSampleRate * hostRate_ * ratio_; }
+
+    void advance(double now) {
+        position_ += (now - time_) * rate();
+        time_ = now;
+    }
+
+    // One packet in five meets no queue on the way
+    void expect(double sent, int64_t timestamp) {
+        const double queued = undelayed_(rng_) ? 0.0 : jitter_(rng_);
+        const double last = arriving_.empty() ? 0.0 : arriving_.back().time;
+        arriving_.push_back({std::max(sent + 0.0002 + queued, last), timestamp});
+    }
+
+    const double hostRate_;
+    double position_;
+    double ratio_{1.0};
+    double time_{0.0};
+    int64_t nextTimestamp_;
+    uint64_t dropped_{0};
+    std::deque<Packet> arriving_;
+    ClockServo servo_;
+    NetworkTimeMapping mapping_;
+    RtpPlacement placement_{placementConfig(), mapping_};
+    std::mt19937 rng_;
+    std::uniform_real_distribution<double> jitter_{0.0, 0.0001};
+    std::bernoulli_distribution undelayed_{0.2};
+};
+
+void testTwoDevicesThatFollowEachOther() {
+    std::cout << "#636: two devices that follow each other keep a rate near nominal" << std::endl;
+    // B follows A at once. A hears B from 8 s, while B still settles, so the
+    // two margins they hold don't cancel out
+    constexpr double kFirstHeard = 8.0;
+    constexpr double kEnd = 3600.0;
+    TwoWayDevice a(+40.0, 1e6, 1);
+    TwoWayDevice b(-30.0, 5e6, 2);
+
+    double worst = 0.0;
+    for (double now = 0.0; now < kEnd;) {
+        const double sends = std::min(a.nextSend(), b.nextSend());
+        const double arrives = std::min(a.nextArrival(), b.nextArrival());
+        if (arrives <= sends) {
+            now = arrives;
+            (a.nextArrival() <= b.nextArrival() ? a : b).receive(now);
+        } else if (a.nextSend() <= b.nextSend()) {
+            now = sends;
+            a.send(now, &b);
+        } else {
+            now = sends;
+            b.send(now, now >= kFirstHeard ? &a : nullptr);
+        }
+        worst = std::max(worst, std::fabs(a.ppm()));
+    }
+    std::cout << "  shared rate after an hour: " << a.ppm() << " ppm, at most " << worst << " ppm" << std::endl;
+    CHECK(worst < 300.0, "the rate they share must not run away (got to " << worst << " ppm)");
+    CHECK(std::fabs(a.ppm() - b.ppm()) < 5.0,
+          "they still run at one rate (" << a.ppm() << " and " << b.ppm() << " ppm)");
+    CHECK(a.settled() && b.settled(), "and both have settled");
+    CHECK(a.dropped() == 0 && b.dropped() == 0,
+          "every packet plays, in its place (" << a.dropped() << " and " << b.dropped() << " didn't)");
+}
+
+void testFarSenderIsFollowedAndSettles() {
+    std::cout << "#636: a sender far from nominal is followed at its rate, and the servo settles" << std::endl;
+    for (const double ppm : {200.0, -1000.0}) {
+        const SimResult r = simulate(ppm, 0.25, true);
+        CHECK(r.settled && std::fabs((r.finalRatio - 1.0) * 1e6 - ppm) < 0.5,
+              ppm << " ppm: settled at the sender's rate (" << (r.finalRatio - 1.0) * 1e6 << " ppm)");
+        CHECK(r.reanchors == 0 && r.drops == 0, ppm << " ppm: every packet plays");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -947,6 +1076,8 @@ int main() {
     testDriftWithoutServoReanchors();
     testEightHoursAtPlusMinus100ppm();
     testTransientsStayInsideTheWindow();
+    testTwoDevicesThatFollowEachOther();
+    testFarSenderIsFollowedAndSettles();
     testReferenceSelection();
     testTakeoverRules();
     testOtherStreamsTakeNoLock();

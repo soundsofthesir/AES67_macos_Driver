@@ -4,6 +4,7 @@
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <cctype>
@@ -12,6 +13,8 @@
 
 namespace AES67 {
 namespace Ctl {
+
+namespace LogLines = Ptp::LogLines;
 
 namespace {
 
@@ -173,6 +176,21 @@ bool runsOtherVersion(const std::string& installed, const std::string& running) 
     return !installed.empty() && !running.empty() && running.rfind(installed + " (", 0) != 0;
 }
 
+std::string toolProblem(const std::string& installed, const std::string& tool) {
+    if (!runsOtherVersion(installed, tool)) return "";
+    return "aes67ctl is " + tool + ", but the installed driver is " + installed +
+           ". Install the package again, so that both have one version";
+}
+
+std::string receiptVersion(const std::string& pkgInfo) {
+    static const std::string kVersionLabel = "version: ";
+    std::istringstream lines(pkgInfo);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind(kVersionLabel, 0) == 0) return trim(line.substr(kVersionLabel.size()));
+    }
+    return "";
+}
+
 std::string driverProblem(const DriverState& state) {
     static const std::string kRestart = "run sudo aes67ctl restart (it interrupts all sound)";
     if (!state.loaded) return "";
@@ -225,6 +243,8 @@ std::vector<Finding> diagnose(const Facts& facts) {
         // An older version still plays, so that is only a warning
         const std::string problem = driverProblem(facts.driver);
         if (!problem.empty()) add(findings, *facts.driver.loaded ? L::Warn : L::Fail, "driver " + problem);
+        const std::string tool = toolProblem(facts.driver.installedVersion, facts.toolVersion);
+        if (!tool.empty()) add(findings, L::Warn, tool);
     } else {
         add(findings, L::Fail, "driver not installed in /Library/Audio/Plug-Ins/HAL");
     }
@@ -283,9 +303,6 @@ std::vector<Finding> diagnose(const Facts& facts) {
     return findings;
 }
 
-static const std::string kCannotStart = "cannot start on ";
-static const std::string kViaThisMac = " via this Mac";
-
 /// "no master on domain 0; Announces ..." as "no master on domain 0 but this Mac; Announces ...",
 /// for a line logged before this Mac became the grandmaster.
 static std::string butThisMac(const std::string& otherDomain) {
@@ -299,31 +316,33 @@ static std::string butThisMac(const std::string& otherDomain) {
 /// because the driver may have started since.
 static std::string failedStartText(const std::string& message) {
     static const std::string kRetrying = "', retrying: ";
-    std::string text = "last failed on " + message.substr(kCannotStart.size());
+    const std::string words = LogLines::kCannotStart;
+    std::string text = "last failed on" + (LogLines::kPrefix + message).substr(words.size());
     const size_t at = text.find(kRetrying);
     return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
 }
 
 bool isOwnGrandmaster(const std::string& lock) {
-    return lock.rfind("locked", 0) == 0 && lock.find(kViaThisMac) != std::string::npos;
+    return LogLines::startsWith(lock, LogLines::kLocked) && lock.find(LogLines::kViaThisMac) != std::string::npos;
 }
 
 /// One of the lines the driver logs once when it starts, without "PTP: ".
 static bool isStartLine(const std::string& message) {
-    return message.rfind("servo window", 0) == 0 || message.rfind("off", 0) == 0;
+    return LogLines::startsWith(message, LogLines::kServoWindow) || LogLines::startsWith(message, LogLines::kOff);
 }
 
 std::string ptpLogPredicate() {
     std::string starts;
-    for (const char* start : {"locked", "not locked", "off", "servo window", "path delay", "ignoring grandmaster",
-                              "cannot start on", "sending as the grandmaster", "no master on domain", "domain "}) {
-        starts += std::string(starts.empty() ? "" : " OR ") + "composedMessage BEGINSWITH \"PTP: " + start + "\"";
+    for (const char* start : {LogLines::kLocked, LogLines::kNotLocked, LogLines::kOff, LogLines::kServoWindow,
+                              "PTP: path delay", "PTP: ignoring grandmaster", LogLines::kCannotStart,
+                              "PTP: sending as the grandmaster", "PTP: no master on domain", "PTP: domain "}) {
+        starts += std::string(starts.empty() ? "" : " OR ") + "composedMessage BEGINSWITH \"" + start + "\"";
     }
     return "subsystem == \"com.aes67driver\" AND (" + starts + ")";
 }
 
 PtpLog parsePtpLog(const std::string& logShowOutput) {
-    static const std::string kPrefix = "PTP: ";
+    static const std::string kPrefix = LogLines::kPrefix;
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
     static const std::string kHasMaster = " has a master";  // after "domain N", with peerDelay (#623)
@@ -348,7 +367,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
         // Any other message here shows that it started since. The driver logs "not locked
         // since PTP started" for that. An older driver doesn't, so this row can be out of date
-        log.cannotStart = message.rfind(kCannotStart, 0) == 0 ? failedStartText(message) + logged : "";
+        const bool failed = LogLines::startsWith(message, LogLines::kCannotStart);
+        log.cannotStart = failed ? failedStartText(message) + logged : "";
         if (message.rfind(kPathDelay, 0) == 0) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master
@@ -363,15 +383,16 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {
             const bool fails = message.rfind(kSending + "as the grandmaster fails", 0) == 0;
             log.sendFailure = fails ? message.substr(kSending.size()) + logged : "";
-        } else if (message.rfind("locked", 0) == 0 || message.rfind("not locked", 0) == 0) {
+        } else if (LogLines::startsWith(message, LogLines::kLocked) ||
+                   LogLines::startsWith(message, LogLines::kNotLocked)) {
             log.lock = message;
             const bool isGrandmaster = isOwnGrandmaster(message);
             if (!isGrandmaster) log.sendFailure.clear();
-            const bool noMaster = message.rfind("not locked (no master)", 0) == 0;
+            const bool noMaster = LogLines::startsWith(message, LogLines::kNoMaster);
             // Without its interface the driver hears no master on any domain (#563),
             // and after "not locked since" it has only just started to listen
-            if (noMaster || message.rfind("not locked (interface not usable)", 0) == 0 ||
-                message.rfind("not locked since ", 0) == 0) {
+            if (noMaster || LogLines::startsWith(message, LogLines::kInterfaceNotUsable) ||
+                LogLines::startsWith(message, LogLines::kNotLockedSince)) {
                 log.pathDelay.clear();
             }
             if (isGrandmaster) {
@@ -381,7 +402,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date
             const size_t via = message.find(" via ");
-            if (message.rfind("locked", 0) == 0 && via != std::string::npos) {
+            if (LogLines::startsWith(message, LogLines::kLocked) && via != std::string::npos) {
                 const size_t name = via + 5;
                 const std::string master = message.substr(name, message.find(',', name) - name);
                 if (log.pathDelay.find(master) == std::string::npos) log.pathDelay.clear();
@@ -389,7 +410,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         }
     }
     // Logged once, maybe before the lock was lost, so it is kept until here
-    if (log.lock.rfind("locked", 0) == 0) log.ignored.clear();
+    if (LogLines::startsWith(log.lock, LogLines::kLocked)) log.ignored.clear();
     return log;
 }
 
@@ -435,9 +456,13 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 }
 
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem) {
-    if (!log.lock.empty()) return log.lock;
+    if (!log.lock.empty()) {
+        const bool addsProblem = log.isLive && !fileProblem.empty() && LogLines::startsWith(log.lock, LogLines::kNotLocked);
+        return addsProblem ? log.lock + "; " + fileProblem : log.lock;
+    }
     const std::string off = ptpOffText(clockSource);
     if (!off.empty()) return off;
+    if (log.isOff) return fileProblem.empty() ? "off in the running driver" : "off; " + fileProblem;
     std::string text = "no lock since coreaudiod started";
     if (!log.readable) {
         text = "lock unknown: can't read the log (is this an administrator account?)";
@@ -448,9 +473,10 @@ std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, c
 }
 
 std::string lockedGrandmaster(const std::string& lock) {
-    static const std::string kLocked = "locked to grandmaster ";
-    if (lock.rfind(kLocked, 0) != 0) return "";
-    return lock.substr(kLocked.size(), lock.find(' ', kLocked.size()) - kLocked.size());
+    if (!LogLines::startsWith(lock, LogLines::kLockedTo)) return "";
+    const std::string line = LogLines::kPrefix + lock;
+    const size_t from = std::string(LogLines::kLockedTo).size() + 1;
+    return from < line.size() ? line.substr(from, line.find(' ', from) - from) : "";
 }
 
 bool hasFailure(const std::vector<Finding>& findings) {

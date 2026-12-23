@@ -541,7 +541,11 @@ sleep 1
 serviceDoctor "$hourAgo"
 check "doctor doesn't warn while keepalive runs" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
 sleep 11
-kill "$keepalive" "$linked" "$piped"
+# One that has ended would also have logged its problem once (#641)
+# shellcheck disable=SC2034  # used through check's eval
+for process in "$keepalive" "$linked" "$piped"; do
+    check "keepalive still runs after 12 s" 'kill "$process"'
+done
 wait "$keepalive" "$linked" "$piped" 2>/dev/null
 check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
 check "keepalive says once that a pipe isn't a regular file" '[ "$(grep -c "it isn.t a regular file" "$DIR/pipe-err")" -eq 1 ]'
@@ -557,8 +561,11 @@ fi
 
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
-check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+\)$" <<<"$out"'
+check "version prints its own version, build and commit" '[ $? -eq 0 ] && grep -Eq "^aes67ctl   [0-9]+\.[0-9]+\.[0-9]+ build [0-9]+ \([0-9a-z-]+(, v[0-9A-Za-z._+-]+)?\)$" <<<"$out"'
 check "version reports the installed and running driver" 'grep -q "^installed  " <<<"$out" && grep -q "^running    " <<<"$out"'
+# shellcheck disable=SC2034  # used through check's eval below
+receipt="$(/usr/sbin/pkgutil --pkg-info com.aes67.driver 2>/dev/null | sed -n "s/^version: //p")"
+check "version reports the installed package" 'grep -qxF "package    ${receipt:-none}" <<<"$out"'
 check "--version is the same command" '[ "$("$CTL" --version | head -1)" = "$(head -1 <<<"$out")" ]'
 
 if [ "$failures" -ne 0 ]; then

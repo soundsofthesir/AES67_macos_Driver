@@ -9,6 +9,7 @@
 #include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <functional>
 #include <string>
@@ -191,21 +192,22 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 /// What to do when setup's wait ended without a lock to another PTP master, a
 /// line each. None if the rows of status say all that is known. `settings` is
 /// what setup wrote to `ptpFile`, and `fileProblem` is from ptpFileProblem().
-/// It doesn't repeat those rows, and says only what the log shows. This Mac as
+/// It doesn't repeat those rows, and says only what `log` shows. This Mac as
 /// the grandmaster is a lock too, but a master on another domain is still named
 /// then (#602).
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile, const std::string& fileProblem) {
-    const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
+    const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
     const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
-    if (!log.readable || (startsWith("locked") && !hasOtherDomain) || startsWith("not locked (interface not usable)")) {
+    if (!log.readable || log.isOff || (startsWith(Ptp::LogLines::kLocked) && !hasOtherDomain) ||
+        startsWith(Ptp::LogLines::kInterfaceNotUsable)) {
         return {};
     }
     // Then the driver may never have listened, so the log says nothing about a
     // master. The ptp and start rows have the reason
     if (!log.cannotStart.empty() || !fileProblem.empty()) return {};
     // The driver measures the path delay only to a master it hears
-    if (!log.pathDelay.empty() || startsWith("not locked (acquiring)")) {
+    if (!log.pathDelay.empty() || startsWith(Ptp::LogLines::kAcquiring)) {
         return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};
     }
     const std::string setup = "sudo aes67ctl setup --interface " + settings.networkInterface;
@@ -228,12 +230,13 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     }
     if (!advice.empty()) return advice;
     // It then sends no Delay_Req, so the log has no path delay lines
-    if (settings.peerDelay) {
+    if (settings.peerDelay && !log.isLive) {
         return {"with \"peerDelay\" on, the driver's log doesn't show whether it hears a PTP master before it locks. "
                 "Run aes67ctl status again in a minute"};
     }
     // A master whose Syncs don't arrive leaves no line either
-    const std::string none = "the driver's log names no PTP master. There may be none on domain " +
+    const std::string none = std::string(log.isLive ? "the driver hears" : "the driver's log names") +
+                             " no PTP master. There may be none on domain " +
                              std::to_string(settings.domain) + ", or its packets may not all reach this Mac. ";
     if (settings.grandmaster) {
         return {none + "This Mac becomes the grandmaster after at least 20 s without one, or 6 s if it was the "

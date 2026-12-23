@@ -219,6 +219,17 @@ For a receive stream, `status` counts only packets with the sender, payload type
 
 For a send stream, `status` counts only packets from this Mac, and names another device that sends to the same group.
 
+In releases after 0.1.0-alpha.6, the driver reports its own status, and `status` prints it in a row below each stream:
+
+```
+receive  239.69.1.1  2 ch  inputs 1-2  en0  1000 packets/s, peak -20.0 dBFS
+         running, 360000 packets received, 3 lost, 4 late
+```
+
+The numbers count from when the stream last started, and those that are 0 are left out. [HardwareTesting.md](HardwareTesting.md#receive-test-device-to-mac) says what each means. `timing restarts` counts how often the driver lined the stream up with the clock again, for example after the sender restarted. `not running:` is followed by the reason. `waiting for an app to use the device` is no fault: a receive stream runs only while an app uses the device. The row also says if the stream's addresses, interface, format, channels, trim, TTL or DSCP in `streams.json`, or whether it is enabled, have changed since the driver loaded it.
+
+The `ptp` and `clock` rows then show the state now, with the offset from PTP, instead of the last line in the log. That needs no administrator account. If `status` can't use what the driver reports, a `driver` row says why, and the `ptp` row comes from the log. This also happens if `aes67ctl` and the driver are too far apart in version.
+
 A receive stream can have a source address, which `add receive --session` takes from the announcement. The driver plays only packets from that address. Both commands show it, as in `from 10.0.0.5`, and `status` counts only its packets. If only another device sends to the group, `status` says so: `no packets from 10.0.0.5, but 10.0.0.9 is sending`. If the address is wrong or the sender's has changed, run `aes67ctl add receive --session` again, with `--first-channel` set to the stream's first input. That takes the new address from the announcement and keeps the stream on the same inputs. If `--session` can't find the stream, run `sudo aes67ctl remove 239.69.12.1 --no-restart` with its group first, then add it by its group. Without the `remove`, the new stream keeps the old address and stays silent. `remove` takes every stream on that group, sent or received and on any port, so add the others again too. The new stream accepts any sender but loses the saved port, inputs and format, so give those with `--port`, `--first-channel`, `--channels`, `--payload-type`, `--encoding`, `--rate` and `--packet-time`. A trim is lost too. Versions before this check could save a wrong address and ignored it, so look at `status` after an update if a stream goes silent.
 
 A send stream's source address is the IPv4 address of its interface (`ipconfig getifaddr en0`). Without a source address, neither command shows which device sends a receive stream.
@@ -227,7 +238,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 
 | Command | What it does |
 |---|---|
-| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, PTP lock since Core Audio started, or why there can be none or it isn't known (only an administrator can read the log, and macOS drops old lines), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, then packets per second and peak level on each stream's group, from its source address if it has one. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
+| `aes67ctl status` | Whether the driver isn't loaded or another version than the installed one is running, the PTP lock, or why there can be none or it isn't known (with a driver up to 0.1.0-alpha.6 it comes from the log, which only an administrator can read, and macOS drops old lines), when PTP last failed to start, another PTP domain that has a master if the driver's own has none or only this Mac, whether this Mac fails to send as the grandmaster, the last grandmaster ignored because it isn't in `expectedGrandmasters` if there is no lock, and whether the path delay is being measured, what the device's clock follows, then packets per second and peak level on each stream's group, from its source address if it has one, and what the driver says of the stream. Last, whether the device is the default output, and whether its input or output is muted or at volume 0. If Core Audio doesn't answer within 5 seconds, it leaves out what it would have asked. It only listens. |
 | `aes67ctl list` | The configured streams, their device channels and their source addresses. |
 | `aes67ctl browse --interface en0` | The streams other devices announce over SAP, and those RAVENNA and NMOS devices offer, as they are found, and what would stop each from playing here. Also Dante devices that announce none. It runs until Ctrl-C or `--seconds`. It sends only mDNS queries, and asks RAVENNA devices for their streams' details over RTSP, and NMOS registries and devices over HTTP. |
 | `aes67ctl sdp <name or address>` | The description of a send stream, to paste into other equipment. |
@@ -235,7 +246,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream with that name, as its sender describes it over SAP, RTSP or NMOS. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
-| `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
+| `aes67ctl version` | Versions of `aes67ctl`, the installed driver, the driver Core Audio is running and the package installed last. For `aes67ctl` and the running driver it also names the git commit and, in a release after 0.1.0-alpha.6, the release: `0.1.0 build 25 (abc1234, v0.1.0-alpha.7)`. The package has the build number at the end, as in `0.1.0.25`. It says so if `aes67ctl` and the installed driver have different builds, and so does `doctor`. Include it in bug reports. |
 
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate, and `add receive --rate`. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 
@@ -265,13 +276,33 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 
 Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `/usr/bin/log stream --info` with the same predicate to watch live. If a stream is silent, look for a line with its name and `isn't running:` or `RTP: no packet yet for`. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
 
+## If Core Audio crashes
+
+If the sound stops and "AES67 Device" goes away for a moment, a part of Core Audio may have crashed. macOS then stores a crash report in `/Library/Logs/DiagnosticReports`, and moves older ones to `Retired` in that folder. Use an administrator account to read them.
+
+Drivers from other makers run in processes with the same name, so look for the files that mention this one:
+
+```bash
+grep -rl AES67Driver /Library/Logs/DiagnosticReports
+```
+
+A file it lists is probably about this driver. Nobody has reported a crash of the driver yet, so this is not certain. The [report script](HardwareTesting.md#the-report-script), `aes67driver-report --interface en0`, lists the crash reports of Core Audio too and says for each whether it mentions the driver. It leaves out what is in them.
+
+To report the crash, open the file in a text editor and read it first. It can have the Mac's name, identifiers of the Mac and the paths of other software. Then compress it in Finder and add the `.zip` to a [bug report](https://github.com/soundsofthesir/AES67_macos_Driver/issues/new?template=bug-report.yml).
+
 ## Choosing the device by its UID
 
-Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
+Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID. With anything else (including the name "AES67 Device") it uses the system default device without saying so, or stops with `Cannot open default device` if the default input and output are different devices.
 
 ```bash
 jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 ```
+
+With JACK 1.9.22:
+
+- The first start waits, without a message, until you answer the microphone question.
+- After Core Audio restarts, for example after `sudo aes67ctl add`, stop `jackd` and start it again. It either quits or keeps running without sound.
+- If it stops with `Did not get buffer size notification...` or hangs while it starts, Core Audio may be overloaded after [many restarts](#restarts-and-the-background-service). This also happens with other audio devices. If Activity Monitor shows `coreaudiod` using a lot of CPU, restart the Mac.
 
 ## Updating from 0.1.0-alpha.5 or earlier
 

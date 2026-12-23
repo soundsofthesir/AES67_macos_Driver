@@ -3,6 +3,7 @@
 #include "PtpClockSource.h"
 #include "AnnouncedGrandmaster.h"
 #include "HostTime.h"
+#include "../PTP/PtpLogLines.h"
 #include "../SendDescription.h"
 #include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
@@ -146,7 +147,7 @@ void PtpClockSource::run() {
     const auto logStartFailure = [this](const std::string& reason) {
         if (reason == loggedStartFailure_) return;
         loggedStartFailure_ = reason;
-        AES67_NOTICEF("PTP: cannot start on '%s', retrying: %s", interfaceName().c_str(), reason.c_str());
+        AES67_NOTICEF("%s '%s', retrying: %s", Ptp::LogLines::kCannotStart, interfaceName().c_str(), reason.c_str());
     };
     std::unique_lock<std::mutex> lock(wakeMutex_);
     while (!stopping_) {
@@ -174,10 +175,12 @@ void PtpClockSource::run() {
                     // Without a master no other line follows, and aes67ctl status would
                     // go on showing "interface not usable" or the failed start
                     if (wasLocked) {
-                        AES67_NOTICEF("PTP: not locked since interface '%s' came back", interfaceName().c_str());
+                        AES67_NOTICEF("%s interface '%s' came back", Ptp::LogLines::kNotLockedSince,
+                                      interfaceName().c_str());
                         wasLocked = false;
                     } else if (!loggedStartFailure_.empty()) {
-                        AES67_NOTICEF("PTP: not locked since PTP started on '%s'", interfaceName().c_str());
+                        AES67_NOTICEF("%s PTP started on '%s'", Ptp::LogLines::kNotLockedSince,
+                                      interfaceName().c_str());
                     }
                     loggedStartFailure_.clear();
                     receiving_.store(true, std::memory_order_release);
@@ -241,7 +244,7 @@ void PtpClockSource::restartReceiver() {
     // No step() sees this loss of lock. aes67ctl status shows the last of these
     // lines (#563). Not on a retry: the receiver isn't running then
     if (locked_.load(std::memory_order_acquire)) {
-        AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", "interface not usable");
+        AES67_NOTICEF("%s; PTP lets go of the clock", Ptp::LogLines::kInterfaceNotUsable);
     }
     publishLock(false, 0, std::nullopt);
 }
@@ -317,7 +320,8 @@ void PtpClockSource::step() {
         if (locked && received.master) {
             logLock(received);
         } else if (!locked) {
-            AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
+            AES67_NOTICEF("%s; PTP lets go of the clock",
+                          received.master ? Ptp::LogLines::kAcquiring : Ptp::LogLines::kNoMaster);
         }
     }
     publishLock(locked, domain, grandmaster);
@@ -341,12 +345,13 @@ void PtpClockSource::step() {
 void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received) {
     const std::string grandmaster = grandmasterInLockLine(received).toString();
     if (received.isGrandmaster) {
-        AES67_NOTICEF("PTP: locked to grandmaster %s via this Mac, which is the grandmaster: domain %u had none",
-                      grandmaster.c_str(), static_cast<unsigned>(config_.receiver.domain));
+        AES67_NOTICEF("%s %s%s, which is the grandmaster: domain %u had none", Ptp::LogLines::kLockedTo,
+                      grandmaster.c_str(), Ptp::LogLines::kViaThisMac,
+                      static_cast<unsigned>(config_.receiver.domain));
     } else {
-        AES67_NOTICEF("PTP: locked to grandmaster %s via %s, path delay %.1f us, rate %+.2f ppm", grandmaster.c_str(),
-                      received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
-                      received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+        AES67_NOTICEF("%s %s via %s, path delay %.1f us, rate %+.2f ppm", Ptp::LogLines::kLockedTo,
+                      grandmaster.c_str(), received.master->sender.clock.toString().c_str(),
+                      received.pathDelayNs / 1000.0, received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
     }
     lockLine_.logged(std::chrono::steady_clock::now());
 }
