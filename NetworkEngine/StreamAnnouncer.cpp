@@ -14,6 +14,8 @@
 
 namespace AES67 {
 
+static constexpr size_t kMaxLoggedText = 64;
+
 void StreamAnnouncer::announce(const StreamID& id, SDPSession& saved, const std::string& networkInterface,
                                const std::optional<SdpPtpClock>& grandmaster, bool interfaceChanged) {
     // SAP announces multicast sessions
@@ -29,7 +31,7 @@ void StreamAnnouncer::announce(const StreamID& id, SDPSession& saved, const std:
     if (address.empty()) {
         // An earlier announcement names an address the stream no longer has
         AES67_LOGF("StreamManager: no IPv4 address for interface '%s'; '%s' is withdrawn",
-                   networkInterface.c_str(), saved.sessionName.c_str());
+                   forLog(networkInterface, kMaxLoggedText).c_str(), forLog(saved.sessionName, kMaxLoggedText).c_str());
         withdraw(id);
         return;
     }
@@ -61,7 +63,7 @@ void StreamAnnouncer::announce(const StreamID& id, SDPSession& saved, const std:
     if (!sap_.announce(id, description, address, sdp.ttl, interfaceChanged, fromAddress)) {
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
-                      forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
+                      forLog(sdp.sessionName, kMaxLoggedText).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
     }
 }
 
