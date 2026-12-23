@@ -373,6 +373,7 @@
 "The text can't be read" = "The text can't be read";
 "%@ is not an SDP file" = "%@ is not an SDP file";
 "Stream Imported" = "Stream Imported";
+"The stream was added." = "The stream was added.";
 "Change Device to %@ kHz" = "Change Device to %@ kHz";
 "SDP Not Imported" = "SDP Not Imported";
 "Export SDP file" = "Export SDP file";

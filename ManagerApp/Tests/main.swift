@@ -676,11 +676,23 @@ func testAddWithNewRate(in folder: URL) throws {
     expectTrue(rateChanges == 0 && streams.count == 1, "rate kept when the stream isn't saved")
 
     try saved.write(to: url, atomically: true, encoding: .utf8)
-    expectTrue(try !store.add(stream, to: &streams, changeRate: { false }), "rate refused by the device")
+    expectTrue(try store.add(stream, to: &streams, changeRate: { false }) == .rateRefused, "rate refused by the device")
     expectTrue(streams.map(\.name) == ["First"], "stream not added without its rate")
     expectTrue(try store.load()?.streams.map(\.name) == ["First"], "stream not saved without its rate")
+    expectTrue(try String(contentsOf: store.backupURL, encoding: .utf8) == saved,
+               "backup doesn't have the stream that wasn't added")
 
-    expectTrue(try store.add(stream, to: &streams, changeRate: { rateChanges += 1; return true }), "stream added")
+    // The file is damaged between the two saves: the stream stays, and the list says so
+    var kept = streams
+    expectTrue(try store.add(stream, to: &kept, changeRate: {
+        try? "damaged".write(to: url, atomically: true, encoding: .utf8)
+        return false
+    }) == .addedWithoutRate, "stream can't be taken out again")
+    expectTrue(kept.map(\.name) == ["First", "Added"], "stream that is still saved stays in the list")
+    try saved.write(to: url, atomically: true, encoding: .utf8)
+
+    expectTrue(try store.add(stream, to: &streams, changeRate: { rateChanges += 1; return true }) == .added,
+               "stream added")
     expectTrue(rateChanges == 1 && streams.map(\.name) == ["First", "Added"], "rate changed once")
 }
 

@@ -149,10 +149,18 @@ class DriverManager: ObservableObject {
         do {
             // Saved before the rate changes: Core Audio changes it a little
             // later, and until then the device ignores a change back
-            let isAdded = try configStore.add(newStream, to: &streams, changeRate: {
+            let result = try configStore.add(newStream, to: &streams, changeRate: {
                 !needsNewRate || setDeviceSampleRate(Double(stream.sampleRate))
             })
-            return isAdded ? nil : .refused(rateChangeProblem(stream.sampleRate))
+            switch result {
+            case .added:
+                return nil
+            case .rateRefused:
+                return .refused(rateChangeProblem(stream.sampleRate))
+            case .addedWithoutRate:
+                showAlert(title: rateChangeProblem(stream.sampleRate), message: localized("The stream was added."))
+                return nil
+            }
         } catch {
             showConfigurationAlert(for: error)
             return .notSaved
