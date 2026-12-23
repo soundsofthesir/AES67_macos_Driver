@@ -1,10 +1,12 @@
 /// @file TestAes67ctl.cpp
 /// @brief aes67ctl's checks and packet parsing, from captured command output.
 
+#include "../Tools/aes67ctl/Args.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/Dante.h"
 #include "../Tools/aes67ctl/HttpGet.h"
+#include "../Tools/aes67ctl/KeepAlive.h"
 #include "../Tools/aes67ctl/Nmos.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
@@ -82,6 +84,49 @@ bool mentions(const std::vector<Finding>& findings, Finding::Level level, const 
         if (f.level == level && f.text.find(text) != std::string::npos) return true;
     }
     return false;
+}
+
+void testArgs() {
+    std::cout << "#515: an option or argument the command doesn't have is an error" << std::endl;
+    const auto parse = [](const std::string& command, const std::vector<std::string>& words, std::string* error) {
+        const auto options = optionsOf(command);
+        return options ? parseArgs(*options, words, error) : std::nullopt;
+    };
+    const auto refused = [&parse](const std::string& command, const std::vector<std::string>& words,
+                                  const std::string& expected) {
+        std::string error;
+        const bool parsed = parse(command, words, &error).has_value();
+        CHECK(!parsed && error == expected, command << ": expected <" << expected << ">, got <" << error << ">");
+    };
+    std::string error;
+    const auto add = parse("add", {"send", "239.69.1.2", "--interface", "en0", "--channels", "8", "--no-restart"}, &error);
+    CHECK(add && add->positional.size() == 2 && add->value("--interface") == "en0" && add->value("--channels") == "8" &&
+              add->has("--no-restart"),
+          "arguments, values and flags are read: " << error);
+    const auto doctor = parse("doctor", {"--group", "239.69.1.1", "--group", "239.69.1.2"}, &error);
+    CHECK(doctor && doctor->all("--group").size() == 2, "an option can be repeated: " << error);
+    const auto dashes = parse("add", {"receive", "--session", "-- Desk --"}, &error);
+    CHECK(dashes && dashes->value("--session") == "-- Desk --", "a name can start with dashes: " << error);
+
+    refused("add", {"send", "239.69.1.2", "--send-channels", "8"}, "unknown option: --send-channels");
+    refused("setup", {"--ptp-domian", "5"}, "unknown option: --ptp-domian");
+    refused("add", {"--channels=8", "--no-restart"}, "put a space, not =, between --channels and its value");
+    refused("add", {"--channels", "--no-restart"}, "--channels needs a value");
+    refused("add", {"send", "239.69.1.2", "--channels"}, "--channels needs a value");
+    refused("add", {"send", "239.69.1.2", "239.69.1.3"}, "unexpected argument: 239.69.1.3");
+    refused("setup", {"en0"}, "unexpected argument: en0");
+    refused("status", {"--no-restart"}, "unknown option: --no-restart");
+    refused("list", {"-v"}, "unexpected argument: -v");
+    CHECK(!optionsOf("stauts") && optionsOf("restart") && optionsOf("keepalive"), "an unknown command has no options");
+}
+
+void testNewProblems() {
+    std::cout << "#515: keepalive logs a problem once, and again when it changes" << std::endl;
+    NewProblems log;
+    CHECK(!log.isNews(""), "no problem");
+    CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
+    CHECK(log.isNews("a symlink"), "another one is logged");
+    CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
 }
 
 void testParsers() {
@@ -310,6 +355,24 @@ void testPtpLog() {
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
+void testLockText() {
+    std::cout << "#515: status says why there is no PTP lock" << std::endl;
+    const ClockSourceSetting stream{ClockSourceSetting::Kind::Stream, "239.69.1.1:5004"};
+    const ClockSourceSetting mac{ClockSourceSetting::Kind::Mac, {}};
+    PtpLog log;
+    CHECK(lockText(log, {}) == "no lock since coreaudiod started", "none logged, and PTP can run");
+    CHECK(lockText(log, mac) == "off: \"clockSource\" in streams.json is \"mac\"", "got: " << lockText(log, mac));
+    CHECK(lockText(log, stream) == "off: \"clockSource\" in streams.json is \"239.69.1.1:5004\"",
+          "got: " << lockText(log, stream));
+    log = ptpLogFrom(77, "");
+    CHECK(lockText(log, {}).rfind("lock unknown: can't read the log", 0) == 0, "got: " << lockText(log, {}));
+    CHECK(lockText(log, mac).rfind("off: ", 0) == 0, "PTP that is off has no lock to know");
+    log = ptpLogFrom(0, "Timestamp               Ty Process[PID:TID]\n");
+    CHECK(lockText(log, {}) == "no lock since coreaudiod started", "a log without PTP lines was read");
+    log.lock = "locked to grandmaster G via M";
+    CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
+}
+
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
     DiscoveredSession session;
     session.sdp.sessionName = name;
@@ -418,8 +481,14 @@ void testPlayCheckPtp() {
     ThisMac mac = lockedMac();
     mac.ptp->grandmaster.clear();
     check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
+    mac.ptp->lockKnown = false;
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
     mac.ptp->enabled = false;
     check(onOurClock(), mac, follows + "0, and PTP is off here");
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Mac, {}};
+    check(onOurClock(), mac, follows + "0, and PTP here is off: \"clockSource\" in streams.json is \"mac\"");
+    mac.ptp->clockSource = {ClockSourceSetting::Kind::Stream, "239.69.12.1:5004"};
+    check(onOurClock(), mac, "");  // the device follows this stream
     mac.ptp.reset();
     check(onOurClock(), mac, "PTP: not checked, ptp.json can't be read");
 
@@ -533,6 +602,33 @@ void testOtherSender() {
     CHECK(onlySender(stream.sdp).empty(), "a name can't be compared with packets, so any sender is accepted");
     CHECK(fromText(stream) == "  from any sender (its source address, desk.example, can't be used)",
           "and that is shown: " << fromText(stream));
+}
+
+void testStatusText() {
+    std::cout << "#515: status doesn't call a stream it can't probe broken" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    const ProbeResult heard{true, 1000, std::nullopt, ""};
+    PersistedStreamConfig send = *savedReceive("239.69.12.1", 2, 0).config;
+    send.sdp.direction = "sendonly";
+    for (const char* setting : {"en9", "192.0.2.10", "auto"}) {
+        send.networkInterface = setting;
+        CHECK(canProbe(send) && isSilentSend(send, {}) && !isSilentSend(send, heard), setting << " is probed");
+        CHECK(statusText(send, heard, duration) == std::string(setting) + "  1000 packets/s, silent",
+              "got: " << statusText(send, heard, duration));
+    }
+    CHECK(statusText(send, {}, duration) == "auto  can't listen on the group", "a failed join is still said");
+
+    PersistedStreamConfig other = send;
+    other.sdp.connectionAddress = "10.0.0.9";
+    CHECK(!canProbe(other) && !isSilentSend(other, {}), "a unicast stream is not probed, and doesn't fail status");
+    CHECK(statusText(other, {}, duration) == "auto  unicast, not probed", "got: " << statusText(other, {}, duration));
+    other = send;
+    other.networkInterface.clear();
+    CHECK(!isSilentSend(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
+          "nor is one without an interface: " << statusText(other, {}, duration));
+    other = *savedReceive("239.69.12.1", 2, 0).config;
+    other.networkInterface = "en9";
+    CHECK(!isSilentSend(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
 }
 
 void testSilentDante() {
@@ -1064,17 +1160,21 @@ void testListedOnce() {
 
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
+    testArgs();
+    testNewProblems();
     testParsers();
     testHealthyMac();
     testProblems();
     testConfiguredInterfaces();
     testPacketParsing();
     testPtpLog();
+    testLockText();
     testBrowseLines();
     testPlayCheckPtp();
     testPlayCheckFormat();
     testPlayCheckInputsAndPackets();
     testOtherSender();
+    testStatusText();
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();

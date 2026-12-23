@@ -62,6 +62,7 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
 
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {
+    bool readable{true};    ///< false: `log show` failed, so nothing below is known
     std::string lock;       ///< the last lock change ("locked to grandmaster ...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
@@ -73,6 +74,18 @@ struct PtpLog {
 /// the log says there is no master, or from before a lock to another master,
 /// and a "no master on domain" message from before the log shows there is one.
 PtpLog parsePtpLog(const std::string& logShowOutput);
+
+/// parsePtpLog() of what `log show` printed, unless it failed: it exits with
+/// 77 for an account that isn't an administrator.
+PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput);
+
+/// Why the driver doesn't run PTP with this "clockSource", whatever ptp.json
+/// says: `off: "clockSource" in streams.json is "mac"`. "" if it can.
+std::string ptpOffText(const ClockSourceSetting& clockSource);
+
+/// What status says of the PTP lock. A lock in the log counts more than
+/// `clockSource`: the driver hasn't read a file changed since it started.
+std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource);
 
 /// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
 std::string lockedGrandmaster(const std::string& lock);

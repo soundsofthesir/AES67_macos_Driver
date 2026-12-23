@@ -135,7 +135,7 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 | `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
 | `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
 
-Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`.
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
 
 When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
 

@@ -195,6 +195,7 @@ target_compile_features(TestStreamSetup PRIVATE cxx_std_17)
 # Test: aes67ctl's checks and packet parsing
 add_executable(TestAes67ctl
     TestAes67ctl.cpp
+    ../Tools/aes67ctl/Args.cpp
     ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp

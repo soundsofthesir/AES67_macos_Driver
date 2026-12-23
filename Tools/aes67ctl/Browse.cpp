@@ -116,7 +116,7 @@ std::string sessionLine(const DiscoveredSession& session) {
     const SDPSession& sdp = session.sdp;
     return forLog(sdp.connectionAddress, kMaxNameLength) + ":" + std::to_string(sdp.port) + "  " +
            std::to_string(sdp.numChannels) + " ch  " + forLog(sdp.encoding, kMaxNameLength) + "  " +
-           rateText(sdp.sampleRate) + "  " + packetTimeText(sdp.ptime) + "  " + session.sourceAddress + "  " +
+           Setup::rateText(sdp.sampleRate) + "  " + packetTimeText(sdp.ptime) + "  " + session.sourceAddress + "  " +
            forLog(sdp.sessionName, kMaxNameLength);
 }
 

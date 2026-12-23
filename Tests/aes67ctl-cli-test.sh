@@ -40,6 +40,20 @@ check "a group that isn't a multicast address is a usage error" '[ $? -eq 2 ]'
 "$CTL" doctor --group example.com 2>/dev/null >/dev/null
 check "doctor refuses a hostname as a group" '[ $? -eq 2 ]'
 
+# An option or argument the command doesn't have changes nothing (#515)
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+for extra in "--send-channels 8" "--channels=1" "239.69.250.6" "--seconds 5" "--channels"; do
+    # shellcheck disable=SC2086  # an option and its value are two words
+    "$CTL" add send 239.69.250.5 --interface lo0 --no-restart $extra >/dev/null 2>"$DIR/err"
+    check "add with $extra is a usage error" '[ $? -eq 2 ] && [ -s "$DIR/err" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+done
+"$CTL" setup --interface lo0 --send 239.69.250.5 --no-restart --ptp-domian 5 >/dev/null 2>"$DIR/err"
+check "a misspelled setup option is a usage error" '[ $? -eq 2 ] && grep -q "unknown option: --ptp-domian" "$DIR/err" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" list extra >/dev/null 2>&1
+check "list takes no arguments" '[ $? -eq 2 ]'
+"$CTL" lsit >/dev/null 2>"$DIR/err"
+check "an unknown command is a usage error" '[ $? -eq 2 ] && grep -q "unknown command: lsit" "$DIR/err"'
+
 # doctor reads both files, and one it can't use doesn't stop the rest (#354)
 doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
 doctorRun
@@ -108,6 +122,19 @@ listed="$("$CTL" list | grep -vF 239.69.251.21 | awk '{print $1, $2}' | tr '\n' 
 check "the receive stream is written before the send parts (got: $listed)" '[ "$listed" = "receive 239.69.251.30:5004 send 239.69.251.40:5004 send 239.69.251.41:5004 " ]'
 "$CTL" remove 239.69.251.41 --no-restart >/dev/null
 check "remove on a later part's group removes the whole split" '[ $? -eq 0 ] && ! "$CTL" list | grep -q "239.69.251.4[01]" && "$CTL" list | grep -q 239.69.251.21'
+
+# New streams are 48 kHz, and the device runs at one rate (#515)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.251.60 --interface lo0 --name 'High' --no-restart >/dev/null
+sed -i.orig -e 's/"sampleRate": 48000/"sampleRate": 96000/' -e 's/"framecount": 48,/"framecount": 96,/' "$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+check "the saved stream is 96 kHz" 'grep -q "\"sampleRate\": 96000" "$AES67_CONFIG_PATH"'
+"$CTL" add send 239.69.251.61 --interface lo0 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "add refuses to silence a saved 96 kHz stream" '[ $? -eq 1 ] && grep -q "High on 239.69.251.60:5004" "$DIR/err" && [ ! -s "$DIR/out" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+"$CTL" setup --interface lo0 --send 239.69.251.61 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "and so does setup, which leaves ptp.json alone too" '[ $? -eq 1 ] && grep -q "High on 239.69.251.60:5004" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" add receive 239.69.251.60 --interface lo0 --no-restart >/dev/null
+check "the stream itself can be replaced" '[ $? -eq 0 ] && grep -q "\"sampleRate\": 48000" "$AES67_CONFIG_PATH"'
 
 # setup rewrites ptp.json: the optional settings in it stay (#196)
 rm -f "$AES67_CONFIG_PATH"
@@ -207,6 +234,37 @@ echo '{"version": "2.0", "streams": []}' >"$AES67_CONFIG_PATH"
 cp "$AES67_CONFIG_PATH" "$DIR/newer.json"
 "$CTL" add receive 239.69.252.3 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
 check "add refuses a streams file of a newer version" '[ $? -eq 1 ] && grep -q "has version \"2.0\"" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/newer.json"'
+
+# status (#515): what it says of the PTP lock, and of streams it can't probe.
+# A script stands in for `log`, as for an account that isn't an administrator
+export AES67_LOG_TOOL_PATH="$DIR/log"
+printf '#!/bin/sh\nexit 77\n' >"$AES67_LOG_TOOL_PATH"
+chmod +x "$AES67_LOG_TOOL_PATH"
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add send 239.69.253.1 --interface lo0 --no-restart >/dev/null
+"$CTL" add receive 239.69.253.2 --interface lo0 --no-restart >/dev/null
+sed -i.orig -e 's/"connectionAddress": "239.69.253.1"/"connectionAddress": "192.0.2.9"/' \
+    -e 's/"networkInterface": "lo0"/"networkInterface": "127.0.0.1"/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status doesn't fail for a unicast send stream" '[ $? -eq 0 ] && grep -q "^send     192.0.2.9 .*  127.0.0.1  unicast, not probed$" "$DIR/out"'
+check "status listens on an interface set by its address" 'grep -q "^receive  239.69.253.2 .*  127.0.0.1  no packets" "$DIR/out"'
+if pgrep -x coreaudiod >/dev/null; then
+    check "status says that it can't read the log" 'grep -q "^ptp      lock unknown: " "$DIR/out"'
+fi
+sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'
+unset AES67_LOG_TOOL_PATH
+
+# keepalive looks at the file every 5 s, and logs a problem once (#515). With
+# a file it can't use, it never starts IO
+echo "not json" >"$AES67_CONFIG_PATH"
+"$CTL" keepalive >/dev/null 2>"$DIR/err" &
+keepalive=$!
+sleep 12
+kill "$keepalive"
+wait "$keepalive" 2>/dev/null
+check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
 
 # shellcheck disable=SC2034  # used through check's eval below
 out="$("$CTL" version)"
