@@ -46,15 +46,16 @@ struct OtherDomain {
 /// that appear later cannot displace it while it is heard.
 ///
 /// A hint is logged when its domain or grandmaster is not the one logged last,
-/// or when our domain has had a master since. Lines are at least kLogEveryNs
-/// apart, also after begin(): Announces are not authenticated, so forged ones
-/// could otherwise flood the log. A change within that time is logged after
-/// it, if it still holds. When no other domain counts any more, that is logged
+/// or when our domain has had a master since. The lines of update()
+/// are at least kLogEveryNs apart, also after begin(): Announces are not
+/// authenticated, so forged ones could otherwise flood the log. A change within
+/// that time is logged after it, if it still holds. When no other domain counts any more, that is logged
 /// too, with the same limit, so that aes67ctl status can drop the hint (#602).
 /// While our domain has a master nothing is logged, so an end that comes then
 /// is logged after that master has gone. Only with peerDelay is it logged that
 /// our domain has a master again (ownMasterToLog()), because no path delay line
-/// follows there to drop the hint (#623).
+/// follows there to drop the hint (#623). That line doesn't wait for kLogEveryNs,
+/// but it comes at most once per hint.
 ///
 /// One entry for each domain number, and nothing is allocated for a packet.
 /// Not thread-safe: the TimeReceiver's thread owns it.
