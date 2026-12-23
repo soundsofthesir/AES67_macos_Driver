@@ -79,6 +79,7 @@ If the PTP master isn't on domain 0, add `--ptp-domain` to `setup`. Some masters
 | Give the device another name | [Device and channel names](Docs/StreamConfig.md#device-and-channel-names) |
 | Find out why a stream is silent | [What `list` and `status` show](Docs/StreamSetup.md#seeing-which-channels-and-addresses-are-in-use), then [Files and log messages](Docs/StreamSetup.md#files-and-log-messages) |
 | Look up a command | [Commands](Docs/StreamSetup.md#commands) |
+| Install the driver on many Macs | [Setting up many Macs](Docs/ManagedMacs.md) |
 | Edit the settings files by hand | [streams.json and ptp.json](Docs/StreamConfig.md) |
 
 ### Seeing which channels and addresses are in use

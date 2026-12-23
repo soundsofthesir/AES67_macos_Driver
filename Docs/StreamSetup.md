@@ -265,6 +265,20 @@ With PTP on, the driver log says `PTP: locked to grandmaster` once it locks. If 
 
 Driver logs go to the unified log: `sudo log show --info --predicate 'subsystem == "com.aes67driver"'`, or `/usr/bin/log stream --info` with the same predicate to watch live. If a stream is silent, look for a line with its name and `isn't running:` or `RTP: no packet yet for`. When a stream loses, refuses or plays too late some of its packets, or fails to send them, its counts go there on a line that starts with `Stream counters:`, at most once a minute. The line also says how close packets came to their deadlines: for a receive stream, how many ms before its playout time each packet arrived (the margin, 0 or less is too late), and for a send stream, how many ms after its due time each packet was handled.
 
+## If Core Audio crashes
+
+If the sound stops and "AES67 Device" goes away for a moment, a part of Core Audio may have crashed. macOS then stores a crash report in `/Library/Logs/DiagnosticReports`, and moves older ones to `Retired` in that folder. Use an administrator account to read them.
+
+Drivers from other makers run in processes with the same name, so look for the files that mention this one:
+
+```bash
+grep -rl AES67Driver /Library/Logs/DiagnosticReports
+```
+
+A file it lists is probably about this driver. Nobody has reported a crash of the driver yet, so this is not certain. The [report script](HardwareTesting.md#the-report-script), `aes67driver-report --interface en0`, lists the crash reports of Core Audio too and says for each whether it mentions the driver. It leaves out what is in them.
+
+To report the crash, open the file in a text editor and read it first. It can have the Mac's name, identifiers of the Mac and the paths of other software. Then compress it in Finder and add the `.zip` to a [bug report](https://github.com/soundsofthesir/AES67_macos_Driver/issues/new?template=bug-report.yml).
+
 ## Choosing the device by its UID
 
 Apps that pick a device by UID need `com.aes67.driver.device`, or the UID of a [renamed device](StreamConfig.md#device-and-channel-names). JACK is one: `-d` takes the UID, and with anything else (including the name "AES67 Device") it quietly falls back to the system default devices.
