@@ -110,7 +110,9 @@ cp -R Driver NetworkEngine Shared Tests Tools "$copy"
 listed() {
     local what="$1" expected="macos_jobs=[$2]" got
     { cat Tests/TestSDPParser.cpp; echo "$3"; } > "$copy/Tests/TestSDPParser.cpp"
-    got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | head -1)"
+    # sed reads to the end. head would close the pipe while ci-jobs.sh still
+    # writes, and that broken pipe would stop this test.
+    got="$(printf '%s\0' M Tests/TestSDPParser.cpp | (cd "$copy" && "$OLDPWD/.github/scripts/ci-jobs.sh" pull_request false 2>/dev/null) | sed -n 1p)"
     if [ "$got" = "$expected" ]; then
         echo "ok: $what"
     else
