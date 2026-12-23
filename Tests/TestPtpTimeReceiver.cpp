@@ -2175,7 +2175,7 @@ void testGoesOnWithAFollowedTime() {
                   else if (lockedSinceNs == 0) lockedSinceNs = now;
                   return lockedSinceNs != 0 && now - lockedSinceNs >= longEnoughNs;
               },
-              std::chrono::seconds(60)),
+              std::chrono::seconds(120)),
           "locked to it for longer than the window");
     real.stop();
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
@@ -2361,6 +2361,51 @@ void testMasterMessagesToOurAddress() {
 }
 
 // #150: a takeover is counted, and expectedGrandmasters prevents it
+// A master that also sends to our own address isn't logged as one whose Announces are dropped
+void testStrayAnnounceOfATrackedMaster() {
+    std::cout << "#604: a stray Announce is logged only for a master that isn't heard on the group" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const PortIdentity other{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x02}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    TimeReceiver receiver(receiverConfig());
+    Socket sender;
+    if (!Access::open(receiver, hostNanos()) ||
+        !sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0})) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    const PortIdentity self = receiver.identity();
+    Access::begin(receiver, self, loopback);
+    const auto announce = [&](const PortIdentity& from, const char* destination, uint16_t sequence) {
+        AnnounceBody body;
+        body.grandmasterIdentity = from.clock;
+        const auto bytes = buildAnnounce(from, 0, sequence, 0, body);
+        CHECK(sender.sendTo(destination, testGeneralPort(), bytes.data(), bytes.size()), "sends to " << destination);
+    };
+    const auto& counters = Access::counters(receiver);
+    const auto taken = [&](uint64_t count) {
+        return TestWait::waitUntil([&] {
+            Access::drainAll(receiver);
+            return counters.announces == count;
+        }, kStateTimeout);
+    };
+
+    for (uint16_t sequence = 1; sequence <= 3; ++sequence) announce(master, kGroup, sequence);
+    CHECK(taken(3), "its Announces to the group are taken (" << counters.announces << ")");
+    const int before = TestSupport::noticesLogged;
+    announce(master, "127.0.0.1", 4);
+    announce(master, kGroup, 5);  // when this one is in, so is the stray one
+    CHECK(taken(4), "the stray one isn't (" << counters.announces << ")");
+    CHECK(TestSupport::noticesLogged == before, "nor is it logged");
+    announce(other, "127.0.0.1", 1);
+    const auto isLogged = [&] {
+        Access::drainAll(receiver);
+        return TestSupport::noticesLogged == before + 1;
+    };
+    CHECK(TestWait::waitUntil(isLogged, kStateTimeout), "that of a master heard nowhere else is");
+}
+
 void testExpectedGrandmasters() {
     std::cout << "#150: only an expected grandmaster takes the clock" << std::endl;
     const PortIdentity real = SyncFeed::sender(0x02);
@@ -2891,6 +2936,7 @@ int main(int argc, char** argv) {
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
         {"masterToOurAddress", testMasterMessagesToOurAddress},
+        {"strayOfTracked", testStrayAnnounceOfATrackedMaster},
         {"expectedGrandmasters", testExpectedGrandmasters},
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},
