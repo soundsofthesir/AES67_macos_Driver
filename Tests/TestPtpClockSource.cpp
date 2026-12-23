@@ -518,10 +518,10 @@ void testLetsGoWhenHoldoverExpires() {
           "and its grandmaster is announced");
     const int changes = device.changes;
     master->stop();
-    CHECK(waitFor([&] { return !source->active(); }, 10), "holdover expires: PTP lets go of the clock");
-    const PtpClockSource::Status status = source->status();
-    CHECK(status.receiver.state != Ptp::Servo::State::Holdover && !status.active && !status.offset,
-          "out of holdover, status() reports no offset");
+    // status() follows just after active(): wait for both
+    CHECK(waitFor([&] { return !source->active() && !source->status().active && !source->status().offset; }, 10),
+          "holdover expires: PTP lets go of the clock, and status() reports no offset");
+    CHECK(source->status().receiver.state != Ptp::Servo::State::Holdover, "out of holdover");
     // Published just after active(): the source's thread may not be there yet
     CHECK(waitFor([&] { return !source->locked() && device.changes > changes; }, 1),
           "not locked, and the device was told");

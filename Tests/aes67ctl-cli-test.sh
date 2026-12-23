@@ -541,7 +541,11 @@ sleep 1
 serviceDoctor "$hourAgo"
 check "doctor doesn't warn while keepalive runs" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
 sleep 11
-kill "$keepalive" "$linked" "$piped"
+# One that has ended would also have logged its problem once (#641)
+# shellcheck disable=SC2034  # used through check's eval
+for process in "$keepalive" "$linked" "$piped"; do
+    check "keepalive still runs after 12 s" 'kill "$process"'
+done
 wait "$keepalive" "$linked" "$piped" 2>/dev/null
 check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
 check "keepalive says once that a pipe isn't a regular file" '[ "$(grep -c "it isn.t a regular file" "$DIR/pipe-err")" -eq 1 ]'

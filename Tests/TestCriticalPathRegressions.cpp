@@ -92,6 +92,8 @@ struct TimeReceiverTestAccess {
     static const std::vector<ClockIdentity>& expectedGrandmasters(const TimeReceiver& r) {
         return r.config_.bestMaster.expectedGrandmasters;
     }
+    /// Never changes either
+    static const TimeReceiver::Config& config(const TimeReceiver& r) { return r.config_; }
 };
 }  // namespace Ptp
 struct PtpClockSourceTestAccess {
@@ -102,6 +104,10 @@ struct PtpClockSourceTestAccess {
     static const std::vector<Ptp::ClockIdentity>& expectedGrandmasters(const PtpClockSource& s) {
         return Ptp::TimeReceiverTestAccess::expectedGrandmasters(s.receiver_);
     }
+    static const Ptp::TimeReceiver::Config& receiverConfig(const PtpClockSource& s) {
+        return Ptp::TimeReceiverTestAccess::config(s.receiver_);
+    }
+    static const std::string& ownTimePath(const PtpClockSource& s) { return s.config_.ownTimePath; }
 };
 struct AES67DeviceTestAccess {
     /// Core Audio has been told of everything this thread changed
@@ -859,6 +865,41 @@ void testExpectedGrandmastersReachTheReceiver() {
             Ptp::ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56}}};
         CHECK(PtpClockSourceTestAccess::expectedGrandmasters(*source) == expected, "it follows only the one listed");
     }
+    noPtpSettings();
+}
+
+// #641: and for the rest of ptp.json. Every value differs from the default.
+// "hybrid" and "peerDelay" can't both be on, so there are two files
+void testPtpSettingsReachTheReceiver() {
+    std::cout << "#641: the other settings in ptp.json reach the device's time receiver" << std::endl;
+    useEmptyConfig("ptp-other-settings");
+    const auto check = [](const char* json, const auto& compare) {
+        usePtpSettings(json);
+        auto device = std::make_shared<AES67Device>(std::make_shared<aspl::Context>());
+        device->Initialize();
+        const PtpClockSource* const source = device->GetPtpClockSource();
+        CHECK(source, "PTP is on");
+        if (!source) return;
+        compare(PtpClockSourceTestAccess::receiverConfig(*source), PtpClockSourceTestAccess::ownTimePath(*source));
+    };
+    check(R"({"enabled": true, "interface": "lo0", "domain": 5, "hybrid": true, "dscp": 34, "kernelSendTime": true,
+              "grandmaster": true})",
+          [](const Ptp::TimeReceiver::Config& used, const std::string& ownTimePath) {
+              CHECK(used.networkInterface == "lo0", "interface: " << used.networkInterface);
+              CHECK(used.domain == 5, "domain: " << int(used.domain));
+              CHECK(used.unicastDelayRequests && !used.peerDelay, "hybrid");
+              CHECK(used.dscp == 34, "dscp: " << int(used.dscp));
+              CHECK(used.kernelSendTimes, "kernelSendTime");
+              CHECK(used.grandmaster, "grandmaster");
+              const std::string file = std::getenv("AES67_PTP_CONFIG_PATH");
+              CHECK(ownTimePath == file.substr(0, file.rfind('/') + 1) + "ptp-time",
+                    "the Mac's own time is kept next to ptp.json: " << ownTimePath);
+          });
+    check(R"({"enabled": true, "interface": "lo0", "peerDelay": true})",
+          [](const Ptp::TimeReceiver::Config& used, const std::string& ownTimePath) {
+              CHECK(used.peerDelay && !used.unicastDelayRequests, "peerDelay");
+              CHECK(!used.grandmaster && ownTimePath.empty(), "no time of its own to keep: " << ownTimePath);
+          });
     noPtpSettings();
 }
 
@@ -6792,6 +6833,7 @@ int main() {
     testPtpIsOffByDefault();
     testPtpServoSettingsReachTheServo();
     testExpectedGrandmastersReachTheReceiver();
+    testPtpSettingsReachTheReceiver();
     testClockPropertiesReadWhilePtpStarts();
     testTxMarksAreJudgedAgainstThePreviousPacket();
     testTxLagIsJudgedOverRuns();
