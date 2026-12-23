@@ -81,8 +81,11 @@ namespace Ptp {
 /// the line from before the gap is wrong (gapKeepSyncs, #342). With few Syncs
 /// on one side of the gap and enough on the other, the way across the window
 /// is measured without it. The chord could otherwise end on one of those few,
-/// which may all be queued (listHeard). After a long gap the servo also stops
-/// being Locked while the new Syncs don't agree with the line from before it.
+/// which may all be queued (listHeard). When those from before the gap go and
+/// the new ones agree with their line, the line keeps its rate until the new
+/// ones fill most of the window (gapKeepRateNs). After a long gap the servo also
+/// stops being Locked while the new Syncs don't agree with the line from
+/// before it.
 ///
 /// Holdover keeps a locked line when the master goes (its Announces time
 /// out) or its Syncs stop; an unlocked line is never held over. Holdover
@@ -503,6 +506,19 @@ public:
         size_t gapContradictSyncs{16};
         double gapLineNs{75000};
         double gapLinePpm{1.0};
+        // Once gapKeepSyncs have come, the Syncs from before the gap go, and
+        // the new ones may be too few for a rate: if only one or two of them
+        // were unqueued, the line tilts. So the line keeps the rate it had
+        // just before that, if the highest of the newest gapContradictSyncs
+        // Syncs is within this of the line from before the gap. The rate is
+        // free again nine tenths of a window after the gap, or once the newest
+        // gapContradictSyncs Syncs all lie more than gapLineNs below the line.
+        // Another gap in that time doesn't make it longer. Syncs left out as
+        // early count here too: without them it was no better in simulation.
+        // It is not kept if the new ones came within minSpanSeconds, as at 4 Syncs/s and
+        // more: enough others follow soon, and in simulation keeping the rate
+        // helped as often as it harmed. 0: off
+        double gapKeepRateNs{25000};
         // After a gap of at least this fraction of the window, the servo is
         // not Locked while gapMissSyncs Syncs or more have come and none was
         // within the limit above of the line from before the gap, nor once
@@ -777,9 +793,12 @@ private:
     // The highest of the Syncs from this index on, above the line from before the gap
     double highestFrom(size_t index) const;
     // Delay_Reqs sent since then, measured again: against the line from before
-    // the gap moved down to the new Syncs, or where the new line puts them higher
+    // the gap moved down to the new Syncs, or where the new line puts them higher.
+    // The second also once a kept rate is released
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
+    void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line
+    void releaseRateAfterGap();  // once the new ones fill the window, or show the line wrong
     size_t maxSyncs() const;  // the most samples_ may hold
     bool cutShort() const;    // by that limit, to less than minSpanSeconds
     // Those over maxSyncs(), the oldest first, whatever else is said here.
@@ -897,6 +916,12 @@ private:
     std::optional<SmallDownStep> smallDown_;  // while no Sync comes on the line
     std::optional<TrustedLine> lastTrusted_;  // on this timeline, since the last small step
     std::deque<uint64_t> loneAbove_;       // host times of Syncs above the line that were no step
+    // The rate kept when the Syncs from before a gap went (gapKeepRateNs)
+    struct KeptRate {
+        double slope;
+        uint64_t sinceNs;  // the first Sync after the gap
+    };
+    std::optional<KeptRate> keptRate_;
     std::optional<double> heldSlope_;      // after a small step: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received

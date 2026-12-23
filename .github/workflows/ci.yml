@@ -14,11 +14,11 @@ permissions:
 env:
   ASPL_VERSION: v3.1.2
 
-# A new push to a PR cancels its older run. Each commit on main has a group of
-# its own, so every merge gets a result: in a shared group a waiting run is
-# cancelled when the next one arrives.
+# A new push to a PR cancels its older run. On main a run that has started
+# finishes, and a newer waiting run replaces an older waiting one, so the
+# newest commit always gets a result.
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -30,6 +30,9 @@ jobs:
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       text_only: ${{ steps.jobs.outputs.text_only }}
       clang_tidy: ${{ steps.jobs.outputs.clang_tidy }}
@@ -43,8 +46,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      # The PR merge commit's first parent is the base branch tip. A push can
-      # have several commits, so it is compared with what main was before.
+      # The PR merge commit's first parent is the base branch tip. A push to
+      # main is compared with the last commit that passed the tests: code before
+      # it may have failed, or this run replaced its waiting run, and then the
+      # push is not text only.
       # Renames are listed as a delete and an add. -z: git quotes names with
       # non-ASCII characters otherwise.
       # A draft gets no result for a check that did not run, and neither does
@@ -54,13 +59,14 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
           MAY_REPORT: ${{ github.event_name == 'push' || (github.base_ref == 'main' && !github.event.pull_request.draft) }}
         run: |
           base=HEAD^1
           if [ "$EVENT" = push ]; then
-            git fetch --no-tags --depth 1 origin "$BEFORE" || exit 0
-            base="$BEFORE"
+            base="$(.github/scripts/last-tested-commit.sh)" || exit 0
+            [ -n "$base" ] || exit 0
+            git fetch --no-tags --depth 1 origin "$base" || exit 0
           fi
           git diff --no-renames --name-status -z "$base" HEAD > "$RUNNER_TEMP/changes"
           .github/scripts/ci-jobs.sh "$EVENT" "$MAY_REPORT" < "$RUNNER_TEMP/changes" > "$RUNNER_TEMP/jobs"

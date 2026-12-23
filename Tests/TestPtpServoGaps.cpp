@@ -162,10 +162,13 @@ void testQueuedSyncsAfterAGapDoNotTakeTheLine() {
     }
 }
 
-// The same on 20 seeds and with other numbers. With 12 queued in a row after
-// 40 s, or 13 after 55 s, the servo can still be wrong for a minute: those from
-// before the gap are dropped after 24 new ones, and too few of the 24 were
-// unqueued
+Servo::Config withoutKeepingTheRate() {
+    Servo::Config config;
+    config.gapKeepRateNs = 0.0;
+    return config;
+}
+
+// The same on 20 seeds and with other numbers
 void testQueuedSyncsAfterAGapOnManySeeds() {
     struct Case {
         int gapSeconds;
@@ -188,6 +191,139 @@ void testQueuedSyncsAfterAGapOnManySeeds() {
                           << off.lockedWrongSeconds << " s");
         }
     }
+}
+
+// The Syncs from before a gap go after 24 new ones. When 12 or more of those
+// were queued, too few unqueued ones are left to give a rate. The line keeps the
+// rate it had. Without that, the servo was wrong for up to a minute. After 55 s,
+// 13 or more queued in a row can still show the old line wrong when it is not
+void testTheRateIsKeptWhenTheOldSyncsGo() {
+    struct Case {
+        int gapSeconds;
+        int queued;
+    };
+    for (const Case& c : {Case{40, 12}, Case{40, 13}}) {
+        std::cout << c.gapSeconds << " s without Syncs, then " << c.queued << " queued ones, on 20 seeds" << std::endl;
+        int wrong = 0, most = 0, wrongWithout = 0;
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            SlowMaster run({}, seed), off(withoutKeepingTheRate(), seed);
+            for (SlowMaster* r : {&run, &off}) {
+                r->run(120);
+                r->silence(c.gapSeconds);
+                r->clear();
+                r->run(c.queued, 250000);
+                r->run(128);
+            }
+            wrong += run.lockedWrongSeconds;
+            most = std::max(most, run.lockedWrongSeconds);
+            wrongWithout += off.lockedWrongSeconds;
+        }
+        std::cout << "  Locked over 100 us off for " << wrong << " s in all, at most " << most << " s, without "
+                  << wrongWithout << " s" << std::endl;
+        CHECK(most <= 1, "Locked over 100 us off for at most 1 s (" << most << ")");
+        CHECK(wrongWithout > 100, "without keeping the rate it is much longer (" << wrongWithout << " s)");
+    }
+}
+
+// The rate is kept for most of a window at most
+void testTheKeptRateIsGivenUp() {
+    std::cout << "The master's rate changes 24 s after a gap of 40 s, on 20 seeds" << std::endl;
+    for (const double ppm : {5.0, -5.0, -10.0}) {
+        int wrong = 0, wrongWithout = 0;
+        double furthestPpm = 0.0;
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            SlowMaster run({}, seed), off(withoutKeepingTheRate(), seed);
+            for (SlowMaster* r : {&run, &off}) {
+                r->run(120);
+                r->silence(40);
+                r->run(24);
+                r->changeRate(ppm);
+                r->clear();
+                r->run(76);
+            }
+            wrong += run.lockedWrongSeconds;
+            wrongWithout += off.lockedWrongSeconds;
+            furthestPpm = std::max(furthestPpm, std::fabs(run.rateOffPpm()));
+        }
+        std::cout << "  " << ppm << " ppm: Locked over 100 us off for " << wrong << " s in all, without "
+                  << wrongWithout << " s. At most " << furthestPpm << " ppm off 100 s after the gap" << std::endl;
+        CHECK(furthestPpm < 1.0, ppm << " ppm: the new rate 100 s after the gap (" << furthestPpm << " ppm off)");
+        // At -10 ppm it was 381 s when this was written and 420 s without
+        // keeping the rate, but 657 s if the Delay_Reqs were not measured again
+        // when the rate was given up
+        CHECK(wrong <= 500, ppm << " ppm: Locked over 100 us off for " << wrong << " s");
+    }
+}
+
+// The rate is given up earlier once 16 Syncs in a row are well below the line.
+// Without that it was 10 to 12 s on average here
+void testTheKeptRateIsGivenUpEarly() {
+    std::cout << "2 Syncs/s: the master's rate falls by 10 ppm 3 s after a gap of 55 s, on 20 seeds" << std::endl;
+    constexpr uint32_t kSeeds = 20;
+    double total = 0.0;
+    for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+        Network network;
+        network.bursts = SyncBursts{120, 1e6, 55, SyncBursts::Cause::Dropped};
+        Simulation run(Master{}, network, 2.0, seed);
+        run.runUntil(178.0);
+        Master& master = run.master();
+        const uint64_t now = 178ull * 1000000000;
+        const uint64_t before = master.at(now);
+        master.skewPpm -= 10;
+        master.stepNs += static_cast<int64_t>(before - master.at(now));
+        for (double t = 178.25; t <= 300.0; t += 0.25) {
+            run.runUntil(t);
+            const Run measured = run.measure();
+            if (measured.state == Servo::State::Locked && std::fabs(measured.phaseErrorNs) > 100000) total += 0.25;
+        }
+    }
+    const double meanSeconds = total / kSeeds;
+    std::cout << "  Locked over 100 us off for " << meanSeconds << " s on average" << std::endl;
+    CHECK(meanSeconds < 4.0, "Locked over 100 us off for " << meanSeconds << " s on average");
+}
+
+// A kept rate has one limit, counted from the gap it was first kept after. Here
+// the next gap is over, and its 24th Sync has come, before that limit. The
+// change is too small to show the line wrong. If the rate was kept again after
+// every gap, it would stay the old one for as long as the gaps go on
+void testTheNextGapDoesNotKeepTheRateLonger() {
+    std::cout << "5 s of every 30 s without Syncs, and the master's rate rises by 0.6 ppm, on 20 seeds" << std::endl;
+    double sum = 0.0;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        for (int gap = 0; gap < 10; ++gap) {
+            run.silence(5);
+            run.run(24);
+            if (gap == 0) run.changeRate(0.6);
+            run.run(1);
+        }
+        sum += std::fabs(run.rateOffPpm());
+    }
+    const double meanPpm = sum / 20;
+    std::cout << "  " << meanPpm << " ppm off on average 270 s later" << std::endl;
+    CHECK(meanPpm < 0.3, "the new rate 270 s later (" << meanPpm << " ppm off on average)");
+}
+
+// The master slows down while its old rate is kept. Measured against that line,
+// the Delay_Reqs read low. They are measured again when the rate is released
+void testDelaysAreMeasuredAgainWhenTheRateIsReleased() {
+    std::cout << "The master runs 2 ppm slower from 24 s after a 55 s gap, on 20 seeds" << std::endl;
+    double beforeUs = 0.0, afterUs = 0.0;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        SlowMaster run({}, seed);
+        run.run(120);
+        run.silence(55);
+        run.run(24);
+        run.changeRate(-2.0);
+        run.run(33);
+        beforeUs += run.servo.pathDelayNs() / 1000.0 / 20;
+        run.run(3);
+        afterUs += run.servo.pathDelayNs() / 1000.0 / 20;
+    }
+    std::cout << "  path delay " << beforeUs << " us on average, then " << afterUs << " us" << std::endl;
+    CHECK(beforeUs < 275.0, "reads low against the kept rate (" << beforeUs << " us)");
+    CHECK(afterUs > 283.0, "near 300 us once it is released (" << afterUs << " us)");
 }
 
 // Queued Syncs on both sides of a gap. The slope comes from the Syncs near a
@@ -585,6 +721,23 @@ void testWithoutGapsNothingChanges() {
     }
 }
 
+// With fast Syncs the rate is not kept: 24 of them take only a few seconds
+void testFastSyncsDoNotKeepTheRate() {
+    std::cout << "4 and 8 Syncs/s: a gap of 55 s, the same with and without keeping the rate" << std::endl;
+    for (const double hz : {4.0, 8.0}) {
+        Network network;
+        network.bursts = SyncBursts{100, 1e6, 55, SyncBursts::Cause::Dropped};
+        Simulation with(Master{}, network, hz, 342), without(Master{}, network, hz, 342, withoutKeepingTheRate());
+        int differ = 0;
+        for (double t = 0.5; t <= 240.0; t += 0.5) {
+            with.runUntil(t);
+            without.runUntil(t);
+            if (!same(with.measure(), without.measure())) ++differ;
+        }
+        CHECK(differ == 0, hz << " Syncs/s: " << differ << " times");
+    }
+}
+
 // A line that was never locked is not worth keeping
 void testAGapBeforeTheFirstLockChangesNothing() {
     std::cout << "A gap before the first lock: the first lock is the same with and without" << std::endl;
@@ -634,6 +787,11 @@ void testARateChangeInAGapIsNotASmallStep() {
 int main() {
     testQueuedSyncsAfterAGapDoNotTakeTheLine();
     testQueuedSyncsAfterAGapOnManySeeds();
+    testTheRateIsKeptWhenTheOldSyncsGo();
+    testTheKeptRateIsGivenUp();
+    testTheKeptRateIsGivenUpEarly();
+    testTheNextGapDoesNotKeepTheRateLonger();
+    testDelaysAreMeasuredAgainWhenTheRateIsReleased();
     testQueuedSyncsOnBothSidesOfAGapDoNotTiltTheLine();
     testFewSyncsOnBothSidesOfAGap();
     testTheGapCountsFromSixteenSyncsOnEachSide();
@@ -651,6 +809,7 @@ int main() {
     testARateChangeInAGapIsNotASmallStep();
     testShortGapsDoNotDelayLock();
     testWithoutGapsNothingChanges();
+    testFastSyncsDoNotKeepTheRate();
     testAGapBeforeTheFirstLockChangesNothing();
 
     std::cout << "\nPTP servo, gaps: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

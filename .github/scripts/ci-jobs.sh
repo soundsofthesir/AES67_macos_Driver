@@ -19,6 +19,43 @@ set -euo pipefail
 event="$1"
 may_report="$2"
 
+# Whether a file, or a file of the project that it includes, uses threads. The
+# includes count because some test helpers start a thread in their header. When
+# it can't follow an include, the answer is yes. A <...> name that the project
+# doesn't have is a system or library header.
+uses_threads() {
+    local files=("$1") i=0 file line name dir header
+    local include='^[[:space:]]*#[[:space:]]*(include|import)'
+    while [ "$i" -lt "${#files[@]}" ]; do
+        file="${files[$i]}"
+        i=$((i + 1))
+        [ -r "$file" ] || return 0
+        if grep -qE '<(thread|future|pthread\.h)>|std::(jthread|thread|async)|pthread_create|dispatch_|fork\(' "$file"; then
+            return 0
+        fi
+        # Each line is " or < and the name, or ? for an include in another form
+        while IFS= read -r line; do
+            name="${line:1}"
+            header=""
+            for dir in "$(dirname "$file")" .; do
+                [ -f "$dir/$name" ] || continue
+                header="$(cd "$(dirname "$dir/$name")" && pwd -P)/$(basename "$name")"
+                break
+            done
+            if [ -z "$header" ]; then
+                [ "${line:0:1}" = "<" ] || return 0
+                continue
+            fi
+            # Each file once: headers can include each other
+            printf '%s\n' "${files[@]}" | grep -xF -- "$header" >/dev/null || files+=("$header")
+        done < <(sed -nE -e "/$include/!d" \
+            -e "s/${include}[[:space:]]*\"([^\"]+)\".*/\"\\2/p" -e t \
+            -e "s/${include}[[:space:]]*<([^>]+)>.*/<\\2/p" -e t \
+            -e 's/.*/?/p' "$file")
+    done
+    return 1
+}
+
 changed=false
 text_only=true
 release=false
@@ -27,7 +64,8 @@ threads=false
 tidy=false
 
 while IFS= read -r -d '' status && IFS= read -r -d '' path; do
-    echo "$status $path" >&2
+    # %q: a line break in a name must not start a line of its own in the log
+    printf '%q %q\n' "$status" "$path" >&2
     changed=true
 
     # Text that no build or test reads for its content. The installer shows
@@ -41,7 +79,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
 
     case "$path" in
         # The jobs themselves
-        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh)
+        .github/workflows/ci.yml | .github/scripts/ci-jobs.sh | .github/scripts/last-tested-commit.sh)
             release=true; sanitizers=true; threads=true; tidy=true ;;
 
         # Nothing in a macOS job reads these. The Linux jobs run Tests/Linux
@@ -62,19 +100,18 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         Tools/SandboxProbe/* | Tools/StorageProbe/* | \
         Tools/ClockProbe/ClockProbe.cpp | Tools/ClockProbe/Info.plist.in)
             release=true ;;
-        # Built in every job and run in none. Tests/CMakeLists.txt keeps
-        # assert() in all of them, so the release build compiles all the code.
-        Tests/LoadTest.cpp | Tests/BenchmarkIOHandler.cpp)
-            release=true ;;
 
-        # Built in every job and run in none. Only a Debug build compiles
-        # their assert()s, and sanitizers is one.
+        # Built in every job and run in none. The sanitizers job is a Debug
+        # build: it compiles the assert()s, and it links code that the Release
+        # build strips, so a missing library can show only there.
+        Tests/LoadTest.cpp | Tests/BenchmarkIOHandler.cpp | \
         Examples/*.cpp | Tools/AES67TestSender.cpp | Tools/AES67TestReceiver.cpp | \
         Tools/ClockProbe/ClockProbeClient.cpp)
             release=true; sanitizers=true ;;
 
         # Tests that start no thread and link no source that does, so
-        # ThreadSanitizer has nothing to find, unless the change adds one
+        # ThreadSanitizer has nothing to find, unless the change adds one or
+        # includes a helper that does
         Tests/PtpServoSimulation.h | Tests/TestPtpServo*.cpp | \
         Tests/TestPtpMessages.cpp | Tests/TestPtpBestMaster.cpp | Tests/TestPtpSyncPairer.cpp | \
         Tests/TestPtpDelayReqTimes.cpp | Tests/TestPtpPathDelayMonitor.cpp | Tests/TestPtpSilence.cpp | \
@@ -83,9 +120,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
         Tests/TestTimestampContinuity.cpp | Tests/TestCodecBitExact.cpp | Tests/TestDoPDecoder.cpp | \
         Tests/TestStreamSetup.cpp | Tests/TestToolChecks.cpp | Tests/TestRtcp.cpp)
             release=true; sanitizers=true
-            if [ -f "$path" ] && grep -qE '<(thread|future|pthread\.h)>|std::(jthread|thread|async)|pthread_create|dispatch_|fork\(' "$path"; then
-                threads=true
-            fi ;;
+            if [ -f "$path" ] && uses_threads "$path"; then threads=true; fi ;;
 
         # The rest of what CMake builds and ctest runs
         Driver/* | NetworkEngine/* | Shared/* | Tests/* | Tools/* | Examples/* | cmake/* | CMakeLists.txt | VERSION.txt)
@@ -102,8 +137,10 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
     esac
 done
 
+# An entry without its end was cut off, so the list can miss more
+[ -z "$status" ] || exit 0
 [ "$changed" = true ] || exit 0
-# Every merge gets a full result, except when it changes only text
+# A run on main tests everything, except when only text changed
 if [ "$event" = push ] && [ "$text_only" = false ]; then exit 0; fi
 
 # Keep these names in step with the jobs in ci.yml
