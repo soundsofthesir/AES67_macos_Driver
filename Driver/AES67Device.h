@@ -12,6 +12,7 @@
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
+#include "../NetworkEngine/Control/ControlChannel.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/Clock/PtpClockSource.h"
@@ -207,7 +208,7 @@ protected:
                                void* ioSecondaryBuffer) override;
 
 private:
-    friend struct AES67DeviceTestAccess;  // Tests/TestCriticalPathRegressions.cpp
+    friend struct AES67DeviceTestAccess;  // Tests/TestCriticalPathRegressions.cpp, Tests/TestControlChannel.cpp
 
     static bool IsSupportedSampleRate(Float64 sampleRate);
 
@@ -308,6 +309,7 @@ private:
         kNoticeClockIsStable,
         kNoticeClockDomain,
         kNoticeAvailableRates,
+        kNoticeStreamList,  // "aesl"
         kNoticeInputNames,  // one for each channel
         kNoticeOutputNames = kNoticeInputNames + kNumChannels,
         kNoticeCount = kNoticeOutputNames + kNumChannels
@@ -355,8 +357,18 @@ private:
     std::atomic<uint64_t> inputUnderruns_{0};
 
     // Set (StartPtp) and cleared (destructor) under clockWriteMutex_, and read
-    // under it everywhere but on PTP's own thread, which runs only between the two
+    // under it everywhere but on PTP's own thread and the control channel's,
+    // which run only between the two
     std::unique_ptr<PtpClockSource> ptpClock_;
+
+    // What apps read from the driver (#27, Docs/ControlChannel-Plan.md):
+    // "aesi", "aess" and "aesl". Started last and stopped first, as its thread
+    // asks everything above.
+    Control::DriverStatus MakeDriverStatus() const;
+    Control::ControlChannel controlChannel_{
+        StreamID::generate().toString(),
+        {[this] { return MakeDriverStatus(); }, [this] { return streamManager_->listStreams(); },
+         [this] { halNotifier_.post(kNoticeStreamList); }}};
 };
 
 } // namespace AES67
