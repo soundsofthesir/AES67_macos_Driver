@@ -1023,6 +1023,7 @@ set(AES67_NETWORK_TESTS
     IntegrationAudioPath
     HalExceptions
     SAPAnnouncer
+    Aes67ctl
     PtpTimeReceiver
     PtpClockSource
 )
