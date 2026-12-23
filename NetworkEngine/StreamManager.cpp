@@ -8,6 +8,7 @@
 #include "Clock/HostTime.h"
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
+#include "SendDescription.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
@@ -46,6 +47,10 @@ bool isUnicastHostAddress(uint32_t address) {
 bool isUnicastStream(const SDPSession& sdp) {
     const auto address = parseStreamAddress(sdp.connectionAddress);
     return address && !IN_MULTICAST(*address);
+}
+
+SdpPtpClock clockOf(const StreamManager::PtpGrandmaster& grandmaster) {
+    return {SDPSession{}.ptpVersion, grandmaster.identity, grandmaster.domain};
 }
 
 /// Whether a stream here is a unicast receiver whose RTCP comes to `port`.
@@ -1053,19 +1058,6 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
     return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface, trimDb);
 }
 
-namespace {
-// RFC 8866 recommends an NTP timestamp for the o= session version. In seconds
-// since the NTP epoch (1900) it keeps a version announced after a restart
-// above any from before, and stays in the 32-bit range of our session IDs
-// until 2036.
-uint64_t ntpSeconds() {
-    constexpr uint64_t kNtpEpochToUnix = 2208988800ull;
-    const auto unixSeconds = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    return kNtpEpochToUnix + static_cast<uint64_t>(std::max<int64_t>(unixSeconds, 0));
-}
-} // namespace
-
 void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed) {
     if (!rtcp_) {
         return;
@@ -1154,45 +1146,15 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool 
         return;
     }
 
-    // The description receivers subscribe from
-    SDPSession sdp = managed.sdp;
-    sdp.direction = "recvonly";  // AES67: what a receiver does with the stream
-    sdp.originNetworkType = "IN";
-    sdp.originAddressType = "IP4";
-    sdp.originAddress = address;
-    // Receivers filter on the source (a=source-filter), so name it only when
-    // it is known: a named interface sends from its current address (a saved
-    // one goes stale when that changes). With auto the stream moves when the
-    // route does, and a filter would cut off receivers that still have the
-    // old description, so there is none.
-    sdp.sourceAddress = NetworkInterfaceDetection::isAuto(managed.networkInterface) ? std::string{} : address;
-    sdp.framecount = managed.transmitter()->framesPerPacket();
-
-    // Our own clock reference only, whatever the saved stream held
-    sdp.customAttributes.erase("ts-refclk");
-    sdp.otherRefClocks.clear();
-    sdp.ptpVersion = SDPSession{}.ptpVersion;
+    std::optional<SdpPtpClock> grandmaster;
+    std::string localMac;
     if (ptpGrandmaster_) {
-        // RTP timestamps are the grandmaster's time plus the mediaclk offset
-        sdp.ptpMasterMAC = ptpGrandmaster_->identity;
-        sdp.ptpDomain = ptpGrandmaster_->domain;
-        if (sdp.mediaClockType.empty()) {
-            sdp.mediaClockType = "direct=0";
-        }
+        grandmaster = clockOf(*ptpGrandmaster_);
     } else {
-        // No PTP: the media clock is this Mac's own. Say so (RFC 7273
-        // localmac) rather than claim a PTP reference
-        sdp.ptpDomain = -1;
-        sdp.ptpMasterMAC.clear();
-        const std::string mac = NetworkInterfaceDetection::getInterfaceMACAddress(
+        localMac = NetworkInterfaceDetection::getInterfaceMACAddress(
             NetworkInterfaceDetection::getInterfaceForIPAddress(address));
-        if (!mac.empty()) {
-            sdp.otherRefClocks.push_back("localmac=" + mac);
-        }
-        // Without PTP the RTP timestamps start at a random value, so no
-        // media clock offset can be announced (#118)
-        sdp.mediaClockType.clear();
     }
+    SDPSession sdp = describeSend(managed.sdp, managed.networkInterface, address, grandmaster, localMac);
 
     // RFC 8866: a changed description gets a new version
     sdp.sessionVersion = 0;
@@ -1260,12 +1222,9 @@ void StreamManager::setPtpGrandmaster(const std::optional<PtpGrandmaster>& grand
         return;
     }
     ptpGrandmaster_ = grandmaster;
-    if (grandmaster) {
-        AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams",
-                   grandmaster->identity.c_str(), static_cast<unsigned>(grandmaster->domain));
-    } else {
-        AES67_LOG("StreamManager: PTP let go of the clock: re-announcing TX streams without a grandmaster");
-    }
+    // A notice, so that it stays in the log: aes67ctl sdp reads it
+    const auto clock = grandmaster ? std::make_optional(clockOf(*grandmaster)) : std::nullopt;
+    AES67_NOTICEF("%s", grandmasterLogLine(clock).c_str());
     for (auto& [id, managed] : streams_) {
         // One that failed to restart stays withdrawn
         if (managed.transmitter() && managed.transmitter()->isRunning()) {
