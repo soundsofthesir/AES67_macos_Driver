@@ -142,7 +142,8 @@ jobs:
           cat "$(basename "$PKG").sha256"
 
       # A draft, so the owner reads the notes and publishes it by hand. A tag
-      # with a suffix such as -alpha.2 is marked as a prerelease.
+      # with a suffix such as -alpha.2 is marked as a prerelease. The tag is
+      # checked again: someone can make a release by hand during the build.
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -151,6 +152,7 @@ jobs:
           set -euo pipefail
           prerelease=false
           case "$TAG" in *-*) prerelease=true ;; esac
+          .github/scripts/check-release-tag.sh "$TAG"
           gh release create "$TAG" "$PKG" "$PKG.sha256" --draft \
             --prerelease="$prerelease" \
             --title "AES67 Driver ${TAG#v}" --generate-notes

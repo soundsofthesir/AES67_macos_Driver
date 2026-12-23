@@ -7,7 +7,8 @@
 #   .github/scripts/clone-libaspl.sh <tag> <directory>
 #
 # To take a new version, change the commit here and ASPL_VERSION in the
-# workflows together.
+# workflows together. The cache keys have a hash of this file, so a cached build
+# is always one that passed this check.
 
 set -euo pipefail
 

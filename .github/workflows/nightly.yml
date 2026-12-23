@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
+          key: libaspl-${{ env.ASPL_VERSION }}-${{ hashFiles('.github/scripts/clone-libaspl.sh') }}-universal-13.0-macos-15
 
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'

@@ -48,12 +48,16 @@ git -C "$work/libaspl" tag -f v3.1.2 >/dev/null
 expect "a tag that was moved" 1 "expected $chosen" bash "$work/clone-libaspl.sh" v3.1.2 "$work/clone2"
 expect "its files are gone" 1 "" test -e "$work/clone2"
 
-expect "no workflow clones libASPL without the check" 1 "" grep -rn "gavv/libASPL" .github/workflows
+expect "nothing clones libASPL without the check" 1 "" grep -rnF "gavv/libASPL.git" .github/workflows README.md
+keys="$(grep -rn "key: libaspl-" .github/workflows)"
+expect "a cached libASPL passed the check" 1 "" grep -vF "hashFiles('.github/scripts/clone-libaspl.sh')" <<< "$keys"
 expect "the release takes no libASPL from a cache" 1 "" grep -n "actions/cache" .github/workflows/release.yml
 # The first line of release.yml with each text
 line_of() { grep -nF -m 1 -- "$1" .github/workflows/release.yml | cut -d: -f1; }
 expect "the release builds libASPL before it has the certificates" 0 "" \
     test "$(line_of 'cmake --install aspl-build')" -lt "$(line_of 'secrets.DEVELOPER_ID')"
+expect "the release checks the tag again before it makes the draft" 0 "check-release-tag.sh" \
+    grep -B 1 "gh release create" .github/workflows/release.yml
 
 # --- A gh that reads files instead of asking GitHub
 
