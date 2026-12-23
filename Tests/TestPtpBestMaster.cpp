@@ -259,21 +259,27 @@ Master slowMaster(uint8_t id, uint8_t priority1 = 255) {
 
 void testFullTableStillFindsAMaster() {
     std::cout << "With the table full of others, a new master is selected at its second Announce" << std::endl;
-    for (int8_t othersInterval : {int8_t(4), int8_t(0)}) {  // still announced then, or long silent
-        BestMaster bmc(config());
-        for (uint8_t id = 0x20; id < 0x30; ++id) {
-            Master other = slowMaster(id);
-            other.logInterval = othersInterval;
-            bmc.onAnnounce(announceFrom(other), 0);
+    for (int8_t othersInterval : {int8_t(4), int8_t(0)}) {  // with the newcomer at 16 s: still announced, or silent
+        for (int8_t realInterval : {int8_t(-3), int8_t(0), int8_t(4)}) {  // 1/8 s, 1 s and 16 s
+            BestMaster bmc(config());
+            for (uint8_t id = 0x20; id < 0x30; ++id) {
+                Master other = slowMaster(id);
+                other.logInterval = othersInterval;
+                bmc.onAnnounce(announceFrom(other), 0);
+            }
+            CHECK(bmc.masterCount() == 16 && !bmc.wasFull(), "16 fit");
+            Master real = slowMaster(1, 128);
+            real.logInterval = realInterval;
+            CHECK(!bmc.onAnnounce(announceFrom(real), 1) && !bmc.selected(), "its first Announce is not enough");
+            CHECK(bmc.wasFull(), "the table is known to be full");
+            const double second = 1 + std::ldexp(1.0, realInterval);
+            bmc.tick(second - 0.05);
+            CHECK(bmc.onAnnounce(announceFrom(real), second) && bmc.selected() &&
+                      bmc.selected()->sender == real.sender,
+                  "its second is, at log interval " << int(realInterval) << " (the others at " << int(othersInterval)
+                                                    << ")");
+            CHECK(bmc.masterCount() <= 16, "still bounded");
         }
-        CHECK(bmc.masterCount() == 16 && !bmc.wasFull(), "16 fit");
-        Master real = slowMaster(1, 128);
-        CHECK(!bmc.onAnnounce(announceFrom(real), 1) && !bmc.selected(), "its first Announce is not enough");
-        CHECK(bmc.wasFull(), "the table is known to be full");
-        bmc.tick(16.9);
-        CHECK(bmc.onAnnounce(announceFrom(real), 17) && bmc.selected() && bmc.selected()->sender == real.sender,
-              "its second is (the others at log interval " << int(othersInterval) << ")");
-        CHECK(bmc.masterCount() <= 16, "still bounded");
     }
 
     BestMaster bmc(config());
@@ -328,6 +334,36 @@ void testWorstMakesRoomWhenAllQualified() {
     qualify(bmc, better, now);
     CHECK(bmc.tracks(better.sender) && !bmc.tracks(port(16)), "a better one takes the worst one's");
     CHECK(bmc.masterCount() == 16 && bmc.selected()->sender == port(1), "the one followed stays");
+}
+
+// The selected master can stop being qualified before the next tick notices,
+// when one of its Announces was lost. It would then be the first to go
+void testSelectedMasterNeverMakesRoom() {
+    std::cout << "The selected master keeps its place, also when it is not the best in a full table" << std::endl;
+    BestMaster bmc(config());
+    Master followed = master(1);  // every 2 s: window 8 s, timeout 6 s
+    followed.body.grandmasterPriority1 = 100;
+    bmc.onAnnounce(announceFrom(followed), 0);
+    for (double now : {0.0, 1.0}) {
+        for (uint8_t id = 0x20; id < 0x2F; ++id) {
+            Master other = slowMaster(id, 150);
+            bmc.onAnnounce(announceFrom(other), now);
+        }
+    }
+    bmc.onAnnounce(announceFrom(followed), 5);
+    CHECK(bmc.masterCount() == 16 && bmc.selected() && bmc.selected()->sender == followed.sender, "it is followed");
+
+    // 8.4 s after its first Announce only one is left in its window. The others are all qualified
+    Master newcomer = master(2);
+    newcomer.logInterval = -3;
+    newcomer.body.grandmasterPriority1 = 120;
+    bmc.onAnnounce(announceFrom(newcomer), 8.4);
+    CHECK(bmc.selected() && bmc.selected()->sender == followed.sender, "still selected");
+    bmc.onAnnounce(announceFrom(newcomer), 8.5);
+    CHECK(bmc.tracks(newcomer.sender) && bmc.masterCount() == 16, "a newcomer gets a place");
+    CHECK(bmc.tracks(followed.sender), "but not that of the selected master");
+    bmc.onAnnounce(announceFrom(followed), 9);
+    CHECK(bmc.selected() && bmc.selected()->sender == followed.sender, "which is followed at its next Announce");
 }
 
 void testFastAnnouncerQualifiesAsBefore() {
@@ -458,6 +494,7 @@ int main() {
     testFullTableStillFindsAMaster();
     testFloodBetweenTwoAnnounces();
     testWorstMakesRoomWhenAllQualified();
+    testSelectedMasterNeverMakesRoom();
     testFastAnnouncerQualifiesAsBefore();
     testFollowsOnlyExpectedGrandmasters();
     testGrandmasterWatch();
