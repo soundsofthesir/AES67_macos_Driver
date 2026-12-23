@@ -23,6 +23,8 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 
 The package installs the driver, the `aes67ctl` command, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
 
+To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which release you have, in versions after 0.1.0-alpha.6. That one is build 24.
+
 ### Updating
 
 Your streams and PTP settings stay. **The sound can be louder after the update**, because the device starts at 0 dB and not muted each time Core Audio restarts. If you turned down or muted "AES67 Device", turn down the receiving equipment before you update. If you turned down its input, recordings get louder too.

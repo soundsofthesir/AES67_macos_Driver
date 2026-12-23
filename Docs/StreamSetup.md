@@ -235,7 +235,7 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 | `sudo aes67ctl add receive --session <name> --interface en0` | Adds the receive stream with that name, as its sender describes it over SAP, RTSP or NMOS. |
 | `sudo aes67ctl remove <group>` | Removes the streams on a group. On any part's group of a send split into 8-channel parts, it removes every part. |
 | `sudo aes67ctl restart` | Restarts Core Audio so the driver reads its files again. |
-| `aes67ctl version` | Versions of `aes67ctl`, the installed driver and the driver Core Audio is running, with the git commit each was built from. Include it in bug reports. |
+| `aes67ctl version` | Versions of `aes67ctl`, the installed driver, the driver Core Audio is running and the package installed last. For `aes67ctl` and the running driver it also names the git commit and, in a release after 0.1.0-alpha.6, the release: `0.1.0 build 25 (abc1234, v0.1.0-alpha.7)`. The package has the build number at the end, as in `0.1.0.25`. It says so if `aes67ctl` and the installed driver have different builds, and so does `doctor`. Include it in bug reports. |
 
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate, and `add receive --rate`. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 

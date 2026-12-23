@@ -87,7 +87,7 @@ Don't change `/Library/LaunchDaemons/com.aes67driver.keepalive.plist`. Each inst
 plutil -extract CFBundleVersion raw /Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Info.plist
 ```
 
-`doctor` names faults, and also warns if the folder has the wrong owner, if the background service isn't running while a send stream is on, or if Core Audio still runs another version. The second command prints the build number. Use that to tell releases apart: the package version is 0.1.0 for all releases up to 0.1.0-alpha.6, which is build 24.
+`doctor` names faults, and also warns if the folder has the wrong owner, if the background service isn't running while a send stream is on, if Core Audio still runs another version, or if `aes67ctl` and the driver have different builds. The second command prints the build number. The package version has it too, as in 0.1.0.25, and each release has a higher one. Only the releases up to 0.1.0-alpha.6, which is build 24, all have the package version 0.1.0.
 
 `/var/log/aes67driver_install.log` has the last install. Look for `ERROR` and `WARNING`.
 
