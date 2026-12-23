@@ -485,12 +485,18 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // placing: a re-anchor in between is then seen (one packet late) rather
     // than missed.
     const int64_t networkOffset = context_.networkTime.offset();
-    if (networkOffset != lastNetworkOffset_) {
-        marginsJumped = true;
+    const int64_t previousOffset = lastNetworkOffset_;
+    bool arrivalAnchorMoved = false;
+    if (networkOffset != previousOffset) {
         if (context_.networkTime.fixed()) {
             // PTP set a new offset: network time's true place. Start over
             // against it, dropping any anchor of this stream's own
             placement_->reset();
+            marginsJumped = true;
+        } else if (networkOffset == NetworkTimeMapping::kUnset || previousOffset == NetworkTimeMapping::kUnset) {
+            marginsJumped = true;
+        } else {
+            arrivalAnchorMoved = true;  // whether this stream moved too shows below
         }
     }
     lastNetworkOffset_ = networkOffset;
@@ -504,6 +510,13 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         continuity_.follow(packet.header.ssrc);
     }
     marginsJumped = marginsJumped || placement_->tookOver();
+    if (arrivalAnchorMoved && placed.verdict == RtpPlacement::Verdict::Foreign) {
+        lastNetworkOffset_ = previousOffset;  // the stream's own next packet decides
+    } else if (arrivalAnchorMoved && !placement_->hasOwnAnchor()) {
+        // A stream with its own anchor stayed where it was: the servo's margin
+        // still holds (#543)
+        marginsJumped = true;
+    }
     if (context_.clock.snapshot().generation != clock.generation) {
         // The timeline restarted between the snapshot and the placement, so
         // this packet was placed by the old clock, and may have anchored the

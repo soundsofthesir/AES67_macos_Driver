@@ -11,6 +11,7 @@
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -616,6 +617,81 @@ void testClockSource() {
     }
 }
 
+// #543: the stream the clock follows shares the mapping with another stream,
+// and that one is placed again
+void testServoWhenAnotherStreamIsPlacedAgain() {
+    std::cout << "The clock's servo learns a new margin only if its stream moves with another one" << std::endl;
+    constexpr int64_t kFrames = kFramesPerPacket;
+    constexpr uint32_t kFirstTimestamp = 4800;
+    constexpr int kSettle = 15000;  // packets of 1 ms: the servo needs a little over 10 s
+    constexpr int kAfter = 400;
+    struct Case {
+        const char* what;
+        uint32_t timestampOffset;  // of the clock's stream from the other one's
+        uint32_t jump;             // of the other stream's timestamps
+        int64_t delay;             // of the other stream's packets
+        int64_t transit;           // how much later the clock's stream arrives than the other one
+        bool goesAlong;            // it moves with the shared mapping
+    };
+    const Case cases[] = {
+        {"own anchor, the other sender restarts", 1500000000u, 3000000000u, 0, 5, false},
+        {"shared mapping, the other sender restarts", 0, 3000000000u, 0, 5, false},
+        {"own anchor, the other stream is later by 1.25 link offsets", 1500000000u, 0, kTestLinkOffset * 5 / 4, 5,
+         false},
+        // Later in transit, so that it still fits its window after the move
+        {"shared mapping, the other stream is later by 1.25 link offsets", 0, 0, kTestLinkOffset * 5 / 4, 150, true},
+    };
+    for (const Case& c : cases) {
+        RxHarness harness;
+        harness.clock.reset(kStartHost, 0, 1.0 / static_cast<double>(kTicksPerSample));
+        // kTicksPerSample ticks in each sample at 48 kHz: 78125 / 3840 ns per tick
+        RecoveredClockSource source(ClockServo::Config{}, {}, HostTimebase{78125, 3840});
+        RxContext clockContext = harness.context();
+        clockContext.clockRecovery = &source;
+        const SDPSession sdp = makeSdp();
+        RTPReceiver other(sdp, makeMapping(sdp, 0), harness.context());
+        RTPReceiver clocked(sdp, makeMapping(sdp, 2), clockContext);
+        CHECK(RTPReceiverTestAccess::prepare(other) && RTPReceiverTestAccess::prepare(clocked), "both should be ready");
+
+        std::vector<uint8_t> payload = audioBytes(kFramesPerPacket * 2 * 3);
+        const auto deliver = [&](RTPReceiver& receiver, RTP::RTPPacket packet, int64_t arrival) {
+            packet.payload = payload.data();
+            packet.payloadSize = payload.size();
+            RTPReceiverTestAccess::deliver(receiver, packet, Bench::hostAt(arrival));
+        };
+        int unsettled = 0;
+        int64_t offsetBefore = 0;
+        for (int n = 0; n < kSettle + kAfter; ++n) {
+            const bool moved = n >= kSettle;
+            const int64_t arrival = 50000 + n * kFrames;
+            const uint32_t timestamp = kFirstTimestamp + static_cast<uint32_t>(n) * kFramesPerPacket;
+            if (n == kSettle) {
+                CHECK(source.stable() && source.reference() == &clocked, c.what << ": the servo should have settled");
+                offsetBefore = harness.networkTime.offset();
+            }
+            deliver(other, header(static_cast<uint16_t>(n), timestamp + (moved ? c.jump : 0)),
+                    arrival + (moved ? c.delay : 0));
+            // Another sender's packet doesn't tell where the clock's stream belongs
+            if (moved) deliver(clocked, header(20000, 77, kOtherSsrc), arrival + c.transit);
+            deliver(clocked, header(static_cast<uint16_t>(n), timestamp + c.timestampOffset),
+                    arrival + c.transit);
+            if (moved && !source.stable()) ++unsettled;
+        }
+        CHECK(harness.networkTime.offset() != offsetBefore && other.getPlacementStatistics().reanchors == 1,
+              c.what << ": the shared mapping should move once");
+        CHECK((unsettled > 0) == c.goesAlong, c.what << ": the servo should " << (c.goesAlong ? "learn a new" : "keep its")
+                                                     << " margin (unsettled for " << unsettled << " packets)");
+        // With the old margin, the move would pull the rate by up to 2000 ppm
+        CHECK(std::fabs(source.ratio() - 1.0) < 1e-6, c.what << ": the rate should stay (" << source.ratio() << ")");
+        const auto placement = clocked.getPlacementStatistics();
+        CHECK(placement.lateDrops == 0 && placement.earlyDrops == 0 && placement.reanchors == 0,
+              c.what << ": the clock's stream should play on (late " << placement.lateDrops << ", early "
+                     << placement.earlyDrops << ", re-anchors " << placement.reanchors << ")");
+        RTPReceiverTestAccess::finish(other);
+        RTPReceiverTestAccess::finish(clocked);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -633,6 +709,7 @@ int main() {
     testPlacedByArrivalWithoutPtp();
     testAnotherSender();
     testClockSource();
+    testServoWhenAnotherStreamIsPlacedAgain();
 
     std::cout << "\nRTPReceiver packets: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

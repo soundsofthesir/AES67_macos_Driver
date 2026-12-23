@@ -16,8 +16,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <ostream>
 #include <thread>
 #include <vector>
 
@@ -827,6 +829,309 @@ void testUnconfirmedStreamIsPlacedAgain() {
     }
     CHECK(mapping.offset() == shared, "and the shared mapping stays");
     CHECK(b.reanchors() == 0 && b.foreignDrops() == 0, "with no re-anchor or foreign packet");
+}
+
+// ---------------------------------------------------------------------------
+// Without PTP, two or three streams on one mapping (#543)
+// ---------------------------------------------------------------------------
+
+// The formats above, and the shortest and longest latency setting
+constexpr Format kSharedFormats[] = {
+    {"48 kHz, 1 ms", 48, 384, 2400},
+    {"48 kHz, 125 us", 6, 384, 2400},
+    {"44.1 kHz, 1 ms, 2 ms latency", 48, 88, 2205},
+    {"44.1 kHz, 1 ms, 20 ms latency", 48, 882, 2205},
+    {"96 kHz, 125 us", 12, 768, 4800},
+    {"192 kHz, 1 ms, 2 ms latency", 192, 384, 9600},
+    {"192 kHz, 1 ms, 20 ms latency", 192, 3840, 9600},
+};
+
+constexpr uint32_t kUnrelated = 1500000000u;  // from timestamps that the shared mapping fits
+
+// One stream: what it sends, and how it plays
+struct SharedStream {
+    RtpPlacement placement;
+    const Format& format;
+    uint32_t ssrc;
+    uint32_t timestamp;
+    int64_t next{0};     // where the next packet plays if the stream doesn't move
+    int packets{0};
+    int refused{0};      // packets that didn't play
+    int jumps{0};        // packets that played anywhere but after the one before
+    RtpPlacement::Result last{};
+
+    SharedStream(const Format& f, NetworkTimeMapping& mapping, uint32_t source, uint32_t firstTimestamp)
+        : placement(f.config(), mapping), format(f), ssrc(source), timestamp(firstTimestamp) {}
+
+    void send(int64_t arrival) {
+        last = placement.place(timestamp, ssrc, format.frames, arrival);
+        timestamp += format.frames;
+        if (last.verdict == RtpPlacement::Verdict::Accepted) {
+            jumps += packets > 0 && last.position != next;
+            next = last.position;
+        } else {
+            ++refused;
+        }
+        next += format.frames;
+        ++packets;
+    }
+    // Streams that start together can be placed again once, when the first of
+    // them anchors the mapping. Count from here
+    void startCounting() { refused = jumps = 0; }
+    bool undisturbed() const { return refused == 0 && jumps == 0 && placement.reanchors() == 0; }
+};
+
+std::ostream& operator<<(std::ostream& out, const SharedStream& s) {
+    return out << "refused " << s.refused << ", jumps " << s.jumps << ", re-anchors " << s.placement.reanchors();
+}
+
+void testOwnAnchorStaysWhenAnotherStreamDrifts() {
+    std::cout << "A stream with its own anchor stays where it is when another one drifts (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int direction : {1, -1}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000);
+            SharedStream sameClock(f, mapping, 0xCCCC0003, 1000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            const int64_t start = 1000000;
+            const auto jitter = static_cast<int64_t>(f.linkOffset / 16);
+            int64_t largestStep = 0;
+            bool aligned = true;
+            // About 1000 ppm, for three times the drift that takes A out of its window
+            const auto packets = static_cast<int>(3 * f.linkOffset * 960 / f.frames);
+            for (int i = 0; i < packets; ++i) {
+                const int64_t now = start + int64_t{i} * f.frames;
+                const int64_t drift = direction * int64_t{i} * f.frames / 960;
+                const uint64_t before = a.placement.reanchors();
+                if (i == 20) b.startCounting();
+                a.send(now + drift + (i * 7 % 5) * jitter / 4);
+                if (a.placement.reanchors() != before) {
+                    const auto& why = a.placement.lastReanchor();
+                    CHECK(why.movedShared, f.name << ": A moves the shared mapping");
+                    largestStep = std::max<int64_t>(largestStep, std::llabs(why.offsetAfter - why.offsetBefore));
+                }
+                sameClock.send(now + drift + (i * 3 % 5) * jitter / 4);
+                aligned = aligned && (sameClock.last.verdict != RtpPlacement::Verdict::Accepted ||
+                                      a.last.verdict != RtpPlacement::Verdict::Accepted ||
+                                      sameClock.last.position == a.last.position);
+                b.send(now + (i % 5) * jitter / 4);
+            }
+            CHECK(a.placement.reanchors() + sameClock.placement.reanchors() >= 2,
+                  f.name << ": the shared mapping moves (" << a << ")");
+            CHECK(b.undisturbed(), f.name << ", drift " << direction << ": B plays on unmoved (" << b << ")");
+            CHECK(!sameClock.placement.hasOwnAnchor() && aligned,
+                  f.name << ", drift " << direction << ": a stream on A's clock goes along with it");
+            CHECK(largestStep <= f.linkOffset * 3 / 2 + 1,
+                  f.name << ": drift makes steps of up to 1.5 link offsets (" << largestStep << ")");
+        }
+    }
+}
+
+void testRestartLeavesOtherStreamsAlone() {
+    std::cout << "A sender that restarts moves no other stream (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const uint32_t restartAt : {3000000000u, 500000u}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000);
+            SharedStream follower(f, mapping, 0xCCCC0003, 1000);
+            SharedStream follower2(f, mapping, 0xDDDD0004, 1000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            int64_t now = 1000000;
+            const auto step = [&] {
+                a.send(now);
+                follower.send(now + 5);
+                follower2.send(now + 9);
+                b.send(now + 3);
+                now += f.frames;
+            };
+            for (int i = 0; i < 20; ++i) step();
+            for (SharedStream* s : {&a, &follower, &follower2, &b}) s->startCounting();
+            CHECK(!follower.placement.hasOwnAnchor() && b.placement.hasOwnAnchor(), f.name << ": the setup");
+            a.timestamp = restartAt;
+            for (int i = 0; i < 6 * f.runPackets(); ++i) {
+                // Another sender's packet is the first the follower gets after every move
+                follower.placement.place(77, 0xEEEE0005, f.frames, now);
+                step();
+                follower.placement.place(77, 0xEEEE0005, f.frames, now);
+            }
+            CHECK(a.refused == f.runPackets() - 1 && a.placement.reanchors() == 1,
+                  f.name << ": A plays again after 50 ms, and goes on (" << a << ")");
+            CHECK(follower.undisturbed(), f.name << ": a stream on the shared mapping plays on unmoved (" << follower << ")");
+            CHECK(follower2.undisturbed() && follower2.last.position == follower.last.position,
+                  f.name << ": so does another, still aligned with it (" << follower2 << ")");
+            CHECK(b.undisturbed(), f.name << ": and one with its own anchor (" << b << ")");
+        }
+    }
+}
+
+// A jump of up to two link offsets looks like drift, so the streams on the
+// shared mapping go along, and out of their windows. They must not move the
+// mapping back: each side would push the other out in turn
+void testJumpThatLooksLikeDriftSettles() {
+    std::cout << "After a jump of 1.1 to 1.9 link offsets every stream plays on (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int tenths : {11, 15, 19, -11, -15, -19}) {
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream follower(f, mapping, 0xCCCC0003, 1000000);
+            SharedStream follower2(f, mapping, 0xDDDD0004, 1000000);
+            SharedStream b(f, mapping, kSsrcB, kUnrelated);
+            int64_t now = 1000000;
+            const auto step = [&] {
+                a.send(now);
+                follower.send(now + 1);
+                follower2.send(now + 2);
+                b.send(now + 3);
+                now += f.frames;
+            };
+            for (int i = 0; i < 20; ++i) step();
+            for (SharedStream* s : {&a, &follower, &follower2, &b}) s->startCounting();
+            a.timestamp += static_cast<uint32_t>(f.linkOffset * tenths / 10);
+            for (int i = 0; i < 20 * f.runPackets(); ++i) step();
+            CHECK(a.refused == f.runPackets() - 1 && a.placement.reanchors() == 1,
+                  f.name << ", " << tenths << ": A is silent for 50 ms once (" << a << ")");
+            for (const SharedStream* s : {&follower, &follower2}) {
+                CHECK(s->refused < f.runPackets() && s->placement.reanchors() == 1 && s->jumps == 0,
+                      f.name << ", " << tenths << ": so is a stream on the shared mapping, and then plays where it did ("
+                             << *s << ")");
+            }
+            CHECK(follower.last.position == follower2.last.position,
+                  f.name << ", " << tenths << ": two of them stay aligned");
+            CHECK(b.undisturbed(), f.name << ", " << tenths << ": one with its own anchor plays on (" << b << ")");
+        }
+    }
+}
+
+// Pushed out from a place near the edge of its window, a stream must not go
+// back there: a little more jitter would take its packets outside
+void testStreamNearTheEdgeIsPlacedAnew() {
+    std::cout << "A stream that is pushed out from the edge of its window is placed anew (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // it arrives late, or early
+            NetworkTimeMapping mapping;
+            SharedStream a(f, mapping, kSsrcA, 1000000);
+            SharedStream b(f, mapping, kSsrcB, 1000000);
+            const int64_t link = f.linkOffset;
+            const int jumpAt = 20;
+            const int settled = jumpAt + 3 * f.runPackets();
+            for (int i = 0; i < settled + 4 * f.runPackets(); ++i) {
+                const int64_t now = 1000000 + int64_t{i} * f.frames;
+                if (i == jumpAt) {
+                    CHECK(b.refused == 0 && !b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup (" << b << ")");
+                    a.timestamp += static_cast<uint32_t>(side * link * 3 / 2);
+                }
+                if (i == settled) b.startCounting();
+                a.send(now);
+                // 1/16 to 3/16 of a link offset from the edge, and at last over it
+                const int64_t off = link * 13 / 16 + (i * 7 % 5) * link / 32 + (i >= settled ? link / 8 : 0);
+                b.send(now + side * off);
+            }
+            CHECK(b.placement.hasOwnAnchor() && b.placement.reanchors() == 1,
+                  f.name << ", side " << side << ": it gets its own anchor once (" << b << ")");
+            const int64_t after = b.placement.lastReanchor().marginAfter;
+            CHECK(after == link, f.name << ", side " << side << ": in the middle of its window (" << after << ")");
+            CHECK(b.refused == 0 && b.jumps == 0, f.name << ", side " << side << ": and loses no more packets (" << b << ")");
+        }
+    }
+}
+
+// A stream with its own anchor drifts out of its window, at a moment when its
+// packets happen to fit the shared mapping. A late packet or two on the way
+// must not pass for a jump of its timestamps, or it would go over to the
+// mapping of another clock
+void testLatePacketOfADriftingStreamIsNoJump() {
+    std::cout << "A late packet doesn't take a drifting stream to the shared mapping (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        for (const int side : {1, -1}) {  // its packets come later and later, or earlier
+            for (const int late : {1, 2}) {
+                NetworkTimeMapping mapping;
+                const int64_t link = f.linkOffset;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                // Out of the shared window by half a link offset, until it has drifted
+                SharedStream b(f, mapping, kSsrcB, 1000000 + static_cast<uint32_t>(side * link * 3 / 2));
+                int refusedAt = -1;
+                const auto packets = static_cast<int>(3 * link * 240 / f.frames / 2);
+                for (int i = 0; i < packets; ++i) {
+                    const int64_t now = 1000000 + int64_t{i} * f.frames;
+                    a.send(now);
+                    if (i == 10) CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ": the setup");
+                    const bool isLate = refusedAt >= 0 && (i == refusedAt + 10 || (late == 2 && i == refusedAt + 30));
+                    b.send(now + side * int64_t{i} * f.frames / 240 + (isLate ? link * 3 / 4 : 0));
+                    if (refusedAt < 0 && b.refused > 0) refusedAt = i;
+                }
+                CHECK(refusedAt > 0 && b.placement.reanchors() == 1,
+                      f.name << ", side " << side << ": it drifts out once (" << b << ")");
+                CHECK(b.placement.hasOwnAnchor(), f.name << ", side " << side << ", " << late << " late: it keeps its own anchor");
+                CHECK(b.last.verdict == RtpPlacement::Verdict::Accepted && a.undisturbed(),
+                      f.name << ", side " << side << ": both play on (" << a << ")");
+            }
+        }
+    }
+}
+
+// The streams of one sender restart with it. They were aligned and must be
+// again, also if one of them restarts after the first has moved the mapping
+void testStreamsThatRestartTogetherStayAligned() {
+    std::cout << "Streams of one sender are aligned again after it restarts (#543)" << std::endl;
+    for (const Format& f : kSharedFormats) {
+        const auto tenth = static_cast<int32_t>(f.linkOffset / 10);
+        for (const int32_t jump : {2000000000, 19 * tenth, 15 * tenth, 11 * tenth, -11 * tenth, -15 * tenth, -19 * tenth}) {
+            for (const int later : {0, 3, 2 * f.runPackets()}) {
+                NetworkTimeMapping mapping;
+                SharedStream a(f, mapping, kSsrcA, 1000000);
+                SharedStream a2(f, mapping, kSsrcB, 1000000);
+                int64_t now = 1000000;
+                const int packets = 6 * f.runPackets();
+                for (int i = 0; i < 20 + packets; ++i, now += f.frames) {
+                    if (i == 20) a.timestamp += static_cast<uint32_t>(jump);
+                    if (i == 20 + later) a2.timestamp = a.timestamp;
+                    a.send(now);
+                    a2.send(now + 1);
+                }
+                CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a2.last.verdict == RtpPlacement::Verdict::Accepted &&
+                          a.last.position == a2.last.position,
+                      f.name << ", jump " << jump << ", " << later << " packets later: aligned ("
+                             << a.last.position - a2.last.position << " off)");
+                CHECK(!a.placement.hasOwnAnchor() && !a2.placement.hasOwnAnchor(),
+                      f.name << ", jump " << jump << ", " << later << " packets later: both on the shared mapping");
+                // The first one's jump can silence it once, and its own once more
+                CHECK(a2.refused < 2 * f.runPackets(), f.name << ": the second is silent for 100 ms at most (" << a2 << ")");
+            }
+        }
+    }
+}
+
+// A restart and another stream's move at the same moment: A read the offset,
+// and the other thread moves it before A does (#112, #275)
+void testRestartThatLosesTheRaceLeavesOthersAlone() {
+    std::cout << "Two senders that restart at the same moment move no other stream (#543)" << std::endl;
+    const Format& f = kSharedFormats[0];
+    NetworkTimeMapping mapping;
+    SharedStream a(f, mapping, kSsrcA, 1000);
+    SharedStream b(f, mapping, kSsrcB, kUnrelated);
+    SharedStream follower(f, mapping, 0xCCCC0003, 1000);
+    int64_t now = 1000000;
+    const auto step = [&] {
+        a.send(now);
+        follower.send(now + 5);
+        b.send(now + 3);
+        now += f.frames;
+    };
+    for (int i = 0; i < 20; ++i) step();
+    for (SharedStream* s : {&a, &b, &follower}) s->startCounting();
+    const int64_t before = mapping.offset();
+    int64_t winner = 0;
+    mapping.beforeReanchorIf = [&](NetworkTimeMapping& m) {
+        winner = before + 700000;
+        CHECK(m.reanchorIf(before, winner), "the other stream moves the mapping first");
+    };
+    a.timestamp = 3000000000u;
+    for (int i = 0; i < 6 * f.runPackets(); ++i) step();
+    CHECK(winner != 0 && mapping.offset() == winner, "the winner's offset stands");
+    CHECK(a.last.verdict == RtpPlacement::Verdict::Accepted && a.placement.hasOwnAnchor(),
+          "A plays by an anchor of its own (" << a << ")");
+    CHECK(a.refused <= 2 * f.runPackets(), "after a second run at most (" << a << ")");
+    CHECK(follower.undisturbed() && b.undisturbed(), "the others play on (" << follower << "; " << b << ")");
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,6 +1948,13 @@ int main() {
     testStreamsShareAlignment();
     testUnrelatedClockGetsOwnAnchor();
     testUnconfirmedStreamIsPlacedAgain();
+    testOwnAnchorStaysWhenAnotherStreamDrifts();
+    testRestartLeavesOtherStreamsAlone();
+    testJumpThatLooksLikeDriftSettles();
+    testStreamNearTheEdgeIsPlacedAnew();
+    testLatePacketOfADriftingStreamIsNoJump();
+    testStreamsThatRestartTogetherStayAligned();
+    testRestartThatLosesTheRaceLeavesOthersAlone();
     testDriftIsBounded();
     testStallAndBurstDoesNotReanchor();
     testStallWithSteadyLateRunDoesNotReanchor();
