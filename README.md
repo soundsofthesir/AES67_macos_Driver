@@ -313,7 +313,7 @@ An option or argument that a command doesn't have is an error: `aes67ctl` names 
 
 For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
 
-- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
+- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. A receive stream whose interface the Mac doesn't have gets `interface not found` on its line and doesn't change it either, but it makes `doctor` fail. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
 - `doctor`: a line starts with `FAIL`, as for a `streams.json` or `ptp.json` that it can't use. A line that starts with `warn` doesn't change the exit code. A file that it can't read without `sudo` gets a `warn` line.
 - Both: the driver isn't loaded.
 
