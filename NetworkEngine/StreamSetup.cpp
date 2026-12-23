@@ -17,8 +17,6 @@ namespace Setup {
 namespace {
 
 constexpr uint32_t kSampleRate = 48000;
-constexpr double kPacketTimeMs = 1.0;
-constexpr uint8_t kPayloadType = 97;
 /// Room for what the driver adds to a send stream's SDP when it announces it:
 /// the clock reference, the media clock and a longer version number
 constexpr size_t kAnnouncedExtraBytes = 200;
@@ -47,6 +45,12 @@ bool validate(const StreamRequest& request, const std::string& interfaceAddress,
         return fail(error, request.networkInterface + " has no IPv4 address");
     }
     return true;
+}
+
+/// Why the driver refuses `sdp` when it loads the stream (StreamManager), or empty
+std::string driverProblem(const SDPSession& sdp) {
+    const auto errors = sdp.getValidationErrors();
+    return errors.empty() ? packetSizeProblem(sdp) : errors.front();
 }
 
 uint32_t randomSessionID() {
@@ -316,13 +320,21 @@ std::optional<PersistedStreamConfig> buildStream(const StreamRequest& request,
     sdp.connectionAddress = request.group;
     sdp.port = request.port;
     sdp.ttl = request.ttl;
-    sdp.encoding = "L24";
-    sdp.payloadType = kPayloadType;
-    sdp.sampleRate = kSampleRate;
+    sdp.encoding = request.encoding;
+    sdp.payloadType = request.payloadType;
+    sdp.sampleRate = request.sampleRate;
     sdp.numChannels = request.channels;
-    sdp.ptime = kPacketTimeMs;
-    sdp.framecount = static_cast<uint32_t>(kSampleRate * kPacketTimeMs / 1000.0);
+    sdp.ptime = request.packetTimeMs;
     sdp.direction = send ? "sendonly" : "recvonly";
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver refuses it: " + forLog(problem, 256));
+        return std::nullopt;
+    }
+    if (!isDeviceRate(sdp.sampleRate)) {
+        fail(error, "the device can't run at " + rateText(sdp.sampleRate));
+        return std::nullopt;
+    }
+    sdp.framecount = framesPerPacket(sdp);
     if (send) {
         sdp.sessionID = randomSessionID();
         sdp.sessionVersion = 1;
@@ -375,11 +387,8 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
     SDPSession sdp = announced;
     sdp.direction = "recvonly";
     if (sdp.sessionName.empty()) sdp.sessionName = sdp.connectionAddress;
-    auto problems = sdp.getValidationErrors();
-    // The driver refuses these when it loads the stream (StreamManager)
-    if (const std::string tooBig = packetSizeProblem(sdp); !tooBig.empty()) problems.push_back(tooBig);
-    if (!problems.empty()) {
-        fail(error, "the driver can't receive it: " + forLog(problems.front(), 256));
+    if (const std::string problem = driverProblem(sdp); !problem.empty()) {
+        fail(error, "the driver can't receive it: " + forLog(problem, 256));
         return std::nullopt;
     }
 
@@ -513,6 +522,13 @@ std::string rateText(uint32_t sampleRate) {
     char text[32];
     std::snprintf(text, sizeof(text), "%g kHz", sampleRate / 1000.0);
     return text;
+}
+
+std::string rateClash(const std::vector<SavedStreamEntry>& entries, uint32_t sampleRate) {
+    const auto rate = startRate(entries);
+    if (!rate || *rate == sampleRate) return {};
+    return "it is " + rateText(sampleRate) + ", and the streams already set up here run the device at " +
+           rateText(*rate);
 }
 
 std::string silencedByRate(const std::vector<SavedStreamEntry>& before, const std::vector<SavedStreamEntry>& after) {

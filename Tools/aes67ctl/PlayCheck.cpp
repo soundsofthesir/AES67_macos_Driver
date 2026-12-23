@@ -50,16 +50,14 @@ std::string ptpProblem(const SDPSession& sdp, const std::optional<PtpHere>& ptp)
     return "";
 }
 
-/// The rate the driver starts at for `streams`, leaving out the entry `sdp`
-/// would replace. nullopt if there are none, as then the new stream's own
-/// rate is used.
-std::optional<uint32_t> rateInUse(std::vector<SavedStreamEntry> streams, const SDPSession& sdp) {
+/// `streams` without the entry `sdp` would replace
+std::vector<SavedStreamEntry> besides(std::vector<SavedStreamEntry> streams, const SDPSession& sdp) {
     const auto replaced = [&sdp](const SavedStreamEntry& entry) {
         return entry.config && Setup::directionOf(entry) == Setup::Direction::Receive &&
                entry.config->sdp.connectionAddress == sdp.connectionAddress && entry.config->sdp.port == sdp.port;
     };
     streams.erase(std::remove_if(streams.begin(), streams.end(), replaced), streams.end());
-    return Setup::startRate(streams);
+    return streams;
 }
 
 /// What stops the driver from taking the stream at all: its address, format
@@ -68,12 +66,7 @@ std::string formatProblem(const SDPSession& sdp, const ThisMac& mac) {
     std::string error;
     if (!Setup::buildAnnouncedReceive(sdp, mac.networkInterface, 0, &error)) return error;
     if (!Setup::isDeviceRate(sdp.sampleRate)) return "the device can't run at " + Setup::rateText(sdp.sampleRate);
-    const auto rate = mac.streams ? rateInUse(*mac.streams, sdp) : std::nullopt;
-    if (rate && *rate != sdp.sampleRate) {
-        return "it is " + Setup::rateText(sdp.sampleRate) + ", and the streams already set up here run the device at " +
-               Setup::rateText(*rate);
-    }
-    return "";
+    return mac.streams ? Setup::rateClash(besides(*mac.streams, sdp), sdp.sampleRate) : "";
 }
 
 std::string inputsProblem(const SDPSession& sdp, const ThisMac& mac) {

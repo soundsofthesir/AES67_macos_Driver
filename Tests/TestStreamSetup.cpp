@@ -109,6 +109,60 @@ void testReceiveStream() {
     CHECK(config->mapping.deviceChannelStart == 0 && config->sdp.numChannels == 1, "one channel on input 1");
 }
 
+void testReceiveFormat() {
+    std::cout << "#580: a receive stream added by its group can have another format" << std::endl;
+    const PersistedStreamConfig plain = build(receiveRequest());
+    PersistedStreamConfig expected = plain;
+    expected.sdp = SDPSession{};
+    expected.sdp.sessionName = "239.69.1.1";
+    expected.sdp.connectionAddress = "239.69.1.1";
+    expected.sdp.payloadType = 97;
+    expected.sdp.framecount = 48;
+    CHECK(StreamConfigManager::configToJSON(plain).dump() == StreamConfigManager::configToJSON(expected).dump(),
+          "without a format it is saved as before: 97, L24, 48 kHz, 1 ms");
+
+    StreamRequest request = receiveRequest();
+    request.payloadType = 98;
+    request.encoding = "L16";
+    request.sampleRate = 96000;
+    request.packetTimeMs = 0.125;
+    const auto read = reread({{build(request), StreamConfigManager::configToJSON(build(request))}});
+    CHECK(read.size() == 1 && read[0].config, "the driver reads the entry back");
+    if (read.size() == 1 && read[0].config) {
+        const SDPSession& sdp = read[0].config->sdp;
+        CHECK(sdp.payloadType == 98 && sdp.encoding == "L16" && sdp.sampleRate == 96000 && sdp.ptime == 0.125 &&
+                  sdp.framecount == 12,
+              "with the format asked for, and 12 frames in a packet");
+    }
+    request = receiveRequest();
+    request.packetTimeMs = 0.333;
+    CHECK(build(request).sdp.framecount == 16, "333 us is 16 frames");
+
+    const auto refused = [](const StreamRequest& wrong, const std::string& expectedError) {
+        std::string error;
+        CHECK(!buildStream(wrong, "", &error) && error.find(expectedError) != std::string::npos,
+              "expected <" << expectedError << ">, got <" << error << ">");
+    };
+    request = receiveRequest();
+    request.encoding = "AM824";
+    refused(request, "Unsupported encoding: AM824");
+    request = receiveRequest();
+    request.payloadType = 11;
+    refused(request, "Payload type must be 96-127");
+    request = receiveRequest();
+    request.packetTimeMs = 20;
+    refused(request, "Packet time (ptime)");
+    request = receiveRequest();
+    request.sampleRate = 32000;
+    refused(request, "the device can't run at 32 kHz");
+    request = receiveRequest();
+    request.sampleRate = 96000;
+    request.channels = 8;
+    refused(request, "8 channels don't fit in one packet");
+    request.packetTimeMs = 0.25;
+    CHECK(build(request).sdp.framecount == 24, "8 channels at 96 kHz fit in shorter packets");
+}
+
 void testInvalidRequests() {
     std::cout << "Requests that can't be a stream are refused with a reason" << std::endl;
     const auto refused = [](StreamRequest request, const std::string& address, const std::string& expected) {
@@ -317,6 +371,16 @@ void testAddingAtAnotherRateSilencesSavedStreams() {
     CHECK(silencedByRate(off, withStream(off, sendRequest(), 48000)).empty(), "a disabled stream doesn't play anyway");
     const auto odd = withStream({}, receiveRequest(), 32000);
     CHECK(silencedByRate(odd, withStream(odd, sendRequest(), 48000)).empty(), "nor does one the device can't run at");
+}
+
+void testRateClash() {
+    std::cout << "#580: a stream at another rate than the device's would be silent" << std::endl;
+    const auto normal = withStream({}, receiveRequest(), 48000);
+    CHECK(rateClash({}, 96000).empty(), "no streams, no clash");
+    CHECK(rateClash(normal, 48000).empty(), "nor at the same rate");
+    const std::string why = rateClash(withStream(normal, receiveRequest("239.69.1.9"), 96000), 96000);
+    CHECK(why.find("it is 96 kHz") == 0 && why.find("run the device at 48 kHz") != std::string::npos, "got: " << why);
+    CHECK(rateClash(withStream(normal, receiveRequest(), 96000), 96000).empty(), "the only stream is replaced");
 }
 
 void testClockSourceOf() {
@@ -927,6 +991,7 @@ int main() {
     testNameMustFitTheAnnouncement();
     testEachStreamGetsItsOwnIDs();
     testReceiveStream();
+    testReceiveFormat();
     testInvalidRequests();
     testAddReplacesTheSameStream();
     testReplacingKeepsTheTrim();
@@ -935,6 +1000,7 @@ int main() {
     testStreamAlreadyOnDisabledChannelsStays();
     testFirstFreeChannel();
     testAddingAtAnotherRateSilencesSavedStreams();
+    testRateClash();
     testClockSourceOf();
     testUnreadableEntriesAreKept();
     testRemoveByGroup();
