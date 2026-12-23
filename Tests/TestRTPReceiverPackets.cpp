@@ -7,6 +7,7 @@
 // waits or depends on the machine's speed.
 //
 
+#include "../NetworkEngine/Clock/ClockSourceSetting.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "RTPReceiverTestAccess.h"
 #include "RxTestSupport.h"
@@ -86,8 +87,9 @@ class Bench {
 public:
     enum class Mapping { Ptp, ByArrival };
 
-    explicit Bench(const SDPSession& sdp, uint16_t deviceChannel = 0, Mapping mapping = Mapping::Ptp)
-        : receiver(sdp, makeMapping(sdp, deviceChannel), harness.context()) {
+    explicit Bench(const SDPSession& sdp, uint16_t deviceChannel = 0, Mapping mapping = Mapping::Ptp,
+                   RecoveredClockSource* recovery = nullptr, const std::string& clockStream = {})
+        : receiver(sdp, makeMapping(sdp, deviceChannel), contextWith(recovery, clockStream)) {
         testNowNs = kStartNs;
         RTPReceiverTestAccess::setClock(receiver, [] { return testNowNs; });
         harness.clock.reset(kStartHost, 0, 1.0 / static_cast<double>(kTicksPerSample));
@@ -139,6 +141,14 @@ public:
 
     RxHarness harness;
     RTPReceiver receiver;
+
+private:
+    RxContext contextWith(RecoveredClockSource* recovery, const std::string& clockStream) {
+        RxContext context = harness.context();
+        context.clockRecovery = recovery;
+        context.clockStream = clockStream;
+        return context;
+    }
 };
 
 RTP::RTPPacket header(uint16_t sequence, uint32_t timestamp, uint32_t ssrc = kSsrc) {
@@ -484,6 +494,48 @@ void testAnotherSender() {
     CHECK(bench.plays(positionOf(7), l24Of(0x10)), "packets play again once the mapping is the clock's");
 }
 
+// #541: which of two streams the clock follows with each "clockSource". The
+// context is set up as AES67Device sets it up
+void testClockSource() {
+    std::cout << "#541: clockSource decides which stream the clock follows" << std::endl;
+    const SDPSession firstSdp = makeSdp();
+    SDPSession secondSdp = makeSdp();
+    secondSdp.connectionAddress = "239.69.96.2";
+    const std::string second = ClockSourceSetting::streamKey(secondSdp.connectionAddress, secondSdp.port);
+    enum Which { None, First, Second };
+    const struct {
+        std::string source;
+        Which afterFirst, afterBoth, afterSilence;
+    } cases[] = {
+        {"auto", First, First, Second},  // the second takes over from the silent first
+        {second, None, Second, Second},
+        {"mac", None, None, None},
+        {"ptp", None, None, None},
+    };
+    for (const auto& c : cases) {
+        const auto setting = ClockSourceSetting::parse(c.source);
+        CHECK(setting.has_value(), c.source << " is a clock source");
+        if (!setting) continue;
+        // 1024 ticks a sample at 48 kHz is 49,152,000 a second
+        RecoveredClockSource recovery(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{15625, 768});
+        RecoveredClockSource* const used = setting->usesStreams() ? &recovery : nullptr;
+        Bench one(firstSdp, 0, Bench::Mapping::Ptp, used, setting->stream);
+        Bench two(secondSdp, 2, Bench::Mapping::Ptp, used, setting->stream);
+        const auto follows = [&](Which which) {
+            const void* const expected = which == First ? &one.receiver : which == Second ? &two.receiver : nullptr;
+            return recovery.reference() == expected;
+        };
+        deliverPacket(one, 0);
+        CHECK(follows(c.afterFirst), c.source << ": after the first stream's packet");
+        deliverPacket(two, 0);
+        CHECK(follows(c.afterBoth), c.source << ": after the second's");
+        for (int n = 1; n <= 1100; ++n) deliverPacket(two, n);  // 1.1 s without the first
+        CHECK(follows(c.afterSilence), c.source << ": after a silence of the first");
+        for (int n = 1101; n <= 1110; ++n) deliverPacket(one, n);
+        CHECK(follows(c.afterSilence), c.source << ": the first is back");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -498,6 +550,7 @@ int main() {
     testPlacedByTimestampUnderPtp();
     testPlacedByArrivalWithoutPtp();
     testAnotherSender();
+    testClockSource();
 
     std::cout << "\nRTPReceiver packets: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
