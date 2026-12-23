@@ -66,7 +66,10 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 /// device channels overlap another entry of the same direction, disabled
 /// ones included. Only channels that an enabled entry it replaces already
 /// shares with a disabled one may stay shared. The new entry keeps the
-/// "trimDb" of the one it replaces.
+/// "trimDb" of the one it replaces. A send stream also keeps its session ID,
+/// with a higher version. A receive stream keeps its source address, unless
+/// `stream` has one, comes from another sender's description, or is on
+/// another interface (#629).
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);
@@ -92,6 +95,10 @@ std::optional<std::vector<StreamRequest>> sendParts(const StreamRequest& request
 /// session IDs the first's + k. The driver keeps session IDs when it saves
 /// the file, so files written before this rule follow it too. An entry that
 /// can't be read is part of a split only if those fields can still be read.
+///
+/// The first part keeps the session ID of the send stream it replaces, and the
+/// others count on from it. All get new ones if another send stream has one
+/// of those.
 ///
 /// The parts of an earlier add of the same name with its first part on the
 /// same address and port are replaced, every part of it; another entry on

@@ -561,6 +561,7 @@ void printAdded(const Setup::StreamRequest& request, const std::vector<SavedStre
     if (!kept.empty()) kept += " kept from the stream it replaces";
     std::string replaced = replacedElsewhereText(before, request, interfaceFor);
     if (!replaced.empty()) replaced = "  " + replaced;
+    if (const std::string saved = savedFieldText(before, entries, request); !saved.empty()) replaced += "  " + saved;
     std::cout << (request.direction == Setup::Direction::Send ? "send     " : "receive  ") << request.group << "  "
               << request.channels << " ch  "
               << (request.direction == Setup::Direction::Send ? "outputs " : "inputs ")

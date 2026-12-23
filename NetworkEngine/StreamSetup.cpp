@@ -237,14 +237,54 @@ bool isReplacedBy(const SavedStreamEntry& entry, const PersistedStreamConfig& st
            entry.config->sdp.port == stream.sdp.port;
 }
 
-/// `stream` with the trim of the entry it replaces, if there is one: it
-/// belongs to the device at the other end, which stays the same (#172)
-PersistedStreamConfig withSavedTrim(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing) {
+/// Whether the receive stream `stream` can keep the source address of the entry
+/// `saved` that it replaces: it names no sender of its own, and is on the same
+/// network as far as the settings tell. Another network has other addresses,
+/// and with the old one the stream would stay silent
+bool canKeepSource(const PersistedStreamConfig& saved, const PersistedStreamConfig& stream) {
+    const std::string& source = saved.sdp.sourceAddress;
+    if (!stream.sdp.sourceAddress.empty() || !isIPv4(source) || source == "0.0.0.0") return false;
+    // A sender's own description that names no source address, from another sender
+    if (!stream.sdp.originAddress.empty() && stream.sdp.originAddress != source) return false;
+    const std::string& setting = saved.networkInterface;
+    return setting == stream.networkInterface || setting.empty() || setting == "auto" || isIPv4(setting);
+}
+
+/// `stream` with what it keeps of the entry it replaces, if there is one. The
+/// trim belongs to the device at the other end, which stays the same (#172).
+/// Receivers know a send stream by its session ID, and with a new one could
+/// list it twice; its version goes up, as the description can differ (#629)
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing) {
     const Direction direction = directionOf({stream, {}});
+    std::string source = stream.sdp.sourceAddress;
     for (const auto& entry : existing) {
-        if (isReplacedBy(entry, stream, direction)) stream.trimDb = entry.config->trimDb;
+        if (!isReplacedBy(entry, stream, direction)) continue;
+        const SDPSession& saved = entry.config->sdp;
+        stream.trimDb = entry.config->trimDb;
+        if (direction == Direction::Receive) {
+            if (canKeepSource(*entry.config, stream)) source = saved.sourceAddress;
+        } else if (saved.sessionID != 0) {
+            stream.sdp.sessionID = saved.sessionID;
+            stream.sdp.sessionVersion = saved.sessionVersion + 1;
+        }
     }
+    stream.sdp.sourceAddress = source;
     return stream;
+}
+
+/// Whether no send stream in `others`, besides the one that `first` replaces,
+/// has the session ID of `first` or of one of the `count` parts it starts
+bool areSessionIDsFree(const std::vector<SavedStreamEntry>& others, const PersistedStreamConfig& first, size_t count) {
+    const uint64_t id = first.sdp.sessionID;
+    if (count > 1 && id > UINT32_MAX) return false;  // the parts count on in 32 bits
+    for (const auto& entry : others) {
+        if (directionOf(entry) != Direction::Send || isReplacedBy(entry, first, Direction::Send)) continue;
+        const auto other = rawSessionID(entry);
+        for (uint32_t i = 0; other && i < count; ++i) {
+            if (*other == (i == 0 ? id : partSessionID(static_cast<uint32_t>(id), i))) return false;
+        }
+    }
+    return true;
 }
 
 /// addStream(), for a stream that also replaces enabled entries already taken
@@ -305,7 +345,7 @@ bool hasSameFormat(const SDPSession& a, const SDPSession& b) {
 /// ptp.json's text as a JSON object, or nullopt with `error` set
 std::optional<JsonValue> ptpObject(const std::string& text, std::string* error) {
     std::string reason;
-    auto object = JsonValue::parse(text, &reason);
+    auto object = JsonValue::parse(withoutByteOrderMark(text), &reason);
     if (object && object->asObject()) return object;
     fail(error, object ? "not a JSON object" : "not valid JSON " + reason);
     return std::nullopt;
@@ -444,7 +484,7 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
 std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedStreamEntry>& existing,
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error) {
-    return addReplacing(existing, withSavedTrim(stream, existing),
+    return addReplacing(existing, withSavedFields(stream, existing),
                         DeviceChannels(StreamChannelMapper::kMaxDeviceChannels, false), error);
 }
 
@@ -521,12 +561,14 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
     for (size_t i = 0; i < parts->size(); ++i) {
         auto stream = buildStream((*parts)[i], interfaceAddress, error);
         if (!stream) return std::nullopt;
+        *stream = withSavedFields(*stream, existing);
         if (i == 0) {
-            firstSessionID = stream->sdp.sessionID;
+            while (!areSessionIDsFree(*result, *stream, parts->size())) stream->sdp.sessionID = randomSessionID();
+            firstSessionID = static_cast<uint32_t>(stream->sdp.sessionID);
         } else {
             stream->sdp.sessionID = partSessionID(firstSessionID, static_cast<uint32_t>(i));
         }
-        result = addReplacing(*result, withSavedTrim(*stream, existing), had, error);
+        result = addReplacing(*result, *stream, had, error);
         if (!result) return std::nullopt;
     }
     return result;
@@ -534,12 +576,11 @@ std::optional<std::vector<SavedStreamEntry>> addSendStream(const std::vector<Sav
 
 ClockSourceSetting clockSourceOf(const std::string& fileText) {
     if (StreamConfigManager::unknownVersion(fileText)) return {};
-    for (const auto& member : StreamConfigManager::fileSettings(fileText)) {
-        if (member.key != "clockSource") continue;
-        const std::string* text = member.value.asString();
-        return text ? ClockSourceSetting::parse(*text).value_or(ClockSourceSetting{}) : ClockSourceSetting{};
-    }
-    return {};
+    // find() takes the last one if the key is repeated, as it does for the driver
+    const JsonValue settings = JsonValue::object(StreamConfigManager::fileSettings(fileText));
+    const JsonValue* const value = settings.find("clockSource");
+    const std::string* const text = value ? value->asString() : nullptr;
+    return text ? ClockSourceSetting::parse(*text).value_or(ClockSourceSetting{}) : ClockSourceSetting{};
 }
 
 std::optional<uint32_t> startRate(const std::vector<SavedStreamEntry>& entries) {

@@ -482,6 +482,27 @@ void testSeveralInterfaces() {
     CHECK(replacedSend("192.0.2.7", "192.0.2.7").empty(), "nothing if it keeps its address");
     CHECK(replacedSend("en7", "10.0.0.7").empty(), "nor if it was set to the interface");
 
+    // What the stream keeps of the one it replaces (#629)
+    const auto savedField = [&](const SavedStreamEntry& before, const SavedStreamEntry& after) {
+        return savedFieldText({before}, {after}, request);
+    };
+    auto sent = stream("en7", "239.69.1.1");
+    sent.config->sdp.direction = "sendonly";
+    sent.config->sdp.sessionID = 5;
+    auto resent = sent;
+    CHECK(savedField(sent, resent) == "session ID 5 kept", "got: " << savedField(sent, resent));
+    resent.config->sdp.sessionID = 6;
+    CHECK(savedField(sent, resent).empty(), "nothing of a new session ID");
+    CHECK(savedFieldText({}, {sent}, request).empty(), "nor for a new stream");
+    request.direction = Setup::Direction::Receive;
+    auto heard = stream("en7", "239.69.1.1");
+    const auto anySender = heard;
+    heard.config->sdp.sourceAddress = "192.0.2.5";
+    CHECK(savedField(heard, heard) == "source address 192.0.2.5 kept", "got: " << savedField(heard, heard));
+    CHECK(savedField(heard, anySender) == "source address 192.0.2.5 not kept, so it plays any sender",
+          "got: " << savedField(heard, anySender));
+    CHECK(savedField(anySender, heard).empty() && savedField(anySender, anySender).empty(), "nothing without an old one");
+
     const auto withoutAddress = [&](bool isEnabled) {
         Facts facts = healthy();
         facts.interfaceName.clear();

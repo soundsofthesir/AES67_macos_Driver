@@ -6,6 +6,7 @@
 
 #include "Args.h"
 #include "Checks.h"
+#include "PlayCheck.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
@@ -110,6 +111,35 @@ inline std::string replacedElsewhereText(
         names += forLog(name, 64);
     }
     return names.empty() ? "" : "replaces the stream on " + names;
+}
+
+/// What the stream `request` added has of the one it replaced in `before`
+/// (#629): "session ID 5 kept" or "source address 10.0.0.5 kept". Without
+/// the old source address, any sender is played, so that is said too. "" if
+/// there is nothing to say. The trim isn't in it.
+inline std::string savedFieldText(const std::vector<SavedStreamEntry>& before,
+                                  const std::vector<SavedStreamEntry>& after, const Setup::StreamRequest& request) {
+    const auto find = [&request](const std::vector<SavedStreamEntry>& entries) {
+        const SDPSession* found = nullptr;
+        for (const auto& entry : entries) {
+            if (entry.config && Setup::directionOf(entry) == request.direction &&
+                entry.config->sdp.connectionAddress == request.group && entry.config->sdp.port == request.port) {
+                found = &entry.config->sdp;
+            }
+        }
+        return found;
+    };
+    const SDPSession* const old = find(before);
+    const SDPSession* const now = find(after);
+    if (!old || !now) return "";
+    if (request.direction == Setup::Direction::Send) {
+        const bool isKept = old->sessionID != 0 && old->sessionID == now->sessionID;
+        return isKept ? "session ID " + std::to_string(old->sessionID) + " kept" : "";
+    }
+    const std::string source = onlySender(*old);
+    if (source.empty()) return "";
+    if (source == onlySender(*now)) return "source address " + source + " kept";
+    return onlySender(*now).empty() ? "source address " + source + " not kept, so it plays any sender" : "";
 }
 
 /// What setup does with the Mac's default output.
