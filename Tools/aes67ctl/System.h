@@ -45,7 +45,17 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 bool restartCoreAudio(std::string* error);
 
 /// The driver's device, by UID and whatever its name, if Core Audio has it.
-std::optional<AudioObjectID> findDevice();
+/// `isCertain` is set to whether Core Audio listed every device, so that no
+/// device means there is none.
+std::optional<AudioObjectID> findDevice(bool* isCertain = nullptr);
+
+/// The driver as Core Audio has it now. Waits a few seconds at most: empty if
+/// Core Audio doesn't answer by then, see coreAudioHangs().
+DriverState driverState();
+
+/// Whether driverState() left a thread waiting for Core Audio. The process
+/// must then end with _exit(), as exit() would run beside that thread.
+bool coreAudioHangs();
 
 /// The installed driver bundle's version, "0.1.0 build 19", or "" if the
 /// driver isn't installed.
@@ -62,15 +72,12 @@ bool waitForDevice(std::chrono::seconds timeout);
 /// Make the driver's device the default output.
 bool setDefaultOutput(std::string* error);
 
-/// Whether the driver's device is the default output.
-bool isDefaultOutput();
-
 /// When coreaudiod (and so the driver) last started, as `log show --start`
 /// takes it ("2026-11-18 15:08:16"), or "" if it isn't running.
 std::string coreAudioStartTime();
 
 /// The driver's last PTP lock change, path delay message, and messages about
-/// another domain and an ignored grandmaster since `start` (see coreAudioStartTime).
+/// another domain, an ignored grandmaster and a failed start since `start` (see coreAudioStartTime).
 PtpLog lastPtpLog(const std::string& start);
 
 /// This Mac's short host name, for stream names.

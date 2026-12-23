@@ -201,6 +201,15 @@ void testProblems() {
     Facts noDriver = healthy();
     noDriver.driverInstalled = false;
     CHECK(mentions(diagnose(noDriver), Finding::Level::Fail, "driver not installed"), "a missing driver fails");
+    Facts notLoaded = healthy();
+    notLoaded.driver.loaded = false;
+    notLoaded.driver.isInstalled = true;
+    CHECK(mentions(diagnose(notLoaded), Finding::Level::Fail, "driver not loaded: run sudo aes67ctl restart"),
+          "a driver that isn't loaded fails (#576)");
+    Facts old = healthy();
+    old.driver = {true, true, "0.1.0 build 20", "0.1.0 build 19 (abc1234)", std::nullopt, {}, {}};
+    CHECK(!hasFailure(diagnose(old)) && mentions(diagnose(old), Finding::Level::Warn, "build 19 (abc1234) is running"),
+          "an older version that still runs warns (#576)");
 
     Facts rootOwned = healthy();
     rootOwned.configDirOwnedByDriver = false;
@@ -271,6 +280,61 @@ void testConfiguredInterfaces() {
     sharing.configured = {{"en9", "ptp.json", ""}};
     CHECK(mentions(diagnose(sharing), Finding::Level::Warn, "if it shares en9 (ptp.json)"),
           "sharing alone warns, as with --interface");
+}
+
+void testMissingInterfaces() {
+    std::cout << "#576: an interface that this Mac doesn't have" << std::endl;
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        return setting == "en1" ? setting : "";
+    };
+    const auto findings = [&](const std::string& setting, bool ptpOn, bool streamOn, const std::string& given = "") {
+        Ptp::Settings ptp;
+        ptp.enabled = ptpOn;
+        ptp.networkInterface = setting;
+        PersistedStreamConfig stream;
+        stream.enabled = streamOn;
+        stream.networkInterface = setting;
+        Facts facts = healthy();
+        facts.interfaceName = given;
+        facts.interfaceExists = false;
+        facts.configured = configuredInterfaces(ptp, {SavedStreamEntry{stream, {}}}, resolve);
+        return diagnose(facts);
+    };
+    using L = Finding::Level;
+    CHECK(mentions(findings("en9", true, true), L::Fail, "en9 (ptp.json, streams.json) not found"), "fails, once for both");
+    CHECK(mentions(findings("en9", false, true), L::Fail, "en9 (streams.json) not found"), "only the stream is on");
+    CHECK(mentions(findings("en9", true, false), L::Fail, "en9 (ptp.json) not found"), "only PTP is on");
+    CHECK(!hasFailure(findings("en9", false, false)), "no fault if both are off");
+    CHECK(!hasFailure(findings("auto", true, true)), "auto names no interface");
+    CHECK(!hasFailure(findings("en1", true, true)), "one that is there is fine");
+    CHECK(mentions(findings("x\033[2J", false, true), L::Fail, "x?[2J (streams.json)"), "no control characters");
+    const auto given = findings("en9", true, true, "en9");
+    CHECK(std::count_if(given.begin(), given.end(), [](const Finding& f) { return f.level == L::Fail; }) == 1,
+          "said once if --interface names it too");
+}
+
+void testDriverState() {
+    std::cout << "#576: what status says of the driver, volume and mute" << std::endl;
+    DriverState state;
+    CHECK(driverProblem(state).empty(), "nothing without an answer from Core Audio");
+    state.loaded = false;
+    CHECK(driverProblem(state).rfind("not installed", 0) == 0, "got: " << driverProblem(state));
+    state.isInstalled = true;
+    CHECK(driverProblem(state).rfind("not loaded: run sudo aes67ctl restart", 0) == 0, "got: " << driverProblem(state));
+    state.loaded = true;
+    state.installedVersion = "0.1.0 build 2";
+    CHECK(driverProblem(state).empty(), "nothing if the running version isn't known");
+    state.runningVersion = "0.1.0 build 2 (abc1234)";
+    CHECK(driverProblem(state).empty(), "nothing if the installed version runs");
+    state.runningVersion = "0.1.0 build 20 (abc1234)";
+    CHECK(driverProblem(state).rfind("0.1.0 build 20 (abc1234) is running, but 0.1.0 build 2 is installed: ", 0) == 0,
+          "got: " << driverProblem(state));
+    state.installedVersion.clear();
+    CHECK(driverProblem(state).empty(), "nothing if the installed version isn't known");
+
+    CHECK(levelText({}).empty(), "nothing for a direction that isn't silenced");
+    CHECK(levelText({true, false}) == "muted" && levelText({false, true}) == "volume 0" &&
+              levelText({true, true}) == "muted, volume 0", "muted and volume 0 are named");
 }
 
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
@@ -371,6 +435,37 @@ void testLockText() {
     CHECK(lockText(log, {}) == "no lock since coreaudiod started", "a log without PTP lines was read");
     log.lock = "locked to grandmaster G via M";
     CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
+
+    // #576: ptp.json keeps PTP off, or names an interface that is gone
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        return setting == "en1" ? setting : "";
+    };
+    const auto textFor = [&](const PtpFile& file) { return lockText({}, {}, ptpFileProblem(file, resolve)); };
+    PtpFile file;
+    CHECK(textFor(file) == "no lock since coreaudiod started", "a file that can't be read as this user says nothing");
+    file.state = PtpFile::State::None;
+    CHECK(textFor(file) == "off: no ptp.json", "got: " << textFor(file));
+    CHECK(lockText(log, {}, ptpFileProblem(file, resolve)) == log.lock, "a lock counts more than the file");
+    CHECK(lockText({}, mac, ptpFileProblem(file, resolve)).rfind("off: \"clockSource\"", 0) == 0, "clockSource first");
+    file.state = PtpFile::State::Unusable;
+    CHECK(textFor(file).rfind("off: ptp.json can't be used", 0) == 0, "got: " << textFor(file));
+    file.state = PtpFile::State::Read;
+    file.settings.networkInterface = "en9";
+    CHECK(textFor(file) == "off: ptp.json doesn't turn it on", "got: " << textFor(file));
+    file.settings.enabled = true;
+    CHECK(textFor(file) == "no lock: interface en9 in ptp.json not found", "got: " << textFor(file));
+    for (const char* setting : {"en1", "", "auto"}) {
+        file.settings.networkInterface = setting;
+        CHECK(textFor(file) == "no lock since coreaudiod started", "'" << setting << "' got: " << textFor(file));
+    }
+
+    const std::string failed = "2026-12-15 12:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] "
+                               "PTP: cannot start on 'en9', retrying: no such interface\n";
+    log = parsePtpLog(failed);
+    CHECK(log.cannotStart == "cannot start on 'en9', retrying: no such interface, logged 2026-12-15 12:00:00",
+          "a failed start is kept: " << log.cannotStart);
+    CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
+          "until a later line shows that it started");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
@@ -621,6 +716,9 @@ void testStatusText() {
               "got: " << statusText(send, heard, duration));
     }
     CHECK(statusText(send, {}, duration) == "auto  can't listen on the group", "a failed join is still said");
+    send.networkInterface = "gone0";
+    CHECK(statusText(send, {}, duration) == "gone0  interface not found", "got: " << statusText(send, {}, duration));
+    send.networkInterface = "auto";
 
     PersistedStreamConfig other = send;
     other.sdp.connectionAddress = "10.0.0.9";
@@ -1170,6 +1268,8 @@ int main() {
     testHealthyMac();
     testProblems();
     testConfiguredInterfaces();
+    testMissingInterfaces();
+    testDriverState();
     testPacketParsing();
     testPtpLog();
     testLockText();

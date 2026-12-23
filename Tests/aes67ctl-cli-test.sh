@@ -86,6 +86,13 @@ check "doctor only warns for an interface in the files that is a bridge" '[ $? -
 AES67_CONFIG_PATH="$DIR/bridge.json" "$CTL" setup --interface lo0 --send 239.69.250.9 --no-ptp --no-restart >"$DIR/out" 2>/dev/null
 check "setup accepts a bridge that has members" '[ $? -eq 0 ] && grep -qF "warn  lo0 is a bridge;" "$DIR/out" && grep -q "239.69.250.9" "$DIR/bridge.json"'
 unset AES67_IFCONFIG_PATH
+# An interface that this Mac doesn't have, for PTP that is on, then off (#576)
+echo '{"enabled": true, "interface": "gone0"}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor fails for an interface in the files that isn't there" '[ $? -eq 1 ] && grep -qF "FAIL  gone0 (ptp.json) not found" "$DIR/out"'
+echo '{"enabled": false, "interface": "gone0"}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "but not if PTP is off" '[ $? -eq 0 ] && ! grep -q gone0 "$DIR/out"'
 cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 echo "not json" >"$AES67_CONFIG_PATH"
@@ -292,12 +299,16 @@ rm -f "$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.253.2 --interface lo0 --no-restart >/dev/null
 sed -i.orig -e 's/"connectionAddress": "239.69.253.1"/"connectionAddress": "192.0.2.9"/' \
     -e 's/"networkInterface": "lo0"/"networkInterface": "127.0.0.1"/' "$AES67_CONFIG_PATH"
+echo '{"enabled": true, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status doesn't fail for a unicast send stream" '[ $? -eq 0 ] && grep -q "^send     192.0.2.9 .*  127.0.0.1  unicast, not probed$" "$DIR/out"'
 check "status listens on an interface set by its address" 'grep -q "^receive  239.69.253.2 .*  127.0.0.1  no packets" "$DIR/out"'
 if pgrep -x coreaudiod >/dev/null; then
     check "status says that it can't read the log" 'grep -q "^ptp      lock unknown: " "$DIR/out"'
 fi
+rm -f "$AES67_PTP_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that PTP is off without a ptp.json (#576)" '[ $? -eq 0 ] && grep -q "^ptp      off: no ptp.json$" "$DIR/out"'
 sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'
