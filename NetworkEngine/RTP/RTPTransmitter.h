@@ -12,6 +12,7 @@
 #include "TimingStats.h"
 #include "TxContext.h"
 #include "TxTimeline.h"
+#include <algorithm>
 #include <optional>
 #include "../../Driver/AudioThreadPriority.h"
 #include <thread>
@@ -120,7 +121,20 @@ public:
 
     /// Packets more than this many behind are skipped rather than sent late,
     /// so a descheduled thread leaves a gap instead of a burst.
+    /// This is the limit for packets of 1 ms or longer.
     static constexpr int64_t kMaxLatePackets = 4;
+
+    /// The same limit for packets of `framesPerPacket` frames. Packets under
+    /// 1 ms get as many as fit in the 4 ms that 1 ms packets have, so a thread
+    /// that is 0.5 ms late doesn't cost 125 us packets any audio (#540). At
+    /// most 16: AES67 wants a sender's jitter under 17 packet times (or 17 ms,
+    /// if that is less), and recommends that receivers buffer 20.
+    static constexpr int64_t maxLatePackets(uint32_t framesPerPacket, uint32_t sampleRate) {
+        constexpr int64_t kMaxLateMs = 4;
+        constexpr int64_t kMostLatePackets = 16;
+        return std::clamp(kMaxLateMs * sampleRate / (int64_t{1000} * framesPerPacket), kMaxLatePackets,
+                          kMostLatePackets);
+    }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     /// Tests only, not compiled into the driver: every start() fails, as on an
@@ -160,6 +174,7 @@ private:
     std::string startFailure_;
     const uint8_t dscp_;
     const uint32_t framesPerPacket_;
+    const int64_t maxLatePackets_;
     // Next packet's media position and RTP offset; kept across stop and
     // start so a restart does not erase the outage (#146)
     TxTimeline timeline_;
