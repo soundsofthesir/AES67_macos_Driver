@@ -409,8 +409,9 @@ static bool loopOnePattern(size_t patternFrames, size_t& mostHeard) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // A recognisable pattern; around it the transmitter sends silence (AES67
-    // requires continuous packets). Written 50 ms ahead of the transmitter. Any part it had sent before the write finished (the test
-    // thread was descheduled) went out as silence, and is excused below.
+    // requires continuous packets). Written 50 ms ahead of the transmitter. Any
+    // part it had sent before the write finished (the test thread was
+    // descheduled) went out as silence, and is excused below.
     std::array<float, kNumChannels> values{};
     values[0] = 0.25f;
     values[1] = -0.75f;
@@ -784,13 +785,14 @@ bool testLatePacketsAreJudgedByArrival() {
                 "A second stream that doesn't fit that timeline is judged by its own");
 
     RTPReceiver::PlacementStatistics counts;
-    TEST_ASSERT(excusedPackets(0, counts) == 0, "With no late packet nothing is excused");
+    TEST_ASSERT(TestSupport::excusedPackets(0, counts) == 0, "With no late packet nothing is excused");
     counts.lateDrops = 2;
-    TEST_ASSERT(excusedPackets(0, counts) == 0, "A drop is not excused if no packet arrived late");
-    TEST_ASSERT(excusedPackets(2, counts) == 2, "A late packet that was dropped is excused once");
+    TEST_ASSERT(TestSupport::excusedPackets(0, counts) == 0, "A drop is not excused if no packet arrived late");
+    TEST_ASSERT(TestSupport::excusedPackets(2, counts) == 2, "A late packet that was dropped is excused once");
     counts.missedPlayout = 1;
-    TEST_ASSERT(excusedPackets(3, counts) == 3, "A late packet that also missed playout is excused once");
-    TEST_ASSERT(excusedPackets(2, counts) == 3, "A packet that arrived on time and missed playout is excused too");
+    TEST_ASSERT(TestSupport::excusedPackets(3, counts) == 3, "A late packet that also missed playout is excused once");
+    TEST_ASSERT(TestSupport::excusedPackets(2, counts) == 3,
+                "A packet that arrived on time and missed playout is excused too");
 
     // Up to 48 silent samples for each excused packet, and none without one
     const auto carriesWith = [](size_t silentSamples, size_t excusedCount) {
