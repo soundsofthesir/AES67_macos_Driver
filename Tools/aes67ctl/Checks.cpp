@@ -271,7 +271,10 @@ std::vector<Finding> diagnose(const Facts& facts) {
     }
     addBridge(findings, name, name, facts.bridge, facts.internetSharing);
     for (const auto& [group, routed] : facts.groupRoutes) {
-        if (!routed.empty() && routed != name) {
+        // One on "auto" that a VPN takes has its warning above
+        const bool isWarned = isVpn(routed) && std::find(facts.autoRoutes.begin(), facts.autoRoutes.end(),
+                                                         std::make_pair(group, routed)) != facts.autoRoutes.end();
+        if (!routed.empty() && routed != name && !isWarned) {
             add(findings, L::Warn,
                 group + " routes via " + routed + ", not " + name +
                     ". The driver uses " + name + " directly; other multicast tools on this Mac won't");

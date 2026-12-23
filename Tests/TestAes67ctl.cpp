@@ -528,6 +528,14 @@ void testSeveralInterfaces() {
         CHECK(!hasFailure(diagnose(facts)) &&
                   mentions(diagnose(facts), Finding::Level::Warn, "239.69.1.4 routes via utun4, which looks like a VPN"),
               "a VPN that takes a stream warns, with --interface <" << given << ">");
+        facts.groupRoutes = {{"239.69.1.4", "utun4"}, {"239.69.1.7", "utun4"}};
+        const auto both = diagnose(facts);
+        CHECK(std::count_if(both.begin(), both.end(), [](const Finding& finding) {
+                  return finding.text.find("239.69.1.4 routes via") != std::string::npos;
+              }) == 1, "and once, also for a group given with --group");
+        CHECK(mentions(both, Finding::Level::Warn, "239.69.1.7 routes via utun4, not") == (std::string(given) == "en9"),
+              "a group whose stream has an interface keeps its own warning");
+        facts.groupRoutes.clear();
         facts.autoRoutes = autoRoutes(moving, resolve);
         CHECK(!mentions(diagnose(facts), Finding::Level::Warn, "routes via"), "another network doesn't");
     }
