@@ -360,11 +360,13 @@ double movedByLowReplyUs(const LowReplyWhileKept& c, uint32_t seed) {
 }
 
 // The low reply is near the path delay, which reads low too. Once the rate is
-// released it must not stay in use because of that (#362)
+// released it must not stay in use because of that (#362). It moved the path
+// delay by 73 to 94 us here when raiseDelays did not look for that
 void testALowReplyWhileTheRateIsKeptStaysBounded() {
     std::cout << "A low Delay_Resp while the kept rate is too high, on 20 seeds" << std::endl;
     const double boundUs = Servo::Config{}.delayLonePullNs / 1000.0 + 5.0;
-    for (const LowReplyWhileKept& c : {LowReplyWhileKept{-10.0, 15, 250}, LowReplyWhileKept{-10.0, 10, 250}}) {
+    for (const LowReplyWhileKept& c : {LowReplyWhileKept{-10.0, 2, 300}, LowReplyWhileKept{-10.0, 6, 300},
+                                       LowReplyWhileKept{-5.0, 2, 300}, LowReplyWhileKept{-5.0, 15, 300}}) {
         double furthestUs = 0.0;
         for (uint32_t seed = 1; seed <= 20; ++seed) furthestUs = std::max(furthestUs, movedByLowReplyUs(c, seed));
         std::cout << "  " << c.ppm << " ppm, " << c.lowUs << " us low " << c.afterSeconds << " s later: path delay moved by "
