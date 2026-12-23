@@ -189,10 +189,6 @@ LiveAnswer liveStatus() {
         return inTime([selector] { return readMessage(selector); })
             .value_or(PropertyText{PropertyText::State::Failed, ""});
     };
-    sources.nowMs = [] {
-        const auto now = std::chrono::system_clock::now().time_since_epoch();
-        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
-    };
     sources.sleep = [](std::chrono::milliseconds time) { std::this_thread::sleep_for(time); };
     return readLiveStatus(sources);
 }

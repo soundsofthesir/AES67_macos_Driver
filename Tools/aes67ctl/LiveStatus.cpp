@@ -12,9 +12,8 @@ namespace Ctl {
 
 namespace {
 
-constexpr uint64_t kFreshMs = 2000;  // the driver makes one each second while someone reads
 constexpr auto kReadAgainAfter = std::chrono::milliseconds(100);
-constexpr int kReads = 30;
+constexpr int kReads = 30;  // 3 s. The driver makes one each second while someone reads
 constexpr const char* kUsesLog = ", so the ptp line comes from the log";
 
 /// Reads the fields of one JSON object. ok() is false once one that must be
@@ -210,13 +209,8 @@ LiveAnswer readLiveStatus(const LiveSources& sources) {
         auto status = parseStatus(text.text);
         if (!status) return cannotUse(damaged);
         const uint64_t madeAt = status->madeAtMs;
-        const uint64_t now = sources.nowMs();
         if (!firstMadeAt) firstMadeAt = madeAt;
-        // One that changed while this waited is new too, also if someone set the Mac's clock meanwhile
-        const bool isFresh = (madeAt > now ? madeAt - now : now - madeAt) <= kFreshMs || madeAt != *firstMadeAt;
-        // The driver makes its first one while PTP is still starting. The next, a second later, knows.
-        const bool mayBeStarting = status->ptp && !status->ptp->receiving && madeAt == *firstMadeAt;
-        if (!isFresh || mayBeStarting) continue;
+        if (madeAt == *firstMadeAt) continue;
         // The driver makes both at once, so the list is now new as well
         const PropertyText listText = sources.read(Control::kStreamsPropertySelector);
         if (listText.state != State::Read) return cannotUse(noAnswer);

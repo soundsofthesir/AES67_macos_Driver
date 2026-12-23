@@ -51,30 +51,28 @@ std::string with(std::string text, const std::string& from, const std::string& t
     return at == std::string::npos ? text : text.replace(at, from.size(), to);
 }
 
-/// Stands in for the driver and the clock. Each sleep moves the clock on.
+/// Stands in for the driver
 struct FakeDriver {
     std::string info = sample("aesi");
     std::string status = sample("aess");
     std::string list = sample("aesl");
-    uint64_t nowMs = kMadeAt + 500;
-    int renewedAfter = -1;  ///< sleeps until `status` gets a new time. -1: never
+    int renewedAfter = 1;  ///< sleeps until `status` gets a new time. -1: never
     std::string renewedAs;  ///< what it is then, if not the same
     int sleeps = 0;
     std::map<uint32_t, PropertyText::State> states;  ///< for one that isn't Read
 
     LiveAnswer read() {
+        sleeps = 0;
+        std::string text = status;
         LiveSources sources;
-        sources.read = [this](uint32_t selector) -> PropertyText {
+        sources.read = [this, &text](uint32_t selector) -> PropertyText {
             if (const auto state = states.find(selector); state != states.end()) return {state->second, ""};
             if (selector == Control::kInfoPropertySelector) return {PropertyText::State::Read, info};
-            return {PropertyText::State::Read, selector == Control::kStatusPropertySelector ? status : list};
+            return {PropertyText::State::Read, selector == Control::kStatusPropertySelector ? text : list};
         };
-        sources.nowMs = [this] { return nowMs; };
-        sources.sleep = [this](std::chrono::milliseconds time) {
-            nowMs += static_cast<uint64_t>(time.count());
+        sources.sleep = [this, &text](std::chrono::milliseconds) {
             if (++sleeps != renewedAfter) return;
-            if (!renewedAs.empty()) status = renewedAs;
-            status = with(status, std::to_string(kMadeAt), std::to_string(nowMs));
+            text = with(renewedAs.empty() ? status : renewedAs, std::to_string(kMadeAt), std::to_string(kMadeAt + 1000));
         };
         return readLiveStatus(sources);
     }
@@ -130,7 +128,7 @@ void testSamplePtp() {
     FakeDriver driver;
     const LiveAnswer answer = driver.read();
     CHECK(answer.live && answer.problem.empty(), "the samples are read: " << answer.problem);
-    CHECK(driver.sleeps == 0, "a new status needs no second read");
+    CHECK(driver.sleeps == 1, "it stops at the first new status, slept " << driver.sleeps);
     if (!answer.live) return;
     CHECK(!needsLog(answer.live->status), "the log isn't needed with a lock");
     expect(driverRows(answer, {}, "no ptp.json now"),
@@ -154,7 +152,6 @@ void testPtpStates() {
     const auto rows = [](const std::string& status, const PtpLog& log = {}, const std::string& fileProblem = "") {
         FakeDriver driver;
         driver.status = status;
-        driver.renewedAfter = 5;  // PTP that doesn't receive is read twice
         return driverRows(driver.read(), log, fileProblem);
     };
     const std::string locked = sample("aess");
@@ -353,22 +350,17 @@ void testNoOrOtherVersion() {
 void testOldStatus() {
     std::cout << "An old status" << std::endl;
     FakeDriver driver;
-    driver.nowMs = kMadeAt + 3600 * 1000;
     driver.renewedAfter = 4;
     LiveAnswer answer = driver.read();
     CHECK(answer.live && driver.sleeps == 4, "it reads again until there is a new one, slept " << driver.sleeps);
     CHECK(answer.live && answer.live->status.madeAtMs > kMadeAt, "and uses that");
 
     driver = {};
-    driver.nowMs = kMadeAt + 3600 * 1000;
+    driver.renewedAfter = -1;
     answer = driver.read();
     CHECK(!answer.live && driver.sleeps < 40, "it gives up soon, slept " << driver.sleeps);
     CHECK(answer.problem == std::string("its status is old, and it makes no new one") + kUsesLog,
           "and says so: " << answer.problem);
-
-    driver = {};
-    driver.nowMs = kMadeAt - 3600 * 1000;
-    CHECK(!driver.read().live, "one from the future isn't new: the clock was set back");
 }
 
 void testPtpStarting() {
@@ -385,15 +377,9 @@ void testPtpStarting() {
 
     driver = {};
     driver.status = starting;
-    driver.renewedAfter = 5;
     answer = driver.read();
-    CHECK(driver.sleeps == 5 && has(driverRows(answer), "ptp      not locked (interface not usable)"),
-          "a second one that says the same is believed, got: " << driverRows(answer));
-
-    driver = {};
-    driver.nowMs = kMadeAt;
-    driver.status = starting;
-    CHECK(!driver.read().live, "a driver that makes no other has stopped, so the log is used");
+    CHECK(has(driverRows(answer), "ptp      not locked (interface not usable)"),
+          "the next one says the same, got: " << driverRows(answer));
 }
 
 void testDamaged() {

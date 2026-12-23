@@ -27,7 +27,6 @@ struct PropertyText {
 /// What readLiveStatus() asks this Mac. Tests pass their own.
 struct LiveSources {
     std::function<PropertyText(uint32_t selector)> read;
-    std::function<uint64_t()> nowMs;  ///< ms since 1970, as DriverStatus::madeAtMs
     std::function<void(std::chrono::milliseconds)> sleep;
 };
 
@@ -44,12 +43,12 @@ struct LiveAnswer {
 };
 
 /// The driver makes its status only while someone reads it, so the first one
-/// after a pause is old. This reads again until it gets a new one. It waits
-/// 3 s at most for that, plus the time that Core Audio takes for each read.
-/// The first one after a restart can be from before PTP had opened its
-/// sockets, so one that says PTP isn't receiving is read again too. A message
-/// with a field missing or of the wrong type isn't used at all: guessed values
-/// could hide a fault. Unknown fields are ignored.
+/// after a pause is old. The first one after a restart is from before PTP and
+/// the streams had started. So this reads until the driver makes the next one.
+/// It waits 3 s at most for that, usually less than 1 s, plus the time that
+/// Core Audio takes for each read. A message with a field missing or of the
+/// wrong type isn't used at all: guessed values could hide a fault. Unknown
+/// fields are ignored.
 LiveAnswer readLiveStatus(const LiveSources& sources);
 
 }  // namespace Ctl
