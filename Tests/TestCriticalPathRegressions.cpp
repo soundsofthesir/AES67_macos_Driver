@@ -6655,19 +6655,19 @@ void testRatesNoticeDuringTeardown() {
 namespace stopio {
 std::mutex mutex;
 std::condition_variable changed;
-bool held = false;            // a clock notice is waiting
+int held = 0;                 // notices that wait or have waited
 bool stopReturned = false;
-bool released = false;        // the wait is over
+bool released = false;        // a wait is over
 bool releasedByStop = false;  // because StopIO returned, not by the time limit
 
 OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
                            const AudioObjectPropertyAddress* addresses) {
-    const bool clockChange = std::any_of(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
-        return a.mSelector == kAudioDevicePropertyClockIsStable;
+    const bool holds = std::any_of(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
+        return a.mSelector == kAudioObjectPropertyElementName || a.mSelector == kAudioDevicePropertyClockIsStable;
     });
     std::unique_lock<std::mutex> lock(mutex);
-    if (!clockChange || held) return kAudioHardwareNoError;
-    held = true;
+    if (!holds || stopReturned) return kAudioHardwareNoError;
+    ++held;
     releasedByStop = changed.wait_for(lock, std::chrono::seconds(10), [] { return stopReturned; });
     released = true;
     changed.notify_all();
@@ -6677,25 +6677,34 @@ const AudioServerPlugInHostInterface host = {propertiesChanged, teardown::copyFr
                                              teardown::deleteFromStorage, teardown::requestConfigurationChange};
 } // namespace stopio
 
-void testStopIODoesNotWaitForAClockNotice() {
-    std::cout << "#529: StopIO returns while Core Audio holds a clock notice" << std::endl;
+void testStopIODoesNotWaitForANotice() {
+    std::cout << "#529: StopIO returns while Core Audio holds a notice" << std::endl;
     useDeviceRxConfig("stopio-notice");
     auto context = std::make_shared<aspl::Context>();
-    context->Host = &stopio::host;
     auto device = std::make_shared<AES67Device>(context);
     device->Initialize();
+    CHECK(TestWait::waitUntil([&] { return AES67DeviceTestAccess::noticesSent(*device); }), "nothing left to tell");
+    context->Host = &stopio::host;
     CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
 
-    // The first packet makes the stream the clock's reference: not stable
+    // A second stream names its channels: Core Audio holds that notice
+    CHECK(!device->GetStreamManager()->addStream(makeRxSDP("239.69.99.246", testPort(25436), 2), makeMapping(2, 16))
+               .isNull(), "a stream is added");
+    const bool told = TestWait::waitUntil([] {
+        std::lock_guard<std::mutex> lock(stopio::mutex);
+        return stopio::held > 0;
+    });
+    CHECK(told, "Core Audio is told of the channel names");
+
+    // The first packet makes the first stream the clock's reference, and its
+    // receive thread reports that the clock is no longer stable
     LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
     uint32_t packet = 0;
-    const bool told = TestWait::waitUntil([&] {
+    CHECK(TestWait::waitUntil([&] {
         sender.sendL24(static_cast<uint16_t>(packet), packet * kFramesPerPacket, 8, 0.5f);
         ++packet;
-        std::lock_guard<std::mutex> lock(stopio::mutex);
-        return stopio::held;
-    });
-    CHECK(told, "Core Audio is told that the clock isn't stable");
+        return !device->GetClockIsStable();
+    }), "the clock isn't stable once a stream steers it");
 
     CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
     {
@@ -6706,6 +6715,87 @@ void testStopIODoesNotWaitForAClockNotice() {
         CHECK(stopio::releasedByStop, "StopIO returned while the notice was held");
     }
     device.reset();
+}
+
+// Core Audio stops and starts IO each time it is told that the clock's
+// stability changed. A start and a stop of IO change it themselves when a
+// stream steers the clock, so telling it while IO runs never ended.
+namespace clockstable {
+std::atomic<int> notices{0};
+
+OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
+                           const AudioObjectPropertyAddress* addresses) {
+    notices += static_cast<int>(std::count_if(addresses, addresses + count, [](const AudioObjectPropertyAddress& a) {
+        return a.mSelector == kAudioDevicePropertyClockIsStable;
+    }));
+    return kAudioHardwareNoError;
+}
+const AudioServerPlugInHostInterface host = {propertiesChanged, teardown::copyFromStorage, teardown::writeToStorage,
+                                             teardown::deleteFromStorage, teardown::requestConfigurationChange};
+} // namespace clockstable
+
+void testReceivedStreamSendsNoClockStableNotice() {
+    std::cout << "A received stream that steers the clock doesn't make Core Audio restart IO" << std::endl;
+    useDeviceRxConfig("clock-stable-rx");
+    clockstable::notices = 0;
+    auto context = std::make_shared<aspl::Context>();
+    context->Host = &clockstable::host;
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    const auto allSent = [&] { return AES67DeviceTestAccess::noticesSent(*device); };
+
+    LoopbackSender sender(kDeviceRxGroup, kDeviceRxPort);
+    uint32_t packet = 0;
+    for (int session = 0; session < 2; ++session) {
+        CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+        CHECK(TestWait::waitUntil([&] {
+            sender.sendL24(static_cast<uint16_t>(packet), packet * kFramesPerPacket, 8, 0.5f);
+            ++packet;
+            return !device->GetClockIsStable();
+        }), "whoever asks is told that the clock isn't stable");
+        // The receive thread changes the answer first and reports it a moment later
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(TestWait::waitUntil(allSent), "the notifier has nothing left to do");
+        CHECK(clockstable::notices == 0, "no notice while IO runs (got " << clockstable::notices << ")");
+        CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+        CHECK(device->GetClockIsStable(), "stable again without the stream");
+        CHECK(TestWait::waitUntil(allSent), "the notifier has nothing left to do");
+        CHECK(clockstable::notices == 0, "nor after it, as it is what Core Audio knows (got "
+                                             << clockstable::notices << ")");
+    }
+}
+
+void testClockStableNoticeWaitsForIOToStop() {
+    std::cout << "PTP locks while IO runs: Core Audio is told once IO has stopped" << std::endl;
+    useEmptyConfig("clock-stable-ptp");
+    usePtpSettings(R"({"enabled": true, "interface": "lo0"})");
+    clockstable::notices = 0;
+    auto context = std::make_shared<aspl::Context>();
+    context->Host = &clockstable::host;
+    auto device = std::make_shared<AES67Device>(context);
+    device->Initialize();
+    const auto allSent = [&] { return AES67DeviceTestAccess::noticesSent(*device); };
+    CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
+
+    PtpTest::ScriptedMaster::Settings settings;
+    PtpTest::ScriptedMaster master(settings);
+    CHECK(TestWait::waitUntil([&] { return device->GetClockIsStable(); }, std::chrono::seconds(25)),
+          "stable once the master is followed");
+    // The PTP thread changes the answer first and reports it a moment later
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(TestWait::waitUntil(allSent), "the notifier has nothing left to do");
+    CHECK(clockstable::notices == 0, "no notice while IO runs (got " << clockstable::notices << ")");
+
+    CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
+    CHECK(TestWait::waitUntil([] { return clockstable::notices == 1; }), "told once IO has stopped");
+
+    // Nothing changed since: the next session ends without a notice
+    CHECK(device->StartIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should start again");
+    CHECK(device->StopIO(device->GetID(), 0) == kAudioHardwareNoError, "IO should stop again");
+    CHECK(TestWait::waitUntil(allSent), "the notifier has nothing left to do");
+    CHECK(clockstable::notices == 1, "and not again (got " << clockstable::notices << ")");
+    device.reset();
+    noPtpSettings();
 }
 
 // ---------------------------------------------------------------------------
@@ -6798,7 +6888,9 @@ int main() {
     testPtpTakesTheDeviceClock();
     testPtpLockChangeDuringTeardown();
     testRatesNoticeDuringTeardown();
-    testStopIODoesNotWaitForAClockNotice();
+    testStopIODoesNotWaitForANotice();
+    testReceivedStreamSendsNoClockStableNotice();
+    testClockStableNoticeWaitsForIOToStop();
     testTxOptionsAreSaved();
     testInterfaceSettingSurvivesReloadAndSave();
     testFractionalPtimeSurvivesReload();

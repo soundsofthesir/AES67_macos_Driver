@@ -492,6 +492,7 @@ void AES67Device::StartPtp() {
         std::lock_guard<std::mutex> lock(clockWriteMutex_);
         ptpClock_ = std::move(clock);
     }
+    clockIsStableTold_ = false;  // Core Audio gets the device before PTP can lock
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
     AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s, DSCP %u, t3 from %s%s", path.c_str(),
@@ -559,10 +560,23 @@ void AES67Device::SendNotice(size_t notice) {
                               static_cast<AudioObjectPropertyElement>(channel + 1));
     } else if (notice == kNoticeAvailableRates) {
         NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+    } else if (notice == kNoticeClockIsStable) {
+        SendClockIsStable();
     } else {
-        NotifyPropertyChanged(notice == kNoticeClockIsStable ? kAudioDevicePropertyClockIsStable
-                                                             : kAudioDevicePropertyClockDomain);
+        NotifyPropertyChanged(kAudioDevicePropertyClockDomain);
     }
+}
+
+void AES67Device::SendClockIsStable() {
+    // Core Audio (macOS 27.3.1) stops and starts IO at each of these notices.
+    // Both change the answer when a stream steers the clock, so a notice while
+    // IO runs led to the next one, many times a second. StopIO posts it again.
+    if (streamManager_ && streamManager_->isIOActive()) return;
+    // Not a virtual call: a subclass may be on its way out
+    const bool stable = AES67Device::GetClockIsStable();
+    if (stable == clockIsStableTold_) return;
+    NotifyPropertyChanged(kAudioDevicePropertyClockIsStable);
+    clockIsStableTold_ = stable;  // after the call: one that throws is made again
 }
 
 // HAL threads: ptpClock_ under clockWriteMutex_, as the destructor frees it
@@ -844,6 +858,8 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
         if (streamManager_) {
             streamManager_->setIOActive(false);
         }
+        // A change while IO ran is told now, if it still holds
+        halNotifier_.post(kNoticeClockIsStable);
         return kAudioHardwareNoError;
     });
     return kAudioHardwareNoError;
