@@ -8,6 +8,7 @@
 #pragma once
 
 #include "../NetworkEngine/RTP/RTPReceiver.h"
+#include <chrono>
 #include <cstdint>
 
 namespace AES67 {
@@ -16,6 +17,10 @@ struct RTPReceiverTestAccess {
     static bool prepare(RTPReceiver& r) { return r.prepareStreaming(); }
     static void deliver(RTPReceiver& r, const RTP::RTPPacket& packet, uint64_t arrivalHostTime) {
         r.processPacket(packet, arrivalHostTime);
+    }
+    /// The re-anchor line the receive thread would log now, or nullptr
+    static const char* takeReanchorLine(RTPReceiver& r) {
+        return r.reanchorLog_.take(ReanchorLog::Time(std::chrono::nanoseconds(r.nowNs_())));
     }
     static void finish(RTPReceiver& r) { r.cleanupFailedStart(); }
     /// The time isConnected() goes by, in place of the real clock. Never 0.

@@ -161,6 +161,7 @@ bool RTPReceiver::prepareStreaming() {
     resetStatistics();
     reception_.reset(sdp_.sampleRate / framesPerPacket(sdp_));
     reanchorsKeptCount_ = 0;
+    reanchorLog_ = {};
     decodeBuffer_.assign(kMaxFramesPerPacket * sdp_.numChannels, 0.0f);
 
     if (!context_.routing.publish(buffer_.get(), static_cast<uint32_t>(mapping_.deviceChannelStart))) {
@@ -365,6 +366,7 @@ void RTPReceiver::receiveLoop() {
     margins_.begin(hostTimeNow());
     while (running_) {
         checkClockSilence();
+        logReanchors();  // those that waited, also when no packets come
         margins_.advance(hostTimeNow());
 
         int sockfd = rtpSocket_.getFd();
@@ -526,8 +528,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
         if (reanchorsKeptCount_ < reanchorsKept_.size()) {
             reanchorsKept_[reanchorsKeptCount_++] = why;
         }
-        // The receive thread, not the Core Audio IO thread: os_log is fine here
-        char line[384];
+        char line[ReanchorLog::kMaxLine];
         std::snprintf(line, sizeof(line),
                       "RTPReceiver: re-anchored timeline at ssrc=%08x ts=%u: margin %lld then %lld frames after a run "
                       "of %d from %lld (playable 1 to %lld), offset %lld to %lld, %s (stream=%s)",
@@ -540,13 +541,8 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
                       : why.movedShared ? "shared"
                                         : "this stream only",
                       sdp_.sessionName.c_str());
-        // Under PTP a re-anchor moves the stream off PTP time or back: kept on
-        // disk, so it can be found after the fact
-        if (why.ptpFixed) {
-            AES67_NOTICEF("%s", line);
-        } else {
-            AES67_LOG(line);
-        }
+        reanchorLog_.add(line, ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
+        logReanchors();
     }
     if (context_.clockRecovery && (marginsJumped || placed.reanchored)) {
         context_.clockRecovery->streamReanchored(this);
@@ -641,6 +637,21 @@ size_t RTPReceiver::decode(const uint8_t* payload, size_t payloadSize) {
         }
     }
     return frames;
+}
+
+void RTPReceiver::logReanchors() {
+    const char* line = reanchorLog_.take(ReanchorLog::Time(std::chrono::nanoseconds(nowNs_())));
+    if (line == nullptr) {
+        return;
+    }
+    // The receive thread, not the Core Audio IO thread: os_log is fine here.
+    // Under PTP a re-anchor moves the stream off PTP time or back: kept on
+    // disk, so it can be found after the fact
+    if (placement_->lastReanchor().ptpFixed) {
+        AES67_NOTICEF("%s", line);
+    } else {
+        AES67_LOG(line);
+    }
 }
 
 void RTPReceiver::publishPlacementStatistics() {

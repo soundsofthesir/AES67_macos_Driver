@@ -15,7 +15,7 @@ namespace AES67 {
 /// Watches a set of counters of things going wrong (packets lost, late,
 /// refused). A stream without trouble logs nothing. One with trouble logs as
 /// soon as it starts, then at most once every kInterval while it goes on.
-/// Not thread-safe, and not for the audio or packet threads.
+/// Not thread-safe, and not for the audio thread. No allocation or locks.
 template <size_t N>
 class TroubleLog {
 public:

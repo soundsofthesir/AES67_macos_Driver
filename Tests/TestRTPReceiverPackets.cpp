@@ -254,6 +254,71 @@ void testConnected() {
     CHECK(bench.receiver.isConnected(), "connected again by the next packet");
 }
 
+// #554: a sender that keeps moving its timestamps
+void testReanchorsAreLoggedOnceAMinute() {
+    std::cout << "The first re-anchor is logged at once, the next ones at most once a minute" << std::endl;
+    constexpr int64_t kSecondNs = 1000000000;
+    constexpr int kMostPackets = 1000;
+    Bench bench(makeSdp());
+    int n = 0;
+    uint32_t moved = 0;
+    const auto send = [&] {
+        bench.deliver(header(static_cast<uint16_t>(n), timestampOf(n) + moved), audioBytes(kFramesPerPacket * 2 * 3),
+                      positionOf(n) + kFramesPerPacket);
+        ++n;
+    };
+    const auto reanchor = [&] {
+        const uint64_t before = bench.receiver.getPlacementStatistics().reanchors;
+        moved += 48000;
+        for (int i = 0; i < kMostPackets && bench.receiver.getPlacementStatistics().reanchors == before; ++i) send();
+        CHECK(bench.receiver.getPlacementStatistics().reanchors == before + 1, "the stream should be placed again");
+    };
+    const auto waiting = [&] {
+        const char* line = RTPReceiverTestAccess::takeReanchorLine(bench.receiver);
+        return std::string(line != nullptr ? line : "");
+    };
+    const auto endsWith = [](const std::string& text, const std::string& end) {
+        return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+    };
+
+    for (int i = 0; i < 20; ++i) send();
+    reanchor();
+    testNowNs = kStartNs + 61 * kSecondNs;
+    CHECK(waiting().empty(), "the first is logged with its packet, so nothing waits");
+
+    // More than a minute after the first: logged with its packet too
+    reanchor();
+    for (int i = 0; i < 3; ++i) reanchor();
+    testNowNs = kStartNs + 120 * kSecondNs;
+    CHECK(waiting().empty(), "59 s after the last line the others still wait");
+    testNowNs = kStartNs + 121 * kSecondNs;
+    const std::string line = waiting();
+    CHECK(line.rfind("RTPReceiver: re-anchored timeline at ssrc=12345678 ", 0) == 0 &&
+              endsWith(line, "(stream=Packets RX); 3 since the last such line, this one 60 s ago"),
+          "a minute after it, one line stands for all three (got '" << line << "')");
+    testNowNs = kStartNs + 600 * kSecondNs;
+    CHECK(waiting().empty(), "and they are logged once");
+}
+
+void testReanchorLogText() {
+    std::cout << "A re-anchor that didn't wait has the line as it is, and a long line keeps its count" << std::endl;
+    const auto at = [](int seconds) { return ReanchorLog::Time(std::chrono::seconds(3600 + seconds)); };
+    const auto text = [](const char* line) { return std::string(line != nullptr ? line : ""); };
+    ReanchorLog log;
+    CHECK(log.take(at(0)) == nullptr, "nothing to log yet");
+    log.add("first", at(0));
+    CHECK(text(log.take(at(0))) == "first", "the first line is unchanged");
+    log.add("second", at(60));
+    CHECK(text(log.take(at(60))) == "second", "so is one on its own a minute later");
+    const std::string longLine(1000, 'x');
+    log.add("third", at(61));
+    log.add(longLine.c_str(), at(62));
+    CHECK(log.take(at(119)) == nullptr, "less than a minute after the last line");
+    CHECK(text(log.take(at(120))) == std::string(ReanchorLog::kMaxLine - 1, 'x') +
+                                         "; 2 since the last such line, this one 58 s ago",
+          "a long line is cut, its count isn't");
+}
+
 void testHeaderChecks() {
     std::cout << "The RTP version and payload type must be the stream's" << std::endl;
     Bench bench(makeSdp());
@@ -489,6 +554,8 @@ void testAnotherSender() {
 int main() {
     testPayloadSizes();
     testConnected();
+    testReanchorsAreLoggedOnceAMinute();
+    testReanchorLogText();
     testHeaderChecks();
     testRefusedPacketIsNotTheReference();
     testSampleFormats();

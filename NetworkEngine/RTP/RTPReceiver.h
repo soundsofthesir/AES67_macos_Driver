@@ -9,6 +9,7 @@
 #include "../NetworkInterfaceDetection.h"
 #include "../Clock/TimestampedAudioBuffer.h"
 #include "SimpleRTP.h"
+#include "ReanchorLog.h"
 #include "RtpPlacement.h"
 #include "RtpReception.h"
 #include "RtpSequenceTracker.h"
@@ -199,6 +200,8 @@ private:
     void updateStats(const RTP::RTPPacket& packet);
     void trackLoss(const RTP::RTPPacket& packet);
     void publishPlacementStatistics();
+    /// Log the latest re-anchor if ReanchorLog says it is time.
+    void logReanchors();
 
     /// Only if this stream was chosen to steer the clock: let go of the clock
     /// once nothing usable has come for kClockSilenceSeconds, and log it once.
@@ -256,6 +259,7 @@ private:
     // The first re-anchors since start(): receive thread only while it runs
     std::array<RtpPlacement::Reanchor, kReanchorsKept> reanchorsKept_{};
     size_t reanchorsKeptCount_{0};
+    ReanchorLog reanchorLog_;  // receive thread only while it runs
 
     // Connection state
     std::atomic<bool> connected_{false};
