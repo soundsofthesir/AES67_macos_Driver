@@ -231,6 +231,27 @@ cp "$AES67_CONFIG_PATH" "$DIR/newer.json"
 "$CTL" add receive 239.69.252.3 --interface lo0 --no-restart 2>"$DIR/err" >/dev/null
 check "add refuses a streams file of a newer version" '[ $? -eq 1 ] && grep -q "has version \"2.0\"" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/newer.json"'
 
+# status (#515): what it says of the PTP lock, and of streams it can't probe.
+# A script stands in for `log`, as for an account that isn't an administrator
+export AES67_LOG_TOOL_PATH="$DIR/log"
+printf '#!/bin/sh\nexit 77\n' >"$AES67_LOG_TOOL_PATH"
+chmod +x "$AES67_LOG_TOOL_PATH"
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add send 239.69.253.1 --interface lo0 --no-restart >/dev/null
+"$CTL" add receive 239.69.253.2 --interface lo0 --no-restart >/dev/null
+sed -i.orig -e 's/"connectionAddress": "239.69.253.1"/"connectionAddress": "192.0.2.9"/' \
+    -e 's/"networkInterface": "lo0"/"networkInterface": "127.0.0.1"/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status doesn't fail for a unicast send stream" '[ $? -eq 0 ] && grep -q "^send     192.0.2.9 .*  127.0.0.1  unicast, not probed$" "$DIR/out"'
+check "status listens on an interface set by its address" 'grep -q "^receive  239.69.253.2 .*  127.0.0.1  no packets" "$DIR/out"'
+if pgrep -x coreaudiod >/dev/null; then
+    check "status says that it can't read the log" 'grep -q "^ptp      lock unknown: " "$DIR/out"'
+fi
+sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'
+unset AES67_LOG_TOOL_PATH
+
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With
 # a file it can't use, it never starts IO
 echo "not json" >"$AES67_CONFIG_PATH"

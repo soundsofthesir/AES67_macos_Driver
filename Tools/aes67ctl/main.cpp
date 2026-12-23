@@ -523,8 +523,12 @@ ThisMac lookAtThisMac(const std::string& interfaceName) {
     if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text)) return mac;
     // No file, or one the driver refuses: PTP is off
     const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
-    mac.ptp = PtpHere{settings.enabled, settings.domain, "", clockSource};
-    if (settings.enabled && clockSource.usesPtp()) mac.ptp->grandmaster = lockedGrandmaster(lastPtpLog(coreAudioStartTime()).lock);
+    mac.ptp = PtpHere{settings.enabled, settings.domain, "", clockSource, true};
+    if (settings.enabled && clockSource.usesPtp()) {
+        const PtpLog log = lastPtpLog(coreAudioStartTime());
+        mac.ptp->grandmaster = lockedGrandmaster(log.lock);
+        mac.ptp->lockKnown = log.readable;
+    }
     return mac;
 }
 

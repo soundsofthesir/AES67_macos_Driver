@@ -317,14 +317,18 @@ std::string coreAudioStartTime() {
 PtpLog lastPtpLog(const std::string& start) {
     if (start.empty()) return {};
     std::string output;
-    run({"/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate",
+    // As AES67_DRIVER_PATH: tests can't choose what is in the log, or who may read it
+    const char* logPath = usingSystemPaths() ? nullptr : env("AES67_LOG_TOOL_PATH");
+    const std::string tool = logPath ? logPath : "/usr/bin/log";
+    const int status = run(
+        {tool, "show", "--start", start, "--style", "compact", "--predicate",
          "subsystem == \"com.aes67driver\" AND "
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
          "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
-    return parsePtpLog(output);
+    return ptpLogFrom(status, output);
 }
 
 std::string shortHostName() {

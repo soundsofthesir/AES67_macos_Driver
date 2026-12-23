@@ -198,6 +198,13 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     return log;
 }
 
+PtpLog ptpLogFrom(int exitStatus, const std::string& logShowOutput) {
+    if (exitStatus == 0) return parsePtpLog(logShowOutput);
+    PtpLog log;
+    log.readable = false;
+    return log;
+}
+
 std::string ptpOffText(const ClockSourceSetting& clockSource) {
     if (clockSource.usesPtp()) return "";
     return "off: \"clockSource\" in streams.json is \"" + (clockSource.stream.empty() ? "mac" : clockSource.stream) + "\"";
@@ -206,7 +213,9 @@ std::string ptpOffText(const ClockSourceSetting& clockSource) {
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource) {
     if (!log.lock.empty()) return log.lock;
     const std::string off = ptpOffText(clockSource);
-    return off.empty() ? "no lock since coreaudiod started" : off;
+    if (!off.empty()) return off;
+    if (!log.readable) return "lock unknown: can't read the log (is this an administrator account?)";
+    return "no lock since coreaudiod started";
 }
 
 std::string lockedGrandmaster(const std::string& lock) {

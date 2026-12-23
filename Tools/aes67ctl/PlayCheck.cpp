@@ -34,6 +34,7 @@ std::string ptpProblem(const SDPSession& sdp, const std::optional<PtpHere>& ptp)
         return ptp->clockSource.stream == key ? "" : theirs + ", and PTP here is " + off;
     }
     if (!ptp->enabled) return theirs + ", and PTP is off here";
+    if (!ptp->lockKnown) return theirs + ", and the lock of this Mac is unknown: can't read the log";
     if (ptp->grandmaster.empty()) {
         return theirs + ", and this Mac has no PTP lock on domain " + std::to_string(ptp->domain);
     }

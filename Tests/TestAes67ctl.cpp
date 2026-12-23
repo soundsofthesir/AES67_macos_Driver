@@ -364,6 +364,11 @@ void testLockText() {
     CHECK(lockText(log, mac) == "off: \"clockSource\" in streams.json is \"mac\"", "got: " << lockText(log, mac));
     CHECK(lockText(log, stream) == "off: \"clockSource\" in streams.json is \"239.69.1.1:5004\"",
           "got: " << lockText(log, stream));
+    log = ptpLogFrom(77, "");
+    CHECK(lockText(log, {}).rfind("lock unknown: can't read the log", 0) == 0, "got: " << lockText(log, {}));
+    CHECK(lockText(log, mac).rfind("off: ", 0) == 0, "PTP that is off has no lock to know");
+    log = ptpLogFrom(0, "Timestamp               Ty Process[PID:TID]\n");
+    CHECK(lockText(log, {}) == "no lock since coreaudiod started", "a log without PTP lines was read");
     log.lock = "locked to grandmaster G via M";
     CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
 }
@@ -476,6 +481,8 @@ void testPlayCheckPtp() {
     ThisMac mac = lockedMac();
     mac.ptp->grandmaster.clear();
     check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
+    mac.ptp->lockKnown = false;
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
     mac.ptp->enabled = false;
     check(onOurClock(), mac, follows + "0, and PTP is off here");
     mac.ptp->clockSource = {ClockSourceSetting::Kind::Mac, {}};

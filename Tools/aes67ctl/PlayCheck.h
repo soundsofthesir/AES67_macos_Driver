@@ -20,6 +20,7 @@ struct PtpHere {
     int domain{0};
     std::string grandmaster;  ///< the one the driver is locked to, or ""
     ClockSourceSetting clockSource{};  ///< from streams.json; it can keep PTP off
+    bool lockKnown{true};     ///< false: the log with the lock can't be read
 };
 
 /// What a stream is checked against. No value: the file can't be read.
