@@ -186,6 +186,23 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 - `a new socket could not be opened`, which means that the driver tried that and failed
 - `changed; its streams restarted`, which means that the driver saw the interface change
 
+## Checks on the Mac itself
+
+**Newer version:** these need no other device, only a send stream as in the [send test](#send-test-mac-to-device).
+
+1. **The keepalive service.** Open System Settings > General > Login Items, which newer versions of macOS call Login Items & Extensions. Note the name it shows for the driver's service. Switch it off, wait a minute, and run `aes67ctl doctor`. It should warn that the service isn't running. Switch it on again, and check that the warning is gone.
+2. **After days without a restart.** With PTP on, leave the Mac running for some days, then run `time aes67ctl status`. Report how long it took and what the `ptp` line says. The report script stops it after 120 seconds, and `report.txt` then has none of its lines. The driver logs its lock again once a day. This shows how far back macOS keeps those lines, so report the time of the first one:
+
+   ```bash
+   /usr/bin/log show --last 14d --style compact --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: locked"' | head -n 3
+   ```
+
+The package doesn't have the Manager app. If you [built](../README.md#building) it, check these too:
+
+1. Click Open Firewall Settings in the PTP panel. Report which pane opens, and your macOS version.
+2. Without the mouse, choose channels and streams in the Advanced view of Channel Mapping and in Diagnostic.
+3. In System Settings > Displays, choose the largest text, and open Channel Mapping. Report whether you can reach its Done button.
+
 ## PTP tests
 
 `setup` turns PTP on. The log lines below are in `driver.log`. To watch them live, run this in a second Terminal window:
