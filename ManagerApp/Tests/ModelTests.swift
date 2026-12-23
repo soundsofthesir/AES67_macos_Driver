@@ -104,9 +104,9 @@ private func testInterfaceNames() {
 
     // Unplugged: PTP can't use it, and macOS has no name for it any more
     source.set(nil, for: "en7")
+    source.set("Hub LAN", for: "en8")
     take(driverData([reading("B", first: 1, count: 1, interface: "en8")], ptp: noNetwork, ptpInterface: "en7"), after: 70)
-    waitUntil("the new one is looked up") { source.reads == 3 }
-    run(0.05)
+    waitUntil("the new one is looked up") { source.reads == 3 && model.interfaceNames["en8"] == "Hub LAN" }
     expectEqual(model.networkFault?.text ?? "nil", "PTP can't use USB LAN.", "an adapter that has gone keeps its name")
 
     // Another adapter gets the same BSD name while no stream uses it
@@ -194,7 +194,7 @@ private func testDescriptionReads() {
         """)
     let model = model(DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 600, retryInterval: 0.01))
     func expectNoReads(_ name: String) {
-        run(0.1)
+        waitUntil("\(name): no SDP") { model.selectedSDP == nil }
         let before = driver.descriptionReads
         run(0.1)
         expectTrue(driver.descriptionReads == before && model.selectedSDP == nil, name)
@@ -214,6 +214,7 @@ private func testDescriptionReads() {
     driver.setDescriptions("[]")
     waitUntil("the stream isn't announced any more") { model.selectedSDP == nil }
     model.setVisible(window, false)
+    waitUntil("the window is closed") { model.data?.users == nil }
     expectNoReads("nobody looks")
 }
 
@@ -240,19 +241,16 @@ private func testWarningStays() {
 
     // Live again, and Core Audio gives nothing
     model.setVisible(window, true)
-    run(0.4)
-    expectTrue(model.faultCount == 0, "an old status isn't shown for long")
+    waitUntil("an old status isn't shown for long") { model.faultCount == 0 }
 }
 
 private func testInstalledLater() {
     let driver = CountingDriver(hasDevice: false)
     let model = model(DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 600, retryInterval: 0.01))
     model.setVisible(UUID(), true)
-    run(0.1)
-    expectEqual(model.problem?.title ?? "nil", "Driver not installed", "no driver")
+    waitUntil("no driver") { model.problem?.title == "Driver not installed" }
     driver.install()
-    run(0.1)
-    expectEqual(model.problem?.title ?? "nil", "Driver not loaded", "installed, and Core Audio hasn't loaded it")
+    waitUntil("installed, and Core Audio hasn't loaded it") { model.problem?.title == "Driver not loaded" }
 }
 
 /// Counts the reads of the status
@@ -317,39 +315,47 @@ private func testWatches() {
     let monitor = DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 600, retryInterval: 0.01)
     let model = model(monitor)
     let (window, menu, nextWindow) = (UUID(), UUID(), UUID())
-    /// Reads within a fifth of a second
-    func reads() -> Int {
-        run(0.1)
+    func expectReads(_ name: String) {
+        let before = driver.statusReads
+        waitUntil(name) { driver.statusReads > before + 2 && model.data?.users != nil }
+    }
+    func expectNoReads(_ name: String) {
         let before = driver.statusReads
         run(0.2)
-        return driver.statusReads - before
+        expectTrue(driver.statusReads == before, name)
     }
-    expectTrue(reads() == 0 && driver.statusReads == 1 && model.data?.status != nil,
-        "the symbol reads at first, and seldom")
+    /// The monitor forgets the apps just after it has changed its pace
+    func waitUntilClosed() { waitUntil("nobody looks at the apps") { model.data?.users == nil } }
+
+    waitUntil("the symbol reads at first") { model.data?.status != nil }
+    expectNoReads("and seldom")
+    expectTrue(driver.statusReads == 1, "only once")
     model.setVisible(window, true)
     model.setVisible(window, true)
-    expectTrue(reads() > 1, "a visible window reads")
+    expectReads("a visible window reads")
     model.setVisible(menu, true)
     model.setVisible(window, false)
-    expectTrue(reads() > 1, "the open menu reads")
+    expectReads("the open menu reads")
     model.setVisible(menu, false)
-    expectTrue(reads() == 0, "nothing is open")
+    waitUntilClosed()
+    expectNoReads("nothing is open")
     // SwiftUI can make a view before the one that it replaces goes
     model.setVisible(window, true)
     model.setVisible(nextWindow, true)
     model.setVisible(window, false)
-    expectTrue(reads() > 1, "the next view of a window reads")
+    expectReads("the next view of a window reads")
     model.setVisible(nextWindow, false)
-    expectTrue(reads() == 0, "nothing is open again")
+    waitUntilClosed()
+    expectNoReads("nothing is open again")
 
     let before = driver.statusReads
     model.isInMenuBar = false
-    run(0.1)
-    expectTrue(model.data != nil && model.data?.status == nil, "without the symbol the status is forgotten")
-    expectTrue(reads() == 0 && driver.statusReads == before, "and nothing is read")
+    waitUntil("without the symbol the status is forgotten") { model.data != nil && model.data?.status == nil }
+    expectNoReads("and nothing is read")
     model.isInMenuBar = true
-    run(0.1)
-    expectTrue(driver.statusReads == before + 1, "the symbol is back")
+    waitUntil("the symbol is back") { model.data?.status != nil }
+    expectTrue(driver.statusReads == before + 1, "with one reading")
+    expectNoReads("and seldom again")
 }
 
 /// MenuBarExtra writes back what it has. An update for that never ends.
