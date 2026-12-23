@@ -192,14 +192,14 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 /// What to do when setup's wait ended without a lock to another PTP master, a
 /// line each. None if the rows of status say all that is known. `settings` is
 /// what setup wrote to `ptpFile`, and `fileProblem` is from ptpFileProblem().
-/// It doesn't repeat those rows, and says only what the log shows. This Mac as
+/// It doesn't repeat those rows, and says only what `log` shows. This Mac as
 /// the grandmaster is a lock too, but a master on another domain is still named
 /// then (#602).
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile, const std::string& fileProblem) {
     const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
     const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
-    if (!log.readable || (startsWith(Ptp::LogLines::kLocked) && !hasOtherDomain) ||
+    if (!log.readable || log.isOff || (startsWith(Ptp::LogLines::kLocked) && !hasOtherDomain) ||
         startsWith(Ptp::LogLines::kInterfaceNotUsable)) {
         return {};
     }
@@ -230,12 +230,13 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     }
     if (!advice.empty()) return advice;
     // It then sends no Delay_Req, so the log has no path delay lines
-    if (settings.peerDelay) {
+    if (settings.peerDelay && !log.isLive) {
         return {"with \"peerDelay\" on, the driver's log doesn't show whether it hears a PTP master before it locks. "
                 "Run aes67ctl status again in a minute"};
     }
     // A master whose Syncs don't arrive leaves no line either
-    const std::string none = "the driver's log names no PTP master. There may be none on domain " +
+    const std::string none = std::string(log.isLive ? "the driver hears" : "the driver's log names") +
+                             " no PTP master. There may be none on domain " +
                              std::to_string(settings.domain) + ", or its packets may not all reach this Mac. ";
     if (settings.grandmaster) {
         return {none + "This Mac becomes the grandmaster after at least 20 s without one, or 6 s if it was the "

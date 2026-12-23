@@ -16,6 +16,8 @@ add_executable(aes67ctl
     PlayCheck.cpp
     RunCommand.cpp
     KeepAlive.cpp
+    LiveStatus.cpp
+    StatusReport.cpp
     SendSdp.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp

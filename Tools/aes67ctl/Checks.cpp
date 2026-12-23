@@ -456,9 +456,13 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 }
 
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem) {
-    if (!log.lock.empty()) return log.lock;
+    if (!log.lock.empty()) {
+        const bool addsProblem = log.isLive && !fileProblem.empty() && LogLines::startsWith(log.lock, LogLines::kNotLocked);
+        return addsProblem ? log.lock + "; " + fileProblem : log.lock;
+    }
     const std::string off = ptpOffText(clockSource);
     if (!off.empty()) return off;
+    if (log.isOff) return fileProblem.empty() ? "off in the running driver" : "off; " + fileProblem;
     std::string text = "no lock since coreaudiod started";
     if (!log.readable) {
         text = "lock unknown: can't read the log (is this an administrator account?)";
