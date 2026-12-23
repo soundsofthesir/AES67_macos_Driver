@@ -103,12 +103,14 @@ struct EmptyStateView: View {
                 .foregroundColor(.secondary)
                 .accessibilityHidden(true)
 
-            Text("No Streams Active")
+            Text(driverManager.streams.isEmpty ? localized("No Streams Added") : localized("No Stream Selected"))
                 .font(.title2)
                 .fontWeight(.medium)
 
-            Text("Add an AES67 stream to get started")
-                .foregroundColor(.secondary)
+            if driverManager.streams.isEmpty {
+                Text("Add an AES67 stream to get started")
+                    .foregroundColor(.secondary)
+            }
 
             HStack(spacing: 16) {
                 Button("Import SDP File") {

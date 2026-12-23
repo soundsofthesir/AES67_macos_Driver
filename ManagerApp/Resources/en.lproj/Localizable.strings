@@ -123,7 +123,7 @@
 "Clear All Mappings" = "Clear All Mappings";
 "Advanced View" = "Advanced View";
 "128-Channel Device Layout" = "128-Channel Device Layout";
-"Active Streams" = "Active Streams";
+"Streams" = "Streams";
 "Device Channels" = "Device Channels";
 "(Stream Ch %lld)" = "(Stream Ch %lld)";
 "Stream channel %lld" = "Stream channel %lld";
@@ -150,7 +150,7 @@
 "Refresh" = "Refresh";
 "Driver Loaded" = "Driver Loaded";
 "Driver Not Loaded" = "Driver Not Loaded";
-"No Streams Active" = "No Streams Active";
+"No Stream Selected" = "No Stream Selected";
 "Add an AES67 stream to get started" = "Add an AES67 stream to get started";
 "Import SDP File" = "Import SDP File";
 "Add Manually" = "Add Manually";
@@ -346,7 +346,7 @@
 "Device Channel Allocation" = "Device Channel Allocation";
 
 // StreamListView.swift
-"Active Streams (%lld)" = "Active Streams (%lld)";
+"Streams (%lld)" = "Streams (%lld)";
 "Remove Stream" = "Remove Stream";
 "Export SDP..." = "Export SDP...";
 "View Details" = "View Details";

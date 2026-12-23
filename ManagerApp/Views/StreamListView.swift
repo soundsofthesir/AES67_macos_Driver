@@ -17,7 +17,7 @@ struct StreamListView: View {
 
     var body: some View {
         List(selection: $selectedStreamID) {
-            Section(localized("Active Streams (%lld)", driverManager.streams.count)) {
+            Section(localized("Streams (%lld)", driverManager.streams.count)) {
                 ForEach(driverManager.streams) { stream in
                     StreamRowView(stream: stream, mapping: stream.mapping)
                         .tag(stream.id)
