@@ -27,8 +27,6 @@ final class StreamChanges: ObservableObject {
     @Published private(set) var saveProblem: String?
     /// The stream that Remove asks about
     @Published private(set) var askedStream: String?
-    /// The stream that `use` replaces. The window shows it until the new one is there.
-    @Published private(set) var replacedStream: StreamReading?
     @Published private(set) var hasNoNetwork = false
     /// Set again for each step, and nil once the window has done it
     @Published var focus: FocusPlace?
@@ -36,6 +34,8 @@ final class StreamChanges: ObservableObject {
     let search: NetworkSearch
     private let model: ManagerModel
     private let changer: DriverChanger
+    /// The last change, if the driver gave no answer and the list doesn't have it
+    private var unanswered: (change: StreamChange, earlier: [StreamReading])?
     private var subscriptions: Set<AnyCancellable> = []
 
     init(model: ManagerModel, changer: DriverChanger = DriverChanger(), search: NetworkSearch = NetworkSearch(),
@@ -45,7 +45,7 @@ final class StreamChanges: ObservableObject {
         self.search = search
         // objectWillChange comes before the change
         model.objectWillChange.receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.updateSearch(localInterfaces) }.store(in: &subscriptions)
+            .sink { [weak self] in self?.update(localInterfaces) }.store(in: &subscriptions)
     }
 
     // MARK: - Steps
@@ -59,6 +59,7 @@ final class StreamChanges: ObservableObject {
 
     func ask(aboutRemoving stream: StreamReading) {
         refusal = nil
+        unanswered = nil
         askedStream = stream.id
         focus = .keep
     }
@@ -72,11 +73,13 @@ final class StreamChanges: ObservableObject {
     func forgetQuestions() {
         if askedStream != nil { askedStream = nil }
         if refusal != nil { refusal = nil }
+        unanswered = nil
     }
 
     // MARK: - Changes
 
     func add(_ stream: FoundStream) {
+        // The list has no button for one without
         guard let sdp = stream.sdp else { return }
         change(at: .found(stream.id), receive(sdp), done: { [self] _ in
             // The next one that can be added, as the button has gone
@@ -94,11 +97,16 @@ final class StreamChanges: ObservableObject {
     func add(_ address: StreamAddress, channels: Int) {
         let entry = DriverMessage.Entry(name: address.address, address: address.address, port: address.port,
                                         sampleRate: deviceRate, channels: channels)
-        guard let sdp = sdpText(for: entry) else { return }
+        // Without a rate that an SDP can have
+        guard let sdp = sdpText(for: entry) else {
+            refusal = Refusal(place: .other, reason: localized("No answer from the driver"))
+            return
+        }
         add(sdp: sdp)
     }
 
     func remove(_ stream: StreamReading) {
+        // The window has no button for one without
         guard let id = stream.driverID else { return }
         change(at: .stream(stream.id), { _ in .remove([id]) }, done: { [self] _ in
             askedStream = nil
@@ -107,54 +115,29 @@ final class StreamChanges: ObservableObject {
         })
     }
 
-    /// Receives the stream as it is announced now, on the same inputs if they
-    /// are free. The driver replaces nothing, so the old one goes first. It
-    /// comes back if the driver refuses the new one.
-    func use(_ found: FoundStream, for stream: StreamReading) {
-        guard let id = stream.driverID, let sdp = found.sdp, let channels = found.channels else { return }
-        let first = stream.channels.flatMap { DeviceChannels(first: $0.first, count: channels) }
-            .flatMap { areFree($0, among: model.data?.streams ?? [], except: stream.id) ? $0.first : nil }
-        let place = ChangePlace.stream(stream.id)
-        change(at: place, { _ in .remove([id]) }, done: { [self] _ in
-            replacedStream = stream
-            change(at: place, receive(sdp, first: first), refused: { [self] reason in
-                putBack(stream, reason: reason)
-            }, done: { [self] added in showAdded(added) })
-        })
-    }
-
-    private func putBack(_ stream: StreamReading, reason: String) {
-        guard let sdp = sdpText(for: stream.entry) else {
-            replacedStream = nil
-            return
-        }
-        change(at: .stream(stream.id), receive(sdp, first: stream.channels?.first), refused: { [self] _ in
-            replacedStream = nil
-        }, done: { [self] added in
-            showAdded(added)
-            // It has another ID now
-            if let id = added.first { refusal = Refusal(place: .stream(id.uuidString), reason: reason) }
-        })
-    }
-
     private func showAdded(_ added: [UUID]) {
-        replacedStream = nil
         model.select(added.first?.uuidString)
         focus = .heading
     }
 
-    private func receive(_ sdp: String, first: Int? = nil) -> ([String]) -> StreamChange? {
+    private func receive(_ sdp: String) -> ([String]) -> StreamChange? {
         let data = model.data
         return { local in
-            chosenInterface(data, local: local).map { .receive(sdp: sdp, interface: $0, firstInput: first) }
+            chosenInterface(data, local: local).map { .receive(sdp: sdp, interface: $0, firstInput: nil) }
         }
     }
 
+    /// The controls are off while a change is made, so there is only one
     private func change(at place: ChangePlace, _ change: @escaping ([String]) -> StreamChange?,
-                        refused: ((String) -> Void)? = nil, done: @escaping ([UUID]) -> Void) {
-        guard !isChanging, let data = model.data, data.canChange else { return }
-        isChanging = true
+                        done: @escaping ([UUID]) -> Void) {
+        guard !isChanging else { return }
         refusal = nil
+        unanswered = nil
+        guard let data = model.data, data.canChange else {
+            refusal = Refusal(place: place, reason: whyNoChange(model.data))
+            return
+        }
+        isChanging = true
         changer.send(revision: data.revision, change) { [self] outcome in
             // Also after a refusal, as the list can be another one by now
             model.readStreams { [self] in
@@ -165,16 +148,43 @@ final class StreamChanges: ObservableObject {
                     done(added)
                 case .refused(let reason):
                     refusal = Refusal(place: place, reason: reason)
-                    refused?(reason)
+                case .noAnswer(let change):
+                    tellWhatIsTrue(of: change, since: data.streams, at: place, done: done)
                 }
             }
         }
     }
 
-    // MARK: - What the views show
+    private func whyNoChange(_ data: DriverData?) -> String {
+        guard let data else { return localized("No answer from the driver") }
+        return data.takesChanges ? localized("Only administrators can change streams") : localized("Driver too old")
+    }
 
-    /// The stream in the main part of the window
-    var shownStream: StreamReading? { replacedStream ?? model.selectedStream }
+    /// Nobody said whether the driver made the change, so the list has to
+    private func tellWhatIsTrue(of change: StreamChange, since earlier: [StreamReading], at place: ChangePlace,
+                                done: ([UUID]) -> Void) {
+        let streams = model.data?.streams
+        if let added = streams.flatMap({ change.result(from: earlier, to: $0) }) {
+            done(added)
+        } else {
+            unanswered = (change, earlier)
+            refusal = Refusal(place: place, reason: streams == nil ? localized("No answer from the driver")
+                                  : change.missingText)
+        }
+    }
+
+    /// The driver can make the change after that, or have a list only then
+    private func lookAgain() {
+        guard let (change, earlier) = unanswered, let refusal, let streams = model.data?.streams else { return }
+        if change.result(from: earlier, to: streams) != nil {
+            unanswered = nil
+            self.refusal = nil
+        } else if refusal.reason != change.missingText {
+            self.refusal = Refusal(place: refusal.place, reason: change.missingText)
+        }
+    }
+
+    // MARK: - What the views show
 
     /// Why the driver made no change there
     func reason(at place: ChangePlace) -> String? {
@@ -183,7 +193,7 @@ final class StreamChanges: ObservableObject {
 
     /// The same for a stream that has gone meanwhile
     var reasonOfGoneStream: String? {
-        guard case .stream(let id) = refusal?.place, id != shownStream?.id,
+        guard case .stream(let id) = refusal?.place, id != model.selectedStream?.id,
               model.data?.streams.contains(where: { $0.id == id }) == false else { return nil }
         return refusal?.reason
     }
@@ -203,20 +213,17 @@ final class StreamChanges: ObservableObject {
     /// The announcement of a stream that doesn't play
     func announcement(of stream: StreamReading) -> FoundStream? {
         guard model.canChange, stream.needsSearch else { return nil }
-        return search.streams.first { $0.isSame(as: stream, .receive) }
+        return search.streams.first { $0.isSame(as: stream, .receive) && $0.isFromSender(of: stream) }
     }
 
-    /// The announcement to use for a stream with a wrong format. Only another
-    /// number of channels is certain to be the reason.
-    func correction(of stream: StreamReading) -> FoundStream? {
-        guard stream.activity == .wrongFormat, let found = announcement(of: stream), found.problem == nil,
-              found.sdp != nil, found.channels != nil, found.channels != stream.entry.channels else { return nil }
-        return found
+    private func update(_ localInterfaces: @escaping () -> [String]) {
+        lookAgain()
+        if model.tab != .streams { forgetQuestions() }
+        updateSearch(localInterfaces)
     }
 
     /// Searches only while the window shows something of it
     private func updateSearch(_ localInterfaces: @escaping () -> [String]) {
-        if model.tab != .streams { forgetQuestions() }
         let isShown = model.shownPane == .network
             || model.shownPane == .stream && model.selectedStream?.needsSearch == true
         guard model.canChange, model.isWindowVisible, model.tab == .streams, isShown else {
@@ -238,7 +245,6 @@ extension StreamReading {
 
 private extension StreamReading {
     var needsSearch: Bool {
-        guard entry.direction == .receive else { return false }
-        return activity == .noPackets || activity == .wrongFormat
+        entry.direction == .receive && activity == .noPackets
     }
 }

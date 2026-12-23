@@ -38,6 +38,11 @@
 // DriverChanger.swift
 "Only administrators can change streams" = "Only administrators can change streams";
 "The driver gave no reason" = "The driver gave no reason";
+"The driver can't read the request" = "The driver can't read the request";
+
+// DriverRequests.swift
+"No answer from the driver. The stream wasn't added" = "No answer from the driver. The stream wasn't added";
+"No answer from the driver. The stream is still there" = "No answer from the driver. The stream is still there";
 
 // DriverProblem.swift
 "Version" = "Version";
@@ -215,7 +220,6 @@
 "Output" = "Output";
 "Channels %@" = "Channels %@";
 "Channel %@" = "Channel %@";
-"Use %lld ch" = "Use %lld ch";
 "Still announced" = "Still announced";
 "Yes" = "Yes";
 "Remove %@?" = "Remove %@?";

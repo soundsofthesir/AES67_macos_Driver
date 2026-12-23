@@ -245,7 +245,7 @@ func drawChanges() {
         shown = new(streams, selected: streams[1])
         window("35-remove", shown, changing(shown) { $0.ask(aboutRemoving: streams[1]) })
         shown = new(faulty, selected: faulty[2])
-        window("36-use-2-channels", shown, changing(shown, finds: [foundLine("Comms Program", "239.69.13.1", 2, "10.46.70.35")]))
+        window("36-another-number-of-channels", shown, changing(shown))
         shown = new(faulty, selected: faulty[1])
         window("37-still-announced", shown, changing(shown, finds: [onTheNetwork[0]]))
         shown = new(streams)

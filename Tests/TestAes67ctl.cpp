@@ -6,6 +6,7 @@
 #include "../NetworkEngine/PTP/PtpOwnSends.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../Tools/aes67ctl/Args.h"
+#include "../NetworkEngine/Control/ControlMessages.h"
 #include "../NetworkEngine/Json.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
@@ -2399,6 +2400,16 @@ void testBrowseJson() {
     CHECK(streamLine(session, "en0").find("\"problem\": \"") != std::string::npos,
           "a rate that the device doesn't have: " << streamLine(session, "en0"));
 
+    const std::string bad = "B\xFChne";
+    DiscoveredSession latin = discovered(bad, "239.69.1.1", 48000, 1);
+    latin.sdpText = RtspTest::sdpNamed(bad);
+    for (const std::string& line : {streamLine(latin, "en0"), unreadableLine(bad, {"", bad, bad, ""}),
+                                    silentLine({bad, {bad}, 0})}) {
+        CHECK(Control::isUtf8(line) && JsonValue::parse(line) && line.find("B\xEF\xBF\xBDhne") != std::string::npos,
+              "valid JSON for a name that isn't UTF-8: " << line);
+    }
+    CHECK(streamLine(latin, "en0").find("\"sdp\"") == std::string::npos, "no SDP that the driver can't take");
+
     using Clock = SilentDante::Clock;
     SilentDante silent;
     const std::vector<DanteDevice> devices{{"FOH-Console", {"10.46.70.22", "10.46.71.22"}, 0}};
@@ -2432,7 +2443,8 @@ void testAppSamples() {
         streamLine(announced("B\xC3\xBChne \"Links\"", "48000", "192.168.1.20"), "en0") +
         streamLine(announced("Odd rate", "32000", "192.168.1.21"), "en0") +
         unreadableLine("Desk", {"", "192.168.1.22", "its line a=ptime:fast", ""}) +
-        silentLine({"FOH-Console", {"10.46.70.22", "10.46.71.22"}, 0}) + deniedLine();
+        silentLine({"FOH-Console", {"10.46.70.22", "10.46.71.22"}, 0}) +
+        streamLine(announced("B\xFChne", "48000", "192.168.1.23"), "en0") + deniedLine();
     CHECK(lines == sampleText("browse.txt"), "the lines differ from browse.txt:\n" << lines);
 
     const auto request = JsonValue::parse(sampleText("aesq-add-address.json"));

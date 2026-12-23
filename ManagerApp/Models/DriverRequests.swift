@@ -30,6 +30,38 @@ enum StreamChange: Equatable {
     }
 }
 
+extension StreamChange {
+    /// The streams that it added, if `streams` has the change and `earlier`
+    /// hasn't. Nil if it wasn't made.
+    func result(from earlier: [StreamReading], to streams: [StreamReading]) -> [UUID]? {
+        switch self {
+        case .receive(let sdp, _, _):
+            let added = streams.filter { stream in
+                stream.entry.direction == .receive && stream.entry.isIn(sdp) && !earlier.contains { $0.id == stream.id }
+            }.compactMap(\.driverID)
+            return added.isEmpty ? nil : added
+        case .remove(let ids):
+            return streams.contains { $0.driverID.map(ids.contains) ?? false } ? nil : []
+        }
+    }
+
+    /// What is true if it wasn't made
+    var missingText: String {
+        switch self {
+        case .receive: return localized("No answer from the driver. The stream wasn't added")
+        case .remove: return localized("No answer from the driver. The stream is still there")
+        }
+    }
+}
+
+private extension DriverMessage.Entry {
+    func isIn(_ sdp: String) -> Bool {
+        guard let address, let port else { return false }
+        let words = sdp.split { $0.isWhitespace || $0 == "/" }
+        return words.contains(Substring(address)) && words.contains(Substring("\(port)"))
+    }
+}
+
 /// `text` as JSON has it, in quotes
 private func jsonText(_ text: String) -> String {
     let encoder = JSONEncoder()
