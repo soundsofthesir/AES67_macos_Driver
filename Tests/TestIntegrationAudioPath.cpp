@@ -328,11 +328,12 @@ bool testRTPReceiveToRingBuffer() {
 }
 
 // ============================================================================
-// Test 2: Ring Buffer -> RTP Transmit
+// Test 2: RTP Transmit start, rate and stop
+// TestRTPTransmitter checks the samples in L16 packets (#536)
 // ============================================================================
 
-bool testRingBufferToRTPTransmit() {
-    std::cout << "Test: TX buffer -> RTP Transmit... ";
+bool testTransmitRate() {
+    std::cout << "Test: RTP Transmit starts, sends at its rate and stops... ";
 
     MediaClock clock;
     resetClock(clock);
@@ -354,12 +355,6 @@ bool testRingBufferToRTPTransmit() {
     bool started = transmitter.start();
     TEST_ASSERT(started, "Transmitter should start successfully");
     TEST_ASSERT(transmitter.isRunning(), "Transmitter should be running after start");
-
-    // Core Audio writes 10 packets of output: channel 8 at 0.75, channel 9 at -0.25
-    std::array<float, kNumChannels> values{};
-    values[8] = 0.75f;
-    values[9] = -0.25f;
-    writeOutputAhead(routing, clock, 480, values, 96);
 
     // Let the transmitter send packets for a brief period
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1476,7 +1471,7 @@ int main() {
 
     std::cout << "RTP Transmit Path Tests:" << std::endl;
     std::cout << "-----------------------" << std::endl;
-    testRingBufferToRTPTransmit();
+    testTransmitRate();
     std::cout << std::endl;
 
     std::cout << "Full Loopback Tests:" << std::endl;
