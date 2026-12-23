@@ -424,6 +424,8 @@
 "OK, %@" = "OK, %@";
 "Warning, %@" = "Warning, %@";
 "Error, %@" = "Error, %@";
+"1 second" = "1 second";
+"%@ seconds" = "%@ seconds";
 
 // StreamValidation.swift
 "The stream is %1$@ kHz and the device is %2$@ kHz" = "The stream is %1$@ kHz and the device is %2$@ kHz";
