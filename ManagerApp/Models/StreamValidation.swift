@@ -394,7 +394,7 @@ struct ValidatedConfiguration {
 private func alertText(_ text: String) -> String {
     let maxLength = 40
     let line = text.components(separatedBy: CharacterSet.newlines.union(.controlCharacters)).joined(separator: " ")
-    return line.count > maxLength ? line.prefix(maxLength) + "..." : line
+    return line.count > maxLength ? String(line.prefix(maxLength)) + "..." : line
 }
 
 func validateConfiguration(_ config: DriverConfiguration) -> ValidatedConfiguration {
