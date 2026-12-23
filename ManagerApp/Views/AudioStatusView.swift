@@ -76,7 +76,7 @@ struct LevelMeter: View {
         }
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 2))
-        .meterAccessibility(label: "Level", level: level,
+        .meterAccessibility(label: localized("Level"), level: level,
                             levelDB: ChannelLevelInfo.linearToDB(level), peak: peak)
     }
 
@@ -140,7 +140,7 @@ struct VerticalLevelMeter: View {
                     .foregroundColor(.secondary)
             }
         }
-        .meterAccessibility(label: "Channel \(channelNumber)", level: level,
+        .meterAccessibility(label: localized("Channel %lld", channelNumber), level: level,
                             levelDB: ChannelLevelInfo.linearToDB(level), peak: peak)
     }
 
@@ -167,7 +167,7 @@ struct ChannelMetersView: View {
                 HStack(spacing: 8) {
                     // Channel label
                     if showChannelLabels {
-                        Text("Ch \(levelInfo.id + 1)")
+                        Text(localized("Ch %lld", levelInfo.id + 1))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundColor(.secondary)
                             .frame(width: 40, alignment: .trailing)
@@ -182,13 +182,13 @@ struct ChannelMetersView: View {
                         .foregroundColor(levelInfo.hasSignal ? .primary : .secondary)
                         .frame(width: 45, alignment: .trailing)
                 }
-                .meterAccessibility(label: "Channel \(levelInfo.id + 1)", level: levelInfo.level,
+                .meterAccessibility(label: localized("Channel %lld", levelInfo.id + 1), level: levelInfo.level,
                                     levelDB: levelInfo.levelDB, peak: levelInfo.peak)
             }
 
             // Show truncation notice if needed
             if channelLevels.count > maxDisplayChannels {
-                Text("+ \(channelLevels.count - maxDisplayChannels) more channels")
+                Text(localized("+ %lld more channels", channelLevels.count - maxDisplayChannels))
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .padding(.top, 4)
@@ -202,9 +202,9 @@ struct ChannelMetersView: View {
 
     private func formatDB(_ db: Float) -> String {
         if db <= -60 {
-            return "-inf dB"
+            return localized("-inf dB")
         }
-        return String(format: "%+.1f dB", db)
+        return localized("%@ dB", String(format: "%+.1f", db))
     }
 }
 
@@ -258,13 +258,13 @@ struct SignalPresentIndicator: View {
                     isPulsing = newValue
                 }
 
-            Text(hasSignal ? "Signal" : "No Signal")
+            Text(hasSignal ? localized("Signal") : localized("No Signal"))
                 .font(.caption)
                 .foregroundColor(hasSignal ? .green : .secondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Signal")
-        .accessibilityValue(hasSignal ? "Present" : "None")
+        .accessibilityValue(hasSignal ? localized("Present") : localized("None"))
     }
 }
 
@@ -285,7 +285,7 @@ struct StreamAudioStatusPanel: View {
                     Spacer()
 
                     if let levels = audioLevels {
-                        Text("\(levels.activeChannelCount)/\(levels.channelLevels.count) active")
+                        Text(localized("%1$lld/%2$lld active", levels.activeChannelCount, levels.channelLevels.count))
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .accessibilityLabel(spokenActiveChannels(active: levels.activeChannelCount,
@@ -456,7 +456,7 @@ struct StreamStatusView: View {
             Spacer()
 
             VStack(alignment: .trailing) {
-                Text("\(Int((stream.bitrate ?? 0) / 1000)) kbps")
+                Text(localized("%lld kbps", Int((stream.bitrate ?? 0) / 1000)))
                     .font(.caption)
                     .foregroundColor(.secondary)
 
@@ -497,7 +497,7 @@ struct StreamStatusView: View {
     }
 
     private var streamStatusText: String {
-        return stream.isConnected ? "Active" : "Inactive"
+        return stream.isConnected ? localized("Active") : localized("Inactive")
     }
 
     private func signalLevelColor(index: Int) -> Color {

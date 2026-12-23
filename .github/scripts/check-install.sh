@@ -25,6 +25,8 @@ expected=(
     "usr/local/bin/aes67ctl"
     "usr/local/bin/aes67driver-uninstall"
     "Applications/AES67Manager.app/Contents/MacOS/AES67Manager"
+    "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings"
+    "Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.stringsdict"
     "usr/local/share/doc/AES67Driver/README.md"
     "usr/local/share/doc/AES67Driver/VERSION.txt"
 )

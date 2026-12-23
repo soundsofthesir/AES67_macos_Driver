@@ -94,14 +94,14 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 | `sdp.numChannels` | A send stream carries 1 to 8 channels, the AES67 limit. Its packets must also fit in one network packet, so it carries at most 5 channels at 88.2 and 96 kHz, 2 at 176.4 and 192 kHz, and 1 at 352.8 and 384 kHz. The driver doesn't load a wider send stream: it logs why and keeps the entry in the file. A receive stream may be wider, as long as its packets carry at most 1500 bytes of audio. |
 | `sdp.encoding` | `L24` or `L16`. |
 | `sdp.sampleRate` | 44100, 48000, 88200, 96000, 176400, 192000, 352800 or 384000. The device runs at one rate, and only streams at that rate load. It starts at 48 kHz, or, if no stream loads at 48 kHz, at the rate of the first enabled stream at another rate. While streams run, the device offers only their rate. With none running, changing the rate in Audio MIDI Setup loads the streams saved at the new rate. |
-| `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). |
+| `sdp.ptime`, `sdp.framecount` | Packet time in ms, and the samples per packet (48 at 48 kHz and 1 ms). At 44.1 kHz, AES67's "1 millisecond" packet also holds 48 samples, so it lasts 1.088 ms and its `ptime` is 1.09. A receive stream at 44.1 kHz with `ptime` 1 takes packets of 44, 45 or 48 samples. The other AES67 packet times also have as many samples as at 48 kHz, so a receive stream takes 6 for `ptime` 0.125, 12 for 0.25, 16 for 0.333 and 192 for 4, besides the calculated number. A send stream with `ptime` 1.09 sends 48. One saved with `ptime` 1 keeps sending 44, and a device that takes only 48 can't play it. Set `ptime` to 1.09 and `framecount` to 48 to change that. |
 | `sdp.ttl` | Multicast TTL for a send stream. 0 keeps it on this Mac. |
 | `sdp.sessionID` | A send stream's SAP session ID. Keep it the same across edits, so receivers list the stream only once. |
 | `sdp.sourceAddress` | Optional. The IPv4 address a receive stream comes from: the driver ignores packets from any other. `aes67ctl add receive --session` takes it from the announcement's source filter. Change it if the sender's address changes, or leave it empty to accept any sender. A value that isn't an IPv4 address also accepts any sender: the driver logs a warning, and `aes67ctl list` and `status` show it. Older versions ignored this field and could save a wrong address in it; `aes67ctl status` says if another device is sending instead. A send stream announces its interface's current address whatever this says. |
 | `sdp.ptpMasterMAC`, `sdp.ptpDomain` | The PTP grandmaster and domain a receive stream is timed to, from its SDP's first `a=ts-refclk` line. With PTP on, the driver logs a warning if they aren't the ones it follows. |
 | `sdp.ptpVersion`, `sdp.otherRefClocks` | Optional, written only when set. `ptpVersion` is `IEEE1588-2008` or `IEEE1588-2019`. `otherRefClocks` lists the stream's further `a=ts-refclk` values, at most 16, such as a second grandmaster. `aes67ctl add receive --session` writes them from the announcement. |
 | `sdp.customAttributes` | Optional, written only when set. The `a=` lines of the stream's SDP that have no field of their own, by name: `{ "mid": "primary" }`. Of lines with the same name, such as two `a=extmap` lines, only the last is kept. A send stream announces them. The rest of the SDP, such as `transport` or `timeStart`, is also written only when it isn't the usual value. |
-| `mapping.streamID` | A UUID that is unique per stream (`uuidgen` makes one). |
+| `mapping.streamID` | A UUID that is unique per stream (`uuidgen` makes one). If you copy an entry, give the copy a new one: of two streams with the same ID only the first loads. The driver logs it and keeps the other in the file. |
 | `mapping.deviceChannelStart` | The first device channel, counted from 0. Inputs and outputs are numbered separately, so a receive stream and a send stream can both start at 0. |
 
 The Mac's stereo output plays on device outputs 1 and 2 (`deviceChannelStart` 0, 2 channels). A 1-channel send stream on output 1 carries only the left channel.
@@ -135,7 +135,7 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 | `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
 | `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
 
-Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`.
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
 
 When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
 
@@ -425,12 +425,13 @@ Time the Mac spends asleep doesn't count. If another program on the Mac is in th
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
 - is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `grandmaster`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has a `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has `peerDelay` set to `true` and you pass `--ptp-hybrid`
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.

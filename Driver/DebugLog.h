@@ -7,8 +7,8 @@
 // It can write to /tmp (spike S4), but a log file there could already exist
 // under another user, so logs go to the unified log instead:
 //
-//   log show --last 5m --info --predicate 'subsystem == "com.aes67driver"'
-//   log stream --info --predicate 'subsystem == "com.aes67driver"'
+//   /usr/bin/log show --last 5m --info --predicate 'subsystem == "com.aes67driver"'
+//   /usr/bin/log stream --info --predicate 'subsystem == "com.aes67driver"'
 //
 // Not real-time safe: never log from the IO thread.
 //

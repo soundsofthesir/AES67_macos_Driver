@@ -14,8 +14,8 @@ enum ChannelViewMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .simple: return "Simple"
-        case .advanced: return "Advanced"
+        case .simple: return localized("Simple")
+        case .advanced: return localized("Advanced")
         }
     }
 }
@@ -66,10 +66,10 @@ struct ChannelMappingView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("\(usedChannelCount)/128 channels assigned")
+                Text(localized("%lld/128 channels assigned", usedChannelCount))
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                    .accessibilityLabel("\(usedChannelCount) of 128 channels assigned")
+                    .accessibilityLabel(localized("%lld of 128 channels assigned", usedChannelCount))
             }
 
             Spacer()
@@ -89,12 +89,14 @@ struct ChannelMappingView: View {
             // Legend (only shown in advanced mode)
             if viewMode == .advanced {
                 HStack(spacing: 16) {
-                    LegendItem(color: .gray.opacity(0.2), label: "Available")
-                    LegendItem(color: .blue, label: "Assigned")
-                    LegendItem(color: .green, label: "Selected")
+                    LegendItem(color: .gray.opacity(0.2), label: localized("Available"))
+                    LegendItem(color: .blue, label: localized("Assigned"))
+                    LegendItem(color: .green, label: localized("Selected"))
                 }
                 .accessibilityHidden(true)  // each channel says what its colour means
             }
+
+            DoneButton()
         }
         .padding()
     }
@@ -164,7 +166,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            .voiceOver(label: "Channels Used", value: "\(usedChannelCount) of 128")
+            .voiceOver(label: localized("Channels Used"), value: localized("%1$lld of %2$lld", usedChannelCount, deviceChannelLimit))
 
             Divider()
                 .frame(height: 50)
@@ -183,7 +185,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            .voiceOver(label: "Streams Mapped", value: "\(mappedStreamCount) of \(driverManager.streams.count)")
+            .voiceOver(label: localized("Streams Mapped"), value: localized("%1$lld of %2$lld", mappedStreamCount, driverManager.streams.count))
 
             Divider()
                 .frame(height: 50)
@@ -202,7 +204,7 @@ struct ChannelMappingView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            .voiceOver(label: "Available", value: spokenChannelCount(availableChannelCount))
+            .voiceOver(label: localized("Available"), value: spokenChannelCount(availableChannelCount))
 
             Spacer()
 
@@ -317,7 +319,8 @@ struct ChannelMappingView: View {
                     Image(systemName: "info.circle")
                         .foregroundColor(.blue)
                         .accessibilityHidden(true)
-                    Text("\(unmappedStreamCount) stream\(unmappedStreamCount == 1 ? "" : "s") not yet mapped. Click 'Auto-Map All' to assign channels automatically.")
+                    Text(localized("%lld streams not yet mapped. Click 'Auto-Map All' to assign channels automatically.",
+                                   unmappedStreamCount))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -423,7 +426,7 @@ struct ChannelMappingView: View {
     private var channelInfoBar: some View {
         HStack {
             if let channel = hoveredChannel ?? selectedChannel {
-                Text("Channel \(channel)")
+                Text(localized("Channel %lld", channel))
                     .font(.system(.body, design: .monospaced))
                     .fontWeight(.semibold)
 
@@ -433,10 +436,10 @@ struct ChannelMappingView: View {
                         .accessibilityHidden(true)
                     Text(mapping.streamName)
                         .foregroundColor(.blue)
-                    Text("(Stream Ch \(channel - Int(mapping.deviceChannelStart)))")
+                    Text(localized("(Stream Ch %lld)", channel - Int(mapping.deviceChannelStart)))
                         .font(.caption)
                         .foregroundColor(.secondary)
-                        .accessibilityLabel("Stream channel \(channel - Int(mapping.deviceChannelStart))")
+                        .accessibilityLabel(localized("Stream channel %lld", channel - Int(mapping.deviceChannelStart)))
                 } else {
                     Text("*")
                         .foregroundColor(.secondary)
@@ -491,7 +494,7 @@ struct ChannelMappingView: View {
                     .font(.subheadline)
                     .fontWeight(.medium)
 
-                Text("\(stream.numChannels) channels")
+                Text(localized("%lld channels", Int(stream.numChannels)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -501,7 +504,8 @@ struct ChannelMappingView: View {
                     Text("Current Mapping:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text("Device Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
+                    Text(localized("Device Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                                    count: mapping.deviceChannelCount)))
                         .font(.system(.body, design: .monospaced))
                         .accessibilityLabel(spokenMapping(mapping))
                 }
@@ -642,7 +646,7 @@ struct SimpleStreamRow: View {
 
                 HStack(spacing: 8) {
                     // Channel count
-                    Label("\(stream.numChannels) ch", systemImage: "waveform")
+                    Label(localized("%lld ch", Int(stream.numChannels)), systemImage: "waveform")
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -650,7 +654,7 @@ struct SimpleStreamRow: View {
                     if let mapping {
                         let range = channelRangeText(start: mapping.deviceChannelStart,
                                                      count: mapping.deviceChannelCount)
-                        Label("Ch \(range)",
+                        Label(localized("Ch %@", range),
                               systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
@@ -716,8 +720,8 @@ struct ChannelCell: View {
             }
         }
         .frame(height: 28)
-        .help("Channel \(channelNumber)\(mapping != nil ? " - \(mapping!.streamName)" : "")")
-        .voiceOver(label: "Channel \(channelNumber)",
+        .help(localized("Channel %lld", channelNumber) + (mapping.map { " - \($0.streamName)" } ?? ""))
+        .voiceOver(label: localized("Channel %lld", channelNumber),
                    value: spokenDeviceChannel(streamName: mapping?.streamName, selectedStreamName: selectedStreamName))
     }
 
@@ -771,7 +775,8 @@ struct StreamMappingRow: View {
                     .lineLimit(1)
 
                 if let mapping {
-                    Text("Ch \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
+                    Text(localized("Ch %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                             count: mapping.deviceChannelCount)))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {

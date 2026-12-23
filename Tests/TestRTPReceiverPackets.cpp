@@ -186,6 +186,14 @@ void testPayloadSizes() {
         {"44 frames at 44.1 kHz", cd, 44 * 24, 44},
         {"45 frames at 44.1 kHz", cd, 45 * 24, 45},
         {"46 frames at 44.1 kHz", cd, 46 * 24, 0},
+        {"47 frames at 44.1 kHz", cd, 47 * 24, 0},
+        {"48 frames at 44.1 kHz, AES67's packet (#509)", cd, 48 * 24, 48},
+        {"49 frames at 44.1 kHz", cd, 49 * 24, 0},
+        // The other packet times have the counts of 48 kHz too (#522)
+        {"12 frames in 0.25 ms at 44.1 kHz", makeSdp("L24", 8, 11.025, 44100), 12 * 24, 12},
+        {"13 frames in 0.25 ms at 44.1 kHz", makeSdp("L24", 8, 11.025, 44100), 13 * 24, 0},
+        {"192 frames in 4 ms at 44.1 kHz", makeSdp("L24", 2, 176.4, 44100), 192 * 6, 192},
+        {"191 frames in 4 ms at 44.1 kHz", makeSdp("L24", 2, 176.4, 44100), 191 * 6, 0},
         // The limits on any stream, on streams whose packets reach them
         {"1500 bytes", makeSdp("L24", 2, 250), 1500, 250},
         {"1506 bytes", makeSdp("L24", 2, 251), 1506, 0},
@@ -207,6 +215,27 @@ void testPayloadSizes() {
         CHECK(bench.receiver.isConnected() == accepted, c.what << ": only a packet of the stream connects it");
         const size_t written = bench.hear(kPosition, 1024).written;
         CHECK(written == c.frames, c.what << ": should write " << c.frames << " frames (wrote " << written << ")");
+    }
+
+    // What the log says about a refused packet
+    struct Refused {
+        SDPSession sdp;
+        size_t bytes;
+        const char* text;
+    };
+    const Refused refused[] = {
+        {cd, 46 * 24, "1104 bytes of audio, expected 44 to 45 or 48 frames of 8 channels"},
+        {makeSdp("L24", 2, 176.4, 44100), 100 * 6,
+         "600 bytes of audio, expected 176 to 177 or 192 frames of 2 channels"},
+        {wide, 47 * 24, "1128 bytes of audio, expected 48 to 48 frames of 8 channels"},
+        // 48 frames are right for this stream, but too big (#522)
+        {makeSdp("L16", 16, 44.1, 44100), 48 * 32, "1536 bytes of audio, and the driver receives at most 1500"},
+    };
+    for (const auto& r : refused) {
+        Bench bench(r.sdp);
+        bench.deliver(header(1, kTimestamp), audioBytes(r.bytes), kPosition + framesPerPacket(r.sdp));
+        CHECK(bench.receiver.lastMalformedText() == r.text,
+              "should say \"" << r.text << "\" (" << bench.receiver.lastMalformedText() << ")");
     }
 }
 

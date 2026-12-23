@@ -167,13 +167,16 @@ StreamManager::Direction keptDirection(const SavedStreamEntry& entry) {
     return StreamManager::directionOf(sdp);
 }
 
+/// The same group, port and direction.
+bool isSameStream(const SDPSession& a, const SDPSession& b) {
+    return a.connectionAddress == b.connectionAddress && a.port == b.port &&
+           StreamManager::directionOf(a) == StreamManager::directionOf(b);
+}
+
 /// A saved entry, enabled but not loaded, that a new stream on the same
 /// group, port and direction replaces.
 bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
-    if (!entry.config || !entry.config->enabled) return false;
-    const SDPSession& saved = entry.config->sdp;
-    return saved.connectionAddress == sdp.connectionAddress && saved.port == sdp.port &&
-           StreamManager::directionOf(saved) == StreamManager::directionOf(sdp);
+    return entry.config && entry.config->enabled && isSameStream(entry.config->sdp, sdp);
 }
 
 /// Why `mapper` refused `mapping`.
@@ -218,7 +221,6 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
     , txContext_(txContext)
     , announcer_(std::move(sapConfig))
     , rtcp_(StreamConfigManager::loadRtcpEnabled() ? std::make_unique<RtcpReporter>() : nullptr)
-    , configManager_(std::make_unique<StreamConfigManager>())
 {
     networkMonitor_ = std::make_unique<NetworkMonitor>(
         std::move(networkConfig),
@@ -528,6 +530,7 @@ StreamID StreamManager::createTxStream(
     sdp.sessionID = std::uniform_int_distribution<uint32_t>(1, UINT32_MAX)(sessionIdRandom_);
     sdp.sessionVersion = 1;
     sdp.ttl = options.ttl;
+    sdp.ptime = standardPacketTimeMs(sdp.sampleRate);
     sdp.framecount = framesPerPacket(sdp);
 
     warnIfOutsideDanteRange(sdp);
@@ -1222,7 +1225,7 @@ std::optional<RtcpSession::Status> StreamManager::getRtcpStatus(const StreamID& 
     return rtcp_ ? rtcp_->status(id) : std::nullopt;
 }
 
-void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
+void StreamManager::announceTx(const StreamID& id, ManagedStream& managed, bool interfaceChanged) {
     followRtcp(id, managed);  // on unicast streams too
     // SAP announces multicast sessions; a unicast stream goes to one receiver
     if (isUnicastStream(managed.sdp)) {
@@ -1304,7 +1307,7 @@ void StreamManager::announceTx(const StreamID& id, ManagedStream& managed) {
     sdp.sessionVersion = managed.sdp.sessionVersion;
 
     const std::string description = SDPParser::generate(sdp);
-    if (!announcer_.announce(id, description, address, sdp.ttl)) {
+    if (!announcer_.announce(id, description, address, sdp.ttl, interfaceChanged)) {
         AES67_NOTICEF("WARNING: '%s' is sent but not announced over SAP, so other devices don't list it: its "
                       "description is %zu bytes and the limit is %zu. Shorten its name, information or attributes",
                       forLog(sdp.sessionName, 64).c_str(), description.size(), SAPAnnouncer::kMaxSdpBytes);
@@ -1348,14 +1351,18 @@ void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
 }
 #endif
 
-void StreamManager::setPtpGrandmaster(const PtpGrandmaster& grandmaster) {
+void StreamManager::setPtpGrandmaster(const std::optional<PtpGrandmaster>& grandmaster) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     if (ptpGrandmaster_ == grandmaster) {
         return;
     }
     ptpGrandmaster_ = grandmaster;
-    AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams", grandmaster.identity.c_str(),
-               static_cast<unsigned>(grandmaster.domain));
+    if (grandmaster) {
+        AES67_LOGF("StreamManager: PTP grandmaster %s, domain %u: re-announcing TX streams",
+                   grandmaster->identity.c_str(), static_cast<unsigned>(grandmaster->domain));
+    } else {
+        AES67_LOG("StreamManager: PTP let go of the clock: re-announcing TX streams without a grandmaster");
+    }
     for (auto& [id, managed] : streams_) {
         // One that failed to restart stays withdrawn
         if (managed.transmitter && managed.transmitter->isRunning()) {
@@ -1497,7 +1504,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
             const bool started = managed.transmitter->start();
             setStreamRunning(managed, started);
             if (started) {
-                announceTx(id, managed);  // its address may have changed
+                announceTx(id, managed, true);  // its address may have changed
             } else {
                 announcer_.withdraw(id);
                 stopRtcp(id);
@@ -1784,16 +1791,15 @@ bool StreamManager::loadSavedStreams() {
     std::unique_lock<std::mutex> file(fileMutex_);
     std::unique_lock<std::mutex> streams(streamsMutex_, std::defer_lock);
     LoadedStreamConfig saved;
+    const bool wasOurs = streamsFile_.isOurs();
     do {
         if (streams.owns_lock()) streams.unlock();
-        if (savedFileIsOurs_) savePendingEdits();
-        saved = configManager_->loadConfig();
+        if (wasOurs) savePendingEdits();
+        saved = streamsFile_.load();
         streams.lock();
-    } while (savedFileIsOurs_ && savePending_);
+    } while (wasOurs && savePending_);
     const bool noFile = saved.status == LoadedStreamConfig::Status::Missing;
     const bool notLoaded = !noFile && saved.status != LoadedStreamConfig::Status::Loaded;
-    savedFileNotLoaded_ = notLoaded;
-    savedFileIsOurs_ = !notLoaded;
 
     // Unlocked only now that we hold the streams lock: a save that waited for
     // the file then copies the streams after this load
@@ -1836,9 +1842,17 @@ bool StreamManager::loadSavedStreams() {
             continue;
         }
 
-        if (streams_.find(config.mapping.streamID) != streams_.end()) {
-            AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
+        const auto running = streams_.find(config.mapping.streamID);
+        if (running != streams_.end()) {
             failedCount++;
+            if (isSameStream(config.sdp, running->second.sdp)) {
+                AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
+                continue;
+            }
+            // Another stream, copied without a new ID (#517)
+            AES67_LOGF("StreamManager: Not loading '%s': it has the same streamID as '%s'",
+                       config.sdp.sessionName.c_str(), running->second.sdp.sessionName.c_str());
+            keptEntries_.push_back({std::move(entry), false, "Another stream had the same ID when it was loaded"});
             continue;
         }
 
@@ -1863,7 +1877,7 @@ bool StreamManager::loadSavedStreams() {
     reserveKeptChannels();
     for (const auto& kept : keptEntries_) {
         if (!kept.channelsReserved) {
-            AES67_LOGF("StreamManager: Saved stream '%s' holds no channels: they are in use or unreadable",
+            AES67_LOGF("StreamManager: Saved stream '%s' holds no channels: they or its ID are in use or unreadable",
                        rawText(kept.entry.raw, "sdp", "sessionName").c_str());
         }
     }
@@ -2155,42 +2169,24 @@ PersistedStreamConfig StreamManager::persistedConfig(const ManagedStream& manage
 bool StreamManager::saveAllStreamsInternal() {
     // NOTE: Caller must hold fileMutex_ and not streamsMutex_
 
-    if (savedFileNotLoaded_ && !configManager_->isFileMissingOrEmpty()) {
-        AES67_NOTICEF("WARNING: streams are not saved, because %s could not be loaded and may hold others. Fix or "
-                      "remove it, then restart Core Audio", configManager_->getConfigPath().c_str());
-        return false;
-    }
+    return streamsFile_.save([this] {
+        // Copy what to save. The file is written without the streams lock
+        StreamsFile::Contents contents;
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        savePending_ = false;
 
-    // Copy what to save, then write it without the streams lock
-    std::vector<PersistedStreamConfig> configs;
-    std::vector<JsonValue> kept;
-    std::unique_lock<std::mutex> lock(streamsMutex_);
-    savePending_ = false;
+        // Convert all streams to persisted configs
+        contents.streams.reserve(streams_.size());
+        for (const auto& pair : streams_) {
+            contents.streams.push_back(persistedConfig(pair.second));
+        }
 
-    // Convert all streams to persisted configs
-    configs.reserve(streams_.size());
-    for (const auto& pair : streams_) {
-        configs.push_back(persistedConfig(pair.second));
-    }
-
-    kept.reserve(keptEntries_.size());
-    for (const auto& entry : keptEntries_) {
-        kept.push_back(entry.entry.raw);
-    }
-    lock.unlock();
-
-    // Save to disk
-    bool success = configManager_->saveConfig(configs, kept);
-
-    if (success) {
-        savedFileNotLoaded_ = false;
-        savedFileIsOurs_ = true;
-        AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
-    } else {
-        AES67_LOG("StreamManager: Failed to save stream configurations");
-    }
-
-    return success;
+        contents.notLoaded.reserve(keptEntries_.size());
+        for (const auto& entry : keptEntries_) {
+            contents.notLoaded.push_back(entry.entry.raw);
+        }
+        return contents;
+    });
 }
 
 void StreamManager::autoSaveIfEnabled() {

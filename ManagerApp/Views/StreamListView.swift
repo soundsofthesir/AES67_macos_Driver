@@ -17,7 +17,7 @@ struct StreamListView: View {
 
     var body: some View {
         List(selection: $selectedStreamID) {
-            Section("Active Streams (\(driverManager.streams.count))") {
+            Section(localized("Active Streams (%lld)", driverManager.streams.count)) {
                 ForEach(driverManager.streams) { stream in
                     StreamRowView(stream: stream, mapping: stream.mapping)
                         .tag(stream.id)
@@ -47,7 +47,7 @@ struct StreamListView: View {
                     Text("\(driverManager.totalChannelsUsed)/\(deviceChannelLimit)")
                         .foregroundColor(.secondary)
                 }
-                .voiceOver(label: "Total Channels", value: "\(driverManager.totalChannelsUsed) of \(deviceChannelLimit)")
+                .voiceOver(label: localized("Total Channels"), value: localized("%1$lld of %2$lld", driverManager.totalChannelsUsed, deviceChannelLimit))
 
                 HStack {
                     Text("Available")
@@ -71,7 +71,7 @@ struct StreamListView: View {
             isPresented: $showingRemoveConfirmation,
             presenting: streamToRemove
         ) { stream in
-            Button("Remove \"\(stream.name)\"", role: .destructive) {
+            Button(localized("Remove \"%@\"", stream.name), role: .destructive) {
                 driverManager.removeStream(stream)
                 if selectedStreamID == stream.id {
                     selectedStreamID = nil
@@ -79,7 +79,8 @@ struct StreamListView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: { stream in
-            Text("Are you sure you want to remove \"\(stream.name)\"? This will stop receiving audio from this stream.")
+            Text(localized("Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream.",
+                           stream.name))
         }
     }
 }
@@ -123,14 +124,14 @@ struct StreamRowView: View {
                         .fill(hasSignal ? Color.green : Color.gray.opacity(0.3))
                         .frame(width: 6, height: 6)
                         .shadow(color: hasSignal ? Color.green.opacity(0.5) : .clear, radius: 2)
-                        .help(hasSignal ? "Audio signal detected" : "No audio signal")
+                        .help(hasSignal ? localized("Audio signal detected") : localized("No audio signal"))
                 }
             }
 
             HStack(spacing: 4) {
-                Text("\(stream.numChannels)ch")
+                Text(localized("%lldch", Int(stream.numChannels)))
                 Text("\u{00B7}")
-                Text("\(formatSampleRate(stream.sampleRate))")
+                Text(localized("%@kHz", kilohertzText(stream.sampleRate)))
                 Text("\u{00B7}")
                 Text(stream.encoding)
 
@@ -145,7 +146,8 @@ struct StreamRowView: View {
             .foregroundColor(.secondary)
 
             if let mapping {
-                Text("Channels \(channelRangeText(start: mapping.deviceChannelStart, count: mapping.deviceChannelCount))")
+                Text(localized("Channels %@", channelRangeText(start: mapping.deviceChannelStart,
+                                                               count: mapping.deviceChannelCount)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -155,13 +157,6 @@ struct StreamRowView: View {
         .onAppear {
             startSignalUpdates()
         }
-    }
-
-    private func formatSampleRate(_ rate: UInt32) -> String {
-        if rate >= 1000 {
-            return "\(rate / 1000)kHz"
-        }
-        return "\(rate)Hz"
     }
 
     private func startSignalUpdates() {

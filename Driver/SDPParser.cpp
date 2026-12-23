@@ -317,6 +317,8 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 's':  // Session name
                 session.sessionName = trim(value);
+                // RFC 4566 5.3: a session without a name has "s= "
+                if (session.sessionName.empty()) session.sessionName = "-";
                 break;
 
             case 'i':  // Session information
@@ -929,8 +931,8 @@ SDPSession SDPParser::createDefaultTxSession(
     session.numChannels = numChannels;
 
     // Calculate ptime and framecount
-    session.ptime = 1;  // 1ms packets
-    session.framecount = sampleRate / 1000;  // Samples per 1ms
+    session.ptime = standardPacketTimeMs(sampleRate);
+    session.framecount = framesPerPacket(session);
 
     session.sourceAddress = sourceIP;
     session.direction = "sendonly";

@@ -2131,6 +2131,28 @@ void testTxAnnouncesThePtpGrandmaster() {
           "names the new grandmaster");
     CHECK(!newSessions.empty() && !sessions.empty() && newSessions.back().sessionVersion > sessions.back().sessionVersion,
           "with a newer version");
+
+    // #518: PTP let go of the clock, so the streams follow another one
+    const size_t beforeNone = capture.packets().size();
+    manager.setPtpGrandmaster(std::nullopt);
+    CHECK(TestWait::waitUntil([&] {
+              const auto since = packetsFrom(capture, beforeNone);
+              const auto described = announcedTexts(since, "SAP PTP");
+              return countDeletions(since) >= 1 && !described.empty() &&
+                     described.back().find("ts-refclk:ptp") == std::string::npos;
+          }),
+          "PTP lets go: re-announced without a grandmaster");
+    manager.setPtpGrandmaster(std::nullopt);  // changes nothing
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto afterNone = packetsFrom(capture, beforeNone);
+    const auto noneTexts = announcedTexts(afterNone, "SAP PTP");
+    const auto noneSessions = announcedSessions(afterNone, "SAP PTP");
+    CHECK(countDeletions(afterNone) == 1, "once (" << countDeletions(afterNone) << ")");
+    CHECK(!noneTexts.empty() && noneTexts.back().find("a=mediaclk") == std::string::npos, "with no mediaclk offset");
+    CHECK(!noneSessions.empty() && !newSessions.empty() &&
+              noneSessions.back().sessionVersion > newSessions.back().sessionVersion &&
+              noneSessions.back().sessionID == newSessions.back().sessionID,
+          "same session, newer version");
 }
 
 // #148: a TX stream is announced only while it runs and has an address, and
@@ -3440,6 +3462,33 @@ void testRepairedFileIsNotSavedOverUntilLoaded() {
     std::filesystem::remove(path + ".bak", ec);
 }
 
+// #141: a change whose save fails still takes effect, and the manager can say
+// that the file doesn't have it
+void testFailedSaveIsReported() {
+    std::cout << "#141: the result of an edit's save is known once the edit returns" << std::endl;
+    using Status = StreamsFile::SaveResult::Status;
+    const std::string path = useEmptyConfig("saveresult");
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    manager.loadSavedStreams();
+    CHECK(manager.lastSave().status == Status::None, "nothing is saved yet");
+    const StreamID first = manager.addStream(makeRxSDP("239.69.110.230", testPort(26988), 2), makeMapping(2, 0));
+    CHECK(!first.isNull() && manager.lastSave().status == Status::Saved, "an add is saved");
+
+    // A directory in the file's place: saving over it fails, as root too
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    CHECK(manager.updateMapping(first, makeMapping(2, 4)), "the stream moves");
+    CHECK(manager.lastSave().status == Status::Failed, "but the move isn't saved");
+    CHECK(manager.lastSave().problem.find(path) != std::string::npos,
+          "and the reason names the file (" << manager.lastSave().problem << ")");
+
+    std::filesystem::remove(path);
+    CHECK(manager.removeStream(first) && manager.lastSave().status == Status::Saved, "the next change is saved");
+    CHECK(manager.lastSave().problem.empty() && savedEntries(path).empty(), "with nothing left to report");
+}
+
 // A FIFO in place of streams.json, as a slow disk: whoever reads the file
 // waits until release(). After that no reader of the FIFO waits, however late
 // it opens it, so a test that fails doesn't hang.
@@ -4356,6 +4405,7 @@ SDPSession txSdpAt(uint32_t rate, uint16_t channels) {
     sdp.sessionName = "Wide TX";
     sdp.direction = "sendonly";
     sdp.sampleRate = rate;
+    sdp.ptime = standardPacketTimeMs(rate);
     sdp.framecount = framesPerPacket(sdp);
     return sdp;
 }
@@ -4386,6 +4436,11 @@ void testSendStreamsMustFitOnePacket() {
     CHECK(manager.setDeviceSampleRate(44100), "the device should take 44.1 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(44100, 11)).find("at 44.1 kHz") != std::string::npos,
           "44.1 kHz is written as such (" << manager.getAddStreamError(txSdpAt(44100, 11)) << ")");
+    // AES67's packet at 44.1 kHz is 48 frames, 1.09 ms in its a=ptime (#509)
+    const StreamID cd = manager.createTxStream("CD TX", "239.69.99.160", testPort(25320), 2, makeMapping(2, 0), kHostOnly);
+    const auto cdInfo = manager.getStreamInfo(cd);
+    CHECK(cdInfo && cdInfo->framecount == 48 && cdInfo->ptime == 1090, "a new 44.1 kHz send stream has 48-frame packets");
+    CHECK(manager.removeStream(cd), "and is removed");
 
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
     CHECK(manager.getAddStreamError(txSdpAt(48000, 16)) ==
@@ -5206,6 +5261,52 @@ void testDuplicateEntryIsSavedOnce() {
     CHECK(savedEntries(path).size() == 1, "the file should hold it once (holds " << savedEntries(path).size() << ")");
 }
 
+// #517: an entry copied without a new streamID is another stream, and stays in
+// the file
+void testOtherStreamWithTheSameIDIsKept() {
+    std::cout << "#517: another stream with a running stream's ID is kept and says why" << std::endl;
+    const SDPSession first = makeRxSDP("239.69.110.229", testPort(26988), 2);
+    SDPSession otherGroup = first;
+    otherGroup.connectionAddress = "239.69.110.230";
+    SDPSession otherPort = first;
+    otherPort.port = testPort(26990);
+    SDPSession otherDirection = first;
+    otherDirection.direction = "sendonly";
+    const ChannelMapping mapping = makeMapping(2, 0);
+    ChannelMapping copied = mapping;
+    copied.deviceChannelStart = 2;
+
+    for (SDPSession sdp : {otherGroup, otherPort, otherDirection}) {
+        sdp.sessionName = "Copy";
+        const std::string path = useEmptyConfig("sameid");
+        writeStreamsFile(path, {savedEntry(first, mapping, true), savedEntry(sdp, copied, true)});
+        RxHarness harness;
+        TxRouting txRouting;
+        StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+        const auto reasonIn = [](const StreamManager& from) -> std::string {
+            const auto kept = from.getStreamsNotLoaded();
+            return kept.size() == 1 && kept[0].name == "Copy" ? kept[0].reason : "(not listed)";
+        };
+        const auto reason = [&] { return reasonIn(manager); };
+        CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 1, "only the first stream should run");
+        CHECK(reason() == "A running stream has the same ID in streams.json", "the copy says why: " << reason());
+        CHECK(manager.saveAllStreams(), "and save");
+        const auto saved = savedEntries(path);
+        CHECK(saved.size() == 2 && saved[1].config && saved[1].config->sdp.sessionName == "Copy",
+              "the file should still hold the copy (holds " << saved.size() << ")");
+        {
+            RxHarness nextHarness;
+            TxRouting nextRouting;
+            StreamManager next(nextHarness.context(), TxContext{nextHarness.clock, nextRouting}, testSap());
+            CHECK(next.loadSavedStreams() && next.getStreamCount() == 1 &&
+                      reasonIn(next) == "A running stream has the same ID in streams.json",
+                  "the next start reads the saved file the same way: " << reasonIn(next));
+        }
+        CHECK(manager.removeStream(mapping.streamID), "the running stream is removed");
+        CHECK(reason() == "Another stream had the same ID when it was loaded", "the copy stays: " << reason());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Receive path (step 2 phase 2): audio is placed by RTP timestamp. Tests
 // judge the stream as heard, from its first to its last non-silent sample.
@@ -5216,9 +5317,9 @@ void testDuplicateEntryIsSavedOnce() {
 // sender into an 8-channel stream was decoded as garbage (1152 bytes is 24
 // frames of 16 channels or 48 of 8: only the RTP timestamps, stepping by 24,
 // tell them apart, so the first such packet still gets through). At 44.1 kHz
-// and 1 ms a packet is 44 or 45 frames, so both are accepted. A sender that
-// marks every packet as a timestamp jump is still dropped (#301): the marker
-// counts only once the stream has stepped correctly.
+// and 1 ms a packet is 44 or 45 frames, or AES67's 48 (#509), so all three
+// are accepted. A sender that marks every packet as a timestamp jump is still
+// dropped (#301): the marker counts only once the stream has stepped correctly.
 // ---------------------------------------------------------------------------
 void testPacketsMustMatchTheStream() {
     std::cout << "#59: packets that don't hold the stream's channels for one packet time are dropped" << std::endl;
@@ -5241,6 +5342,7 @@ void testPacketsMustMatchTheStream() {
         {"8 channels x 44 frames at 44.1 kHz", 44100, 8, 44, 0, true, 0, false},
         {"8 channels x 45 frames at 44.1 kHz", 44100, 8, 45, 0, true, 0, false},
         {"8 channels x 46 frames at 44.1 kHz", 44100, 8, 46, 0, false, 0, false},
+        {"8 channels x 48 frames at 44.1 kHz", 44100, 8, 48, 0, true, 0, false},
         {"16 channels x 24 frames, every packet marked", 48000, 16, 24, 0, false, 1, true},
     };
     constexpr int kPackets = 50;
@@ -6201,12 +6303,14 @@ int main() {
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();
+    testFailedSaveIsReported();
     testSlowSaveDoesNotHoldTheStreamsLock();
     testAddDuringTheFirstLoadKeepsTheSavedStreams();
     testRemoveAllStreamsDuringASave();
     testStreamThatFailsToLoadIsKeptEnabled();
     testSavedNameWithLineBreakIsRefused();
     testDuplicateEntryIsSavedOnce();
+    testOtherStreamWithTheSameIDIsKept();
     testStreamsNotLoadedCanBeListedAndRemoved();
     testSavedStreamsHoldTheirChannels();
     testDuplicateGroupIsRejected();

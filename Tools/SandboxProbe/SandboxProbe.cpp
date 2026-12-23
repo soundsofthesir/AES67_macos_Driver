@@ -7,7 +7,7 @@
 // binding UDP 319/320, joining the PTP multicast group, kernel monotonic
 // receive timestamps, and sending. Results go to the unified log:
 //
-//   log show --last 5m --predicate 'subsystem == "com.aes67driver.probe"'
+//   /usr/bin/log show --last 5m --predicate 'subsystem == "com.aes67driver.probe"'
 //
 // Anything it sends uses TTL 0 (never leaves this Mac) and is not valid PTP
 // (versionPTP 0), so no PTP device could act on it.

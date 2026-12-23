@@ -1,9 +1,9 @@
 /// @file MediaClock.h
 /// @brief The device's media clock: an affine map between host time and media sample position.
 ///
-/// With PTP the media position is PTP time in samples since the PTP epoch, so
-/// every device on the grandmaster agrees on it. The active clock source keeps
-/// the map up to date; Core Audio's zero timestamps, RX placement and TX RTP
+/// The media position is the device's own, with PTP too: PTP time in samples
+/// maps to it through a whole-sample offset (PtpClockControl.h,
+/// NetworkTimeMapping.h). The active clock source keeps the map up to date; Core Audio's zero timestamps, RX placement and TX RTP
 /// timestamps all read it. See Docs/Step2-Clocking-Plan.md.
 
 #pragma once

@@ -8,6 +8,7 @@
 // equal the media position. Deterministic (fixed seeds).
 //
 
+#include "../NetworkEngine/Clock/AnnouncedGrandmaster.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include <algorithm>
@@ -237,12 +238,14 @@ void testANewPtpTimeline() {
     std::cout << "A new PTP timeline (another master, 0.6 ms apart): hold the rate, then a new offset" << std::endl;
     Simulation sim(Simulation::Settings{});
     sim.run(10);
-    const double rate = sim.clock.snapshot().samplesPerTick;
     const int64_t offset = *sim.control.offset();
     // The servo starts over for the new master: not followed until it locks
     sim.following = false;
     sim.servoGeneration = 2;
     sim.masterStepNs = 600000;  // under the 1 ms limit: only the new timeline itself moves the offset
+    sim.tick();  // takes out what is left of the phase correction (#508)
+    const double rate = sim.clock.snapshot().samplesPerTick;
+    CHECK(std::fabs(sim.rateErrorPpm()) < 0.001, "PTP's last rate is kept (" << sim.rateErrorPpm() << " ppm)");
     bool touched = false;
     for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
     CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "the rate is held while it is acquired");
@@ -264,12 +267,13 @@ void testLetsGoWhenNoLongerFollowed() {
     sim.run(10);
     CHECK(sim.control.active(), "PTP has the clock while followed");
     const uint32_t clockGeneration = sim.clock.snapshot().generation;
-    const double rate = sim.clock.snapshot().samplesPerTick;
     sim.following = false;
     sim.servoGeneration = 2;  // holdover expiry starts a new servo timeline
-    const auto update = sim.tick();
+    sim.tick();
+    const double rate = sim.clock.snapshot().samplesPerTick;
     CHECK(!sim.control.active() && !sim.control.offset(), "PTP lets go at once: no offset, not active");
-    bool touched = update.samplesPerTick.has_value();
+    CHECK(std::fabs(sim.rateErrorPpm()) < 0.001, "at PTP's last rate (" << sim.rateErrorPpm() << " ppm)");
+    bool touched = false;
     for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
     CHECK(!touched && sim.clock.snapshot().samplesPerTick == rate, "and sets no rate, so another source may");
     CHECK(sim.clock.snapshot().generation == clockGeneration, "letting go starts no new device timeline");
@@ -288,10 +292,12 @@ void testKeepsTheClockThroughABriefLossOfLock() {
     Simulation sim(Simulation::Settings{});
     sim.run(10);
     const int64_t offset = *sim.control.offset();
-    const double rate = sim.clock.snapshot().samplesPerTick;
     sim.following = false;  // Locked to Acquiring, same generation
+    sim.tick();
+    const double rate = sim.clock.snapshot().samplesPerTick;
+    CHECK(std::fabs(sim.rateErrorPpm()) < 0.001, "PTP's last rate is kept (" << sim.rateErrorPpm() << " ppm)");
     bool touched = false;
-    bool active = true;
+    bool active = sim.control.active();
     for (int i = 0; i < 8; ++i) {
         touched = touched || sim.tick().samplesPerTick.has_value();
         active = active && sim.control.active();
@@ -330,6 +336,97 @@ void testLetsGoWhenLockStaysLost() {
     CHECK(sim.clock.snapshot().generation == generation, "with no new device timeline");
     sim.following = true;
     CHECK(sim.tick().offsetChanged && sim.control.active(), "lock regained: PTP takes the clock with a new offset");
+}
+
+// #508: lock lost while a phase error was being slewed out left up to 100 ppm
+// in the clock's rate, 6 ms of drift a minute
+void testLosingLockEndsTheCorrection(uint32_t servoGenerationAfter) {
+    std::cout << "Lock lost during a 100 ppm phase correction, "
+              << (servoGenerationAfter == 1 ? "same" : "new") << " servo timeline: the correction ends" << std::endl;
+    Simulation sim(Simulation::Settings{});
+    sim.run(10);
+    sim.masterStepNs = 900000;
+    sim.tick();
+    CHECK(std::fabs(sim.rateErrorPpm()) > 99.0, "the full correction is on (" << sim.rateErrorPpm() << " ppm)");
+    sim.following = false;
+    sim.servoGeneration = servoGenerationAfter;
+    sim.tick();
+    CHECK(std::fabs(sim.rateErrorPpm()) < 0.001, "the clock runs at PTP's last rate (" << sim.rateErrorPpm() << " ppm)");
+    sim.setRateElsewhere(1.0 + 30e-6);
+    const double other = sim.clock.snapshot().samplesPerTick;
+    bool touched = false;
+    for (int i = 0; i < 40; ++i) touched = touched || sim.tick().samplesPerTick.has_value();
+    CHECK(!touched && sim.clock.snapshot().samplesPerTick == other, "set once: a rate from another source stays");
+}
+
+void testLosingLockAtARestartSetsNoRate() {
+    std::cout << "Lock lost as the device timeline restarts without PTP's offset: no rate is set" << std::endl;
+    Simulation sim(Simulation::Settings{});
+    sim.run(10);
+    sim.masterStepNs = 900000;
+    sim.tick();
+    const double nominal = MediaClock::samplesPerTick(48000, 1.0, HostTimebase::current());
+    sim.clock.reset(sim.hostTicks(), 9000000, nominal);
+    sim.following = false;
+    CHECK(!sim.tick().samplesPerTick && sim.clock.snapshot().samplesPerTick == nominal,
+          "the new timeline keeps the rate it started at");
+}
+
+// #518: send streams went on naming the grandmaster after PTP let go of the clock
+void testTheAnnouncedGrandmasterGoesWithTheClock() {
+    std::cout << "#518: the announced grandmaster stays through a short loss of lock and goes when PTP lets go"
+              << std::endl;
+    const Ptp::ClockIdentity a{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0A}};
+    const Ptp::ClockIdentity b{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x0B}};
+    Simulation::Settings settings;
+    settings.unfollowedLimitSeconds = 2.0;
+    Simulation sim(settings);
+    std::optional<Ptp::ClockIdentity> selected = a;
+    std::optional<Ptp::ClockIdentity> announced;
+    int changes = 0;  // each announces the streams again
+    const auto run = [&](double seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 8); ++i) {
+            sim.tick();
+            const auto next = nextAnnouncedGrandmaster(sim.control.active(), sim.following, selected, announced);
+            changes += next != announced ? 1 : 0;
+            announced = next;
+        }
+    };
+    sim.following = false;
+    run(1);
+    CHECK(!announced && changes == 0, "a master that is not followed yet is not announced");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 1, "announced on lock");
+
+    sim.following = false;  // the same servo timeline, within the limit
+    run(1.5);
+    CHECK(announced == a, "kept through a short loss of lock");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 1, "and relocking announces nothing again");
+    selected.reset();  // its Announces timed out, and the servo holds over
+    run(1);
+    CHECK(announced == a && changes == 1, "kept through holdover without a master");
+
+    sim.following = false;
+    sim.servoGeneration = 2;  // holdover expires
+    run(0.125);
+    CHECK(!sim.control.active() && !announced && changes == 2, "gone as soon as PTP lets go");
+    selected = a;
+    run(1);
+    CHECK(!announced && changes == 2, "and not back while the master is only being acquired");
+    sim.following = true;
+    run(1);
+    CHECK(announced == a && changes == 3, "back on the next lock");
+
+    sim.following = false;  // the same timeline, for longer than the limit
+    run(3);
+    CHECK(!sim.control.active() && !announced && changes == 4, "gone when lock stays lost");
+    sim.following = true;
+    selected = b;
+    run(1);
+    CHECK(announced == b && changes == 5, "another grandmaster is announced once it is followed");
 }
 
 void testADeviceTimelineRestart() {
@@ -397,6 +494,10 @@ int main() {
     testLetsGoWhenNoLongerFollowed();
     testKeepsTheClockThroughABriefLossOfLock();
     testLetsGoWhenLockStaysLost();
+    testLosingLockEndsTheCorrection(1);
+    testLosingLockEndsTheCorrection(2);
+    testLosingLockAtARestartSetsNoRate();
+    testTheAnnouncedGrandmasterGoesWithTheClock();
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);

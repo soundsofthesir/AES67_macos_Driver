@@ -152,6 +152,24 @@ target_include_directories(TestStreamConfig PRIVATE
 
 target_compile_features(TestStreamConfig PRIVATE cxx_std_17)
 
+# Test: what StreamManager knows about streams.json between loads and saves (#141)
+add_executable(TestStreamsFile
+    TestStreamsFile.cpp
+    ../NetworkEngine/StreamsFile.cpp
+    ../NetworkEngine/Json.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamsFile PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamsFile PRIVATE cxx_std_17)
+
 # Test: the driver's messages to the apps as JSON (#27)
 add_executable(TestControlMessages
     TestControlMessages.cpp
@@ -195,6 +213,7 @@ target_compile_features(TestStreamSetup PRIVATE cxx_std_17)
 # Test: aes67ctl's checks and packet parsing
 add_executable(TestAes67ctl
     TestAes67ctl.cpp
+    ../Tools/aes67ctl/Args.cpp
     ../Tools/aes67ctl/Browse.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
@@ -304,7 +323,7 @@ target_include_directories(LoadTest PRIVATE
 )
 
 target_compile_features(LoadTest PRIVATE cxx_std_17)
-# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into this binary only
+# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into tests only
 target_compile_definitions(LoadTest PRIVATE AES67_LOAD_TEST_HOOK)
 
 if(ASPL_LIBRARY)
@@ -425,6 +444,20 @@ target_include_directories(TestClockRecovery PRIVATE
 )
 
 target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
+# When the receive thread took up each packet (#364)
+target_compile_definitions(TestClockRecovery PRIVATE AES67_LOAD_TEST_HOOK)
+
+# Test: the device clock passes between PTP and a received stream (#514)
+add_executable(TestClockHandover
+    TestClockHandover.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestClockHandover PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestClockHandover PRIVATE cxx_std_17)
 
 # Test: SAP announcement parsing (RFC 2974)
 add_executable(TestSAPListener
@@ -530,6 +563,19 @@ target_include_directories(TestSAPAnnouncer PRIVATE
 )
 
 target_compile_features(TestSAPAnnouncer PRIVATE cxx_std_17)
+
+# Test: when the announcer opens its socket again. It sends nothing
+add_executable(TestSAPAnnouncerSockets
+    TestSAPAnnouncerSockets.cpp
+    ../NetworkEngine/Discovery/SAPAnnouncer.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestSAPAnnouncerSockets PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestSAPAnnouncerSockets PRIVATE cxx_std_17)
 
 # Test: network interface state and change monitoring
 add_executable(TestNetworkMonitor
@@ -781,6 +827,7 @@ target_compile_definitions(TestSAPAnnouncer PRIVATE AES67_SAP_TEST_PORT=19885)
 # Add tests to CTest
 enable_testing()
 add_test(NAME ClockRecovery COMMAND TestClockRecovery)
+add_test(NAME ClockHandover COMMAND TestClockHandover)
 add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
@@ -795,6 +842,7 @@ add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
+add_test(NAME StreamsFile COMMAND TestStreamsFile)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
@@ -807,6 +855,7 @@ add_test(NAME InstallerPreinstall COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/Insta
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME SAPListener COMMAND TestSAPListener)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
+add_test(NAME SAPAnnouncerSockets COMMAND TestSAPAnnouncerSockets)
 add_test(NAME RtspClient COMMAND TestRtspClient)
 add_test(NAME NetworkMonitor COMMAND TestNetworkMonitor)
 add_test(NAME PtpMessages COMMAND TestPtpMessages)
@@ -940,6 +989,7 @@ if(APPLE)
         COMMAND ${SWIFTC_EXECUTABLE} -warnings-as-errors
             -module-cache-path ${CMAKE_CURRENT_BINARY_DIR}/swift-module-cache
             -o ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers
+            ${MANAGER_APP_DIR}/Models/Localization.swift
             ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/AppSettings.swift
@@ -949,7 +999,8 @@ if(APPLE)
             ${MANAGER_APP_DIR}/Models/SDPImport.swift
             ${MANAGER_APP_DIR}/Models/ConfigurationStore.swift
             ${MANAGER_APP_DIR}/Tests/main.swift
-        DEPENDS ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+        DEPENDS ${MANAGER_APP_DIR}/Models/Localization.swift
+            ${MANAGER_APP_DIR}/Models/SystemChecks.swift
             ${MANAGER_APP_DIR}/Models/ChannelRange.swift
             ${MANAGER_APP_DIR}/Models/StreamInfo.swift
             ${MANAGER_APP_DIR}/Models/SpokenText.swift
@@ -964,7 +1015,7 @@ if(APPLE)
     add_custom_target(TestManagerAppHelpersBuild ALL
         DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
     add_test(NAME ManagerAppHelpers
-        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers)
+        COMMAND ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers ${MANAGER_APP_DIR}/Resources)
 endif()
 
 # The two PTP tests leave processors free for ctest to fill. Starting them after

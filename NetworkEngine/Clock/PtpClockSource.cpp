@@ -1,6 +1,7 @@
 /// @file PtpClockSource.cpp
 
 #include "PtpClockSource.h"
+#include "AnnouncedGrandmaster.h"
 #include "HostTime.h"
 #include "../ThreadGuard.h"
 #include "../../Driver/DebugLog.h"
@@ -14,6 +15,15 @@ PtpClockControl::Config controlConfigFor(const PtpClockSource::Config& config) {
     PtpClockControl::Config control = config.control;
     control.unfollowedLimitSeconds = config.receiver.servo.holdoverLimitSeconds;
     return control;
+}
+
+// The confirmed grandmaster, not the latest Announce's: a new one behind the
+// same sender is advertised when the servo resets for it
+std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::Status& received) {
+    if (!received.master) {
+        return std::nullopt;
+    }
+    return received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
 }
 
 } // namespace
@@ -47,12 +57,8 @@ uint32_t PtpClockSource::clockDomainFor(const Ptp::ClockIdentity& grandmaster, u
 
 uint32_t PtpClockSource::nextClockDomain(const Ptp::TimeReceiver::Status& received, bool locked, uint8_t domain,
                                          uint32_t current) {
-    if (received.master) {
-        // The confirmed grandmaster, not the latest Announce's: a new one
-        // behind the same sender is advertised when the servo resets for it
-        const Ptp::ClockIdentity& grandmaster =
-            received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
-        const uint32_t selected = clockDomainFor(grandmaster, domain);
+    if (const auto grandmaster = selectedGrandmaster(received)) {
+        const uint32_t selected = clockDomainFor(*grandmaster, domain);
         // The first domain comes with the first lock; after that it follows
         // the selected grandmaster, locked or not (#110)
         return locked || current != 0 ? selected : 0;
@@ -181,7 +187,10 @@ void PtpClockSource::restartReceiver() {
     receiving_.store(false, std::memory_order_release);
     // Let go of the clock, as on holdover expiry: the receiver comes back on
     // a new servo timeline, and if the interface is gone for good a received
-    // stream steers the clock meanwhile (#153)
+    // stream steers the clock meanwhile (#153). Not followed from here on:
+    // take the phase correction out of the rate first, as no step() will
+    // (#508). Guarded: the rest must be published even if the writer throws
+    runGuarded("PtpClockSource", [this] { steer(clock_.snapshot(), PtpReference{}); });
     activeTimeline_.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
@@ -189,15 +198,40 @@ void PtpClockSource::restartReceiver() {
         status_.offset.reset();
         status_.receiver.otherDomain.reset();  // nothing is heard on any domain now
     }
-    publishLock(false, 0);
+    publishLock(false, 0, std::nullopt);
 }
 
-void PtpClockSource::publishLock(bool locked, uint32_t domain) {
-    // Both exchanged unconditionally: either may have changed
+void PtpClockSource::publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster) {
+    // All set unconditionally: any may have changed. The grandmaster can go
+    // on its own, when lock was lost a while ago and PTP now lets go
+    bool grandmasterChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        grandmasterChanged = status_.announcedGrandmaster != grandmaster;
+        status_.announcedGrandmaster = grandmaster;
+    }
     const bool lockChanged = locked_.exchange(locked, std::memory_order_acq_rel) != locked;
     const bool domainChanged = clockDomain_.exchange(domain, std::memory_order_acq_rel) != domain;
-    if ((lockChanged || domainChanged) && listener_) {
+    if ((lockChanged || domainChanged || grandmasterChanged) && listener_) {
         listener_();
+    }
+}
+
+void PtpClockSource::steer(const MediaClock::Snapshot& clock, const PtpReference& reference) {
+    // The device writes a carried offset before it publishes the timeline
+    // it is for, so it is there for any snapshot of that timeline
+    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
+    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
+    if (update.offsetChanged) {
+        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
+                   static_cast<long long>(*control_.offset()), clock.generation, reference.generation,
+                   control_.phaseErrorSamples());
+        if (offsetWriter_) {
+            offsetWriter_(clock.generation, *control_.offset());
+        }
+    }
+    if (update.samplesPerTick) {
+        writer_(clock.generation, *update.samplesPerTick);
     }
 }
 
@@ -212,27 +246,14 @@ void PtpClockSource::step() {
     }
 
     const MediaClock::Snapshot clock = clock_.snapshot();
-    // The device writes a carried offset before it publishes the timeline
-    // it is for, so it is there for any snapshot of that timeline
-    const auto carried = offsetReader_ ? offsetReader_(clock.generation) : std::nullopt;
-    const auto update = control_.update(clock, sampleRate_.load(), hostTimeNow(), reference, carried);
-    if (update.offsetChanged) {
-        AES67_LOGF("PTP: media position = PTP time %+lld samples (timeline %u, PTP timeline %u, %.2f samples to slew)",
-                   static_cast<long long>(*control_.offset()), clock.generation, received.generation,
-                   control_.phaseErrorSamples());
-        if (offsetWriter_) {
-            offsetWriter_(clock.generation, *control_.offset());
-        }
-    }
-    if (update.samplesPerTick) {
-        writer_(clock.generation, *update.samplesPerTick);
-    }
+    steer(clock, reference);
 
     const bool locked = reference.following;
     const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,
                                             clockDomain_.load(std::memory_order_acquire));
     activeTimeline_.store(control_.active() ? kActiveBit | clock.generation : 0, std::memory_order_release);
     bool wasGrandmaster = false;
+    std::optional<Ptp::ClockIdentity> grandmaster;
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
         wasGrandmaster = status_.receiver.isGrandmaster;
@@ -240,6 +261,8 @@ void PtpClockSource::step() {
         status_.active = control_.active();
         status_.offset = control_.offset();
         status_.phaseErrorSamples = control_.phaseErrorSamples();
+        grandmaster = nextAnnouncedGrandmaster(control_.active(), reference.following, selectedGrandmaster(received),
+                                               status_.announcedGrandmaster);
     }
     if (received.isGrandmaster && !wasGrandmaster) {
         // Also straight from holdover, with no change of lock. aes67ctl status
@@ -257,7 +280,7 @@ void PtpClockSource::step() {
             AES67_NOTICEF("PTP: not locked (%s); PTP lets go of the clock", received.master ? "acquiring" : "no master");
         }
     }
-    publishLock(locked, domain);
+    publishLock(locked, domain, grandmaster);
 }
 
 std::string PtpClockSource::interfaceName() const {

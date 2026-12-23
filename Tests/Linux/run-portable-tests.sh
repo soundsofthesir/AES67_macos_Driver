@@ -95,6 +95,9 @@ run TestGeneratedStreamID Tests/TestGeneratedStreamID.cpp Shared/Types.cpp
 run TestStreamConfig    Tests/TestStreamConfig.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+run TestStreamsFile     Tests/TestStreamsFile.cpp NetworkEngine/StreamsFile.cpp NetworkEngine/Json.cpp \
+                        NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
+                        NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
@@ -106,7 +109,7 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=(-lcurl)
-run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
+run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
                         Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
@@ -123,6 +126,8 @@ EXTRA_DEFS=()
 run TestTimestampContinuity Tests/TestTimestampContinuity.cpp
 run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+run TestSAPAnnouncerSockets Tests/TestSAPAnnouncerSockets.cpp NetworkEngine/Discovery/SAPAnnouncer.cpp \
+                        Shared/Types.cpp
 run TestRtspClient      Tests/TestRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestRtcp            Tests/TestRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp NetworkEngine/RTP/RtcpSession.cpp
@@ -138,6 +143,7 @@ run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoEarlySyncs Tests/TestPtpServoEarlySyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)
+run TestClockHandover   Tests/TestClockHandover.cpp NetworkEngine/Clock/RecoveredClockSource.cpp
 run TestPtpClockControl Tests/TestPtpClockControl.cpp NetworkEngine/Clock/PtpClockControl.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpSettings     Tests/TestPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp NetworkEngine/Json.cpp
 run TestPtpServoGaps    Tests/TestPtpServoGaps.cpp NetworkEngine/PTP/PtpServo.cpp

@@ -41,7 +41,6 @@ RTPReceiver::RTPReceiver(
     , mapping_(mapping)
     , context_(context)
     , bytesPerSample_(sdp.encoding == "L16" ? 2 : 3)
-    , packetFrames_(packetFrameRange(sdp))
     , networkInterface_(networkInterface)
 {
     // The interface is resolved at each start(), never here: its address or
@@ -291,10 +290,20 @@ std::string RTPReceiver::lastMalformedText() const {
             std::snprintf(text, sizeof(text), "RTP version %u, payload type %u, expected 2 and %u", last.version,
                           last.payloadType, sdp_.payloadType);
             break;
-        case MalformedReason::Size:
-            std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu frames of %u channels",
-                          last.payloadSize, packetFrames_.first, packetFrames_.second, sdp_.numChannels);
+        case MalformedReason::Size: {
+            // Too big for any stream, even with a frame count this one takes
+            if (last.payloadSize > kMaxReceivePayloadBytes) {
+                std::snprintf(text, sizeof(text), "%u bytes of audio, and the driver receives at most %zu",
+                              last.payloadSize, kMaxReceivePayloadBytes);
+                break;
+            }
+            const auto [fewest, most] = packetFrameRange(sdp_);
+            const auto named = namedPacketFrames(sdp_);
+            const std::string orNamed = named && *named > most ? " or " + std::to_string(*named) : "";
+            std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu%s frames of %u channels",
+                          last.payloadSize, fewest, most, orNamed.c_str(), sdp_.numChannels);
             break;
+        }
         case MalformedReason::TimestampStep:
             return "timestamp step";
     }
@@ -414,8 +423,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
     const size_t frames = bytesPerFrame > 0 ? packet.payloadSize / bytesPerFrame : 0;
     const bool sizeMatches = bytesPerFrame > 0 && packet.payloadSize % bytesPerFrame == 0 &&
-                             frames >= packetFrames_.first && frames <= packetFrames_.second &&
-                             frames <= kMaxFramesPerPacket;
+                             acceptsPacketFrames(sdp_, frames) && frames <= kMaxFramesPerPacket;
 
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
