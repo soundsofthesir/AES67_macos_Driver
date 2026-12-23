@@ -735,7 +735,8 @@ Control::CommandResult AES67Device::ReloadStreams() {
     Control::CommandResult result;
     result.applied = true;
     result.streams =
-        Control::CommandResult::Streams{reloaded.kept, reloaded.stopped, reloaded.started, reloaded.notLoaded};
+        Control::CommandResult::Streams{reloaded.kept, reloaded.stopped, reloaded.started, reloaded.notLoaded,
+                                        reloaded.unreadable};
     result.needsRestart = settingsAtLoad_.changedIn(RestartSettings::read());
     if (streamManager_->getStreamCount() == 0) {
         // As at a load, when the device takes the rate of its streams (StartAtSavedStreamsRate())

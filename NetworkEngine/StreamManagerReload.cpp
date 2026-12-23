@@ -7,7 +7,9 @@
 #include "StreamManager.h"
 #include "../Driver/DebugLog.h"
 #include <map>
+#include <set>
 #include <utility>
+#include <vector>
 
 namespace AES67 {
 
@@ -56,43 +58,76 @@ StreamManager::ReloadResult StreamManager::reloadSavedStreams() {
         streams.lock();
     } while (wasOurs && savePending_);
     StreamsEditLock lock(*this, std::move(streams));
-    file.unlock();
+
+    // Between two streams the lock is free for a moment, as in
+    // onInterfaceChanged(): StartIO and the rest wait for one stream at most.
+    // Until the end no save may write a list that is only half loaded, and the
+    // device's rate stays if streams held it before. The file is let go first,
+    // as ~StreamsEditLock() may need it
+    struct WholeReload {
+        WholeReload(StreamManager& m, std::unique_lock<std::mutex> f) : manager(m), file(std::move(f)) {
+            manager.reloading_ = true;
+        }
+        ~WholeReload() { manager.reloading_ = manager.loadingSavedStreams_ = false; }
+        WholeReload(const WholeReload&) = delete;
+        WholeReload& operator=(const WholeReload&) = delete;
+        StreamManager& manager;
+        const std::unique_lock<std::mutex> file;
+    } whole(*this, std::move(file));
+
+    // The old ones: a rate change meanwhile must not load one of them
+    dropKeptStreams();
 
     // The first entry with an ID is the one that a load takes
-    std::map<StreamID, const PersistedStreamConfig*> wanted;
-    for (const auto& entry : saved->entries) {
-        if (entry.config && entry.config->enabled) wanted.emplace(entry.config->mapping.streamID, &*entry.config);
+    std::map<StreamID, SavedStreamEntry*> wanted;
+    for (auto& entry : saved->entries) {
+        if (entry.config && entry.config->enabled) wanted.emplace(entry.config->mapping.streamID, &entry);
     }
+    std::vector<StreamID> stopping;
+    std::set<const SavedStreamEntry*> unchanged;
+    for (auto& [id, managed] : streams_) {
+        const auto entry = wanted.find(id);
+        if (entry != wanted.end() && isUnchanged(managed, *entry->second->config)) {
+            managed.saved = *entry->second->config;
+            unchanged.insert(entry->second);
+            wanted.erase(entry);
+        } else {
+            stopping.push_back(id);
+        }
+    }
+    result.kept = unchanged.size();
 
     // Everything that goes stops first, so that what comes finds its channels and ports free
-    for (auto it = streams_.begin(); it != streams_.end();) {
-        const auto current = it++;
-        const auto entry = wanted.find(current->first);
-        if (entry != wanted.end() && isUnchanged(current->second, *entry->second)) {
-            current->second.saved = *entry->second;
-            ++result.kept;
-            continue;
-        }
-        stopAndErase(current);
+    for (const StreamID& id : stopping) {
+        lock.letOthersIn();
+        const auto stream = streams_.find(id);
+        if (stream == streams_.end()) continue;  // removed meanwhile
+        stopAndErase(stream);
         ++result.stopped;
     }
 
-    // Entries earlier in the file must not stop later ones, as at a load
-    loadingSavedStreams_ = true;
-    dropKeptStreams();
-    try {
-        result.started = static_cast<size_t>(loadEntries(std::move(saved->entries)).loaded);
-    } catch (...) {
+    LoadCounts counts;
+    for (auto& entry : saved->entries) {
+        if (unchanged.count(&entry) != 0) continue;
+        if (entry.config && entry.config->enabled) lock.letOthersIn();
+        // As at a load, entries earlier in the file must not stop later ones.
+        // Each time, as an edit meanwhile reserves their channels again
+        for (auto& kept : keptEntries_) channels_.releaseKeptChannels(kept);
+        loadingSavedStreams_ = true;
+        loadEntry(std::move(entry), counts);
         loadingSavedStreams_ = false;
-        throw;
     }
-    loadingSavedStreams_ = false;
+    reserveChannelsOfKept();
 
+    // Not from `counts`: a rate change meanwhile can have loaded one too
+    for (const auto& [id, entry] : wanted) result.started += streams_.count(id);
     for (const auto& kept : keptEntries_) {
-        if (kept.entry.config && kept.entry.config->enabled) ++result.notLoaded;
+        if (!kept.entry.config) ++result.unreadable;
+        if (!kept.entry.config || kept.entry.config->enabled) ++result.notLoaded;
     }
-    AES67_NOTICEF("Reloaded streams.json: %zu streams unchanged, %zu stopped, %zu started, %zu not loaded",
-                  result.kept, result.stopped, result.started, result.notLoaded);
+    AES67_NOTICEF("Reloaded streams.json: %zu streams unchanged, %zu stopped, %zu started, %zu not loaded, of which "
+                  "%zu can't be read", result.kept, result.stopped, result.started, result.notLoaded,
+                  result.unreadable);
     return result;
 }
 

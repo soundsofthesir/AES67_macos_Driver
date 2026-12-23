@@ -48,7 +48,8 @@ struct CommandResult {
         size_t kept{0};       ///< the same as before: they play on
         size_t stopped{0};    ///< gone from the file, or different in it
         size_t started{0};    ///< new in the file, or different in it
-        size_t notLoaded{0};  ///< turned on in the file, but not loaded: "aesl" says why
+        size_t notLoaded{0};  ///< turned on in the file but not loaded, or not readable: "aesl" says why
+        size_t unreadable{0};  ///< how many of those are entries that can't be read
     };
     bool applied{false};
     std::string reason;                     ///< why it wasn't applied, in words for the user
@@ -109,8 +110,9 @@ private:
         std::string id;
         std::string text;
     };
-    void addResult(std::string id, const CommandResult& result);  // with mutex_ held
-    bool isKnown(std::string_view id) const;                      // with mutex_ held
+    static Result refusal(const std::string& id, const char* why);
+    void addResult(Result result);            // with mutex_ held
+    bool isKnown(std::string_view id) const;  // with mutex_ held
 
     std::string key_;
     mutable std::mutex mutex_;

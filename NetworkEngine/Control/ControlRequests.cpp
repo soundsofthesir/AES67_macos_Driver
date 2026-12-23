@@ -13,6 +13,8 @@ namespace AES67::Control {
 
 namespace {
 
+constexpr const char* kStopping = "The driver is stopping";
+
 /// Whether both are the same. The time it takes doesn't tell how much of
 /// `given` is right. The key's length is no secret.
 bool isSameKey(std::string_view given, std::string_view key) {
@@ -56,7 +58,8 @@ std::string toText(const std::string& id, const CommandResult& result) {
                                 .add("kept", count(result.streams->kept))
                                 .add("stopped", count(result.streams->stopped))
                                 .add("started", count(result.streams->started))
-                                .add("notLoaded", count(result.streams->notLoaded)));
+                                .add("notLoaded", count(result.streams->notLoaded))
+                                .add("unreadable", count(result.streams->unreadable)));
     }
     JsonValue settings = JsonValue::array();
     for (const auto& setting : result.needsRestart) settings.push(JsonValue::string(setting));
@@ -80,15 +83,18 @@ RequestQueue::Answer RequestQueue::submit(std::string_view text) {
     const std::string_view id = rest.substr(0, idEnd);
     if (idEnd == std::string_view::npos || !isRequestID(id)) return Answer::Malformed;
     Request request{std::string(id), std::string(rest.substr(idEnd + 1))};
+    // Before the lock, as are all results
+    Result stopping = refusal(request.id, kStopping);
+    Result full = refusal(request.id, "Too many requests are waiting. Try again later");
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (isKnown(id)) return Answer::Repeated;
     if (closed_) {
-        addResult(std::move(request.id), CommandResult::refused("The driver is stopping"));
+        addResult(std::move(stopping));
         return Answer::Answered;
     }
     if (waiting_.size() >= kMaxWaitingRequests) {
-        addResult(std::move(request.id), CommandResult::refused("Too many requests are waiting. Try again later"));
+        addResult(std::move(full));
         return Answer::Answered;
     }
     waiting_.push_back(std::move(request));
@@ -105,18 +111,23 @@ std::optional<RequestQueue::Request> RequestQueue::next() {
 }
 
 void RequestQueue::finish(const std::string& id, const CommandResult& result) {
+    Result ready{id, toText(id, result)};
     std::lock_guard<std::mutex> lock(mutex_);
     running_.reset();
-    addResult(id, result);
+    addResult(std::move(ready));
 }
 
 void RequestQueue::close() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    closed_ = true;
-    for (auto& request : waiting_) {
-        addResult(std::move(request.id), CommandResult::refused("The driver is stopping"));
+    std::deque<Request> left;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        closed_ = true;
+        left.swap(waiting_);
     }
-    waiting_.clear();
+    std::vector<Result> results;
+    for (const auto& request : left) results.push_back(refusal(request.id, kStopping));
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& result : results) addResult(std::move(result));
 }
 
 std::string RequestQueue::resultsText() const {
@@ -129,9 +140,12 @@ std::string RequestQueue::resultsText() const {
     return text + "]}";
 }
 
-void RequestQueue::addResult(std::string id, const CommandResult& result) {
-    std::string text = toText(id, result);
-    results_.push_back({std::move(id), std::move(text)});
+RequestQueue::Result RequestQueue::refusal(const std::string& id, const char* why) {
+    return {id, toText(id, CommandResult::refused(why))};
+}
+
+void RequestQueue::addResult(Result result) {
+    results_.push_back(std::move(result));
     if (results_.size() > kMaxResults) results_.pop_front();
 }
 

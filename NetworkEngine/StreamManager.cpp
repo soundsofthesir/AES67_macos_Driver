@@ -830,7 +830,8 @@ bool StreamManager::setDeviceSampleRate(double sampleRate) {
 
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
-    if (!streamsSupportSampleRate(sampleRate)) {
+    // Both: between two streams of a reload none may be loaded, but the rate must stay
+    if (!streamsSupportSampleRate(sampleRate) || !isSampleRateCompatible(sampleRate)) {
         return false;
     }
 
@@ -839,8 +840,9 @@ bool StreamManager::setDeviceSampleRate(double sampleRate) {
 }
 
 bool StreamManager::isSampleRateCompatible(double sampleRate) const {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-    return streamsSupportSampleRate(sampleRate);
+    // Without streamsMutex_: Core Audio's property getter asks
+    const uint32_t rate = streamsRate_.load();
+    return rate == 0 || std::abs(rate - sampleRate) <= 0.1;
 }
 
 std::optional<uint32_t> StreamManager::streamsSampleRate() const {
@@ -1266,9 +1268,9 @@ std::optional<StreamManager::PtpGrandmaster> StreamManager::ptpGrandmaster() con
 }
 
 namespace {
-// Between streams restarted on an interface change: long enough for a thread
-// woken on the streams lock to take it
-constexpr auto kInterfaceRestartPause = std::chrono::microseconds(500);
+// Between streams restarted on an interface change or a reload: long enough for
+// a thread woken on the streams lock to take it
+constexpr auto kRestartPause = std::chrono::microseconds(500);
 }
 
 void StreamManager::onInterfaceChanged(const std::string& networkInterface, const std::string& group) {
@@ -1292,7 +1294,7 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
     // before a woken waiter runs. Also before the first: with auto each
     // stream's group is reported on its own, one call after another
     for (const StreamID& id : affected) {
-        std::this_thread::sleep_for(kInterfaceRestartPause);
+        std::this_thread::sleep_for(kRestartPause);
         UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
@@ -1345,7 +1347,7 @@ void StreamManager::reopenFailingSenders() {
 
     // One stream at a time under the lock, as in onInterfaceChanged()
     for (const StreamID& id : failing) {
-        std::this_thread::sleep_for(kInterfaceRestartPause);
+        std::this_thread::sleep_for(kRestartPause);
         UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
         std::lock_guard<std::mutex> lock(streamsMutex_);
         auto it = streams_.find(id);
@@ -1404,10 +1406,18 @@ StreamManager::StreamsEditLock::StreamsEditLock(StreamManager& manager)
     : StreamsEditLock(manager, std::unique_lock<std::mutex>(manager.streamsMutex_)) {}
 
 StreamManager::StreamsEditLock::StreamsEditLock(StreamManager& manager, std::unique_lock<std::mutex> held)
-    : manager_(manager), lock_(std::move(held)), rateBefore_(manager.streamsSampleRate()) {}
+    : manager_(manager), lock_(std::move(held)) {}
+
+void StreamManager::StreamsEditLock::letOthersIn() {
+    lock_.unlock();
+    std::this_thread::sleep_for(kRestartPause);
+    lock_.lock();
+}
 
 StreamManager::StreamsEditLock::~StreamsEditLock() {
-    const bool changed = manager_.streamsSampleRate() != rateBefore_;
+    // An edit between two streams of a reload doesn't free the rate the reload holds
+    const uint32_t rate = manager_.streamsSampleRate().value_or(manager_.reloading_ ? manager_.streamsRate_.load() : 0);
+    const bool changed = manager_.streamsRate_.exchange(rate) != rate;
     const bool save = manager_.savePending_;
     lock_.unlock();
     if (save) {
@@ -1701,50 +1711,59 @@ void StreamManager::dropKeptStreams() {
 StreamManager::LoadCounts StreamManager::loadEntries(std::vector<SavedStreamEntry> entries) {
     // NOTE: Caller must hold streamsMutex_ lock, and have set loadingSavedStreams_
     LoadCounts counts;
+    for (auto& entry : entries) loadEntry(std::move(entry), counts);
+    reserveChannelsOfKept();
+    return counts;
+}
+
+void StreamManager::loadEntry(SavedStreamEntry entry, LoadCounts& counts) {
+    // NOTE: Caller must hold streamsMutex_ lock, and have set loadingSavedStreams_
 
     // Whatever isn't loaded is written back on the next save, so the file
     // keeps it: only a second copy of a stream already running is dropped
-    for (auto& entry : entries) {
-        if (!entry.config) {
-            AES67_LOG("StreamManager: Keeping an unreadable stream entry as it is");
-            keptEntries_.push_back({std::move(entry)});
-            counts.failed++;
-            continue;
-        }
-
-        const PersistedStreamConfig& config = *entry.config;
-        if (!config.enabled) {
-            AES67_LOGF("StreamManager: Skipping disabled stream: %s", config.sdp.sessionName.c_str());
-            keptEntries_.push_back({std::move(entry)});
-            continue;
-        }
-
-        const auto running = streams_.find(config.mapping.streamID);
-        if (running != streams_.end()) {
-            counts.failed++;
-            if (isSameStream(config.sdp, running->second.sdp)) {
-                AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
-                continue;
-            }
-            // Another stream, copied without a new ID (#517)
-            AES67_LOGF("StreamManager: Not loading '%s': it has the same streamID as '%s'",
-                       config.sdp.sessionName.c_str(), running->second.sdp.sessionName.c_str());
-            keptEntries_.push_back({std::move(entry), false, "Another stream had the same ID when it was loaded"});
-            continue;
-        }
-
-        std::string reason;
-        if (!loadSavedStream(config, &reason)) {
-            keptEntries_.push_back({std::move(entry), false, std::move(reason)});
-            counts.failed++;
-            continue;
-        }
-
-        counts.loaded++;
-        AES67_LOGF("StreamManager: Loaded stream: %s (%s)",
-                  config.sdp.sessionName.c_str(),
-                  config.mapping.streamID.toString().c_str());
+    if (!entry.config) {
+        AES67_LOG("StreamManager: Keeping an unreadable stream entry as it is");
+        keptEntries_.push_back({std::move(entry)});
+        counts.failed++;
+        return;
     }
+
+    const PersistedStreamConfig& config = *entry.config;
+    if (!config.enabled) {
+        AES67_LOGF("StreamManager: Skipping disabled stream: %s", config.sdp.sessionName.c_str());
+        keptEntries_.push_back({std::move(entry)});
+        return;
+    }
+
+    const auto running = streams_.find(config.mapping.streamID);
+    if (running != streams_.end()) {
+        counts.failed++;
+        if (isSameStream(config.sdp, running->second.sdp)) {
+            AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
+            return;
+        }
+        // Another stream, copied without a new ID (#517)
+        AES67_LOGF("StreamManager: Not loading '%s': it has the same streamID as '%s'",
+                   config.sdp.sessionName.c_str(), running->second.sdp.sessionName.c_str());
+        keptEntries_.push_back({std::move(entry), false, "Another stream had the same ID when it was loaded"});
+        return;
+    }
+
+    std::string reason;
+    if (!loadSavedStream(config, &reason)) {
+        keptEntries_.push_back({std::move(entry), false, std::move(reason)});
+        counts.failed++;
+        return;
+    }
+
+    counts.loaded++;
+    AES67_LOGF("StreamManager: Loaded stream: %s (%s)",
+              config.sdp.sessionName.c_str(),
+              config.mapping.streamID.toString().c_str());
+}
+
+void StreamManager::reserveChannelsOfKept() {
+    // NOTE: Caller must hold streamsMutex_ lock
 
     // After every enabled stream, so a running stream keeps channels a
     // disabled one also lists (as files written before reservations can)
@@ -1755,8 +1774,6 @@ StreamManager::LoadCounts StreamManager::loadEntries(std::vector<SavedStreamEntr
                        rawText(kept.entry.raw, "sdp", "sessionName").c_str());
         }
     }
-
-    return counts;
 }
 
 std::vector<StreamManager::SavedStreamInfo> StreamManager::getStreamsNotLoaded() const {

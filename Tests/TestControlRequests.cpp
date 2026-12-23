@@ -146,7 +146,7 @@ void testResultText() {
     result.streams = CommandResult::Streams{3, 1, 2, 4};
     result.needsRestart = {"latencyMs", "ptp.json"};
     CHECK(toText("an-id", result) == "{\n\"id\": \"an-id\",\n\"applied\": true,\n\"streams\": {\n\"kept\": 3,\n"
-                                     "\"stopped\": 1,\n\"started\": 2,\n\"notLoaded\": 4\n},\n"
+                                     "\"stopped\": 1,\n\"started\": 2,\n\"notLoaded\": 4,\n\"unreadable\": 0\n},\n"
                                      "\"needsRestart\": [\"latencyMs\", \"ptp.json\"]\n}",
           toText("an-id", result));
     const auto refused = JsonValue::parse(toText("b", CommandResult::refused("bad \xff " + std::string(2000, 'x'))));

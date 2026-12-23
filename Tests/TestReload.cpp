@@ -15,8 +15,10 @@
 #include "../NetworkEngine/StreamConfig.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
+#include "Version.h"
 #include "TestWait.h"
 #include <aspl/Context.hpp>
+#include <aspl/Plugin.hpp>
 #include <aspl/Tracer.hpp>
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -126,6 +128,11 @@ std::string streamsPath() { return root + "/streams.json"; }
 
 void writeFile(const std::string& path, const std::string& text) { std::ofstream(path) << text; }
 
+std::string textOf(const std::string& path) {
+    std::ifstream file(path);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
 void writeStreams(const std::vector<PersistedStreamConfig>& streams, JsonValue::Object settings = {}) {
     writeFile(streamsPath(), StreamConfigManager::toJSON(streams, {}, settings));
 }
@@ -227,6 +234,21 @@ struct Rig {
 
     uint32_t latency() const { return device->GetOutputStream()->GetLatency(); }
 };
+
+std::atomic<int> changesAsked{0};
+
+// From now on the host is asked for each change of the device, as in Core
+// Audio. It only counts them. Without an owner libASPL makes them at once
+std::shared_ptr<aspl::Plugin> publish(Rig& rig) {
+    changesAsked = 0;
+    rig.host.RequestDeviceConfigurationChange = [](AudioServerPlugInHostRef, AudioObjectID, UInt64, void*) -> OSStatus {
+        ++changesAsked;
+        return kAudioHardwareNoError;
+    };
+    auto plugin = std::make_shared<aspl::Plugin>(rig.context);
+    plugin->AddDevice(rig.device);
+    return plugin;
+}
 
 bool wasApplied(const JsonValue& result) {
     const JsonValue* applied = result.find("applied");
@@ -384,6 +406,115 @@ void testWritesWhileTheStreamsAreLocked() {
     CHECK(countsIn(rig.reload()) == "0 0 1 0" && rig.manager().getStreamCount() == 1, "another ID is");
 }
 
+// Every property of the device, its streams and its controls that the HAL reads,
+// and those that it sets
+void testPropertiesWhileTheStreamsAreLocked() {
+    std::cout << "No property waits for streamsMutex_" << std::endl;
+    writeStreams({receiver("Stage box", kPlaying, 0), sender("Sending", kSending, 0)});
+    Rig rig;
+    const auto plugin = publish(rig);
+    AES67Device& device = *rig.device;
+
+    constexpr AudioObjectPropertySelector kSelectors[] = {
+        kAudioObjectPropertyBaseClass, kAudioObjectPropertyClass, kAudioObjectPropertyOwner,
+        kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyName, kAudioObjectPropertyManufacturer,
+        kAudioObjectPropertyElementName, kAudioObjectPropertyIdentify, kAudioObjectPropertySerialNumber,
+        kAudioObjectPropertyFirmwareVersion, kAudioObjectPropertyControlList,
+        kAudioObjectPropertyCustomPropertyInfoList, kAudioDevicePropertyConfigurationApplication,
+        kAudioDevicePropertyDeviceUID, kAudioDevicePropertyModelUID, kAudioDevicePropertyTransportType,
+        kAudioDevicePropertyRelatedDevices, kAudioDevicePropertyClockDomain, kAudioDevicePropertyDeviceIsAlive,
+        kAudioDevicePropertyDeviceIsRunning, kAudioDevicePropertyDeviceCanBeDefaultDevice,
+        kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, kAudioDevicePropertyLatency, kAudioDevicePropertyStreams,
+        kAudioDevicePropertySafetyOffset, kAudioDevicePropertyNominalSampleRate,
+        kAudioDevicePropertyAvailableNominalSampleRates, kAudioDevicePropertyIcon, kAudioDevicePropertyIsHidden,
+        kAudioDevicePropertyPreferredChannelsForStereo, kAudioDevicePropertyPreferredChannelLayout,
+        kAudioDevicePropertyZeroTimeStampPeriod, kAudioDevicePropertyClockAlgorithm, kAudioDevicePropertyClockIsStable,
+        kAudioStreamPropertyIsActive, kAudioStreamPropertyDirection, kAudioStreamPropertyTerminalType,
+        kAudioStreamPropertyStartingChannel, kAudioStreamPropertyVirtualFormat,
+        kAudioStreamPropertyAvailableVirtualFormats, kAudioStreamPropertyPhysicalFormat,
+        kAudioStreamPropertyAvailablePhysicalFormats, kAudioControlPropertyScope, kAudioControlPropertyElement,
+        kAudioLevelControlPropertyScalarValue, kAudioLevelControlPropertyDecibelValue,
+        kAudioLevelControlPropertyDecibelRange, kAudioLevelControlPropertyConvertScalarToDecibels,
+        kAudioLevelControlPropertyConvertDecibelsToScalar, kAudioBooleanControlPropertyValue,
+        kVersionPropertySelector, Control::kInfoPropertySelector, Control::kStatusPropertySelector,
+        Control::kStreamsPropertySelector, Control::kRequestsPropertySelector,
+        AES67Device::kWantsControlsRestoredSelector,
+    };
+    aspl::Object* const objects[] = {&device, device.GetInputStream().get(), device.GetOutputStream().get(),
+                                     device.GetInputVolumeControl().get(), device.GetOutputVolumeControl().get(),
+                                     device.GetInputMuteControl().get(), device.GetOutputMuteControl().get()};
+    const auto set = [](aspl::Object& object, AudioObjectPropertySelector selector, const auto& value) {
+        const AudioObjectPropertyAddress address = addressOf(selector);
+        return object.SetPropertyData(object.GetID(), 0, &address, 0, nullptr, sizeof(value), &value);
+    };
+
+    std::lock_guard<std::mutex> hold(rig.manager().streamsMutexForTesting());
+    const auto rates = mustFinish("reading the available rates", [&] { return device.GetAvailableSampleRates(); });
+    CHECK(rates.size() == 1 && rates[0].mMinimum == 48000.0, "only the streams' rate, got " << rates.size());
+    const int reads = mustFinish("reading every property", [&] {
+        int count = 0;
+        for (aspl::Object* object : objects) {
+            for (const auto selector : kSelectors) {
+                for (const auto scope : {kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+                                         kAudioObjectPropertyScopeOutput}) {
+                    for (const AudioObjectPropertyElement element : {0u, 1u}) {
+                        const AudioObjectPropertyAddress address{selector, scope, element};
+                        if (!object->HasProperty(object->GetID(), 0, &address)) continue;
+                        Boolean settable = false;
+                        object->IsPropertySettable(object->GetID(), 0, &address, &settable);
+                        UInt32 size = 0;
+                        object->GetPropertyDataSize(object->GetID(), 0, &address, 0, nullptr, &size);
+                        std::vector<UInt8> data(std::max<size_t>(size, 64));
+                        UInt32 used = 0;
+                        object->GetPropertyData(object->GetID(), 0, &address, 0, nullptr,
+                                                static_cast<UInt32>(data.size()), &used, data.data());
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    });
+    CHECK(reads > 100, "it should have read them, got " << reads);
+    mustFinish("setting every property", [&] {
+        CHECK(set(device, kAudioDevicePropertyNominalSampleRate, Float64{48000.0}) == kAudioHardwareNoError,
+              "the rate it has");
+        CHECK(set(device, kAudioDevicePropertyNominalSampleRate, Float64{96000.0}) != kAudioHardwareNoError,
+              "a rate the streams don't have is refused");
+        for (const auto& stream : {device.GetInputStream(), device.GetOutputStream()}) {
+            const auto format = stream->GetPhysicalFormat();
+            set(*stream, kAudioStreamPropertyPhysicalFormat, format);
+            set(*stream, kAudioStreamPropertyVirtualFormat, format);
+            set(*stream, kAudioStreamPropertyIsActive, UInt32{1});
+        }
+        for (const auto& volume : {device.GetInputVolumeControl(), device.GetOutputVolumeControl()}) {
+            set(*volume, kAudioLevelControlPropertyScalarValue, Float32{0.5f});
+            set(*volume, kAudioLevelControlPropertyDecibelValue, Float32{-6.0f});
+        }
+        for (const auto& mute : {device.GetInputMuteControl(), device.GetOutputMuteControl()}) {
+            set(*mute, kAudioBooleanControlPropertyValue, UInt32{1});
+        }
+        return true;
+    });
+}
+
+void testRateChangeIsOnlyAsked() {
+    std::cout << "Setting the rate only asks for the change, also while streamsMutex_ is held" << std::endl;
+    writeStreams({});
+    Rig rig;
+    const auto plugin = publish(rig);
+    std::lock_guard<std::mutex> hold(rig.manager().streamsMutexForTesting());
+    mustFinish("setting the rate", [&] {
+        const AudioObjectPropertyAddress address = addressOf(kAudioDevicePropertyNominalSampleRate);
+        const Float64 rate = 96000.0;
+        CHECK(rig.device->SetPropertyData(rig.device->GetID(), 0, &address, 0, nullptr, sizeof(rate), &rate) ==
+                  kAudioHardwareNoError,
+              "it is taken");
+        return true;
+    });
+    CHECK(changesAsked == 1, "Core Audio is asked once, got " << changesAsked);
+}
+
 void testDeviceGoesWhileRequestsWait() {
     std::cout << "The device goes while a request runs and others wait" << std::endl;
     writeStreams({receiver("Stage box", kPlaying, 0)});
@@ -496,7 +627,19 @@ void testAFileThatCannotBeUsed() {
     // One bad entry is no reason to refuse the rest
     writeFile(streamsPath(), "{\"version\": \"1.0\", \"streams\": [{\"enabled\": true}, " +
                                  StreamConfigManager::configToJSON(stream).dump() + "]}");
-    CHECK(countsIn(rig.reload()) == "1 0 0 0", "the stream plays on next to an entry that can't be read");
+    CHECK(countsIn(rig.reload()) == "1 0 0 1", "the stream plays on next to an entry that can't be read");
+
+    // As a typo in a hand edit does it: the stream stops, and the result says that its entry is bad
+    const auto second = receiver("Second", kOther, 2);
+    writeStreams({stream, second});
+    CHECK(countsIn(rig.reload()) == "1 0 1 0", "both run");
+    std::string typo = StreamConfigManager::toJSON({stream, second}, {}, {});
+    const std::string rate = "\"sampleRate\": 48000";
+    typo.replace(typo.rfind(rate), rate.size(), "\"sampleRate\": \"48000\"");
+    writeFile(streamsPath(), typo);
+    const JsonValue bad = rig.reload();
+    CHECK(countsIn(bad) == "1 1 0 1" && bad.find("streams")->find("unreadable")->asUInt64() == 1u,
+          "one stops, as its entry can't be read: " << bad.dump(0));
     std::filesystem::remove(streamsPath());
     CHECK(countsIn(rig.reload()) == "0 1 0 0", "without a file there are no streams, as at a load");
 }
@@ -525,6 +668,112 @@ void testStreamsThatDoNotLoad() {
     writeStreams({turnedOff, clash});
     CHECK(countsIn(rig.reload()) == "0 2 1 0" && rig.manager().hasStream(clash.mapping.streamID), "it is loaded now");
     stopIO(rig);
+}
+
+// Holding the lock from the first stream to the last made StartIO wait for all
+// of them (#71). What others do between two streams must not spoil the result.
+void testOthersGetInBetweenStreams() {
+    std::cout << "Others get the lock between two streams of a reload" << std::endl;
+    constexpr size_t kStreams = 8;
+    std::vector<StreamID> ids;
+    for (size_t i = 0; i < kStreams; ++i) ids.push_back(StreamID::generate());
+    const auto streamsAt = [&ids](uint16_t shift) {
+        std::vector<PersistedStreamConfig> streams;
+        for (uint16_t i = 0; i < kStreams; ++i) {
+            const std::string group = "239.69.93." + std::to_string(1 + i);
+            auto stream = receiver("S" + std::to_string(i), group.c_str(), static_cast<uint16_t>(2 * i + shift));
+            stream.mapping.streamID = ids[i];
+            streams.push_back(stream);
+        }
+        return streams;
+    };
+    writeStreams(streamsAt(0));
+    Rig rig;
+    StreamManager& manager = rig.manager();
+    CHECK(manager.getStreamCount() == kStreams, "all run");
+
+    std::atomic<bool> done{false};
+    std::atomic<int> partly{0};
+    std::atomic<int> rateChanges{0};
+    std::atomic<int> wrongRates{0};
+    std::atomic<int> halfFiles{0};
+    std::thread others([&] {
+        while (!done) {
+            const size_t count = manager.getStreamCount();
+            if (count < kStreams) ++partly;
+            if (manager.setDeviceSampleRate(96000.0)) ++rateChanges;
+            if (rig.device->GetAvailableSampleRates().size() != 1) ++wrongRates;
+            manager.loadSavedStreamsAtDeviceRate();
+        }
+    });
+    std::thread saver([&] {
+        while (!done) {
+            if (manager.getStreamCount() == kStreams) continue;
+            manager.saveAllStreams();
+            const auto json = JsonValue::parse(textOf(streamsPath()));
+            const JsonValue* streams = json ? json->find("streams") : nullptr;
+            if (streams && streams->asArray()->size() != kStreams) ++halfFiles;
+        }
+    });
+    std::thread io([&] {
+        while (!done) {
+            startIO(rig);
+            stopIO(rig);
+        }
+    });
+    for (uint16_t i = 1; i <= 6; ++i) {
+        // Straight into the file: a save meanwhile can put the running streams
+        // back, and then the reload finds nothing changed
+        writeStreams(streamsAt(static_cast<uint16_t>(i % 2 ? 32 : 0)));
+        const JsonValue result = rig.reload();
+        const std::string counts = countsIn(result);
+        CHECK(counts == "0 8 8 0" || counts == "8 0 0 0", "reload " << i << ": " << counts);
+        CHECK(manager.getStreamCount() == kStreams && manager.getStreamsNotLoaded().empty(), "all are there again");
+    }
+    done = true;
+    for (std::thread* thread : {&others, &saver, &io}) thread->join();
+    CHECK(partly > 0, "others should see the list while the streams change");
+    CHECK(rateChanges == 0, "no rate change gets in while the streams hold the rate, got " << rateChanges);
+    CHECK(wrongRates == 0, "and apps are offered no other rate, got " << wrongRates);
+    CHECK(halfFiles == 0, "no save writes a part of the list, got " << halfFiles);
+}
+
+void testRateChangeDuringAReload() {
+    std::cout << "A rate change while a reload loads the first streams" << std::endl;
+    std::vector<PersistedStreamConfig> streams;
+    for (uint16_t i = 0; i < 8; ++i) {
+        const std::string group = "239.69.93." + std::to_string(1 + i);
+        auto stream = receiver("S" + std::to_string(i), group.c_str(), static_cast<uint16_t>(2 * i));
+        if (i < 4) {
+            stream.sdp.sampleRate = 96000;
+            stream.sdp.framecount = framesPerPacket(stream.sdp);
+        }
+        streams.push_back(stream);
+    }
+    int at96 = 0;
+    for (int i = 0; i < 10; ++i) {
+        writeStreams({});
+        Rig rig;
+        StreamManager& manager = rig.manager();
+        writeStreams(streams);
+        std::atomic<bool> done{false};
+        std::thread changer([&] {
+            while (!done && manager.getStreamsNotLoaded().size() < static_cast<size_t>(1 + i % 4)) {}
+            if (manager.setDeviceSampleRate(96000.0)) {
+                manager.loadSavedStreamsAtDeviceRate();
+                ++at96;
+            }
+        });
+        const std::string counts = countsIn(rig.reload());
+        done = true;
+        changer.join();
+        const double rate = manager.getDeviceSampleRate();
+        CHECK(counts == "0 0 4 4" && manager.getStreamCount() == 4 && manager.getStreamsNotLoaded().size() == 4,
+              "the four at one rate run, the other four wait: " << counts);
+        CHECK(manager.isSampleRateCompatible(rate) && !manager.isSampleRateCompatible(rate == 48000.0 ? 96000.0 : 48000.0),
+              "and they run at the device's rate, " << rate);
+    }
+    CHECK(at96 > 0, "the change should get in at least once");
 }
 
 void testLatency() {
@@ -645,10 +894,14 @@ int main() {
     testRefusedWrites();
     testNoKeyWithoutTheDirectory();
     testWritesWhileTheStreamsAreLocked();
+    testPropertiesWhileTheStreamsAreLocked();
+    testRateChangeIsOnlyAsked();
     testDeviceGoesWhileRequestsWait();
     testOnlyChangedStreamsStop();
     testAFileThatCannotBeUsed();
     testStreamsThatDoNotLoad();
+    testOthersGetInBetweenStreams();
+    testRateChangeDuringAReload();
     testLatency();
     testSettingsThatNeedARestart();
     testReloadsDuringIO();
