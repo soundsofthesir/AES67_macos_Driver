@@ -7,6 +7,7 @@
 
 #include "../NetworkEngine/Control/ControlKey.h"
 #include "../NetworkEngine/Control/ControlRequests.h"
+#include <grp.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -71,14 +72,14 @@ void expectNone(const std::string& what, const std::string& directory, const Key
 }
 
 void testKeyFile() {
-    std::cout << "A new key at each load, in a file for nobody else" << std::endl;
+    std::cout << "A new key at each load, in a file for its owner and group only" << std::endl;
     const std::string directory = makeDirectory("good");
     const NewKey first = writeNewKey(directory, access(), geteuid());
     CHECK(first.problem.empty() && isKey(first.key), "there should be a key: " << first.problem);
     const std::string path = directory + "/" + kKeyFileName;
     CHECK(contentsOf(path) == first.key, "the file has it");
     const struct stat info = statOf(path);
-    CHECK(S_ISREG(info.st_mode) && (info.st_mode & 07777) == 0600 && info.st_uid == geteuid() &&
+    CHECK(S_ISREG(info.st_mode) && (info.st_mode & 07777) == 0640 && info.st_uid == geteuid() &&
               info.st_gid == access().group,
           "the file's mode is " << std::oct << (info.st_mode & 07777) << std::dec);
     CHECK(writeNewKey(directory, access(), geteuid()).key != first.key && contentsOf(path) != first.key,
@@ -87,13 +88,10 @@ void testKeyFile() {
 
 void testUmask() {
     std::cout << "The umask doesn't decide the mode" << std::endl;
-    KeyAccess forGroup = access();
-    forGroup.directoryMode = 0750;
-    forGroup.fileMode = 0640;
-    const std::string directory = makeDirectory("umask", 0750);
+    const std::string directory = makeDirectory("umask");
     for (const mode_t mask : {0777, 0}) {
         const mode_t before = umask(mask);
-        const NewKey made = writeNewKey(directory, forGroup, geteuid());
+        const NewKey made = writeNewKey(directory, access(), geteuid());
         umask(before);
         CHECK(isKey(made.key), "there should be a key: " << made.problem);
         CHECK((statOf(directory + "/" + kKeyFileName).st_mode & 07777) == 0640, "with the mode it should have");
@@ -108,7 +106,7 @@ void testWrongDirectories() {
     KeyAccess otherGroup = access();
     ++otherGroup.group;
     expectNone("another group", makeDirectory("group"), otherGroup, me, "group is ");
-    for (const mode_t mode : {0750, 0755, 0701, 01700}) {
+    for (const mode_t mode : {0700, 0755, 0751, 0770, 01750}) {
         expectNone("another mode", makeDirectory("mode" + std::to_string(mode), mode), access(), me, "mode is ");
     }
 
@@ -158,6 +156,13 @@ void testKeyDirectory() {
     CHECK(keyDirectory() == "/Library/Application Support/AES67Driver/control", keyDirectory());
 }
 
+void testPlannedAccess() {
+    std::cout << "Administrators can read it, and no other user" << std::endl;
+    const struct group* const admin = getgrnam("admin");
+    CHECK(admin && admin->gr_gid == kKeyAccess.group, "the group is admin");
+    CHECK(kKeyAccess.directoryMode == 0750 && kKeyAccess.fileMode == 0640, "read-only for the group, nothing for others");
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +173,7 @@ int main() {
         return 1;
     }
     root = path;
+    testPlannedAccess();
     testKeyFile();
     testUmask();
     testWrongDirectories();

@@ -107,6 +107,8 @@ void testNoKeyWithoutTheDirectory() {
     expectReadOnly("no directory");
     CHECK(makeControlDirectory() && chmod(directory.c_str(), 0755) == 0, "can't make the directory");
     expectReadOnly("a directory others can read");
+    CHECK(chmod(directory.c_str(), 0700) == 0, "can't set the mode");
+    expectReadOnly("the directory of a build that lets only root in");
     std::filesystem::remove_all(directory);
     CHECK(makeControlDirectory(), "can't make the directory");
 }

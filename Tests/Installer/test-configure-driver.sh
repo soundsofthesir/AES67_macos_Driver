@@ -60,7 +60,7 @@ EOF
 #!/bin/sh
 for path; do :; done
 case "$path" in
-    */control) echo "${CONTROL_STAT:-_coreaudiod:wheel 700}" ;;
+    */control) echo "${CONTROL_STAT:-_coreaudiod:admin 750}" ;;
     *) echo "${STAT_RESULT:-_coreaudiod:wheel 755}" ;;
 esac
 EOF
@@ -148,7 +148,7 @@ check_nothing_left() {
     [ -z "$(find "$WORK" -maxdepth 1 -name '.aes67-control*')" ] || fail "$1: the new directory is left where it was made"
 }
 
-# The directory is there, new, only for its owner and without a list
+# The directory is there, new, only for its owner and group and without a list
 check_control() {
     local listing
     if [ -L "$WORK/cfg/control" ] || [ ! -d "$WORK/cfg/control" ]; then
@@ -158,9 +158,9 @@ check_control() {
     # shellcheck disable=SC2012  # stat's options differ between macOS and Linux
     listing=$(PATH="$WORK/bin:$PATH" ls -lde "$WORK/cfg/control")
     [ "$(echo "$listing" | wc -l)" -eq 1 ] || fail "$1: an access control list is left" "$listing"
-    [ "$(echo "$listing" | cut -c1-10)" = "drwx------" ] || fail "$1: the wrong mode" "$listing"
+    [ "$(echo "$listing" | cut -c1-10)" = "drwxr-x---" ] || fail "$1: the wrong mode" "$listing"
     [ -z "$(/bin/ls -A "$WORK/cfg/control")" ] || fail "$1: an old file is left in it"
-    grep -Eqx -- "_coreaudiod:wheel $WORK/\.aes67-control\.[A-Za-z0-9]{6}" "$WORK/chown.log" || fail "$1: owner and group not set"
+    grep -Eqx -- "_coreaudiod:admin $WORK/\.aes67-control\.[A-Za-z0-9]{6}" "$WORK/chown.log" || fail "$1: owner and group not set"
     grep -Eqx -- "-N $WORK/\.aes67-control\.[A-Za-z0-9]{6}" "$WORK/chmod.log" || fail "$1: chmod -N not run"
     # The driver's user could swap what these are given
     grep -F -q "$WORK/cfg/" "$WORK/chown.log" "$WORK/chmod.log" && fail "$1: changed inside the driver's own folder"
@@ -177,7 +177,7 @@ rm -rf "$WORK"
 setup
 mkdir -p "$WORK/cfg/control"
 touch "$WORK/cfg/streams.json" "$WORK/cfg/control/key"
-chmod 750 "$WORK/cfg/control"  # as the build has it that lets administrators in
+chmod 700 "$WORK/cfg/control"  # as the build has it that lets only root in
 run_script
 [ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
 check_control "another build's directory"
@@ -214,7 +214,8 @@ if [ "$(uname)" = Darwin ]; then
 fi
 
 echo "The install fails when the control directory isn't as it should be"
-for wrong in "root:wheel 700" "_coreaudiod:admin 700" "_coreaudiod:wheel 750"; do
+for wrong in "root:admin 750" "_coreaudiod:wheel 750" "_coreaudiod:staff 750" "_coreaudiod:admin 700" \
+    "_coreaudiod:admin 755"; do
     setup
     CONTROL_STAT="$wrong" run_script
     [ "$STATUS" -ne 0 ] || fail "exited 0 with $wrong" "$OUT"
