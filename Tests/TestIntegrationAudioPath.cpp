@@ -8,6 +8,7 @@
 // using localhost multicast and real component instances.
 //
 
+#include "LoopbackSilence.h"
 #include "RxTestSupport.h"
 #include "SocketFaults.h"
 #include "TestPorts.h"
@@ -93,17 +94,6 @@ namespace {
 
     constexpr size_t kPacketFrames = 48;
 
-    // How many packets may be unheard. A packet that reached this host too late
-    // may be dropped (lateDrops), or heard in part while its playout passes. One
-    // the receive thread wrote after playout had passed it counts as
-    // missedPlayout (#185). A packet that arrived late and was still written can
-    // be in both counts, and is excused once. A drop is excused only if a packet
-    // did arrive late. With neither count, nothing is excused.
-    size_t excusedPackets(size_t arrivedLate, const RTPReceiver::PlacementStatistics& stats) {
-        const size_t dropped = std::min(static_cast<size_t>(stats.lateDrops), arrivedLate);
-        return std::max(arrivedLate, dropped + static_cast<size_t>(stats.missedPlayout));
-    }
-
     // What may excuse an unheard packet, read once the run's packets have been
     // received. The counts stay readable after stop().
     // Packets are judged by when they arrived, as the receiver judges them, not
@@ -117,7 +107,7 @@ namespace {
                 const TestSupport::ArrivalCheck& arrivals)
             : seen(arrivals.seen) {
             const auto stats = receiver.getPlacementStatistics();
-            packets = excusedPackets(arrivals.late, stats);
+            packets = TestSupport::excusedPackets(arrivals.late, stats);
             std::ostringstream out;
             out << "late drops " << stats.lateDrops << ", early drops " << stats.earlyDrops << ", missed playout "
                 << stats.missedPlayout << ", " << pacer.lateSends() << " sent late, worst " << pacer.maxBehindMs()
@@ -397,9 +387,10 @@ bool testRingBufferToRTPTransmit() {
 // Test 3: Full Loopback (TX -> Network -> RX)
 // ============================================================================
 
-bool testFullLoopback() {
-    std::cout << "Test: Full Loopback (TX -> Network -> RX)... ";
-
+// One pattern, sent and heard. Raises `mostHeard` to the samples heard. After a
+// long stall the receiver re-anchors, and the arrival times then don't say
+// which packets were late: that try only has its values checked.
+static bool loopOnePattern(size_t patternFrames, size_t& mostHeard) {
     // TX and RX on one media clock: TX sends by media position, RX places by timestamp
     TestSupport::RxHarness harness;
     TxRouting txRouting;
@@ -416,16 +407,15 @@ bool testFullLoopback() {
     RTPReceiver receiver(rxSDP, rxMapping, harness.context());
     TEST_ASSERT(receiver.start(), "Loopback receiver should start");
     TestSupport::PlayoutReader reader(harness, {0, 1});
+    TestSupport::ArrivalLog arrivalLog(loopAddr, loopPort);
 
     RTPTransmitter transmitter(txSDP, txMapping, TxContext{harness.clock, txRouting});
     TEST_ASSERT(transmitter.start(), "Loopback transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    // 20 packets of a recognisable pattern; around it the transmitter sends
-    // silence (AES67 requires continuous packets). Written 50 ms ahead of the
-    // transmitter. Any part it had sent before the write finished (the test
+    // A recognisable pattern; around it the transmitter sends silence (AES67
+    // requires continuous packets). Written 50 ms ahead of the transmitter. Any part it had sent before the write finished (the test
     // thread was descheduled) went out as silence, and is excused below.
-    const size_t patternFrames = 960;
     std::array<float, kNumChannels> values{};
     values[0] = 0.25f;
     values[1] = -0.75f;
@@ -444,32 +434,56 @@ bool testFullLoopback() {
     TEST_ASSERT(transmitter.getStatistics().bytesSent > 0, "TX should have sent bytes");
     TEST_ASSERT(receiver.getStatistics().packetsReceived > 0, "RX should have received packets");
 
-    // The pattern must arrive intact and in one piece: exactly the 960
-    // written frames, with the transmitter's silence around them. Both ends
+    // The pattern must arrive intact and in one piece: exactly the written
+    // frames, with the transmitter's silence around them. Both ends
     // run on wall-clock threads: a transmitter descheduled past its link
     // offset skips packets or sends them too late to play, and a late receive
     // thread misses playout. Each such packet may leave up to one packet of
     // silence, as may a late write (above); with none, the check is exact.
-    // Wrong samples are never excused.
+    // Wrong samples are never excused, nor is a drop of a packet that the
+    // arrival log has in time (#536).
     const auto tx = transmitter.getTransmitStatistics();
     const auto rx = receiver.getPlacementStatistics();
-    const size_t excusedFrames =
-        static_cast<size_t>(tx.packetsSkipped + rx.lateDrops + rx.missedPlayout) * kPacketFrames +
-        (writtenLate > 0 ? writtenLate + kPacketFrames : 0);
+    const auto arrivals = arrivalLog.read();
+    const auto arrived = TestSupport::checkArrivals(
+        arrivals, transmitter.ssrc(), arrivals.empty() ? uint16_t{0} : arrivals.front().sequence,
+        static_cast<uint16_t>(arrivals.size()));
+    const size_t excusedFrames = writtenLate > 0 ? writtenLate + kPacketFrames : 0;
     std::ostringstream timing;
     timing << "skipped " << tx.packetsSkipped << ", late drops " << rx.lateDrops << ", missed playout "
-           << rx.missedPlayout << ", written " << writtenLate << " frames late";
+           << rx.missedPlayout << ", written " << writtenLate << " frames late; " << arrived.seen << " of "
+           << tx.packetsSent << " packets timed, " << TestSupport::arrivalSummary(arrived);
     const auto ch0 = TestSupport::heardRegion(heard[0]);
     const auto ch1 = TestSupport::heardRegion(heard[1]);
     const size_t heard0 = TestSupport::countNear(ch0, 0.25f);
     const size_t heard1 = TestSupport::countNear(ch1, -0.75f);
     TEST_ASSERT(heard0 == TestSupport::countNonSilent(ch0) && heard1 == TestSupport::countNonSilent(ch1),
                 "Loopback should carry only the written values (" << timing.str() << ")");
+    if (rx.reanchors > 0) return true;
     TEST_ASSERT(ch0.size() <= patternFrames && ch1.size() <= patternFrames,
-                "Loopback should not stretch the 960 written frames (" << ch0.size() << ", " << ch1.size() << ")");
-    TEST_ASSERT(heard0 + excusedFrames >= patternFrames && heard1 + excusedFrames >= patternFrames,
-                "Loopback should deliver the 960 written frames (heard " << heard0 << " and " << heard1 << "; "
-                                                                         << timing.str() << ")");
+                "Loopback should not stretch the " << patternFrames << " written frames (" << ch0.size() << ", "
+                                                   << ch1.size() << ")");
+    const size_t heardBoth = std::min(heard0, heard1);
+    TEST_ASSERT(TestSupport::silenceExplained(patternFrames - heardBoth, excusedFrames, tx.packetsSkipped,
+                                              arrived.late, rx),
+                "Loopback should deliver the " << patternFrames << " written frames (heard " << heard0 << " and "
+                                               << heard1 << "; " << timing.str() << ")");
+    mostHeard = std::max(mostHeard, heardBoth);
+    return true;
+}
+
+bool testFullLoopback() {
+    std::cout << "Test: Full Loopback (TX -> Network -> RX)... ";
+
+    constexpr size_t kPatternFrames = 960;  // 20 packets
+    constexpr int kMostTries = 5;
+    size_t mostHeard = 0;
+    for (int i = 0; i < kMostTries && !TestSupport::heardEnough(mostHeard, kPatternFrames); ++i) {
+        if (!loopOnePattern(kPatternFrames, mostHeard)) return false;
+    }
+    TEST_ASSERT(TestSupport::heardEnough(mostHeard, kPatternFrames),
+                "Half of one pattern should be heard in " << kMostTries << " tries (most: " << mostHeard << " of "
+                                                          << kPatternFrames << " frames)");
 
     std::cout << "PASS" << std::endl;
     return true;

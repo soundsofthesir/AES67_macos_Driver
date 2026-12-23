@@ -14,6 +14,7 @@
 #include "../NetworkEngine/RTP/TxTimeline.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
+#include "LoopbackSilence.h"
 #include "RxTestSupport.h"
 #include "TestPorts.h"
 #include "TestSkip.h"
@@ -779,12 +780,14 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     TxRouting txRouting;
     PositionWriter writer(rx.clock, txRouting);
     SDPSession sdp = txSdp("239.69.98.48", testPort(24086));
-    sdp.mediaClockType = "direct=2718281828";
+    const uint32_t mediaclk = 2718281828u;
+    sdp.mediaClockType = "direct=" + std::to_string(mediaclk);
     RTPTransmitter tx(sdp, txMapping(0), TxContext{rx.clock, txRouting, &rx.networkTime});
     SDPSession rxSdp = sdp;
     rxSdp.direction = "recvonly";
     ChannelMapping rxMapping = txMapping(0);
     RTPReceiver receiver(rxSdp, rxMapping, rx.context());
+    ArrivalLog arrivalLog("239.69.98.48", testPort(24086));
     CHECK(receiver.start(), "receiver should start");
     CHECK(tx.start(), "transmitter should start");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -806,60 +809,73 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
     }
     const uint64_t malformedBefore = receiver.getStatistics().malformedPackets;
     std::this_thread::sleep_for(std::chrono::milliseconds(900));
-    // Skips and late drops from here on cover the positions read back below
-    const uint64_t skippedBefore = skippedPackets(tx);
-    const uint64_t lateBefore = receiver.getPlacementStatistics().lateDrops;
-    const uint64_t missedBefore = receiver.getPlacementStatistics().missedPlayout;
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // One stretch is enough, unless a stall silenced most of it
+    constexpr int64_t kStretch = 2000;
+    constexpr int kMostStretches = 10;
+    std::vector<ArrivalLog::Arrival> arrivals;
+    size_t mostHeard = 0;
+    for (int stretch = 0; stretch < kMostStretches && !heardEnough(mostHeard, kStretch); ++stretch) {
+        // Skips and misses from here on cover the positions read back below
+        const uint64_t skippedBefore = skippedPackets(tx);
+        const RTPReceiver::PlacementStatistics before = receiver.getPlacementStatistics();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    // Read back recent positions straight from the receive buffer: each must
-    // hold the sample written at that position on the TX side
-    const int64_t end = rx.readPositionNow();
-    std::vector<float> frame(128);
-    size_t checked = 0;
-    size_t wrong = 0;
-    size_t missing = 0;      // not (yet) received
-    size_t lateWritten = 0;  // silent because the writer missed its time, as a stalled IO thread would
-    int64_t firstWrongBy = 0;  // the position the first wrong sample was sent from, less its own
-    for (int64_t position = end - 2000; position < end; ++position) {
-        std::fill(frame.begin(), frame.end(), 0.0f);
-        rx.routing.read([&](const RxRouting::Route& route) {
-            route.buffer->read(position, 1, frame.data(), 128, route.deviceChannelStart);
-        });
-        ++checked;
-        if (frame[0] == 0.0f) {
-            ++(writer.late(position, 1) ? lateWritten : missing);
-        } else {
-            const double by = static_cast<double>(frame[0]) * 8388608.0 - static_cast<double>(position);
-            if (std::fabs(by) > 1.5 && wrong++ == 0) firstWrongBy = std::llround(by);
+        // Read back recent positions straight from the receive buffer: each must
+        // hold the sample written at that position on the TX side
+        const int64_t end = rx.readPositionNow();
+        std::vector<float> frame(128);
+        size_t wrong = 0;
+        size_t missing = 0;      // not (yet) received
+        size_t lateWritten = 0;  // silent because the writer missed its time, as a stalled IO thread would
+        int64_t firstWrongBy = 0;  // the position the first wrong sample was sent from, less its own
+        for (int64_t position = end - kStretch; position < end; ++position) {
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            rx.routing.read([&](const RxRouting::Route& route) {
+                route.buffer->read(position, 1, frame.data(), 128, route.deviceChannelStart);
+            });
+            if (frame[0] == 0.0f) {
+                ++(writer.late(position, 1) ? lateWritten : missing);
+            } else {
+                const double by = static_cast<double>(frame[0]) * 8388608.0 - static_cast<double>(position);
+                if (std::fabs(by) > 1.5 && wrong++ == 0) firstWrongBy = std::llround(by);
+            }
         }
+        // A stalled machine can make TX skip packets or deliver them past their
+        // playout point. Packets still on their way at the read-back (#256: a TX
+        // or receive thread held off the CPU for tens of ms) come in after it:
+        // late by their arrival time, or on time but after the read (missed
+        // playout). Give them time to arrive, so they are counted, not lost.
+        // Late is what this test's own log says is late (#536).
+        uint64_t skipped = 0;
+        size_t arrivedLate = 0;
+        RTPReceiver::PlacementStatistics since;
+        const auto accountedFor = [&] {
+            const std::vector<ArrivalLog::Arrival> more = arrivalLog.read();
+            arrivals.insert(arrivals.end(), more.begin(), more.end());
+            arrivedLate = lateOnPtp(arrivals, tx.ssrc(), rx.clock.snapshot(), k, mediaclk, end - kStretch, end);
+            skipped = skippedPackets(tx) - skippedBefore;
+            const RTPReceiver::PlacementStatistics now = receiver.getPlacementStatistics();
+            since.lateDrops = now.lateDrops - before.lateDrops;
+            since.missedPlayout = now.missedPlayout - before.missedPlayout;
+            return silenceExplained(missing, 2 * kFramesPerPacket, skipped, arrivedLate, since);
+        };
+        const bool explained = TestWait::waitUntil(accountedFor, std::chrono::milliseconds(2000));
+        const size_t heard = static_cast<size_t>(kStretch) - missing - lateWritten - wrong;
+        mostHeard = std::max(mostHeard, heard);
+        std::cout << "  " << kStretch << " positions read back: " << wrong << " wrong, " << missing << " missing, "
+                  << lateWritten << " written late, for " << arrivedLate << " packets that arrived late; since 100 ms before "
+                  << skipped << " packets skipped, " << since.lateDrops << " dropped late, " << since.missedPlayout
+                  << " placed after the read-back" << std::endl;
+        CHECK(wrong == 0, wrong << " of " << kStretch << " positions hold another position's sample "
+                                << "(the first is off by " << firstWrongBy << ")");
+        CHECK(explained, "and at most a couple of packets not yet arrived (" << missing << ")");
+        if (wrong > 0 || !explained) break;
     }
-    // A stalled machine can make TX skip packets or deliver them past their
-    // playout point. Packets still on their way at the read-back (#256: a TX
-    // or receive thread held off the CPU for tens of ms) come in after it:
-    // late by their arrival time, or on time but after the read (missed
-    // playout). Give them time to arrive, so they are counted, not lost.
-    uint64_t skipped = 0;
-    uint64_t lateDrops = 0;
-    uint64_t missedPlayout = 0;
-    const auto accountedFor = [&] {
-        const RTPReceiver::PlacementStatistics placement = receiver.getPlacementStatistics();
-        skipped = skippedPackets(tx) - skippedBefore;
-        lateDrops = placement.lateDrops - lateBefore;
-        missedPlayout = placement.missedPlayout - missedBefore;
-        return missing <= (2 + skipped + lateDrops + missedPlayout) * kFramesPerPacket;
-    };
-    TestWait::waitUntil(accountedFor, std::chrono::milliseconds(2000));
     tx.stop();
     receiver.stop();
     writer.stop();
-    std::cout << "  " << checked << " positions read back: " << wrong << " wrong, " << missing << " missing, "
-              << lateWritten << " written late; since 100 ms before " << skipped << " packets skipped, " << lateDrops
-              << " dropped late, " << missedPlayout << " placed after the read-back" << std::endl;
-    CHECK(checked == 2000 && wrong == 0, wrong << " of " << checked << " positions hold another position's sample "
-                                               << "(the first is off by " << firstWrongBy << ")");
-    CHECK(missing <= (2 + skipped + lateDrops + missedPlayout) * kFramesPerPacket,
-          "and at most a couple of packets not yet arrived (" << missing << ")");
+    CHECK(heardEnough(mostHeard, kStretch), "half of one stretch should be heard (most: " << mostHeard << " of "
+                                                                                          << kStretch << ")");
     const uint64_t reanchors = receiver.getPlacementStatistics().reanchors;
     CHECK(reanchors == 0, "no re-anchors: it starts over on PTP's mapping ("
                               << reanchors << ":" << describeReanchors(receiver.reanchorsAfterStop(), ptp)
@@ -871,6 +887,47 @@ void testPtpLoopbackIsSampleExact(bool restartTimelineMidway = false) {
         CHECK(tx.getTransmitStatistics().timestampSteps <= 1 + skippedPackets(tx),
               "the only timestamp step is the one onto PTP time (" << tx.getTransmitStatistics().timestampSteps << ")");
     }
+}
+
+// #536: what the two loopback tests accept, with given counts
+void testSilenceChecks() {
+    std::cout << "#536: late packets explain silence only if they did arrive late" << std::endl;
+    constexpr size_t kStretch = 2000;
+    constexpr size_t kSpare = 2 * kFramesPerPacket;
+    RTPReceiver::PlacementStatistics none;
+    CHECK(silenceExplained(0, 0, 0, 0, none), "a clean run passes");
+    CHECK(!silenceExplained(1, 0, 0, 0, none), "silence that nothing explains fails");
+
+    RTPReceiver::PlacementStatistics allLate;  // the receiver calls each packet late, though all came in time
+    allLate.lateDrops = 100;
+    CHECK(!silenceExplained(kStretch, kSpare, 0, 0, allLate), "a receiver that drops good packets fails");
+    CHECK(silenceExplained(kStretch, kSpare, 0, 40, allLate), "a machine that held 40 packets up passes");
+    CHECK(!silenceExplained(kStretch, kSpare, 0, 39, allLate), "and each of them excuses one packet");
+
+    RTPReceiver::PlacementStatistics allMissed;  // or it writes each one too late
+    allMissed.missedPlayout = 100;
+    CHECK(silenceExplained(kStretch, kSpare, 0, 0, allMissed) && !heardEnough(0, kStretch),
+          "a receiver that writes every packet too late hears nothing, which fails");
+    CHECK(!heardEnough(kStretch / 2 - 1, kStretch) && heardEnough(kStretch / 2, kStretch), "half must be heard");
+
+    // One packet, for the positions from 96000, on a clock at 0 at host time 0
+    MediaClock clock;
+    clock.reset(0, 0, MediaClock::samplesPerTick(kRate, 1.0, HostTimebase::current()));
+    const auto now = clock.snapshot();
+    const int64_t position = 96000;
+    const int64_t offset = -31415926;
+    const uint32_t mediaclk = 2718281828u;
+    const auto late = [&](int64_t arrivedAt, int64_t from) {
+        ArrivalLog::Arrival arrival;
+        arrival.ssrc = 7;
+        arrival.timestamp = static_cast<uint32_t>(position - offset) + mediaclk;
+        arrival.hostTime = now.hostAt(arrivedAt);
+        return lateOnPtp({arrival}, 7, now, offset, mediaclk, from, from + 480);
+    };
+    CHECK(late(position + kFramesPerPacket, position) == 0, "a packet that arrives when it is sent is in time");
+    CHECK(late(position + kTestLinkOffset, position) == 0, "as is one that arrives just before it plays");
+    CHECK(late(position + kTestLinkOffset + 1, position) == 1, "after that it is late");
+    CHECK(late(position + 48000, position + kFramesPerPacket) == 0, "but not for positions it doesn't hold");
 }
 
 // #103: StartIO restarts the device timeline. With PTP holding the clock the
@@ -1535,6 +1592,7 @@ int main() {
     testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
     testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testFramesPerPacketFollowsPtime();
+    testSilenceChecks();
 
     std::cout << "\nTX media clock: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return TestSkip::exitCode(checksFailed);
