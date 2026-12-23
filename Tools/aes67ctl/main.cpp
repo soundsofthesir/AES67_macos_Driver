@@ -462,11 +462,14 @@ int version() {
 /// Adds the findings for a config file. `reason` is what its loader wrote, or ""
 /// if nothing was wrong. A symlink is only a warning, because the driver reads
 /// through it. So is a file this account may not read: it can be a good file (#567).
-void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes, std::string reason) {
+/// `reader` is the other command that reads the file through a symlink.
+void addFileFindings(std::vector<Finding>& findings, const std::string& path, size_t maxBytes,
+                     const std::string& reader, std::string reason) {
     std::error_code ignored;
     if (std::filesystem::is_symlink(path, ignored)) {
-        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver reads the file it points to, but "
-                                                      "aes67ctl's other commands refuse it"});
+        findings.push_back({Finding::Level::Warn, path + " is a symlink. The driver and aes67ctl " + reader +
+                                                      " read the file it points to, but aes67ctl's other commands "
+                                                      "refuse it"});
     }
     if (reason.empty()) return;
     if (needsSudoToRead(path, maxBytes)) {
@@ -496,8 +499,8 @@ int doctor(const Args& args) {
     facts.driver = driverState();
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
     auto findings = diagnose(facts);
-    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
-    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
+    addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, "status", ptpProblem.str());
+    addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, "keepalive", streamsProblem.str());
     printFindings(findings);
     return hasFailure(findings) ? kFailed : kOk;
 }

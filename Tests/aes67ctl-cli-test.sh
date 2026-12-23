@@ -110,7 +110,7 @@ ln -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-link.json"
 linkRun() { AES67_CONFIG_PATH="$DIR/streams-link.json" AES67_PTP_CONFIG_PATH="$DIR/ptp-link.json" "$CTL" "$@" >"$DIR/out" 2>"$DIR/err"; }
 echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
 linkRun doctor
-check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink" "$DIR/out"'
+check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink. The driver and aes67ctl status read" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink. The driver and aes67ctl keepalive read" "$DIR/out"'
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 linkRun doctor
 check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
