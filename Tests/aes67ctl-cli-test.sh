@@ -271,7 +271,7 @@ ptpOnlyRun --no-ptp-grandmaster
 check "which it does" '[ $? -eq 0 ] && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH" && ! grep -q "grandmaster" "$DIR/out"'
 cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
 
-# 32 channels both ways, as in the README (#591)
+# 32 channels both ways, as in Docs/StreamSetup.md (#591)
 mv "$AES67_CONFIG_PATH" "$DIR/kept.json"
 setupRun --receive 239.69.248.1 --receive-channels 32
 check "setup refuses 32 channels in one receive stream, and says how to go on" '[ $? -eq 2 ] && grep -q "sudo aes67ctl add receive" "$DIR/err" && [ ! -e "$AES67_CONFIG_PATH" ]'
@@ -280,7 +280,7 @@ for part in "1 1-8" "2 9-16" "3 17-24" "4 25-32"; do
 done
 setupRun --send 239.69.247.1 --send-channels 32
 "$CTL" list >"$DIR/out"
-check "the README's commands give 32 channels each way" '[ "$(grep -c "^send .* 8 ch" "$DIR/out")" -eq 4 ] && [ "$(grep -c "^receive .* 8 ch" "$DIR/out")" -eq 4 ] && grep -q "^receive  239.69.248.4:5004  8 ch  inputs 25-32  lo0  Desk 25-32" "$DIR/out" && grep -q "^send     239.69.247.4:5004  8 ch  outputs 25-32" "$DIR/out"'
+check "the commands in StreamSetup.md give 32 channels each way" '[ "$(grep -c "^send .* 8 ch" "$DIR/out")" -eq 4 ] && [ "$(grep -c "^receive .* 8 ch" "$DIR/out")" -eq 4 ] && grep -q "^receive  239.69.248.4:5004  8 ch  inputs 25-32  lo0  Desk 25-32" "$DIR/out" && grep -q "^send     239.69.247.4:5004  8 ch  outputs 25-32" "$DIR/out"'
 mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
 
 # setup doesn't replace a receive stream of another format (#590)

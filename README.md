@@ -21,7 +21,7 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the `aes67ctl` command, and a background service that keeps send streams running. To remove it all, run `sudo aes67driver-uninstall`.
+The package installs the driver, the `aes67ctl` command, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
 
 ### Updating
 
@@ -44,7 +44,7 @@ You set up streams with `aes67ctl` in Terminal. Connect the Mac to the AES67 net
 4. Send or receive, as below. Both restart Core Audio.
 5. Run `aes67ctl status`. It shows whether PTP is locked, and the packets and level of each stream.
 
-**To send the Mac's sound,** pick a multicast address that nothing else uses. For Dante it has to start with 239.69.
+**To send the Mac's sound,** pick a multicast address that nothing else uses. For Dante it has to start with 239.69 by default.
 
 ```bash
 sudo aes67ctl setup --interface en0 --send 239.69.1.2
@@ -59,6 +59,8 @@ aes67ctl browse --interface en0 --seconds 45
 sudo aes67ctl add receive --session "Stage Box 1-8" --interface en0 --no-restart
 sudo aes67ctl setup --interface en0
 ```
+
+Replace "Stage Box 1-8" with the name that `browse` shows. `add` can listen for up to 45 seconds, then prints which inputs the stream uses. A line saying that PTP is off is expected until the last command.
 
 Choose "AES67 Device" as the input in your recording app. The app needs System Settings > Privacy & Security > Microphone turned on, or it records silence.
 
@@ -75,7 +77,7 @@ If the PTP master isn't on domain 0, add `--ptp-domain` to `setup`. Some masters
 | Make one stream louder or quieter | [Level trim](Docs/StreamConfig.md#level-trim) |
 | Change the receive latency, 8 ms by default | [Latency](Docs/StreamConfig.md#latency) |
 | Give the device another name | [Device and channel names](Docs/StreamConfig.md#device-and-channel-names) |
-| Find out why a stream is silent | [Files and log messages](Docs/StreamSetup.md#files-and-log-messages) |
+| Find out why a stream is silent | [What `list` and `status` show](Docs/StreamSetup.md#seeing-which-channels-and-addresses-are-in-use), then [Files and log messages](Docs/StreamSetup.md#files-and-log-messages) |
 | Look up a command | [Commands](Docs/StreamSetup.md#commands) |
 | Edit the settings files by hand | [streams.json and ptp.json](Docs/StreamConfig.md) |
 
