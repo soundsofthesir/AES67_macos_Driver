@@ -218,6 +218,7 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - If a stream has a `sourceAddress`, the driver joins again for that sender.
 - The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
+- `RTP: already out of` means that macOS had dropped the stream from its group, or that the interface is gone. The driver joins the group again. It logs the line once until packets have come again.
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
 - The driver misses packets that are sent in the second it is out of the group.
 - If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.

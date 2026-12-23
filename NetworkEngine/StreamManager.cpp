@@ -148,6 +148,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            reopenFailingSenders();
             rejoinSilentGroups();
             logTroubledStreams();
         });
@@ -266,6 +267,11 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
         return StreamID::null();
     }
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(networkInterface, sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(networkInterface, sdp.connectionAddress); });
+
     // Only start receiver if IO is active (a Core Audio client has called StartIO).
     // Otherwise the stream is created dormant and will be started by setIOActive(true).
     // A start that fails here refuses the new stream, so the caller hears of
@@ -320,7 +326,7 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     followRtcp(id, streams_[id]);
     checkRefClock(streams_[id]);
 
@@ -507,6 +513,11 @@ StreamID StreamManager::createTxStream(
         return StreamID::null();
     }
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(options.networkInterface, sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(options.networkInterface, sdp.connectionAddress); });
+
     // Transmit continuously from now on, whether or not Core Audio IO runs
     if (!managed.transmitter->start()) {
         AES67_LOGF("StreamManager::createTxStream: failed to start RTP transmitter for '%s' (%s:%u)",
@@ -537,7 +548,7 @@ StreamID StreamManager::createTxStream(
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     announceTx(id, streams_[id]);
 
     // Notify callback
@@ -575,6 +586,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     // Move the receiver or transmitter, running again afterwards if it ran before
     const bool wasRunning = managed.receiver ? managed.receiver->isRunning() : managed.transmitter->isRunning();
     const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
+        managed.sendFailures.restarted();
         const auto route = [&](auto& endpoint) {
             return endpoint.updateMapping(mapping) && (!wasRunning || endpoint.isRunning() || endpoint.start());
         };
@@ -1426,6 +1438,42 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
                group.c_str());
 }
 
+void StreamManager::reopenFailingSenders() {
+    std::vector<StreamID> failing;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& [id, managed] : streams_) {
+            if (!managed.transmitter || !managed.info.isActive) continue;
+            const StatisticsSnapshot stats = managed.transmitter->getStatistics();
+            if (managed.sendFailures.shouldReopen(stats.packetsSent, stats.sendErrors, now)) failing.push_back(id);
+        }
+    }
+
+    // One stream at a time under the lock, as in onInterfaceChanged()
+    for (const StreamID& id : failing) {
+        std::this_thread::sleep_for(kInterfaceRestartPause);
+        UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        auto it = streams_.find(id);
+        if (it == streams_.end() || !it->second.info.isActive) {
+            continue;  // removed meanwhile, or waiting for its next start
+        }
+        ManagedStream& managed = it->second;
+        // The same transmitter, so its SSRC, packet numbers and timeline go on
+        managed.transmitter->stop();
+        const bool started = managed.transmitter->start();
+        setStreamRunning(managed, started);
+        if (!started) {
+            announcer_.withdraw(id);
+            stopRtcp(id);
+        }
+        sendReopens_.fetch_add(1);
+        AES67_LOGF("StreamManager: every packet of '%s' failed to send; %s", managed.sdp.sessionName.c_str(),
+                   started ? "it has a new socket now" : "a new socket could not be opened and is tried again");
+    }
+}
+
 std::optional<StatisticsSnapshot> StreamManager::getStreamStatistics(const StreamID& id) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     auto it = streams_.find(id);
@@ -1540,6 +1588,7 @@ void StreamManager::setStreamRunning(ManagedStream& managed, bool running) {
     // that was added while IO was stopped. A stream that could not start is
     // kept (and saved), but is not reported as active (#151)
     if (running) {
+        managed.sendFailures.restarted();
         managed.retryDelay = std::chrono::milliseconds(0);
         managed.startFailure.clear();
     } else {
@@ -1945,6 +1994,11 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
     managed.dscp = config.dscp;
     managed.saved = config;
 
+    // Watched from before the start, so that a change meanwhile is seen. A
+    // change is handled once the caller lets go of the streams lock
+    networkMonitor_->watch(config.networkInterface, config.sdp.connectionAddress);
+    UndoOnExit unwatch([&] { networkMonitor_->unwatch(config.networkInterface, config.sdp.connectionAddress); });
+
     // Transmitters start now; receivers start only if IO is active. A
     // transmitter that can't start (its interface isn't up yet) is kept
     // stopped, and a retry or its interface's next change starts it (#102, #158)
@@ -2006,7 +2060,7 @@ bool StreamManager::loadSavedStream(const PersistedStreamConfig& config, std::st
 
     // Store stream
     streams_[id] = std::move(managed);
-    networkMonitor_->watch(streams_[id].networkInterface, streams_[id].sdp.connectionAddress);
+    unwatch.dismiss();
     if (streams_[id].transmitter) {
         announceTx(id, streams_[id]);
     } else {

@@ -17,6 +17,7 @@
 //
 
 #include "RxTestSupport.h"
+#include "SocketFaults.h"
 #include "TestSkip.h"
 #include "TestWait.h"
 #include "UnprivilegedUser.h"
@@ -69,6 +70,7 @@
 #include <future>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <iostream>
@@ -1331,6 +1333,116 @@ void testAutoStreamsRestartWhenTheirRouteChanges() {
     std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a few more polls
     CHECK(manager.getNetworkRestartCount() == 1,
           "the stream on that group restarts, the other does not (got " << manager.getNetworkRestartCount() << ")");
+}
+
+/// Whether a socket has `port`: another one that doesn't share it can't
+bool isPortOpen(uint16_t port) {
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    const bool isFree = bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    close(fd);
+    return !isFree;
+}
+
+// #562: a change of the interface between a stream's start and its first look
+// at the interface went unseen
+void testInterfaceIsWatchedBeforeTheStreamStarts() {
+    std::cout << "#562: a stream's interface is watched from before the stream starts" << std::endl;
+    constexpr const char* kGroup = "239.69.99.23";
+    constexpr const char* kRefused = "239.69.99.24";
+    const uint16_t port = testPort(26992);
+    std::mutex mutex;
+    std::map<std::string, int> looks;  // by group
+    bool wasOpenAtFirstLook = false;
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    network.provider = [&](const std::string& setting, const std::string& destination) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (++looks[destination] == 1 && destination == kGroup) wasOpenAtFirstLook = isPortOpen(port);
+        }
+        return NetworkInterfaceDetection::currentState(setting, destination);
+    };
+    const auto looksAt = [&](const char* group) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return looks[group];
+    };
+    const auto wasOpen = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return wasOpenAtFirstLook;
+    };
+    RxHarness harness;
+    TxRouting txRouting;
+    const TxContext txContext{harness.clock, txRouting};
+    {
+        useEmptyConfig("watchfirst");
+        StreamManager manager(harness.context(), txContext, testSap(), network);
+        manager.setIOActive(true);
+        CHECK(!manager.addStream(makeRxSDP(kGroup, port, 2), makeMapping(2, 0)).isNull(), "an RX stream should be added");
+        CHECK(isPortOpen(port), "and run");
+        CHECK(looksAt(kGroup) > 0 && !wasOpen(), "a new stream's interface is looked at before it starts");
+
+        // One that is refused is watched no longer
+        manager.failNewTransmitterStartsForTesting(true);
+        CHECK(manager.createTxStream("Refused TX", kRefused, testPort(26994), 2, makeMapping(2, 0), kHostOnly).isNull(),
+              "a TX stream that can't start is refused");
+        const auto passes = [&] {  // enough for one that was under way to end
+            const int before = looksAt(kGroup);
+            return TestWait::waitUntil([&] { return looksAt(kGroup) >= before + 3; });
+        };
+        CHECK(passes(), "the monitor should go on");
+        const int refusedLooks = looksAt(kRefused);
+        CHECK(refusedLooks > 0, "the refused stream's interface was looked at");
+        CHECK(passes() && looksAt(kRefused) == refusedLooks, "and is not after that");
+        manager.setIOActive(false);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        looks.clear();
+        wasOpenAtFirstLook = false;
+    }
+    writeStreamsFile(useEmptyConfig("watchfirstsaved"), {savedEntry(makeRxSDP(kGroup, port, 2), makeMapping(2, 0), true)});
+    StreamManager manager(harness.context(), txContext, testSap(), network);
+    manager.setIOActive(true);
+    CHECK(manager.loadSavedStreams() && isPortOpen(port), "a saved RX stream should be loaded and run");
+    CHECK(looksAt(kGroup) > 0 && !wasOpen(), "a saved stream's interface is looked at before it starts");
+    manager.setIOActive(false);
+}
+
+// #562: SendFailureWatch has the rule, and TestStreamRecovery its tests
+void testFailingSenderGetsANewSocket() {
+    std::cout << "#562: a send stream whose every send fails opens its socket again" << std::endl;
+    useEmptyConfig("sendreopen");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    const StreamID id =
+        manager.createTxStream("Failing TX", "239.69.99.25", testPort(26996), 2, makeMapping(2, 0), kHostOnly);
+    CHECK(!id.isNull(), "a TX stream should be created");
+    const auto sent = [&] {
+        const auto stats = manager.getStreamStatistics(id);
+        return stats ? stats->packetsSent : 0;
+    };
+    CHECK(TestWait::waitUntil([&] { return sent() > 100; }), "it should send");
+    CHECK(manager.getSendReopenCount() == 0, "its socket stays while sends work");
+
+    const auto failingSince = std::chrono::steady_clock::now();
+    failSends(1'000'000, ENXIO);
+    CHECK(TestWait::waitUntil([&] { return manager.getSendReopenCount() > 0; }), "a new socket once every send fails");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // many polls
+    // Count first: a stalled machine can take longer than the first pause
+    const uint64_t reopens = manager.getSendReopenCount();
+    CHECK(reopens == 1 || std::chrono::steady_clock::now() - failingSince >= SendFailureWatch::kFirstPause,
+          "and not another one at each poll (got " << reopens << ")");
+    failSends(0, 0);
+    const uint64_t before = sent();
+    CHECK(TestWait::waitUntil([&] { return sent() > before + 100; }), "it sends again");
+    CHECK(manager.getNetworkRestartCount() == 0 && manager.getStartRetryCount() == 0, "nothing else restarted it");
 }
 
 // Sends one RTP packet to a group on lo0
@@ -6454,6 +6566,8 @@ int main() {
     testFractionalPtimeSurvivesReload();
     testStreamsRestartWhenTheirInterfaceChanges();
     testAutoStreamsRestartWhenTheirRouteChanges();
+    testInterfaceIsWatchedBeforeTheStreamStarts();
+    testFailingSenderGetsANewSocket();
     testSilentGroupsAreJoinedAgain();
     testRejoinKeepsTheSender();
     testSilentStreamRejoinsItsGroup();

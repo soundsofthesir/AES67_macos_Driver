@@ -111,6 +111,34 @@ A few hours is even more useful than 10 minutes ([#28](https://github.com/sounds
 5. If another device on the same grandmaster can send too, play the same click through both and record both on the receiver. Measure the gap between the two clicks at the start and again after 10 minutes. The gap should not change. Report both numbers in samples.
 6. Run the report script. **Newer version:** for a stream you send, a `Stream counters:` line shows packets that the Mac `failed to send` or `skipped`.
 
+## Replug and sleep tests
+
+The driver should bring its streams back by itself. These two tests need no other device than the one you send to or receive from. Set up a receive stream and a send stream as above, and keep your recording app running and audio playing in both.
+
+**A USB or Thunderbolt network adapter, replugged quickly**
+
+1. Pull the adapter out and put it back within a second. Repeat this 5 times, and wait a minute after each.
+2. Do it once more, and leave it out for 10 seconds.
+3. For each time, note whether the received and the sent stream came back, and after how many seconds.
+
+**Sleep and wake**
+
+1. Put the Mac to sleep from the Apple menu. Wake it after a minute.
+2. Note whether both streams came back, and after how many seconds. If PTP is on, also note the time to the `PTP: locked` line.
+3. If you can, do it again with a whole night of sleep, and with a USB or Thunderbolt adapter.
+
+If a stream is still silent after a minute, leave everything as it is and run the report script first. Then stop and start your recording app, and note whether that helps.
+
+After each test, run `ifconfig en7` and the report script. Look in `driver.log` for these lines, and keep them for the report:
+
+- `RTP: cannot leave` or `RTP: cannot join`
+- `RTP: nothing from`
+- `RTP: already out of`, which means that macOS had dropped the received stream from its group without the driver seeing a change
+- `Stream counters: sending`, with a number that `failed to send` and the reason after `last:`
+- `it has a new socket now`, which means that every packet of the sent stream failed and the driver opened a new socket for it
+- `a new socket could not be opened`, which means that the driver tried that and failed
+- `changed; its streams restarted`, which means that the driver saw the interface change
+
 ## PTP tests
 
 `setup` turns PTP on. The log lines below are in `driver.log`. To watch them live, run this in a second Terminal window:

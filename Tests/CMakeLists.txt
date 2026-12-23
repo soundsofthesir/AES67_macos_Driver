@@ -576,6 +576,29 @@ target_include_directories(TestRtcp PRIVATE
 
 target_compile_features(TestRtcp PRIVATE cxx_std_17)
 
+# Test: streams whose socket was cut off without a visible change (#562)
+add_executable(TestStreamRecovery
+    TestStreamRecovery.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RtcpPacket.cpp
+    ../NetworkEngine/RTP/RtcpReporter.cpp
+    ../NetworkEngine/RTP/RtcpSession.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamRecovery PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamRecovery PRIVATE cxx_std_17)
+
 # Test: SAP announcements (RFC 2974)
 add_executable(TestSAPAnnouncer
     TestSAPAnnouncer.cpp
@@ -870,6 +893,7 @@ add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
+add_test(NAME StreamRecovery COMMAND TestStreamRecovery)
 add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
@@ -942,6 +966,7 @@ endif()
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
+#   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
@@ -977,6 +1002,7 @@ set(AES67_NETWORK_TESTS
     ClockRecovery
     RTPReceiver
     RTPTransmitter
+    StreamRecovery
     TxMediaClock
     AudioThreadAllocations
     IntegrationAudioPath
