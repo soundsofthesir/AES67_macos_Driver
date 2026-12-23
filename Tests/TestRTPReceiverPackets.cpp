@@ -186,6 +186,9 @@ void testPayloadSizes() {
         {"44 frames at 44.1 kHz", cd, 44 * 24, 44},
         {"45 frames at 44.1 kHz", cd, 45 * 24, 45},
         {"46 frames at 44.1 kHz", cd, 46 * 24, 0},
+        {"47 frames at 44.1 kHz", cd, 47 * 24, 0},
+        {"48 frames at 44.1 kHz, AES67's packet (#509)", cd, 48 * 24, 48},
+        {"49 frames at 44.1 kHz", cd, 49 * 24, 0},
         // The limits on any stream, on streams whose packets reach them
         {"1500 bytes", makeSdp("L24", 2, 250), 1500, 250},
         {"1506 bytes", makeSdp("L24", 2, 251), 1506, 0},
@@ -208,6 +211,11 @@ void testPayloadSizes() {
         const size_t written = bench.hear(kPosition, 1024).written;
         CHECK(written == c.frames, c.what << ": should write " << c.frames << " frames (wrote " << written << ")");
     }
+
+    Bench bench(cd);
+    bench.deliver(header(1, kTimestamp), audioBytes(46 * 24), kPosition + 46);
+    CHECK(bench.receiver.lastMalformedText() == "1104 bytes of audio, expected 44 to 45 or 48 frames of 8 channels",
+          "the counts it takes are named (" << bench.receiver.lastMalformedText() << ")");
 }
 
 void testConnected() {

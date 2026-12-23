@@ -41,7 +41,6 @@ RTPReceiver::RTPReceiver(
     , mapping_(mapping)
     , context_(context)
     , bytesPerSample_(sdp.encoding == "L16" ? 2 : 3)
-    , packetFrames_(packetFrameRange(sdp))
     , networkInterface_(networkInterface)
 {
     // The interface is resolved at each start(), never here: its address or
@@ -291,10 +290,12 @@ std::string RTPReceiver::lastMalformedText() const {
             std::snprintf(text, sizeof(text), "RTP version %u, payload type %u, expected 2 and %u", last.version,
                           last.payloadType, sdp_.payloadType);
             break;
-        case MalformedReason::Size:
-            std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu frames of %u channels",
-                          last.payloadSize, packetFrames_.first, packetFrames_.second, sdp_.numChannels);
+        case MalformedReason::Size: {
+            const auto [fewest, most] = packetFrameRange(sdp_);
+            std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu%s frames of %u channels",
+                          last.payloadSize, fewest, most, mayHoldCdPackets(sdp_) ? " or 48" : "", sdp_.numChannels);
             break;
+        }
         case MalformedReason::TimestampStep:
             return "timestamp step";
     }
@@ -414,8 +415,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
     const size_t frames = bytesPerFrame > 0 ? packet.payloadSize / bytesPerFrame : 0;
     const bool sizeMatches = bytesPerFrame > 0 && packet.payloadSize % bytesPerFrame == 0 &&
-                             frames >= packetFrames_.first && frames <= packetFrames_.second &&
-                             frames <= kMaxFramesPerPacket;
+                             acceptsPacketFrames(sdp_, frames) && frames <= kMaxFramesPerPacket;
 
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
