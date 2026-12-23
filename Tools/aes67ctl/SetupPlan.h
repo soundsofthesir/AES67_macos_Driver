@@ -76,11 +76,11 @@ inline OutputStep outputStep(const Args& args) {
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the
-/// streams `left` sends it, or "".
-inline std::string silentOutputText(const std::vector<SavedStreamEntry>& left, bool isDefaultOutput) {
+/// streams `left` sends it, or "". Until Core Audio restarts, the driver still sends.
+inline std::string silentOutputText(const std::vector<SavedStreamEntry>& left, bool isDefaultOutput, bool isRestarted) {
     if (!isDefaultOutput || Setup::hasEnabledSend(left)) return "";
-    return "AES67 Device is still the default output, and no send stream carries it. To hear the Mac again, choose "
-           "another output in System Settings > Sound";
+    return std::string("AES67 Device is still the default output, and ") + (isRestarted ? "" : "after the restart ") +
+           "no send stream carries it. To hear the Mac again, choose another output in System Settings > Sound";
 }
 
 }  // namespace Ctl

@@ -854,8 +854,9 @@ int remove(const Args& args) {
     if (!saveStreams(left, *lock)) return kFailed;
     lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-    if (!args.has("--no-restart") && !restartAndWait()) return kFailed;
-    const std::string silent = silentOutputText(left, isDefaultOutput());
+    const bool restarts = !args.has("--no-restart");
+    if (restarts && !restartAndWait()) return kFailed;
+    const std::string silent = silentOutputText(left, isDefaultOutput(), restarts);
     if (!silent.empty()) std::cout << "output   " << silent << std::endl;
     return kOk;
 }

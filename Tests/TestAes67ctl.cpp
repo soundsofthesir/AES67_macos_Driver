@@ -190,11 +190,15 @@ void testSetupPlan() {
         config.enabled = isEnabled;
         return SavedStreamEntry{config, {}};
     };
-    CHECK(silentOutputText({}, true).find("System Settings > Sound") != std::string::npos, "no stream left");
-    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true).empty(),
+    const std::string now = silentOutputText({}, true, true);
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+          "no stream left: " << now);
+    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+          "with --no-restart the driver still sends");
+    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
           "a receive stream and a disabled send stream don't carry the output");
-    CHECK(silentOutputText({entry("sendonly", true)}, true).empty(), "an enabled send stream does");
-    CHECK(silentOutputText({}, false).empty(), "another output is in use");
+    CHECK(silentOutputText({entry("sendonly", true)}, true, true).empty(), "an enabled send stream does");
+    CHECK(silentOutputText({}, false, true).empty(), "another output is in use");
 }
 
 void testParsers() {
