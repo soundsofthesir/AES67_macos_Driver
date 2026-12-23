@@ -110,6 +110,7 @@ run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpS
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)
 run TestPtpClockControl Tests/TestPtpClockControl.cpp NetworkEngine/Clock/PtpClockControl.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpSettings     Tests/TestPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp NetworkEngine/Json.cpp
+run TestPtpServoGaps    Tests/TestPtpServoGaps.cpp NetworkEngine/PTP/PtpServo.cpp
 
 # Shell tests that stand in for every system command they would change
 echo "::group::Installer configure-driver"
