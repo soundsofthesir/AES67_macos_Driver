@@ -459,16 +459,21 @@ check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF
 unset AES67_LOG_TOOL_PATH
 
 # doctor looks for the keepalive service of a send stream (#620). A file from
-# long ago stands in for the installed one. A Mac that has the service runs it
+# long ago stands in for the installed one, and $1 for the time Core Audio
+# started, in seconds since 1970. A Mac that has the service runs it
 touch -t 202601010000 "$DIR/keepalive.plist"
 rm -f "$AES67_PTP_CONFIG_PATH"
 AES67_CONFIG_PATH="$DIR/send.json" "$CTL" add send 239.69.250.2 --interface lo0 --no-restart >/dev/null
 serviceDoctor() {
-    AES67_CONFIG_PATH="$DIR/send.json" AES67_KEEPALIVE_PLIST="$DIR/keepalive.plist" "$CTL" doctor >"$DIR/out" 2>&1
+    AES67_CONFIG_PATH="$DIR/send.json" AES67_KEEPALIVE_PLIST="$DIR/keepalive.plist" \
+        AES67_CORE_AUDIO_START="$1" "$CTL" doctor >"$DIR/out" 2>&1
 }
+hourAgo=$(($(date +%s) - 3600))
 if ! ps -axww -o command= | grep -q 'aes67ctl keepalive$'; then
-    serviceDoctor
+    serviceDoctor "$hourAgo"
     check "doctor only warns for a keepalive service that doesn't run" '[ $? -eq 0 ] && grep -q "^warn  the keepalive service .*Login Items" "$DIR/out"'
+    serviceDoctor "$(date +%s)"
+    check "doctor gives the service time to start after Core Audio" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
 fi
 
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With
@@ -477,7 +482,7 @@ echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" keepalive >/dev/null 2>"$DIR/err" &
 keepalive=$!
 sleep 1
-serviceDoctor
+serviceDoctor "$hourAgo"
 check "doctor doesn't warn while keepalive runs" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "keepalive service" "$DIR/out"'
 sleep 11
 kill "$keepalive"

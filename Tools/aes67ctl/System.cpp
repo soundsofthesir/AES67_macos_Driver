@@ -298,9 +298,11 @@ KeepAliveState keepAliveState() {
     if (sysctl(mib, 2, &boot, &size, nullptr, 0) != 0) boot.tv_sec = 0;
     // The installer writes the file each time, just before it starts the service. With FileVault
     // the services may start only once the disk is unlocked, long after the kernel. When coreaudiod
-    // started is nearer to that
-    const long long started = std::max({static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime),
-                                        static_cast<long long>(coreAudioStart())});
+    // started is nearer to that. As AES67_DRIVER_PATH: tests can't choose when that was
+    const char* standIn = usingSystemPaths() ? nullptr : env("AES67_CORE_AUDIO_START");
+    const long long coreAudioStarted = standIn ? std::atoll(standIn) : static_cast<long long>(coreAudioStart());
+    const long long started =
+        std::max({static_cast<long long>(boot.tv_sec), static_cast<long long>(st.st_mtime), coreAudioStarted});
     state.secondsToStart = static_cast<long long>(std::time(nullptr)) - started;
 
     std::string processes;
