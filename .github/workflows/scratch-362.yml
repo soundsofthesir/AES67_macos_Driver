@@ -16,18 +16,28 @@ jobs:
       max-parallel: 10
       matrix:
         run:
-          - 363001 363040 low base rose always noref nodrop
-          - 363041 363080 low base rose always noref nodrop
-          - 363081 363120 low base rose always noref nodrop
-          - 363121 363160 low base rose always noref nodrop
-          - 363161 363200 low base rose always noref nodrop
-          - 363201 363240 low base rose always noref nodrop
-          - 363241 363280 low base rose always noref nodrop
-          - 363281 363320 low base rose always noref nodrop
-          - 363001 363020 wide base rose always noref nodrop
-          - 363021 363040 wide base rose always noref nodrop
-          - 363041 363060 wide base rose always noref nodrop
-          - 363061 363080 wide base rose always noref nodrop
+          - 372001 372040 low base fix
+          - 372041 372080 low base fix
+          - 372081 372120 low base fix
+          - 372121 372160 low base fix
+          - 372161 372200 low base fix
+          - 372201 372240 low base fix
+          - 372241 372280 low base fix
+          - 372281 372320 low base fix
+          - 372001 372020 wide base fix
+          - 372021 372040 wide base fix
+          - 372041 372060 wide base fix
+          - 372061 372080 wide base fix
+          - 372081 372100 wide base fix
+          - 372101 372120 wide base fix
+          - 372121 372140 wide base fix
+          - 372141 372160 wide base fix
+          - 372001 372040 busy base fix
+          - 372041 372080 busy base fix
+          - 363001 363320 path base nolast fix
+          - 363001 363080 low fixuq
+          - 363081 363160 low fixuq
+          - 363001 363040 wide fixuq
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +46,7 @@ jobs:
       - run: scratch/run.sh ${{ matrix.run }}
         env:
           BASE: 060e66e
-          TRACED: base rose
+          TRACED: ${{ contains(matrix.run, 'path') && 'base nolast fix' || 'base fix' }}
       - if: always()
         run: tar -czf results.tgz results
       - if: always()
@@ -44,3 +54,20 @@ jobs:
         with:
           name: r-${{ strategy.job-index }}
           path: results.tgz
+  without-the-fix:
+    # The new tests against the servo from before: they have to fail
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git checkout 060e66e -- NetworkEngine/PTP
+          status=0
+          for test in TestPtpServoEarlySyncs TestPtpServoScenarios; do
+            clang++ -std=c++17 -O2 -I. "Tests/$test.cpp" NetworkEngine/PTP/PtpServo.cpp -o "$test"
+            if "./$test"; then echo "PASSED WITHOUT THE FIX: $test"; status=1; fi
+          done
+          exit "$status"

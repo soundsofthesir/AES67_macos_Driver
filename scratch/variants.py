@@ -36,5 +36,13 @@ if name == 'rose': reference(True)
 elif name == 'always': reference(False)
 elif name == 'noref': r('far(twice[used].value, twice[used + 1].value) && far(twice[used].value, unpulled)', 'far(twice[used].value, twice[used + 1].value)'); r('        const double unpulled = 2.0 * (pathDelayNs_ + lonePullNs_);\n', '')
 elif name == 'nodrop': r('    for (DelayPair& d : delays_) {\n        if (!d.confirmedTwiceDelay || !d.twiceDelay) continue;', '    for (DelayPair& d : delays_) {\n        if (d.hostSend || !d.confirmedTwiceDelay || !d.twiceDelay) continue;')
-else: assert name == 'base'
+elif name == 'nolast': r('    for (DelayPair& d : delays_) d.measuredAtNs = d.lastMeasuredAtNs;\n', '')
+elif name == 'fixuq':
+    r('        newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);\n',
+      '        newest = d.twiceDelay ? *d.twiceDelay : nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);\n'
+      '        if (!d.twiceDelay && unqueued_) newest = std::max(newest, delayResidual(unqueued_->line, d));\n')
+    r('            d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);\n',
+      '            d.twiceDelay = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);\n'
+      '            if (unqueued_) d.twiceDelay = std::max(*d.twiceDelay, delayResidual(unqueued_->line, d));\n')
+else: assert name in ('base', 'fix')
 open(p, 'w').write(s)

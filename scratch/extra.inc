@@ -246,6 +246,19 @@
                     s.noisyDelayResps = {kEventSeconds + after, 1e9, 1, -lowUs * 1000, -lowUs * 1000};
                 });
             }
+        // Few unqueued Delay_Reqs: a genuine one can be alone
+        for (const double hz : {1.0, 8.0}) for (const double q : {150.0, 320.0, 1000.0}) {
+            for (const double clean : {0.01, 0.02, 0.05, 0.1}) {
+                char n[96];
+                std::snprintf(n, sizeof n, "B %g of Delay_Reqs unqueued, the rest held over %g us", clean, q);
+                add(n, hz, [&](Scenario& s) { s.network.delayReqCleanFraction = clean; s.network.delayReqQueueFloorNs = q * 1000; s.network.jitterNs = q * 1000 + 500e3; });
+            }
+            for (const unsigned first : {3u, 9u, 20u, 30u}) for (const unsigned every : {40u, 70u, 100000u}) {
+                char n[96];
+                std::snprintf(n, sizeof n, "B Delay_Req %u and every %u unqueued, the rest held over %g us", first, every, q);
+                add(n, hz, [&](Scenario& s) { s.network.delayReqCleanFirst = first; s.network.delayReqCleanEvery = every; s.network.delayReqQueueFloorNs = q * 1000; s.network.jitterNs = q * 1000 + 500e3; });
+            }
+        }
         add("Q quiet", 0.5);
         add("Q quiet", 2);
         add("Q 1 in 64 unqueued", 1, [](Scenario& s) { s.network.cleanFraction = 1.0 / 64; });
