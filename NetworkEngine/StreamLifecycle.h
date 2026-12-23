@@ -42,8 +42,11 @@ public:
     explicit StreamLifecycle(std::unique_ptr<Receiver> receiver) : receiver_(std::move(receiver)) {}
     explicit StreamLifecycle(std::unique_ptr<Transmitter> transmitter) : transmitter_(std::move(transmitter)) {}
 
-    /// The one this stream has; the other is null. Start and stop it only
-    /// through this class.
+    /// The one this stream has; the other is null. A caller may read its state
+    /// and statistics, also those that a read starts anew (takeMargins()), and
+    /// use its socket. start(), stop() and updateMapping() are for this class
+    /// alone, which would otherwise not know why the stream isn't running. Only
+    /// StreamManager's test hooks go around it, to make a transmitter fail.
     Receiver* receiver() const { return receiver_.get(); }
     Transmitter* transmitter() const { return transmitter_.get(); }
 
@@ -104,7 +107,9 @@ public:
 
     /// Puts the stream on other channels, running again afterwards if it ran
     /// before (`wasRunning`). A failure isn't noted: the caller tries the old
-    /// channels next, and calls noteFailedMove() if those fail too.
+    /// channels next, and calls noteFailedMove() if those fail too. The stream
+    /// must have a receiver or a transmitter: this doesn't check for an empty
+    /// lifecycle, as the other calls do.
     bool routeTo(const ChannelMapping& mapping, bool wasRunning) {
         sendFailures_.restarted();
         const auto route = [&](auto& endpoint) {
