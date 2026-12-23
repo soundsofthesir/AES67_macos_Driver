@@ -475,13 +475,7 @@ int doctor(const Args& args) {
     std::ostringstream ptpProblem;
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
-    if (groups.empty()) {
-        for (const auto& entry : entries) {
-            if (entry.config && Setup::isMulticastIPv4(entry.config->sdp.connectionAddress)) {
-                groups.push_back(entry.config->sdp.connectionAddress);
-            }
-        }
-    }
+    if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
     auto ptp = loadPtpSettings(ptpProblem);
     if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);

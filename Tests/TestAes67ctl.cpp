@@ -241,6 +241,11 @@ void testParsers() {
     CHECK(bridgeOf(kBridgedIfconfig, "bridge100") == "bridge100", "bridge100 is a bridge itself (#448)");
     CHECK(bridgeOf("bridge0: flags=8863<UP> mtu 1500\n\tstatus: inactive\n", "bridge0").empty(),
           "a bridge with no members bridges nothing");
+    const std::string unplugged = "en9: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tstatus: inactive\n" +
+                                  std::string("en19: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tstatus: active\n");
+    CHECK(isLinkInactive(unplugged, "en9"), "a port without a cable, though it is RUNNING (#605)");
+    CHECK(!isLinkInactive(unplugged, "en19") && !isLinkInactive(unplugged, "en1"), "not another port");
+    CHECK(!isLinkInactive(kBridgedIfconfig, "lo0"), "an interface without a status isn't called down");
     CHECK(routeInterface(kRouteViaVpn) == "utun4", "the route's interface is read");
     CHECK(routeInterface("route: writing to routing socket: not in table\n").empty(), "no route reads as unknown");
     CHECK(isPlainInterfaceName("en10") && isPlainInterfaceName("bridge100"), "plain names pass");
@@ -414,6 +419,66 @@ void testMissingInterfaces() {
     const auto given = findings("en9", true, true, "en9");
     CHECK(std::count_if(given.begin(), given.end(), [](const Finding& f) { return f.level == L::Fail; }) == 1,
           "said once if --interface names it too");
+}
+
+void testSeveralInterfaces() {
+    std::cout << "#605: a Mac with several networks" << std::endl;
+    const auto stream = [](const std::string& setting, const std::string& group, bool isEnabled = true) {
+        PersistedStreamConfig config;
+        config.networkInterface = setting;
+        config.enabled = isEnabled;
+        config.sdp.connectionAddress = group;
+        config.sdp.port = 5004;
+        config.sdp.direction = "recvonly";
+        return SavedStreamEntry{config, {}};
+    };
+    // en7 holds 192.0.2.7, and the groups route via en0
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        if (setting.empty() || setting == "auto") return "en0";
+        if (setting == "192.0.2.7") return "en7";
+        return setting == "gone0" ? "" : setting;
+    };
+
+    const std::vector<SavedStreamEntry> saved{stream("en7", "239.69.1.1"), stream("en5", "239.69.1.2"),
+                                              stream("192.0.2.7", "239.69.1.3"), stream("en7", "192.0.2.9"),
+                                              SavedStreamEntry{std::nullopt, {}}, stream("auto", "239.69.1.4")};
+    using Groups = std::vector<std::string>;
+    CHECK(groupsOn("en7", saved, resolve) == (Groups{"239.69.1.1", "239.69.1.3"}),
+          "doctor checks the routes of the streams on its interface");
+    CHECK(groupsOn("en5", saved, resolve) == Groups{"239.69.1.2"}, "and of no others");
+
+    Setup::StreamRequest request;
+    request.direction = Setup::Direction::Receive;
+    request.group = "239.69.1.1";
+    request.networkInterface = "en8";
+    const auto replaced = [&](const std::string& setting) {
+        return replacedElsewhereText({stream(setting, "239.69.1.1")}, request, resolve);
+    };
+    CHECK(replaced("en7") == "replaces the stream on en7", "got: " << replaced("en7"));
+    CHECK(replaced("192.0.2.7") == "replaces the stream on en7", "got: " << replaced("192.0.2.7"));
+    CHECK(replaced("auto") == "replaces the stream on en0", "got: " << replaced("auto"));
+    CHECK(replaced("gone0") == "replaces the stream on gone0", "got: " << replaced("gone0"));
+    CHECK(replaced("en8").empty(), "nothing on the same interface: " << replaced("en8"));
+    request.networkInterface = "en7";
+    CHECK(replaced("192.0.2.7").empty(), "nor if that was given by its address: " << replaced("192.0.2.7"));
+    request.networkInterface = "en8";
+    request.port = 5006;
+    CHECK(replaced("en7").empty(), "a stream on another port stays");
+    request.port = 5004;
+    request.direction = Setup::Direction::Send;
+    CHECK(replaced("en7").empty(), "and so does one in the other direction");
+
+    const auto withoutAddress = [&](bool isEnabled) {
+        Facts facts = healthy();
+        facts.interfaceName.clear();
+        facts.configured = configuredInterfaces(std::nullopt, {stream("en7", "239.69.1.1", false),
+                                                               stream("en7", "239.69.1.2", isEnabled)}, resolve);
+        for (auto& used : facts.configured) used.withoutIPv4 = true;
+        return diagnose(facts);
+    };
+    CHECK(mentions(withoutAddress(true), Finding::Level::Fail, "en7 (streams.json) has no IPv4 address"),
+          "doctor names it without --interface");
+    CHECK(!hasFailure(withoutAddress(false)), "but not if nothing on it is on");
 }
 
 void testDriverState() {
@@ -1001,6 +1066,14 @@ void testStatusText() {
           "the driver row has said that it isn't loaded: " << statusText(send, nothing, duration, false));
     send.networkInterface = "gone0";
     CHECK(statusText(send, {}, duration) == "gone0  interface not found", "got: " << statusText(send, {}, duration));
+    send.networkInterface = "en7";
+    const auto noAddress = [](const std::string& setting, const std::string&) {
+        NetworkInterfaceDetection::InterfaceState state;
+        state.name = setting;
+        return std::optional<NetworkInterfaceDetection::InterfaceState>(state);
+    };
+    const std::string unplugged = statusText(send, {}, duration, true, noAddress);
+    CHECK(unplugged == "en7  interface has no IPv4 address", "a port without a cable (#605): " << unplugged);
     send.networkInterface = "auto";
 
     PersistedStreamConfig other = send;
@@ -2317,6 +2390,7 @@ int main() {
     testProblems();
     testConfiguredInterfaces();
     testMissingInterfaces();
+    testSeveralInterfaces();
     testDriverState();
     testPacketParsing();
     testPtpLog();

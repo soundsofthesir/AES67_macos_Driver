@@ -4,6 +4,7 @@
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -75,6 +76,20 @@ std::string bridgeOf(const std::string& ifconfigOutput, const std::string& inter
     return "";
 }
 
+bool isLinkInactive(const std::string& ifconfigOutput, const std::string& interfaceName) {
+    std::istringstream lines(ifconfigOutput);
+    std::string line;
+    std::string current;  // the interface whose block we are in
+    while (std::getline(lines, line)) {
+        if (!line.empty() && !std::isspace(static_cast<unsigned char>(line[0]))) {
+            current = line.substr(0, line.find(':'));
+        } else if (current == interfaceName && trim(line) == "status: inactive") {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string routeInterface(const std::string& routeGetOutput) {
     std::istringstream lines(routeGetOutput);
     std::string line;
@@ -100,10 +115,11 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
         }
         const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return f.name == name; });
         if (same == found.end()) {
-            found.push_back({name, file, "", missing});
-        } else if (same->files.find(file) == std::string::npos) {
-            same->files += ", " + file;
+            found.push_back({name, file, "", missing, enabled});
+            return;
         }
+        same->enabled = same->enabled || enabled;
+        if (same->files.find(file) == std::string::npos) same->files += ", " + file;
     };
     if (ptp) use(ptp->networkInterface, kPtpGroup, ptp->enabled, "ptp.json");
     for (const auto& entry : streams) {
@@ -111,6 +127,19 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
         use(entry.config->networkInterface, entry.config->sdp.connectionAddress, entry.config->enabled, "streams.json");
     }
     return found;
+}
+
+std::vector<std::string> groupsOn(const std::string& interfaceName, const std::vector<SavedStreamEntry>& streams,
+                                  const ResolveInterface& resolve) {
+    std::vector<std::string> groups;
+    for (const auto& entry : streams) {
+        if (!entry.config) continue;
+        const std::string& group = entry.config->sdp.connectionAddress;
+        if (Setup::isMulticastIPv4(group) && resolve(entry.config->networkInterface, group) == interfaceName) {
+            groups.push_back(group);
+        }
+    }
+    return groups;
 }
 
 bool runsOtherVersion(const std::string& installed, const std::string& running) {
@@ -159,7 +188,9 @@ std::vector<Finding> diagnose(const Facts& facts) {
             add(findings, L::Fail, forLog(used.name, kMaxSettingText) + " (" + used.files + ") not found");
             continue;
         }
-        addBridge(findings, used.name, used.name + " (" + used.files + ")", used.bridge, facts.internetSharing);
+        const std::string label = used.name + " (" + used.files + ")";
+        if (used.enabled && used.withoutIPv4) add(findings, L::Fail, label + " has no IPv4 address");
+        addBridge(findings, used.name, label, used.bridge, facts.internetSharing);
     }
 
     if (facts.interfaceName.empty()) return findings;
