@@ -40,10 +40,7 @@
 "Current device sample rate:" = "Current device sample rate:";
 "Stream will be mapped to first available device channels" = "Stream will be mapped to first available device channels";
 "Add Stream" = "Add Stream";
-"Must be a valid IPv4 address (e.g. 239.0.0.1)" = "Must be a valid IPv4 address (e.g. 239.0.0.1)";
-"Each octet must be 0-255" = "Each octet must be 0-255";
 "Multicast range is 224.0.0.0 - 239.255.255.255" = "Multicast range is 224.0.0.0 - 239.255.255.255";
-"Port must be a number" = "Port must be a number";
 "Port must be 1024-65535" = "Port must be 1024-65535";
 "Stream name is required" = "Stream name is required";
 "Multicast IP is required" = "Multicast IP is required";
@@ -101,6 +98,7 @@
 "Total Channels" = "Total Channels";
 "This channel is unassigned" = "This channel is unassigned";
 "Export channel mapping" = "Export channel mapping";
+"Channel Map Not Exported" = "Channel Map Not Exported";
 
 // ChannelMappingView.swift
 "Simple" = "Simple";
@@ -141,6 +139,7 @@
 "Auto-Map" = "Auto-Map";
 
 // ContentView.swift
+"Done" = "Done";
 "AES67 Audio Driver" = "AES67 Audio Driver";
 "Import SDP" = "Import SDP";
 "Configure stream channel mappings" = "Configure stream channel mappings";
@@ -245,7 +244,6 @@
 "Welcome to AES67 Manager" = "Welcome to AES67 Manager";
 "This wizard will help you set up your first AES67 audio stream in just a few steps." = "This wizard will help you set up your first AES67 audio stream in just a few steps.";
 "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization." = "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.";
-"Discover streams automatically via SAP" = "Discover streams automatically via SAP";
 "PTP synchronization for sample accuracy" = "PTP synchronization for sample accuracy";
 "Route up to 128 channels to any app" = "Route up to 128 channels to any app";
 "Get Started" = "Get Started";
@@ -262,18 +260,11 @@
 "Next" = "Next";
 "AES67 driver loaded" = "AES67 driver loaded";
 "Driver not loaded" = "Driver not loaded";
-"Discover" = "Discover";
 "Manual" = "Manual";
 "Add Your First Stream" = "Add Your First Stream";
 "Choose how to add an AES67 stream" = "Choose how to add an AES67 stream";
 "Add Method" = "Add Method";
-"Add Selected & Continue" = "Add Selected & Continue";
 "Skip & Continue" = "Skip & Continue";
-"Invalid port" = "Invalid port";
-"Scanning network for AES67 streams..." = "Scanning network for AES67 streams...";
-"No streams discovered" = "No streams discovered";
-"Scan Again" = "Scan Again";
-"%1$@:%2$lld - %3$lldch @ %4$lldkHz" = "%1$@:%2$lld - %3$lldch @ %4$lldkHz";
 "My Stream" = "My Stream";
 "Drag & drop SDP file here" = "Drag & drop SDP file here";
 "or" = "or";
@@ -344,7 +335,6 @@
 "Overruns" = "Overruns";
 "PTP Synchronization" = "PTP Synchronization";
 "Domain" = "Domain";
-"Enabled" = "Enabled";
 "%@ Mbps" = "%@ Mbps";
 "%@ kbps" = "%@ kbps";
 "Connected" = "Connected";
@@ -364,7 +354,6 @@
 "%lldch" = "%lldch";
 "Channels %@" = "Channels %@";
 "%@kHz" = "%@kHz";
-"%@Hz" = "%@Hz";
 
 // DriverManager.swift
 "Driver Not Found" = "Driver Not Found";
@@ -379,7 +368,6 @@
 "The file can't be read" = "The file can't be read";
 "The text can't be read" = "The text can't be read";
 "%@ is not an SDP file" = "%@ is not an SDP file";
-"The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 "Stream Imported" = "Stream Imported";
 "Change Device to %@ kHz" = "Change Device to %@ kHz";
 "SDP Not Imported" = "SDP Not Imported";
@@ -439,7 +427,10 @@
 
 // StreamValidation.swift
 "The stream is %1$@ kHz and the device is %2$@ kHz" = "The stream is %1$@ kHz and the device is %2$@ kHz";
+"The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 "Stream has 0 channels" = "Stream has 0 channels";
+"\"%1$@\" already uses %2$@" = "\"%1$@\" already uses %2$@";
+"\"%1$@\" already uses port %2$@" = "\"%1$@\" already uses port %2$@";
 "Stream has %1$@ channels, more than the device's %2$lld" = "Stream has %1$@ channels, more than the device's %2$lld";
 "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@." = "Its packets carry %1$@ bytes of audio and the driver receives at most %2$@.";
 "Not even 1 channel fits at this packet time." = "Not even 1 channel fits at this packet time.";

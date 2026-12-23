@@ -655,8 +655,10 @@ expectEqual(SDPProblem.audioDisabled.localizedDescription, "The audio in the SDP
 func testAddStreamProblem() throws {
     let imported = try parseSDP(riedelSDP, fallbackName: "file")
     func problem(_ stream: StreamInfo, used: UInt16, deviceRate: Double) -> AddStreamProblem? {
-        addStreamProblem(stream, direction: .receive,
-                         mappings: [mapping(stream: used, start: 0, count: used)], deviceRate: deviceRate)
+        let other = StreamInfo(id: UUID(), name: "other", multicastIP: "239.0.0.1", port: 5004, direction: .receive,
+                               encoding: "L16", sampleRate: 96000, numChannels: used,
+                               mapping: mapping(stream: used, start: 0, count: used))
+        return addStreamProblem(stream, direction: .receive, streams: [other], deviceRate: deviceRate)
     }
     expectTrue(problem(imported, used: 122, deviceRate: 96000) == nil, "stream fits")
     expectTrue(problem(imported, used: 122, deviceRate: 48000)
@@ -673,6 +675,95 @@ func testAddStreamProblem() throws {
         return
     }
 }
+
+// #505: every way to add a stream checks its address and port
+func testAddressAndPort() throws {
+    for address in ["224.0.0.0", "239.0.0.1", "239.255.255.255"] {
+        expectTrue(streamAddressProblem(address, direction: .send) == nil, "send to \(address)")
+        expectTrue(streamAddressProblem(address, direction: .receive) == nil, "receive \(address)")
+    }
+    for address in ["hello", "", "239.0.0", "239.0.0.256", "239.0.0.1 ", "+239.0.0.1", "239.0.0.1/32"] {
+        for direction in [StreamDirection.send, .receive] {
+            expectEqual(streamAddressProblem(address, direction: direction) ?? "nil", "Invalid address: \(address)",
+                        "\(direction) \"\(address)\"")
+        }
+    }
+    // The driver receives unicast streams. The app sends to multicast groups only.
+    expectTrue(streamAddressProblem("192.168.1.20", direction: .receive) == nil, "receive unicast")
+    expectEqual(streamAddressProblem("192.168.1.20", direction: .send) ?? "nil",
+                "Multicast range is 224.0.0.0 - 239.255.255.255", "send unicast")
+    expectEqual(streamAddressProblem("240.0.0.1", direction: .receive) ?? "nil", "Invalid address: 240.0.0.1",
+                "receive above the multicast range")
+
+    expectTrue(portNumber("5004 ") == 5004, "port with a space")
+    expectTrue(portNumber("x") == nil && portNumber("65536") == nil && portNumber("") == nil, "not a port")
+    for port in [1024, 5004, 65535] as [UInt16] {
+        expectTrue(streamPortProblem(port, direction: .send) == nil, "send to port \(port)")
+    }
+    for port in [nil, 0, 1023] as [UInt16?] {
+        expectEqual(streamPortProblem(port, direction: .send) ?? "nil", "Port must be 1024-65535",
+                    "send to a port out of range")
+    }
+    expectTrue(streamPortProblem(1023, direction: .receive) == nil, "receive on the sender's port")
+    expectEqual(streamPortProblem(0, direction: .receive) ?? "nil", "Invalid port: 0", "receive on port 0")
+
+    // Before the rate, so that the app doesn't change it for nothing
+    var stream = try parseSDP(riedelSDP, fallbackName: "file")
+    stream.multicastIP = "hello"
+    expectTrue(addStreamProblem(stream, direction: .send, streams: [], deviceRate: 48000)
+        == .refused("Invalid address: hello"), "stream with a wrong address")
+    stream.multicastIP = "239.0.0.1"
+    stream.port = 80
+    expectTrue(addStreamProblem(stream, direction: .send, streams: [], deviceRate: 48000)
+        == .refused("Port must be 1024-65535"), "stream with a wrong port")
+}
+
+// #505: the driver refuses a second stream on the same address and port (#176)
+func testDuplicateStreams() throws {
+    func saved(_ address: String, _ port: UInt16, _ direction: StreamDirection?) -> StreamInfo {
+        StreamInfo(id: UUID(), name: "Studio A", multicastIP: address, port: port, direction: direction,
+                   encoding: "L24", sampleRate: 48000, numChannels: 2)
+    }
+    func expectDuplicate(_ address: String, _ port: UInt16, _ direction: StreamDirection, of other: StreamInfo,
+                         _ expected: String?, _ name: String) {
+        expectEqual(duplicateStreamProblem(address: address, port: port, direction: direction, streams: [other])
+            ?? "nil", expected ?? "nil", name)
+    }
+    let group = "239.0.0.1"
+    let sameGroup = "\"Studio A\" already uses 239.0.0.1:5004"
+    expectDuplicate(group, 5004, .send, of: saved(group, 5004, .send), sameGroup, "two senders")
+    expectDuplicate(group, 5004, .receive, of: saved(group, 5004, .receive), sameGroup, "two receivers")
+    expectDuplicate(group, 5004, .send, of: saved("239.0.0.1 ", 5004, .send), sameGroup, "saved with a space")
+    expectDuplicate(group, 5004, .send, of: saved(group, 5006, .send), nil, "another port")
+    expectDuplicate(group, 5004, .receive, of: saved("239.0.0.2", 5004, .receive), nil, "another group")
+    expectDuplicate(group, 5004, .send, of: saved(group, 5004, .receive), nil, "send to a received group")
+    expectDuplicate(group, 5004, .receive, of: saved(group, 5004, .send), nil, "receive a sent group")
+    expectDuplicate(group, 5004, .send, of: saved(group, 5004, nil), nil, "unknown direction")
+
+    // A unicast receiver needs a port that no other receiver has (#106)
+    let samePort = "\"Studio A\" already uses port 5004"
+    let host = "192.168.1.20"
+    expectDuplicate(host, 5004, .receive, of: saved(group, 5004, .receive), samePort, "unicast after multicast")
+    expectDuplicate(group, 5004, .receive, of: saved(host, 5004, .receive), samePort, "multicast after unicast")
+    expectDuplicate(host, 5006, .receive, of: saved(group, 5004, .receive), nil, "unicast on another port")
+    expectDuplicate(host, 5004, .receive, of: saved(group, 5004, .send), nil, "unicast on a sender's port")
+    expectDuplicate(group, 5004, .receive, of: saved("hello", 5004, .receive), nil, "saved address that isn't one")
+
+    // An SDP imported twice
+    var imported = try parseSDP(riedelSDP, fallbackName: "file")
+    imported.direction = .receive
+    expectTrue(addStreamProblem(imported, direction: .receive, streams: [imported], deviceRate: 96000)
+        == .refused("\"Riedel Artist IFB\" already uses 239.69.83.171:5006"), "SDP imported twice")
+
+    // Streams saved before these rules still load
+    let old = [saved(group, 5004, .send), saved(group, 5004, .send), saved("hello", 80, .send)]
+    let loaded = validateConfiguration(DriverConfiguration(old))
+    expectTrue(loaded.streams.count == 3 && loaded.problems.isEmpty, "saved streams that break the rules load")
+}
+
+// #505: Add Stream, Settings and the SDP import say it when the rate can't be changed
+expectEqual(rateChangeProblem(96000), "The device can't be changed to 96 kHz", "refused rate")
+expectEqual(rateChangeProblem(44100), "The device can't be changed to 44.1 kHz", "refused rate with a fraction")
 
 // #472: an exported SDP gives the same stream back. The driver's parser gets
 // the same text in testManagerExport (Tests/TestSDPParser.cpp).
@@ -736,6 +827,8 @@ do {
     try testSDPVariants()
     try testSessionLevelLines()
     try testAddStreamProblem()
+    try testAddressAndPort()
+    try testDuplicateStreams()
     try testSDPExport()
 } catch {
     expectTrue(false, "SDP import: \(error)")

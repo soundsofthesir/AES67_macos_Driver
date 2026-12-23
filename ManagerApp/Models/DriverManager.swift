@@ -122,7 +122,7 @@ class DriverManager: ObservableObject {
     /// Maps `stream` to the first free block of device channels (#165), and
     /// adds and saves it. Returns why it was not added, or nil when it was.
     func addStream(_ stream: StreamInfo, direction: StreamDirection) -> AddStreamProblem? {
-        if let problem = addStreamProblem(stream, direction: direction, mappings: mappings,
+        if let problem = addStreamProblem(stream, direction: direction, streams: streams,
                                           deviceRate: currentDeviceSampleRate) {
             return problem
         }
@@ -302,7 +302,7 @@ class DriverManager: ObservableObject {
            Self.supportedSampleRates.contains(Double(streamRate)) {
             guard confirmSampleRateChange(streamRate: streamRate, deviceRate: deviceRate) else { return }
             guard setDeviceSampleRate(Double(streamRate)) else {
-                showSDPProblem(localized("The device can't be changed to %@ kHz", kilohertzText(streamRate)))
+                showSDPProblem(rateChangeProblem(streamRate))
                 return
             }
             problem = addStream(stream, direction: .receive)
@@ -460,7 +460,7 @@ class DriverManager: ObservableObject {
         startAutoRefresh()
     }
 
-    private func showAlert(title: String, message: String) {
+    func showAlert(title: String, message: String) {
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = title
@@ -484,11 +484,21 @@ class DriverManager: ObservableObject {
         return status == noErr && sampleRate > 0 ? sampleRate : nil
     }
 
+    /// Sets the device sample rate, and shows an alert when that fails: the
+    /// driver isn't loaded, or refuses because its streams run at another rate
+    @discardableResult
+    func changeDeviceSampleRate(to rate: Double) -> Bool {
+        guard setDeviceSampleRate(rate) else {
+            showAlert(title: rateChangeProblem(UInt32(rate)), message: "")
+            return false
+        }
+        return true
+    }
+
     /// Sets the device sample rate
     /// - Parameter rate: The target sample rate in Hz
     /// - Returns: true if successful, false otherwise
-    @discardableResult
-    func setDeviceSampleRate(_ rate: Double) -> Bool {
+    private func setDeviceSampleRate(_ rate: Double) -> Bool {
         guard Self.supportedSampleRates.contains(rate) else {
             print("Unsupported sample rate: \(rate)")
             return false

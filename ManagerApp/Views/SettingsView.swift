@@ -90,19 +90,30 @@ struct GeneralSettings: View {
 
 struct AudioSettings: View {
     @EnvironmentObject var driverManager: DriverManager
+    /// The rate picked by the user, until the device has taken or refused it
+    @State private var requestedRate: Double?
 
     var body: some View {
         Form {
             Section("Device Sample Rate") {
                 Picker("Sample Rate", selection: Binding(
-                    get: { driverManager.currentDeviceSampleRate },
-                    set: { driverManager.setDeviceSampleRate($0) }
+                    get: { requestedRate ?? driverManager.currentDeviceSampleRate },
+                    set: { requestedRate = $0 }
                 )) {
                     ForEach(DriverManager.supportedSampleRates, id: \.self) { rate in
                         Text(DriverManager.formatSampleRate(rate)).tag(rate)
                     }
                 }
                 .pickerStyle(.menu)
+                .onChange(of: requestedRate) { rate in
+                    guard let rate else { return }
+                    // After this update has drawn the picked rate, so that
+                    // going back to the device's rate is a change to draw
+                    DispatchQueue.main.async {
+                        driverManager.changeDeviceSampleRate(to: rate)
+                        requestedRate = nil
+                    }
+                }
 
                 HStack {
                     Text("Current device rate")
