@@ -963,7 +963,7 @@ void testNoLockAdvice() {
 
     settings.grandmaster = true;
     text = advice("");
-    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one") && !has(text, takeOver),
+    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one, or 6 s if") && !has(text, takeOver),
           "the option is on already, and a master may still be there: " << text);
     const std::string ours = prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
     CHECK(advice(ours).empty(), "nothing once this Mac is the grandmaster: status shows it");

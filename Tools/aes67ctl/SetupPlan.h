@@ -191,8 +191,9 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     const std::string none = "the driver's log names no PTP master. There may be none on domain " +
                              std::to_string(settings.domain) + ", or its packets may not all reach this Mac. ";
     if (settings.grandmaster) {
-        return {none + "This Mac becomes the grandmaster after at least 20 s without one. Run aes67ctl status again in a "
-                       "minute. If there is still no lock, check the network for a master"};
+        return {none + "This Mac becomes the grandmaster after at least 20 s without one, or 6 s if it was the "
+                       "grandmaster in the last 90 s. Run aes67ctl status again in a minute. If there is still no lock, "
+                       "check the network for a master"};
     }
     return {none + "Streams run without PTP, but most AES67 devices need it to play them. Turn on a PTP master in one of "
                    "your devices, such as a mixing desk",
