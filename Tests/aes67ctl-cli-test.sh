@@ -301,6 +301,9 @@ fi
 sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'
+sed -i.orig 's/"enabled": true/"enabled": false/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status shows disabled streams, and doesn't say there are none (#575)" '[ $? -eq 0 ] && grep -q "^receive  239.69.253.2 .*  disabled$" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
 unset AES67_LOG_TOOL_PATH
 
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With

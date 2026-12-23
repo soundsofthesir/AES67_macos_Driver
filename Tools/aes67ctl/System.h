@@ -23,6 +23,9 @@ struct InterfaceInfo {
 };
 InterfaceInfo interfaceInfo(const std::string& name);
 
+/// Every IPv4 address this Mac has now; empty if they can't be read.
+std::vector<std::string> localIPv4Addresses();
+
 /// Facts for `doctor`. `groups` are checked for a route that bypasses the
 /// interface, `configured` for a bridge.
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
