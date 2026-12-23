@@ -123,11 +123,17 @@ inline std::string sdpNamed(const std::string& name) {
            "a=rtpmap:96 L24/48000/2\r\n";
 }
 
-// A DESCRIBE reply carrying sdpNamed(name), with a CSeq header if `cseq` is set
-inline std::string describeReply(std::optional<int> cseq, const std::string& name) {
-    const std::string sdp = sdpNamed(name);
+// sdpNamed(name) with a packet time that SDPParser refuses
+inline std::string unreadableSdp(const std::string& name) { return sdpNamed(name) + "a=ptime:fast\r\n"; }
+
+// A DESCRIBE reply carrying `sdp`, with a CSeq header if `cseq` is set
+inline std::string sdpReply(std::optional<int> cseq, const std::string& sdp) {
     return "RTSP/1.0 200 OK\r\n" + (cseq ? "CSeq: " + std::to_string(*cseq) + "\r\n" : std::string()) +
            "Content-Type: application/sdp\r\nContent-Length: " + std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
+}
+
+inline std::string describeReply(std::optional<int> cseq, const std::string& name) {
+    return sdpReply(cseq, sdpNamed(name));
 }
 
 } // namespace RtspTest

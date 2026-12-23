@@ -163,6 +163,8 @@ sudo aes67ctl add receive --session "Stage Box 1-8" --interface en0
 
 `browse` lists the streams other devices announce over SAP on the interface, as it hears them, until Ctrl-C. `--seconds` stops it sooner. Most AES67 devices announce every 30 s or so. It also lists the streams RAVENNA devices offer over mDNS, some of which don't use SAP, and asks each device for the stream's details over RTSP. A stream found in more than one way is listed once. A RAVENNA stream's details are read once, when it is found, so an edit made on the device later may not show until `browse` is run again. When `--seconds` is over, `browse` can take a few more seconds to read the RAVENNA streams already found. The RAVENNA part follows the published specification and hasn't been tried with a real RAVENNA device yet.
 
+When a device gives a description of an audio stream that the driver can't read, `browse` names the stream and says what is wrong with the description. `add receive --session` says so too, if the stream it waits for is announced that way.
+
 `browse` also looks over mDNS for NMOS registries and devices (AMWA IS-04), reads the list of senders from each over HTTP, and then each sender's details. It only reads: it doesn't register the Mac or connect anything. It asks a registry again every 30 s, and a device's own list once, so an edit on a device without a registry may not show until `browse` is run again. It doesn't read senders over HTTPS or those that need a login, and doesn't find a registry that is only in unicast DNS. A sender that is turned off is listed too, if it has a description. This follows the published specification and hasn't been tried with a real NMOS device yet.
 
 ```

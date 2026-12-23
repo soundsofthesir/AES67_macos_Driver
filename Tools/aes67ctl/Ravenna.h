@@ -39,6 +39,20 @@ MdnsFinder ravennaOn(const std::string& interfaceName);
 /// network, so all but letters, digits and "-._~" is percent-encoded.
 std::string ravennaUrl(const std::string& address, uint16_t port, const std::string& name);
 
+/// "its description can't be read: " and `problem`, which SDPParser gave
+std::string unreadableText(const std::string& problem);
+
+/// Whether `text` is an SDP without an audio stream, such as a video one
+bool isSdpWithoutAudio(const std::string& text);
+
+/// A stream whose description can't be read
+struct UnreadableStream {
+    std::string sdpText;
+    std::string sourceAddress;  ///< who gave the description
+    std::string problem;        ///< why, as SDPParser gave it
+    std::string text;           ///< the lines to print
+};
+
 /// Reads the SDP of each session `finder` finds, on threads of its own, so a
 /// device that doesn't answer holds up neither the others nor browse. The
 /// destructor waits for the ones still running, at most `timeout`.
@@ -53,7 +67,8 @@ public:
 
     struct Found {
         std::vector<DiscoveredSession> sessions;
-        std::string failures;  ///< lines to print: the sessions not read, and why, each once
+        std::string failures;  ///< lines to print: the sessions without a description, and why, each once
+        std::vector<UnreadableStream> unreadable{};  ///< each once
     };
 
     explicit RavennaStreams(MdnsFinder finder, std::chrono::milliseconds timeout = kDescribeTimeout);
@@ -72,16 +87,23 @@ public:
     bool waiting() const;
 
 private:
-    using Reply = std::optional<DiscoveredSession>;
+    struct Reply {
+        std::optional<DiscoveredSession> session;
+        std::string sdpText{};  ///< the description, if it can't be read
+        std::string problem{};  ///< and why
+        bool withoutAudio{false};
+    };
     struct Asked {
         std::string address;        ///< the one asked last
         std::future<Reply> reply;   ///< valid while its thread runs
         Clock::time_point at;       ///< when the last answer, or failure, was seen
         size_t failures{0};
+        std::optional<UnreadableStream> unreadable;  ///< what one of the addresses gave
         bool answered{false};
         bool printed{false};
     };
 
+    static Reply describe(const std::string& url, const std::string& address, std::chrono::milliseconds timeout);
     void collect(const std::vector<MdnsService>& services, Clock::time_point now, Found& found);
     void ask(const std::vector<MdnsService>& services, Clock::time_point now, bool finishing);
     size_t running(const std::string& address = "") const;

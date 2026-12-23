@@ -17,7 +17,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,10 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 /// `problems` (see playProblems()) as indented lines to print under a
 /// session's, or "will play here" if there are none.
 std::string playText(const std::vector<std::string>& problems);
+
+/// The lines for a stream announced over SAP whose description can't be
+/// read, and why: "SAP stream  10.46.70.20  Stage Box 1-8" and the reason.
+std::string unreadableStream(const SAPAnnouncement& packet, const std::string& problem);
 
 /// Keeps a stream found in several ways from being listed more than once.
 class ListedStreams {
@@ -68,12 +74,46 @@ private:
     std::vector<Stream> streams_;  ///< oldest first
 };
 
+/// Keeps a stream whose description can't be read from being printed more
+/// than once for each reason, and knows who announces one now.
+class ListedUnreadable {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// Printed in all, and senders remembered, so a flood can't grow memory
+    static constexpr size_t kMax = 1024;
+
+    /// What to print for `stream`, found `over` one of these: its text, or ""
+    /// if it was printed before. The same stream has the same name, address
+    /// and port, and either the same o= line or the same sender. The first
+    /// time it comes another way is no news. Says once that kMax is reached.
+    std::string add(const UnreadableStream& stream, ListedStreams::Over over, Clock::time_point now);
+
+    /// A session for each sender heard over SAP within the time that
+    /// SAPSessionTable keeps a session. Only the sender is set.
+    std::vector<DiscoveredSession> senders(Clock::time_point now);
+
+private:
+    struct Stream {
+        size_t outline{0};  ///< the hash of its name, address and port
+        std::string sender;
+        std::optional<size_t> identity;  ///< the hash of sapSessionIdentity()
+        std::set<size_t> problems;       ///< hashes
+        std::array<bool, 3> ways{};      ///< by Over: whether it was found so
+    };
+    std::vector<Stream> streams_;
+    size_t printed_{0};
+    bool full_{false};
+    std::map<std::string, Clock::time_point> senders_;  ///< when last heard
+};
+
 /// Print each session as it is first heard or changes, with what would stop
 /// it from playing here, for `duration`, or until interrupted when
 /// `duration` is zero. `look` reads this Mac's side, again when that is a
 /// minute old. The devices `dante` finds that announce no stream are printed
 /// too, and the streams `ravenna` and `nmos` find are listed with the
-/// announced ones.
+/// announced ones. A stream whose description can't be read is printed once,
+/// with the reason.
 /// Those found and not read yet when `duration` is over are still read,
 /// which may take some seconds (their finish()). Returns an exit
 /// code.
@@ -83,7 +123,8 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
 /// The session named `name` on `interfaceAddress`. With `group`, the first
 /// one heard on it, within `timeout`. Without, the one heard in the whole
 /// of `timeout`, since another device may announce the same name later.
-/// nullopt with `error` set if none is heard, or more than one matches.
+/// nullopt with `error` set if none is heard, or more than one matches. If
+/// only one that can't be read is heard, `error` says why.
 std::optional<DiscoveredSession> findSession(const std::string& name, const std::string& group,
                                              const std::string& interfaceAddress, std::chrono::seconds timeout,
                                              std::string* error);
