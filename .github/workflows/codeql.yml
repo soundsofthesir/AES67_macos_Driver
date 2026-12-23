@@ -2,16 +2,28 @@ name: CodeQL
 
 # Static analysis for the two languages with the most attack surface: the C++
 # parsers and network code that read the LAN, and the Swift Manager app.
-# Weekly as well as on PRs: the query packs gain checks between releases.
+# The C++ analysis runs after a merge and weekly, not on PRs: it takes a macOS
+# runner for 10 minutes and no merge waits for it. The weekly run is there
+# because the query packs gain checks between releases.
+# To test a change to the C++ steps before the merge, start the workflow by
+# hand on the branch.
 
 on:
   push:
     branches: [main]
-  # A PR that changes only Markdown has nothing to analyse. CodeQL is not a
-  # required check, so skipping the whole workflow cannot block a merge.
-  pull_request:
+    # The text files of .github/scripts/ci-jobs.sh
     paths-ignore:
       - "**.md"
+      - LICENSE
+      - NOTICE
+      - Installer/third-party-licenses.txt
+  # Swift only, and not for a draft. All the Swift code is in ManagerApp.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "ManagerApp/**"
+      - "!**.md"
+      - .github/workflows/codeql.yml
   schedule:
     - cron: "27 4 * * 1"
   workflow_dispatch:
@@ -29,56 +41,15 @@ env:
   ASPL_VERSION: v3.1.2
 
 jobs:
-  changes:
-    # A PR is analysed only for the languages it can affect. The c-cpp build
-    # is the driver and aes67ctl, without the tests, and all the Swift code is
-    # in ManagerApp. Pushes to main and the weekly run analyse both, and so
-    # does an empty or failed diff.
-    name: Languages
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      languages: ${{ steps.diff.outputs.languages }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-
-      # The PR merge commit's first parent is the base branch tip. A path that
-      # isn't listed counts as C++.
-      - id: diff
-        if: github.event_name == 'pull_request'
-        run: |
-          changed=0
-          cpp=
-          swift=
-          while IFS= read -r -d '' path; do
-            echo "$path"
-            changed=1
-            case "$path" in
-              .github/workflows/codeql.yml) cpp='"c-cpp"'; swift='"swift"' ;;
-              ManagerApp/*) swift='"swift"' ;;
-              *.md|.github/*|Installer/*|Tests/*) ;;
-              *) cpp='"c-cpp"' ;;
-            esac
-          done < <(git diff --no-renames --name-only -z HEAD^1 HEAD)
-          if [ "$changed" = 1 ]; then
-            echo "languages=[$cpp${cpp:+${swift:+,}}$swift]" >> "$GITHUB_OUTPUT"
-          fi
-
   analyze:
     name: Analyze (${{ matrix.language }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.languages != '[]' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        language: ${{ fromJSON(needs.changes.outputs.languages || '["c-cpp","swift"]') }}
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["swift"]' || '["c-cpp","swift"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
