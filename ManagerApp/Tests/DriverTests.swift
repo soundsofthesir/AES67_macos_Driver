@@ -106,7 +106,6 @@ private func testSampleMessages(_ samples: Samples) throws {
                                    pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
                                    networkInterface: "en0"),
                "PTP")
-    expectTrue(status.usedBy == [501, 7332], "apps that use the device")
     expectTrue(status.streams.map(\.networkInterface) == ["en0", nil, nil], "interface of each stream")
     expectTrue(status.streams.map(\.runningForMs) == [360_500, nil, nil], "how long each stream runs")
     expectTrue(status.streams.map(\.nextTryInMs) == [nil, 29500, nil], "when each is tried again")
@@ -126,7 +125,6 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(noMaster.ptp?.ignoredGrandmaster?.hasSuffix("not in expectedGrandmasters") == true &&
                    noMaster.ptp?.otherDomain?.hasPrefix("no master on domain 0") == true, "sentences")
     expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil, "the other domain")
-    expectTrue(noMaster.usedBy == [], "no app uses the device")
 
     let descriptions = try DriverMessage.decode(DriverMessage.Descriptions.self, from: samples.descriptions)
     expectTrue(descriptions.descriptions.map(\.id) == [status.streams[1].id], "stream with a description")
@@ -179,12 +177,12 @@ private func testOtherMessages(_ samples: Samples) throws {
                "status from a newer driver")
     // And from protocol 1.1, which has none of the later fields
     let fields = [",\n\"networkInterface\": \"en0\"", ",\n\"runningForMs\": 360500", ",\n\"nextTryInMs\": 29500",
-                  ",\n\"wrongFormat\": {\n\"payloadType\": 97,\n\"payloadBytes\": 576\n}", ",\n\"usedBy\": [501, 7332]"]
+                  ",\n\"wrongFormat\": {\n\"payloadType\": 97,\n\"payloadBytes\": 576\n}"]
     let before = try DriverMessage.decode(DriverMessage.Status.self, from: fields.reduce(samples.status) { text, field in
         expectTrue(text.contains(field), "the sample has \(field)")
         return text.replacingOccurrences(of: field, with: "")
     })
-    expectTrue(before.usedBy == nil && before.ptp?.networkInterface == nil && before.ptp?.state == .locked, "PTP of 1.1")
+    expectTrue(before.ptp?.networkInterface == nil && before.ptp?.state == .locked, "PTP of 1.1")
     expectTrue(before.streams.allSatisfy { $0.networkInterface == nil && $0.runningForMs == nil && $0.nextTryInMs == nil }
                    && before.streams.map(\.state) == [.running, .startFailed, .waitingForIO], "streams of 1.1")
     if case .receive(let counters) = before.streams[0].counters {

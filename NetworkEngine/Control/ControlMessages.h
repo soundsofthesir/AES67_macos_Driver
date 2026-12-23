@@ -39,8 +39,8 @@ namespace AES67::Control {
 inline constexpr int kProtocolMajor = 1;
 /// 1 added ReceiveCounters::smallestMarginMs. 2 added "aesd" and, in "aess",
 /// PtpStatus::networkInterface and domainWithClock, StreamStatus's
-/// networkInterface, runningForMs and nextTryInMs, ReceiveCounters::wrongFormat
-/// and DriverStatus::usedBy.
+/// networkInterface, runningForMs and nextTryInMs, and
+/// ReceiveCounters::wrongFormat.
 inline constexpr int kProtocolMinor = 2;
 
 /// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
@@ -172,9 +172,6 @@ struct DriverStatus {
     ClockStatus clock;
     std::optional<PtpStatus> ptp;  ///< none while PTP is off
     std::vector<StreamStatus> streams;
-    /// The process IDs of the apps that have audio running on the device, each
-    /// once. Only the IO thread could tell which of them record and which play.
-    std::vector<int32_t> usedBy;
 };
 
 struct ListedStream {

@@ -38,9 +38,6 @@ enum DriverMessage {
         let ptp: Ptp?
         /// The streams the driver has loaded. The others are only in the list.
         let streams: [StreamStatus]
-        /// The process IDs of the apps that have audio running on the device,
-        /// in either direction. Nil from a driver before protocol 1.2.
-        var usedBy: [Int32]?
     }
 
     struct Clock: Decodable, Equatable {

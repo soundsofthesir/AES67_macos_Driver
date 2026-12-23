@@ -389,9 +389,6 @@ private:
     Control::CommandResult ReloadStreams();
     const RestartSettings settingsAtLoad_{RestartSettings::read()};
 
-    // Which apps have IO running, for "aess"
-    void NoteClientIO(UInt32 clientID, bool runs);
-
     // What apps read from the driver (#27, Docs/ControlChannel-Plan.md):
     // "aesi", "aess", "aesl", "aesd" and "aesq". Started last and stopped first, as its thread
     // asks everything above.
