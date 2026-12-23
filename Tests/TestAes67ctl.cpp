@@ -139,6 +139,11 @@ void testNewProblems() {
     CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
     CHECK(log.isNews("a symlink"), "another one is logged");
     CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
+    // #613: IO that can't start for a day, then runs, then can't start again
+    NewProblems start;
+    int lines = 0;
+    for (int i = 0; i < 17280; ++i) lines += start.isNews("couldn't start IO") ? 1 : 0;
+    CHECK(lines == 1 && !start.isNews("") && start.isNews("couldn't start IO"), "one line until it has worked");
 }
 
 void testSetupPlan() {
@@ -724,6 +729,75 @@ void testLockText() {
           "or that it started without a master: " << lockText(log, {}) << ", " << log.cannotStart << log.pathDelay);
 }
 
+// #613: macOS drops old lines, so after weeks the log may not say whether PTP is locked
+void testLostLockLine() {
+    std::cout << "#613: status says that the lock is unknown when the log can't tell" << std::endl;
+    using std::chrono::hours;
+    using std::chrono::seconds;
+    const std::string prefix = "2026-12-15 10:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] PTP: ";
+    const std::string started = prefix + "servo window 64 s, lock threshold 100000 ns, holdover limit 60 s\n";
+    const std::string delay = prefix + "path delay: being measured, M answers Delay_Req\n";
+    const std::string locked = prefix + "locked to grandmaster G via M, path delay 62.0 us\n";
+    const std::string lost = prefix + "not locked (no master); PTP lets go of the clock\n";
+    const std::string none = "no lock since coreaudiod started";
+    const std::string unknown = "lock unknown: the log no longer has the driver's start or a lock";
+    const auto textFor = [](const std::string& lines, seconds sinceStart, const std::string& fileProblem = "") {
+        return lockText(ptpLogFrom(0, lines, sinceStart), {}, fileProblem);
+    };
+    CHECK(textFor("", hours(500)) == unknown, "got: " << textFor("", hours(500)));
+    CHECK(textFor(delay, hours(500)) == unknown, "other lines don't say it either");
+    CHECK(textFor("", seconds(-1)) == unknown, "the clock was set back, so the search can miss the lines");
+    CHECK(textFor("", seconds(0)) == none && textFor("", seconds(60)) == none, "a driver that has just started");
+    CHECK(textFor(started, hours(500)) == none && textFor(started + delay, hours(500)) == none,
+          "the log goes back to the start: there was no lock");
+    CHECK(textFor(prefix + "off (no ptp.json)\n", hours(500)) == none, "PTP was off from the start");
+    CHECK(textFor("", hours(500), "no ptp.json now") == none + "; no ptp.json now", "nor can there be one now");
+    CHECK(textFor(locked, hours(500)).rfind("locked to", 0) == 0 && textFor(lost, hours(500)).rfind("not locked", 0) == 0,
+          "a line about the lock counts");
+    CHECK(lockText(ptpLogFrom(0, "", hours(500)), {ClockSourceSetting::Kind::Mac, {}}).rfind("off: ", 0) == 0,
+          "as does clockSource");
+    CHECK(!ptpLogFrom(77, "", hours(500)).isCutOff, "a log that can't be read has its own text");
+
+    // The driver's start can be logged after its first failure
+    const std::string failed = prefix + "cannot start on 'en9', retrying: no such interface\n";
+    CHECK(parsePtpLog(failed + started).cannotStart == parsePtpLog(failed).cannotStart &&
+              !parsePtpLog(failed).cannotStart.empty(),
+          "the start line doesn't hide a failed start");
+
+    const std::string start = "2026-12-15 10:00:00";
+    std::tm local{};
+    local.tm_year = 126;
+    local.tm_mon = 11;
+    local.tm_mday = 15;
+    local.tm_hour = 10;
+    local.tm_isdst = -1;
+    const std::time_t time = std::mktime(&local);
+    CHECK(timeSince(start, time + 90) == seconds(90) && timeSince(start, time - 5) == seconds(-5), "the time since");
+    CHECK(timeSince("", time) == seconds(0), "none is known");
+}
+
+// #613: the driver logs its lock again once a day, with the same texts
+void testRepeatedLockLines() {
+    std::cout << "#613: a lock that is logged again changes nothing that status shows" << std::endl;
+    const std::string prefix = " Df coreaudiod[1:2] [com.aes67driver:driver] PTP: ";
+    const std::string first = "2026-12-15 10:00:00.123" + prefix;
+    const std::string later = "2026-12-16 10:00:00.123" + prefix;
+    const std::string viaM = "locked to grandmaster G via M, path delay 62.0 us, rate +1.00 ppm\n";
+    const std::string ours = "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n";
+    const auto isSame = [](const PtpLog& a, const PtpLog& b) {
+        return a.lock == b.lock && a.pathDelay == b.pathDelay && a.otherDomain == b.otherDomain &&
+               a.ignored == b.ignored && a.cannotStart == b.cannotStart && a.sendFailure == b.sendFailure;
+    };
+    const std::string following = first + "path delay: being measured, M answers Delay_Req\n" + first + viaM +
+                                  first + "ignoring grandmaster H\n";
+    CHECK(isSame(parsePtpLog(following), parsePtpLog(following + later + viaM)), "while it follows a master");
+    const std::string own = first + "no master on domain 0; Announces on domain 1 from N\n" + first + ours + first +
+                            "sending as the grandmaster fails on 'en9' (No route to host), still trying\n";
+    const PtpLog log = parsePtpLog(own);
+    CHECK(!log.otherDomain.empty() && !log.sendFailure.empty(), "as the grandmaster both rows are there");
+    CHECK(isSame(log, parsePtpLog(own + later + ours)), "and stay");
+}
+
 void testFailedSends() {
     std::cout << "#602: this Mac is the grandmaster and can't send" << std::endl;
     using Change = Ptp::SendFailures::Change;
@@ -965,6 +1039,13 @@ void testPlayCheckPtp() {
     mac.ptp->grandmaster.clear();
     check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
     mac.ptp->lockKnown = false;
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
+    // #613: the log no longer goes back to the lock
+    readLock(ptpLogFrom(0, "", std::chrono::hours(500)), *mac.ptp);
+    check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: the log no longer has it");
+    readLock(ptpLogFrom(0, ""), *mac.ptp);
+    check(onOurClock(), mac, follows + "0, and this Mac has no PTP lock on domain 0");
+    readLock(ptpLogFrom(77, ""), *mac.ptp);
     check(onOurClock(), mac, follows + "0, and the lock of this Mac is unknown: can't read the log");
     mac.ptp->enabled = false;
     check(onOurClock(), mac, follows + "0, and PTP is off here");
@@ -2225,6 +2306,9 @@ void testClockLog() {
           "the announced one counts, not the one in the lock line");
     driver = read(locked + follows + notLocked);
     CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
+    // #613: both lines again a day later, and only those are still in the log
+    driver = read(locked + follows + locked + follows);
+    CHECK(driver.isClockKnown && driver.isLocked == true && driver.grandmaster, "a lock that is logged again");
     driver = read(follows);
     CHECK(driver.isClockKnown && driver.grandmaster && !driver.isLocked, "the lock line is gone: the lock isn't known");
     driver = read(locked + follows + notLocked + prefix + grandmasterLogLine(std::nullopt) + "\n");
@@ -2477,6 +2561,8 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testLockText();
+    testLostLockLine();
+    testRepeatedLockLines();
     testFailedSends();
     testGrandmasterText();
     testNoLockAdvice();

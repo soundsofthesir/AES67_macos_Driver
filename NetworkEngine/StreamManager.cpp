@@ -1394,7 +1394,7 @@ void StreamManager::reopenFailingSenders() {
         }
         ManagedStream& managed = it->second;
         // The same transmitter, so its SSRC, packet numbers and timeline go on
-        const bool started = managed.lifecycle.restart();
+        const bool started = managed.lifecycle.reopenSender();
         reportLastStart(managed);
         if (!started) {
             announcer_.withdraw(id);

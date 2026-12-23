@@ -909,6 +909,9 @@ add_executable(TestPtpClockSource
     ../NetworkEngine/PTP/PtpBestMaster.cpp
     ../NetworkEngine/PTP/PtpMessages.cpp
     ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/SendDescription.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
 )
 
 target_include_directories(TestPtpClockSource PRIVATE

@@ -804,9 +804,7 @@ ThisMac lookAtThisMac(const std::string& interfaceName) {
     const Ptp::Settings settings = text ? Ptp::Settings::parse(*text) : Ptp::Settings{};
     mac.ptp = PtpHere{settings.enabled, settings.domain, "", clockSource, true};
     if (settings.enabled && clockSource.usesPtp()) {
-        const PtpLog log = lastPtpLog(coreAudioStartTime());
-        mac.ptp->grandmaster = lockedGrandmaster(log.lock);
-        mac.ptp->lockKnown = log.readable;
+        readLock(lastPtpLog(coreAudioStartTime()), *mac.ptp);
     }
     return mac;
 }
@@ -1050,14 +1048,14 @@ int main(int argc, char** argv) {
     }
     if (command == "doctor") return leave(doctor(*args));
     if (command == "setup") return leave(setup(*args));
-    if (command == "add") return add(*args);
+    if (command == "add") return leave(add(*args));
     if (command == "remove") return leave(remove(*args));
     if (command == "list") return list();
     if (command == "sdp") {
         const auto entries = loadStreams();
         return leave(entries ? printSdp(*args, *entries, sdpSources(), std::cout, std::cerr) : kFailed);
     }
-    if (command == "browse") return browseCommand(*args);
+    if (command == "browse") return leave(browseCommand(*args));
     if (command == "status") return leave(status());
     if (command == "version" || command == "--version") return version();
     if (command == "keepalive") {

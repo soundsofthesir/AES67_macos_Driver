@@ -11,6 +11,9 @@
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
+#ifdef __APPLE__
+#include "NoticeCount.h"
+#endif
 #include "SocketFaults.h"
 #include "TestSkip.h"
 #include "TestWait.h"
@@ -604,6 +607,17 @@ bool testFailedOpensSayWhy() {
     const bool started = transmitter.start();
     transmitter.stop();
     TEST_ASSERT(started && transmitter.startFailure().empty(), "A start that works has no reason");
+
+#ifdef __APPLE__
+    // #613: while every send fails, the socket is opened again for as long as that lasts
+    const int before = TestSupport::noticesLogged;
+    const bool reopened = transmitter.start(true);
+    transmitter.stop();
+    TEST_ASSERT(reopened && TestSupport::noticesLogged == before, "Opening the socket again leaves no kept line");
+    const bool startedAgain = transmitter.start();
+    transmitter.stop();
+    TEST_ASSERT(startedAgain && TestSupport::noticesLogged == before + 1, "Any other start does");
+#endif
 
     std::cout << "PASS" << std::endl;
     return true;

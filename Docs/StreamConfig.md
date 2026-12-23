@@ -227,6 +227,8 @@ To put this right for the usual directory, install the driver again. `sudo aes67
 
 A send stream is announced over SAP only if its description, the SDP, is at most 1448 bytes, so that it fits in one 1500-byte network packet. A longer name, information text or list of attributes doesn't stop the stream, but other devices don't list it, and the driver logs a warning. `aes67ctl` refuses a name that is too long for it.
 
+The version number in a changed description is the time by the Mac's clock: if that clock was set back and Core Audio then restarts, the number can be lower than before, and a receiver may keep the old description until it forgets that announcement.
+
 `version` is `"1.0"`. The numbers `1` and `1.0`, the text `"1"`, and a file without a version are read as that, and a save writes `"1.0"`. With any other version the driver loads no streams, ignores `latencyMs`, `clockSource`, `deviceName` and `rtcp`, never saves over the file, and logs a warning that names the version. Restart Core Audio after you replace the file. `aes67ctl` refuses to change it.
 
 `aes67ctl` lets every user read the files it writes, because the driver runs as its own user, `_coreaudiod`. Otherwise saving keeps a file's permissions.
@@ -395,6 +397,8 @@ When PTP is on, the driver logs the four values it uses, on the line that starts
 ```bash
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
 ```
+
+While PTP stays locked, the driver logs its `PTP: locked` line again once a day, because macOS drops old lines and `aes67ctl` reads the lock from the log. So such a line isn't always a new lock. `aes67ctl status` says `lock unknown` when the log has neither a lock line nor the lines from the driver's start.
 
 ### Path delay messages
 

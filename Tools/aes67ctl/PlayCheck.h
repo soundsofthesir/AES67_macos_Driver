@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "Checks.h"
 #include "PacketProbe.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
@@ -22,7 +23,11 @@ struct PtpHere {
     std::string grandmaster;  ///< the one the driver is locked to, or ""
     ClockSourceSetting clockSource{};  ///< from streams.json; it can keep PTP off
     bool lockKnown{true};     ///< false: the log with the lock can't be read
+    bool isLogCutOff{false};  ///< PtpLog::isCutOff
 };
+
+/// Sets what `log` says of the lock.
+void readLock(const PtpLog& log, PtpHere& ptp);
 
 /// What a stream is checked against. No value: the file can't be read.
 struct ThisMac {

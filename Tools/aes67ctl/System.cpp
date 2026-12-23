@@ -432,13 +432,17 @@ PtpLog lastPtpLog(const std::string& start) {
         {tool, "show", "--start", start, "--style", "compact", "--predicate",
          "subsystem == \"com.aes67driver\" AND "
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
+         "composedMessage BEGINSWITH \"PTP: off\" OR composedMessage BEGINSWITH \"PTP: servo window\" OR "
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
          "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: cannot start on\" OR "
          "composedMessage BEGINSWITH \"PTP: sending as the grandmaster\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
-    return ptpLogFrom(status, output);
+    PtpLog log = ptpLogFrom(status, output, timeSince(start, std::time(nullptr)));
+    // A driver that isn't loaded has no lock, and no start to log
+    if (log.isCutOff && !coreAudioHangs() && driverState().loaded == false) log.isCutOff = false;
+    return log;
 }
 
 static DriverNow driverNow() {

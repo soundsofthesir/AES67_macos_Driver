@@ -87,6 +87,12 @@ public:
         return start();
     }
 
+    /// restart() for a transmitter whose sends all fail (shouldReopenSender()).
+    bool reopenSender() {
+        stop();
+        return noteStart(transmitter_ && transmitter_->start(true));
+    }
+
     /// Whether to restart() now because the last start failed.
     bool retryDue(Clock::time_point now, bool ioActive) const {
         return !isActive() && now >= retryAt_ && runsWith(ioActive);
@@ -95,7 +101,7 @@ public:
     /// The wait before the next try after a failed start; zero while isActive().
     std::chrono::milliseconds retryDelay() const { return retryDelay_; }
 
-    /// Whether to restart() a transmitter now because all its sends fail (see
+    /// Whether to call reopenSender() now because all sends fail (see
     /// SendFailureWatch). Call it about once a second.
     bool shouldReopenSender(Clock::time_point now) {
         if (!transmitter_ || !isActive()) return false;
