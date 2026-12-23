@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -22,6 +23,8 @@ namespace AES67 {
 namespace Ctl {
 
 namespace {
+
+std::atomic<bool> denied{false};  // the finish() of two kinds can run side by side
 
 /// The service of a Dante device's routing control. Not in Audinate's public
 /// documentation. The name is from github.com/chris-ritsen/network-audio-controller
@@ -98,6 +101,7 @@ private:
     void stopOnError() {
         if (error_ == kDNSServiceErr_NoError || stopped_) return;
         stopped_ = true;
+        denied = denied || error_ == kDNSServiceErr_PolicyDenied;
         std::cerr << "can't look for " << what_ << ": mDNS error " << error_ << std::endl;
         close();
     }
@@ -176,6 +180,8 @@ MdnsFinder find(const std::string& interfaceName, const char* service, const std
 }
 
 }  // namespace
+
+bool localNetworkDenied() { return denied; }
 
 MdnsFinder danteOn(const std::string& interfaceName) { return find(interfaceName, kDanteService, "Dante devices"); }
 

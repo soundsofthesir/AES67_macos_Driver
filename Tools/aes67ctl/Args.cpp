@@ -20,7 +20,7 @@ std::optional<CommandOptions> optionsOf(const std::string& command) {
            "--payload-type", "--encoding", "--rate", "--packet-time"},
           {"--no-restart"}}},
         {"remove", {1, {}, {"--no-restart"}}},
-        {"browse", {0, {"--interface", "--seconds"}, {}}},
+        {"browse", {0, {"--interface", "--seconds"}, {"--json"}}},
         {"list", {}},
         {"sdp", {1, {}, {}}},
         {"reload", {}},

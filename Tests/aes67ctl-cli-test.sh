@@ -331,6 +331,8 @@ rm "$AES67_CONFIG_PATH"
 check "browse needs an interface" '[ $? -eq 2 ]'
 "$CTL" browse --interface lo0 --seconds 0 2>/dev/null >/dev/null
 check "browse refuses 0 seconds" '[ $? -eq 2 ]'
+OUTPUT="$("$CTL" browse --interface lo0 --seconds 0 --json 2>&1 >/dev/null)"
+check "browse knows --json" '[ $? -eq 2 ] && ! echo "$OUTPUT" | grep -q -- "--json:"'
 "$CTL" add send --session "Desk" --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "--session only adds receive streams" '[ $? -eq 2 ]'
 "$CTL" add receive 239.69.254.1 --session "" --interface lo0 --no-restart 2>"$DIR/err" >/dev/null

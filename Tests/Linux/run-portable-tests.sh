@@ -125,7 +125,9 @@ run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp 
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=(-lcurl)
-run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes67ctl/Browse.cpp Tools/aes67ctl/Checks.cpp \
+EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
+run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes67ctl/Browse.cpp \
+                        Tools/aes67ctl/BrowseJson.cpp Tools/aes67ctl/Checks.cpp \
                         Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp Tools/aes67ctl/RunCommand.cpp Tools/aes67ctl/SendSdp.cpp \
@@ -137,7 +139,6 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         NetworkEngine/PTP/PtpMessages.cpp Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
-EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestAes67ctlStatus Tests/TestAes67ctlStatus.cpp \
                         Tools/aes67ctl/Args.cpp Tools/aes67ctl/Checks.cpp Tools/aes67ctl/LiveStatus.cpp \
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp Tools/aes67ctl/StatusReport.cpp \

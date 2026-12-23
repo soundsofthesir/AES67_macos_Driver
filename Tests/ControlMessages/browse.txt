@@ -1,0 +1,5 @@
+{ "stream": { "name": "Bühne \"Links\"", "address": "239.69.1.1", "port": 5004, "channels": 2, "sampleRate": 48000, "sender": "192.168.1.20", "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Bühne \"Links\"\r\nc=IN IP4 239.69.1.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\n" } }
+{ "stream": { "name": "Odd rate", "address": "239.69.1.1", "port": 5004, "channels": 2, "sampleRate": 32000, "sender": "192.168.1.21", "problem": "the device can't run at 32 kHz", "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Odd rate\r\nc=IN IP4 239.69.1.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/32000/2\r\n" } }
+{ "unreadable": { "name": "Desk", "sender": "192.168.1.22", "problem": "its description can't be read: its line a=ptime:fast" } }
+{ "silent": { "name": "FOH-Console", "addresses": ["10.46.70.22", "10.46.71.22"] } }
+{ "denied": true }

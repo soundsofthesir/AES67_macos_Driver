@@ -273,6 +273,7 @@ add_executable(TestAes67ctl
     TestAes67ctl.cpp
     ../Tools/aes67ctl/Args.cpp
     ../Tools/aes67ctl/Browse.cpp
+    ../Tools/aes67ctl/BrowseJson.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
     ../Tools/aes67ctl/HttpGet.cpp
@@ -303,6 +304,9 @@ target_include_directories(TestAes67ctl PRIVATE
 )
 
 target_compile_features(TestAes67ctl PRIVATE cxx_std_17)
+
+target_compile_definitions(TestAes67ctl PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
 
 target_link_libraries(TestAes67ctl PRIVATE curl)
 

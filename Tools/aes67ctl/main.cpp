@@ -6,7 +6,7 @@
 ///   aes67ctl add     send|receive G --interface IF [options]
 ///   aes67ctl add     receive [G] --session NAME --interface IF [options]
 ///   aes67ctl remove  G
-///   aes67ctl browse  --interface IF [--seconds N]
+///   aes67ctl browse  --interface IF [--seconds N] [--json]
 ///   aes67ctl list
 ///   aes67ctl sdp     NAME|G[:P]
 ///   aes67ctl reload
@@ -82,7 +82,7 @@ const char* kUsageText = R"(usage:
   aes67ctl add     receive [G] --session NAME --interface IF [--first-channel N]
                    [--seconds N] [--no-restart]
   aes67ctl remove  G [--no-restart]
-  aes67ctl browse  --interface IF [--seconds N]
+  aes67ctl browse  --interface IF [--seconds N] [--json]
   aes67ctl list
   aes67ctl sdp     NAME|G[:P]
   aes67ctl reload
@@ -133,7 +133,8 @@ those RAVENNA devices list over mDNS, and those NMOS registries and devices
 list (IS-04, read only), until Ctrl-C or for --seconds.
 Under each it says what would stop it from playing here: its format, PTP,
 no free inputs or no packets. It also lists the Dante devices that announce
-no stream for 40 s, and what to turn on.
+no stream for 40 s, and what to turn on. --json is for programs: it prints
+what it finds as a JSON object on each line, without that check.
 
 add receive --session adds the stream with that name as its sender describes
 it: its group, port, channels and format. It finds the streams browse lists.
@@ -1036,9 +1037,11 @@ int browseCommand(const Args& args) {
         std::cerr << name << " has no IPv4 address" << std::endl;
         return kFailed;
     }
-    std::cout << "listening on " << name << std::endl;
+    std::optional<JsonOutput> json;
+    if (args.has("--json")) json = JsonOutput{name, localNetworkDenied};
+    if (!json) std::cout << "listening on " << name << std::endl;
     return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); },
-                  danteOn(name), ravennaOn(name), nmosOn(name));
+                  danteOn(name), ravennaOn(name), nmosOn(name), json);
 }
 
 int add(const Args& args) {

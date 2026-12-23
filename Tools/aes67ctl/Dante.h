@@ -36,11 +36,22 @@ public:
     std::string report(const std::vector<DanteDevice>& devices, const std::vector<DiscoveredSession>& sessions,
                        Clock::time_point now, bool ending = false);
 
+    /// The same devices as they are, without those not waited for that long.
+    /// Each is given once, by this or by report().
+    std::vector<DanteDevice> take(const std::vector<DanteDevice>& devices,
+                                  const std::vector<DiscoveredSession>& sessions, Clock::time_point now);
+
 private:
     struct Watched {
         Clock::time_point since;  ///< first seen, or last seen with a stream
         bool printed{false};
     };
+    struct Silent {
+        DanteDevice device;
+        std::chrono::seconds waited;
+    };
+    std::vector<Silent> find(const std::vector<DanteDevice>& devices, const std::vector<DiscoveredSession>& sessions,
+                             Clock::time_point now, bool ending);
     std::map<std::string, Watched> watched_;
 };
 

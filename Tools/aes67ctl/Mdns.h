@@ -23,5 +23,11 @@ struct MdnsService {
 /// The services on the network now. Tests pass their own.
 using MdnsFinder = std::function<std::vector<MdnsService>()>;
 
+/// Whether macOS refused a finder of danteOn(), ravennaOn() or nmosOn() the
+/// local network (System Settings > Privacy & Security > Local Network). It
+/// also does while its question to the user is open. The permission is that of
+/// the app that runs aes67ctl, and Terminal needs none.
+bool localNetworkDenied();
+
 }  // namespace Ctl
 }  // namespace AES67
