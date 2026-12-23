@@ -471,6 +471,8 @@ void AES67Device::StartPtp() {
     config.receiver.peerDelay = settings.peerDelay;
     config.receiver.bestMaster.expectedGrandmasters = settings.expectedGrandmasters;
     config.receiver.servo = settings.servo;
+    // Next to ptp.json: the driver may write there (Docs/Spikes/S4-Config-Storage.md), and only it and root can
+    if (settings.grandmaster) config.ownTimePath = path.substr(0, path.rfind('/') + 1) + "ptp-time";
     if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
         // Tests only: a master on lo0 that stays off the real PTP ports (#132)
         config.receiver.eventPort = *eventPort;

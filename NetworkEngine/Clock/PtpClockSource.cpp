@@ -26,6 +26,8 @@ std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::S
     return received.grandmaster ? *received.grandmaster : received.master->announce.grandmasterIdentity;
 }
 
+uint64_t hostNowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
+
 } // namespace
 
 PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std::atomic<double>& sampleRate,
@@ -39,7 +41,11 @@ PtpClockSource::PtpClockSource(Config config, const MediaClock& clock, const std
       offsetWriter_(std::move(offsetWriter)),
       offsetReader_(std::move(offsetReader)),
       receiver_(config_.receiver),
-      control_(controlConfigFor(config_)) {}
+      control_(controlConfigFor(config_)) {
+    if (!config_.ownTimePath.empty()) {
+        ownTimeFile_.emplace(config_.ownTimePath, Ptp::OwnTimeFile::thisBoot(), config_.receiver.domain);
+    }
+}
 
 PtpClockSource::~PtpClockSource() { stop(); }
 
@@ -141,6 +147,12 @@ void PtpClockSource::run() {
         lock.unlock();
         // A pass that throws waits the retry period and tries again (#113)
         const bool passed = runGuarded("PtpClockSource", [&] {
+            if (ownTimeFile_ && !ownTimeLoaded_) {
+                ownTimeLoaded_ = true;
+                if (const auto saved = ownTimeFile_->load(hostNowNanos(), hostTimeAsleepNanos())) {
+                    receiver_.resume(saved->identity, saved->time);
+                }
+            }
             if (interfaceChanged_.exchange(false)) {
                 if (receiving_.load(std::memory_order_relaxed)) wasLocked = locked_.load(std::memory_order_relaxed);
                 restartReceiver();
@@ -274,6 +286,8 @@ void PtpClockSource::step() {
 
     const MediaClock::Snapshot clock = clock_.snapshot();
     steer(clock, reference);
+    // On this thread, which holds no lock here, and not on the receiver's (#601)
+    if (ownTimeFile_) ownTimeFile_->keep(receiver_.identity().clock.toString(), received.ownTime, hostNowNanos());
 
     const bool locked = reference.following;
     const uint32_t domain = nextClockDomain(received, locked, config_.receiver.domain,

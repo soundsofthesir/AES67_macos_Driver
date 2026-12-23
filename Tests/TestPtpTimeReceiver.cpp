@@ -2058,6 +2058,11 @@ void testReopenAsGrandmaster() {
     CHECK(ours.start(), "starts again");
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "and is the grandmaster again");
     CHECK(ours.status().generation != before.generation, "on a new timeline");
+    // Fails if this machine sleeps during the test
+    const auto again = ours.status();
+    CHECK(again.estimate && before.estimate && again.estimate->hostAnchorNs == before.estimate->hostAnchorNs &&
+              again.estimate->masterAnchorNs == before.estimate->masterAnchorNs,
+          "which goes on with the time from before (#601)");
     ours.stop();
 }
 
@@ -2225,6 +2230,71 @@ void testAPassHandlesALimitedNumberOfPackets() {
         return counters.syncs >= kSent;
     };
     CHECK(TestWait::waitUntil(rest, std::chrono::seconds(10)), "the rest are not lost (" << counters.syncs << ")");
+}
+
+// #604: a unicast Announce or Sync can come from another network the Mac is on
+void testMasterMessagesToOurAddress() {
+    std::cout << "#604: Announce, Sync and Follow_Up sent to our own address are not taken" << std::endl;
+    using Access = TimeReceiverTestAccess;
+    const PortIdentity master{ClockIdentity{{0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x00, 0x00, 0x01}}, 1};
+    const uint32_t loopback = inet_addr("127.0.0.1");
+    TimeReceiver receiver(receiverConfig());
+    Socket sender;
+    if (!Access::open(receiver, hostNanos()) ||
+        !sender.open(Socket::Options{0, "", "", if_nametoindex("lo0"), 0})) {
+        CHECK(false, "opens its sockets");
+        return;
+    }
+    const PortIdentity self = receiver.identity();
+    Access::begin(receiver, self, loopback);
+    Access::follow(receiver, self, loopback, master, loopback);
+    const auto send = [&](const char* destination, uint16_t port, const std::vector<uint8_t>& bytes) {
+        CHECK(sender.sendTo(destination, port, bytes.data(), bytes.size()), "sends to " << destination);
+    };
+    AnnounceBody body;
+    body.grandmasterIdentity = master.clock;
+    const auto sendAsMaster = [&](const char* destination, uint16_t sequence) {
+        const Timestamp now = SyncFeed::timestampOf(hostNanos());
+        send(destination, testEventPort(), buildSync(master, 0, sequence, 0, true, Timestamp{}));
+        send(destination, testGeneralPort(), buildAnnounce(master, 0, sequence, 0, body));
+        send(destination, testGeneralPort(), buildFollowUp(master, 0, sequence, 0, now));
+    };
+    const auto& counters = Access::counters(receiver);
+
+    // The Delay_Resp goes last, so when it is in, so are the others
+    constexpr uint16_t kRequest = 7;
+    const uint64_t sentNs = hostNanos();
+    Access::sent(receiver, kRequest, sentNs, sentNs);
+    sendAsMaster("127.0.0.1", 1);
+    send("127.0.0.1", testGeneralPort(),
+         buildDelayResp(master, 0, kRequest, 0, SyncFeed::timestampOf(hostNanos()), self, 0, true));
+    const auto answered = [&] {
+        Access::drainAll(receiver);
+        return counters.delayResponses == 1;
+    };
+    CHECK(TestWait::waitUntil(answered, kStateTimeout), "a Delay_Resp to our address is taken, as hybrid mode needs");
+    Access::drainAll(receiver);
+    CHECK(counters.announces == 0 && counters.syncs == 0 && counters.followUps == 0,
+          "the others are not (" << counters.announces << " Announce, " << counters.syncs << " Sync, "
+                                 << counters.followUps << " Follow_Up)");
+
+    sendAsMaster(kGroup, 2);
+    const auto allTaken = [&] {
+        Access::drainAll(receiver);
+        return counters.announces == 1 && counters.syncs == 1 && counters.followUps == 1;
+    };
+    CHECK(TestWait::waitUntil(allTaken, kStateTimeout), "but to the group they are");
+
+    // As when the kernel doesn't say where a packet was sent
+    Socket::Options options = SocketTestAccess::options(Access::general(receiver));
+    options.receiveDestination = false;
+    CHECK(Access::general(receiver).open(options), "opens the general socket again");
+    send("127.0.0.1", testGeneralPort(), buildAnnounce(master, 0, 3, 0, body));
+    const auto takenAnyway = [&] {
+        Access::drainAll(receiver);
+        return counters.announces == 2;
+    };
+    CHECK(TestWait::waitUntil(takenAnyway, kStateTimeout), "with an unknown destination an Announce is taken");
 }
 
 // #150: a takeover is counted, and expectedGrandmasters prevents it
@@ -2755,6 +2825,7 @@ int main(int argc, char** argv) {
         {"grandmasterSleep", testSleepAsGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},
         {"packetsPerPass", testAPassHandlesALimitedNumberOfPackets},
+        {"masterToOurAddress", testMasterMessagesToOurAddress},
         {"expectedGrandmasters", testExpectedGrandmasters},
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},

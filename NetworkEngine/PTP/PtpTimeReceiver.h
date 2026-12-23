@@ -17,6 +17,7 @@
 #include "PtpSilence.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
+#include "PtpTimeToKeep.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -205,6 +206,9 @@ struct PathCheck {
 /// announces on our domain, also one that Config::bestMaster does not expect,
 /// but once it has started only an expected one makes it stop (#150). After the
 /// Mac has slept it goes on at once, with its time moved on by the sleep (#563).
+/// When it starts, its time goes on from the one it gave out before or from the
+/// master it followed, and it waits for less long if it was the grandmaster a
+/// moment ago (TimeToKeep, #601).
 ///
 /// With Config::peerDelay on, the delay is measured peer to peer instead
 /// (PeerDelay, #349): to the neighbouring port and not to the master. No
@@ -269,6 +273,8 @@ public:
         uint64_t rejoins{0};  // times both sockets left the PTP group after a silence and joined it again
         PathDelayMonitor::Report pathDelayReport;  // since the driver started on this master and grandmaster
         bool multicastFallback{false};  // hybrid mode gave up on unicast Delay_Req for this master
+        // The time this Mac gives out, or gave out last, as the grandmaster: for OwnTimeFile (#601)
+        std::optional<OwnTime> ownTime;
         // Another domain with Announces, while ours has had no master but this Mac for otherDomainAfterSeconds
         std::optional<OtherDomain> otherDomain;
     };
@@ -281,6 +287,9 @@ public:
     /// Open the sockets and start the thread.
     /// @return false if the interface does not exist or a socket cannot be opened.
     bool start();
+    /// If this Mac becomes the grandmaster as `identity`, it goes on with this
+    /// time, from before a restart of Core Audio (#601). Call before start().
+    void resume(const std::string& identity, const OwnTime& time) { timeToKeep_.resume(identity, time); }
     /// Close the sockets and end the thread. If this Mac was the grandmaster, it no longer is.
     void stop();
 
@@ -381,6 +390,8 @@ private:
     void sendDelayRequestIfDue(uint64_t nowNs);
     void decideGrandmaster(uint64_t nowNs);
     void followSleep(uint64_t asleepNs);
+    void keepTime(uint64_t nowNs, uint64_t asleepNs);
+    std::optional<Servo::Estimate> followedTime() const;
     void sendAsGrandmaster(uint64_t nowNs);
     bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
                      SendFailures::Kind kind = SendFailures::Kind::Other);
@@ -388,7 +399,6 @@ private:
     void scheduleDelayRequest(uint64_t fromNs);
     void sendPeerDelayRequestIfDue(uint64_t nowNs);
     void answerPeerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
-    bool isStrayPeerDelay(const Socket& socket, uint8_t firstByte) const;
     void onPeerDelayAnswer(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void logPeerDelay();  // if its state or the neighbour changed
     bool fromSelectedMaster(const Message& message) const;
@@ -473,6 +483,7 @@ private:
     SilenceWatch silence_{nanos(config_.rejoinAfterSeconds), nanos(config_.rejoinEverySeconds)};
     OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
     OwnMaster ownMaster_{config_.logAnnounceInterval};
+    TimeToKeep timeToKeep_{nanos(config_.servo.windowSeconds)};
     uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
     uint16_t announceSequence_{0};
     uint16_t syncSequence_{0};
