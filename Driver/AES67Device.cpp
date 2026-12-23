@@ -94,7 +94,8 @@ aspl::DeviceParameters MakeDeviceParameters(const std::string& configuredName) {
 
 AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     : aspl::Device(context, MakeDeviceParameters(ConfiguredDeviceName()))
-    , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
+    , clockRecovery_(ClockServo::Config{},
+                     [this](uint64_t, double from, double to) { return ApplyRecoveredRate(from, to); },
                      HostTimebase::current(), [this] { halNotifier_.post(kNoticeClockIsStable); },
                      [this] { halNotifier_.post(kNoticeClockDomain); })
 {
@@ -421,15 +422,13 @@ void AES67Device::RestartTimeline(Float64 sampleRate, bool rateChanged) {
                     keepPtpTime);
 }
 
-void AES67Device::ApplyRecoveredRate(double ratio) {
+RateWrite AES67Device::ApplyRecoveredRate(double from, double to) {
     // From now on: rebasing at the packet's (earlier) arrival would move
     // positions the HAL has already been given
     std::lock_guard<std::mutex> lock(clockWriteMutex_);
-    if (ptpClock_ && ptpClock_->active()) {
-        return;  // PTP has the clock
-    }
-    mediaClock_.setRate(hostTimeNow(),
-                        MediaClock::samplesPerTick(currentSampleRate_.load(), ratio, HostTimebase::current()));
+    // Asked before the rate is read: PTP writes its last rate, then lets go
+    const bool ptpHasClock = ptpClock_ && ptpClock_->active();
+    return changeRate(mediaClock_, hostTimeNow(), currentSampleRate_.load(), from, to, !ptpHasClock);
 }
 
 void AES67Device::LogClockSource() const {
