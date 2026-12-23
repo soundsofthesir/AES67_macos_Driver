@@ -103,7 +103,6 @@ DriverStatus sampleStatus() {
     status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{48000, 2, 6912000, 9},
                               std::nullopt, std::nullopt, 29500});
     status.streams.push_back({kThird, StreamState::WaitingForIO, false, ReceiveCounters{}});
-    status.usedBy = {501, 7332};
     return status;
 }
 
@@ -184,7 +183,7 @@ void testEmptyMessages() {
     CHECK(toText(StreamList{}) == "{\n\"revision\": 0,\n\"streams\": []\n}", toText(StreamList{}));
     const std::string status = toText(DriverStatus{});
     CHECK(status == "{\n\"madeAtMs\": 0,\n\"clock\": {\n\"source\": \"internal\",\n\"sampleRate\": 0,\n"
-                    "\"stable\": false,\n\"domain\": 0\n},\n\"streams\": [],\n\"usedBy\": []\n}",
+                    "\"stable\": false,\n\"domain\": 0\n},\n\"streams\": []\n}",
           status);
 }
 
@@ -402,7 +401,6 @@ void testLargestMessages() {
     for (size_t i = 0; i < kMostStreams; ++i) {
         status.streams.push_back({StreamID::generate(), StreamState::WaitingForIO, false, counters,
                                   longestInterface, kMost, kMost});
-        status.usedBy.push_back(std::numeric_limits<int32_t>::max());
     }
     const std::string text = toText(status);
     std::cout << "  aess: " << text.size() << " bytes" << std::endl;

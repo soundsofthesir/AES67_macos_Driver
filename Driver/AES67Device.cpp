@@ -647,14 +647,6 @@ UInt32 AES67Device::GetClockDomain() const {
     return clockRecovery_.clockDomain();
 }
 
-void AES67Device::NoteClientIO(UInt32 clientID, bool runs) {
-    // Guarded: a failure here must not fail the start or stop itself
-    RunHalCallback("client IO", [&]() -> OSStatus {
-        clientRoutes_->noteIO(clientID, runs);
-        return kAudioHardwareNoError;
-    });
-}
-
 Control::DriverStatus AES67Device::MakeDriverStatus() const {
     // On the control channel's thread. Without clockWriteMutex_: receive
     // threads take it too, and must not wait for a thread of low priority.
@@ -677,7 +669,6 @@ Control::DriverStatus AES67Device::MakeDriverStatus() const {
                                             ptp->hasFixedInterface(), HostTimebase::current().ticksToNanos(hostTimeNow()));
     }
     status.streams = streamManager_->streamStatuses();
-    status.usedBy = clientRoutes_->processesWithIO();
     return status;
 }
 
@@ -909,7 +900,6 @@ OSStatus AES67Device::StartIOImpl(UInt32 clientID, UInt32 startCount) {
         // side here, or the next StartIO finds it active and starts nothing
         EndIO("StartIO rollback");
     }
-    if (status == kAudioHardwareNoError) NoteClientIO(clientID, true);
     return status;
 }
 
@@ -933,7 +923,6 @@ OSStatus AES67Device::StopIOImpl(UInt32 clientID, UInt32 startCount) {
     // running and no later StartIO starts the receivers, so they must keep
     // running too (#123)
     const OSStatus status = RunHalCallback("StopIO", [&] { return aspl::Device::StopIOImpl(clientID, startCount); });
-    if (status == kAudioHardwareNoError) NoteClientIO(clientID, false);
     if (status != kAudioHardwareNoError || startCount != 0) {
         return status;
     }

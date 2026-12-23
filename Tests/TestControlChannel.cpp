@@ -642,45 +642,6 @@ void testInterfaceLeftToTheDriver() {
     CHECK(rig.device->StopIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
 }
 
-void testAppsUsingTheDevice() {
-    std::cout << "The status has the processes that run IO" << std::endl;
-    useStreams("apps", {});
-    Rig rig;
-    const AudioObjectID id = rig.device->GetID();
-    const auto client = [&](UInt32 clientID, pid_t process, bool add) {
-        AudioServerPlugInClientInfo info{};
-        info.mClientID = clientID;
-        info.mProcessID = process;
-        info.mIsNativeEndian = true;
-        CHECK((add ? rig.device->AddClient(id, &info) : rig.device->RemoveClient(id, &info)) == kAudioHardwareNoError,
-              "client " << clientID << " should be " << (add ? "added" : "removed"));
-    };
-    const auto expectUsers = [&](const std::string& processes, const char* when) {
-        CHECK(waitUntil([&] { return rig.status().find("\"usedBy\": [" + processes + "]") != std::string::npos; }),
-              when << ": [" << processes << "] in " << rig.status());
-    };
-    client(1, 700, true);
-    client(2, 600, true);
-    client(3, 700, true);  // a second one of the same app
-    client(4, 0, true);    // Core Audio doesn't know its process
-    expectUsers("", "with clients that only look at the device");
-    for (const UInt32 each : {1, 2, 3, 4}) {
-        CHECK(rig.device->StartIO(id, each) == kAudioHardwareNoError, "IO should start");
-    }
-    expectUsers("600, 700", "with IO");
-    CHECK(rig.device->StopIO(id, 1) == kAudioHardwareNoError, "IO should stop");
-    CHECK(rig.device->StopIO(id, 2) == kAudioHardwareNoError, "IO should stop");
-    expectUsers("700", "after one app has stopped");
-    CHECK(rig.device->StopIO(id, 3) == kAudioHardwareNoError, "IO should stop");
-    CHECK(rig.device->StopIO(id, 4) == kAudioHardwareNoError, "IO should stop");
-    expectUsers("", "after all have");
-    CHECK(rig.device->StartIO(id, 2) == kAudioHardwareNoError, "IO should start");
-    expectUsers("600", "with IO again");
-    client(2, 600, false);
-    expectUsers("", "after the client has gone");
-    CHECK(rig.device->StopIO(id, 2) == kAudioHardwareNoError, "IO should stop");
-}
-
 // Each device here gets a single read, after the change, so only the driver's
 // own notice of the change can have made the text that it returns
 void testDescriptionsFollowTheStreams() {
@@ -876,18 +837,13 @@ void testReadsDuringEdits() {
         CHECK(!id.isNull(), "the stream should be added");
         rig.manager().updateMapping(id, makeMapping(i % 2 ? 10 : 12));
         CHECK(rig.manager().removeStream(id), "the stream should go");
-        // What a send stream and an app that comes and goes add to the messages
+        // What a send stream and IO that comes and goes change in the messages
         const StreamID sent = rig.manager().createTxStream("Sent", kExtraGroup, testPort(18006), 2, makeMapping(8),
                                                            {"lo0", 0});
         CHECK(!sent.isNull() && rig.manager().removeStream(sent), "a send stream should come and go");
-        AudioServerPlugInClientInfo app{};
-        app.mClientID = 9;
-        app.mProcessID = 900;
-        CHECK(rig.device->AddClient(rig.device->GetID(), &app) == kAudioHardwareNoError &&
-                  rig.device->StartIO(rig.device->GetID(), 9) == kAudioHardwareNoError &&
-                  rig.device->StopIO(rig.device->GetID(), 9) == kAudioHardwareNoError &&
-                  rig.device->RemoveClient(rig.device->GetID(), &app) == kAudioHardwareNoError,
-              "an app should come and go");
+        CHECK(rig.device->StartIO(rig.device->GetID(), 9) == kAudioHardwareNoError &&
+                  rig.device->StopIO(rig.device->GetID(), 9) == kAudioHardwareNoError,
+              "IO should start and stop");
     }
     done = true;
     for (auto& reader : readers) reader.join();
@@ -1011,7 +967,6 @@ int main() {
     testArrivalMargin();
     testWhatARunningStreamUses();
     testInterfaceLeftToTheDriver();
-    testAppsUsingTheDevice();
     testSendStreams();
     testDescriptionsFollowTheStreams();
     testReadsWhileTheStreamsAreLocked();

@@ -259,9 +259,6 @@ std::string toText(const DriverStatus& status) {
     json.add("madeAtMs", JsonValue::number(status.madeAtMs)).add("clock", toJSON(status.clock));
     if (status.ptp) json.add("ptp", toJSON(*status.ptp));
     json.add("streams", toJSON(status.streams));
-    JsonValue usedBy = JsonValue::array();
-    for (const int32_t process : status.usedBy) usedBy.push(JsonValue::number(static_cast<int64_t>(process)));
-    json.add("usedBy", std::move(usedBy));
     return compact(json);
 }
 
